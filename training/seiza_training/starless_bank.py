@@ -67,8 +67,9 @@ from .store import Store
 # version 3. 4: stars are moved into place by Lanczos-3, not by Fourier
 # transform (`add_star`). 5: made galaxies, kept in the starless truth, and
 # the clean sky's galaxies' ellipses, on clean skies of version 4 (galaxies'
-# sources not taken out).
-BANK_VERSION = 5
+# sources not taken out). 6: a quarter of the made galaxies thin discs seen
+# edge-on, each sampled finer wherever its disc is thin.
+BANK_VERSION = 6
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
 # network reads, made from the input alone (`image_sigma`); where the loss
@@ -131,17 +132,24 @@ RING_RADIUS = (6.0, 20.0)
 # a disc of half-light radius `GALAXY_DISC` star widths (evenly in the
 # logarithm, the smallest under a star's width), a bulge `GALAXY_BULGE` of
 # the disc's, holding any share of the light; the disc's axis ratio
-# `GALAXY_RATIO`, the bulge's `GALAXY_BULGE_RATIO`; magnitudes drawn from
+# `GALAXY_RATIO`, the bulge's `GALAXY_BULGE_RATIO`. `GALAXY_THIN` of them
+# are thin discs seen edge-on, of axis ratio `GALAXY_THIN_RATIO` (evenly in
+# the logarithm) and a bulge of at most `GALAXY_THIN_BULGE` of the light,
+# as a thin edge-on disc's is small; magnitudes drawn from
 # the stack's stars' and `GALAXY_FAINTER` fainter. `GALAXY_LISTED` of them
 # carry a catalogue source at their middle, `GALAXY_CORE` magnitudes fainter
 # than the galaxy, fitted as a star and marked on the points plane. A
 # galaxy's stamp reaches `GALAXY_REACH` disc radii, and the telescope's
 # blur `GALAXY_BLUR` star widths, and is sampled `starless_stars
-# .OVERSAMPLE` times finer under `GALAXY_FINE` px of disc radius.
+# .OVERSAMPLE` times finer where its disc is under `GALAXY_FINE` px across
+# its minor axis's half-light radius.
 GALAXY_DENSITY = (5.0, 60.0)
 GALAXY_DISC = (0.25, 6.0)
 GALAXY_BULGE = (0.1, 0.5)
 GALAXY_RATIO = (0.15, 1.0)
+GALAXY_THIN = 0.25
+GALAXY_THIN_RATIO = (0.05, 0.2)
+GALAXY_THIN_BULGE = 0.3
 GALAXY_BULGE_RATIO = (0.6, 1.0)
 GALAXY_FAINTER = (0.0, 2.0)
 GALAXY_LISTED = 0.3
@@ -339,7 +347,9 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         magnitude = float(rng.choice(magnitudes)) + rng.uniform(*GALAXY_FAINTER)
         disc = fwhm * log_uniform(rng, GALAXY_DISC)
         bulge = disc * rng.uniform(*GALAXY_BULGE)
-        shares = (rng.uniform(0.0, 1.0), rng.uniform(*GALAXY_RATIO), rng.uniform(*GALAXY_BULGE_RATIO),
+        thin = rng.random() < GALAXY_THIN
+        ratio = log_uniform(rng, GALAXY_THIN_RATIO) if thin else rng.uniform(*GALAXY_RATIO)
+        shares = (rng.uniform(0.0, GALAXY_THIN_BULGE if thin else 1.0), ratio, rng.uniform(*GALAXY_BULGE_RATIO),
                   rng.uniform(0.0, 180.0))
         is_listed = rng.random() < GALAXY_LISTED
         core = magnitude + rng.uniform(*GALAXY_CORE)
@@ -348,7 +358,7 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         half = min(WIDE_STAMP // 2, int(math.ceil(GALAXY_REACH * disc + GALAXY_BLUR * fwhm)))
         size = 2 * max(half, 7) + 1
         shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
-                                         oversample=stars.OVERSAMPLE if disc < GALAXY_FINE else 1)
+                                         oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
         blurred = np.clip(stars.convolved(shape_light, cropped(blur_for(telescope, x, y), size)), 0.0, None)
         flux = 10 ** (-0.4 * (slope * magnitude + zero))
         add_star(light, blurred / blurred.sum(), x, y, flux)
