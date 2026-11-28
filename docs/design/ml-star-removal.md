@@ -747,11 +747,52 @@ no star is listed:
   from step 10,000, its training loss now and then jumps above the fit's
   alone, it finds few halos and spikes, and run longer it collapses. The
   wider fit-first run (X17) stalled the same way on the older banks.
-  Gradients are clipped, and X23 collapsed while its learning rate was
-  still low, so a few windows, or the marks, may be the cause; not yet
-  known.
+  The cause was one window's noise map, read uncompressed (below).
 - X19, trained without galaxies, is still the best: it keeps 0.96 of the
   made galaxies' light, and has the least error on the stars.
+
+### The fit-first collapse
+
+Short replays of a run's start, with the same seed and so the same
+batches, found the cause. X21 and X23 jump at the same steps (1,500,
+2,750, 3,500), and X22, which drew the same windows, does not. X19's own
+recipe on the version 5 train bank, with no galaxy layer and no marks,
+jumps at step 1,500 and gives nothing from step 2,000: the bank is the
+cause, not the new settings.
+
+Read step by step, the jumps are steps 1,264 and 1,406, and one window at
+both: a tile under a star millions of times the noise at its core,
+where the noise map, raised by the star's own light, reaches 10,800 times
+its median. The noise map was read as its ratio to its median,
+uncompressed. On that tile the network's output reached 1,700 (in the
+compressed units where a bright core reads about 10), its loss 167, and the
+gradient 3,000 times its usual norm. Clipping keeps each step to its usual
+length, but every step then points along that one tile's gradient, and the
+optimizer's momentum carries it on. Twice in 150 steps was enough. Each
+train bank holds four or five such windows. X19 met none at a bad time; the
+wider X17 may have.
+
+The noise map is now read through asinh (`--compressed-noise`), and that
+tile reads at most 10. The same replay with it passes both steps, and at
+step 5,000 it is 5% under the fit's loss on validation, as X19 was there.
+
+### Tenth runs (planned)
+
+X24 (`fit`) and X25 (`image`) are X21 and X22 with three changes:
+
+- **The noise map read through asinh**, as above.
+- **The galaxy layer eased as the spike layer was**: its penalty quadratic
+  to an error of 0.25 and weighed four times (`--galaxy-quadratic`,
+  `--galaxy-weight`), and a quarter of every batch drawn from the windows
+  whose made galaxies top the noise over 500 pixels (`--galaxy-share`; 763
+  of the version 5 bank's 8,024).
+- **Thin edge-on galaxies** (bank version 6): a quarter of the made
+  galaxies are discs of axis ratio 0.05 to 0.2 with a small bulge, for
+  IC 4277 and its kind. A disc thin across its minor axis is sampled finer;
+  sampled at the pixels' centres alone it is a quarter to a half off.
+
+They train 40,000 steps on the version 6 banks and are measured beside
+X19, X20 and X22 on the version 6 validation bank and on whole images.
 
 ### Galaxies
 
