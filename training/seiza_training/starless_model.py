@@ -15,8 +15,9 @@ Either starts as its baseline, since the U-Net's last layer starts at zero:
 the fit's estimate, or the image itself. A tile is read on the scale of its
 own noise, its sky level taken off (`level`, the median of its valid
 pixels; `scale`, its noise map's median), and every plane but the stars'
-places is compressed by `asinh(x / ASINH)`, so a bright star's core and the
-sky's noise both count. The network gives a residual in that space; the
+places and the noise map is compressed by `asinh(x / ASINH)`, so a bright
+star's core and the sky's noise both count. The noise map is read as its
+ratio to `scale`, or that ratio's asinh (`Settings.compressed_noise`). The network gives a residual in that space; the
 starless image is the baseline's compressed value plus it, taken back
 through `sinh`.
 
@@ -57,6 +58,12 @@ of its own (`kept`). The points plane marks each catalogue star by its
 light's share of the brightest's, so a faint star's mark is all but none;
 with `Settings.marks` the network also reads where any star is marked
 (`MARKS`), so an unmarked compact source can be told from a star.
+The galaxies' layer is as sparse as the spikes': a made galaxy tops the
+noise over some hundreds of a window's pixels on one window in ten, and a
+penalty that seeks the median leaves the layer at zero. So its penalty can
+be eased and weighed up as the spikes' is (`Settings.galaxy_quadratic`,
+`Settings.galaxy_weight`), and a share of every batch drawn from the windows
+whose made galaxies top the noise (`galaxy_share`, `galaxy_windows`).
 
 Each tile is read about its own median and noise. A runtime reading a whole
 image in tiles wants one level and noise for all of them, or the tiles
@@ -110,6 +117,9 @@ SPIKY_PIXELS = 500
 # A window without spikes has a bright star when its stars' light peaks this
 # many times its noise.
 BRIGHT_PEAK = 500.0
+# A window shows galaxies when its made galaxies' light tops the noise over
+# this many pixels (away from the clean sky's own galaxies).
+GALAXY_PIXELS = 500
 
 
 @dataclass(frozen=True)
@@ -121,8 +131,14 @@ class Settings:
     `spike_weight` times as heavy as the starless image's (the defaults are
     the penalty every other part has), whether a tile is read about a
     level and noise moved from its own in training (`jittered`), whether it
-    gives the galaxies' light as a layer (`GALAXY`), and whether it reads
-    where stars are marked (`MARKS`)."""
+    gives the galaxies' light as a layer (`GALAXY`), with its penalty
+    quadratic up to `galaxy_quadratic` and `galaxy_weight` times as heavy
+    (as the spikes'), whether it reads where stars are marked (`MARKS`),
+    and whether it reads the noise map through asinh, as its other planes
+    are compressed: a bright star raises the noise map about it, up to tens
+    of thousands of times its median on a few windows, and read as it is,
+    one such tile throws the network's output to thousands and its
+    gradient to thousands of times its usual size."""
 
     way: str = "fit"
     tile: int = 256
@@ -134,6 +150,9 @@ class Settings:
     level_jitter: bool = False
     galaxies: bool = False
     marks: bool = False
+    galaxy_quadratic: float = CHARBONNIER
+    galaxy_weight: float = LAYER_WEIGHT
+    compressed_noise: bool = False
 
     @property
     def outputs(self) -> int:
@@ -159,9 +178,12 @@ class Settings:
             raise ValueError(f"a tile of {self.tile} is not a multiple of {2 ** (self.levels - 1)}")
         if self.galaxies and not self.layers:
             raise ValueError("a galaxies' layer is given with the stars' layers")
-        if self.spike_quadratic <= 0.0 or self.spike_weight < 0.0:
-            raise ValueError(f"a spike penalty quadratic to {self.spike_quadratic} and weighed "
-                             f"{self.spike_weight} times is not one")
+        for what, quadratic, weight in (("spike", self.spike_quadratic, self.spike_weight),
+                                        ("galaxy", self.galaxy_quadratic, self.galaxy_weight)):
+            if quadratic <= 0.0 or weight < 0.0:
+                raise ValueError(f"a {what} penalty quadratic to {quadratic} and weighed {weight} times is not one")
+        if not self.galaxies and (self.galaxy_quadratic, self.galaxy_weight) != (CHARBONNIER, LAYER_WEIGHT):
+            raise ValueError("a galaxy penalty is set for a run that gives no galaxies' layer")
 
 
 class Bank:
@@ -185,19 +207,22 @@ def released(plane: np.ndarray, level: float, scale: float) -> np.ndarray:
 
 
 def network_reads(planes: dict[str, np.ndarray], way: str, level: float | None = None,
-                  scale: float | None = None, marks: bool = False) -> tuple[list[np.ndarray], float, float]:
+                  scale: float | None = None, marks: bool = False, compressed_noise: bool = False
+                  ) -> tuple[list[np.ndarray], float, float]:
     """The planes a way's network reads, and the level and scale they are
     read on: by default the input's median, as a runtime knows it with no
     mask, and the noise map's median, or those given (a whole image's). A
     plane with sky is read less the level, a plane without (`SKYLESS`) as
-    it is, both compressed. With `marks`, where the points plane marks a
-    star, 1, after them (`MARKS`)."""
+    it is, both compressed; the noise map as its ratio to the scale, or with
+    `compressed_noise` through asinh (`Settings.compressed_noise`). With
+    `marks`, where the points plane marks a star, 1, after them (`MARKS`)."""
     level = float(np.nanmedian(planes["input"])) if level is None else float(level)
     scale = (float(np.median(planes["noise"])) or 1.0) if scale is None else float(scale)
     read = []
     for name in READS[way]:
         if name == "noise":
-            read.append(planes["noise"] / scale)
+            ratio = planes["noise"] / scale
+            read.append(np.arcsinh(ratio).astype(np.float32) if compressed_noise else ratio)
         elif name == "points":
             read.append(planes["points"])
         else:
@@ -236,10 +261,11 @@ def example(bank: Bank, index: int, settings: Settings, rng: np.random.Generator
     cut = (index, slice(top, top + tile), slice(left, left + tile))
     planes = {name: np.asarray(bank.planes[name][cut], dtype=np.float32) for name in bank.planes}
     valid = planes["valid"] > 0
-    read, level, scale = network_reads(planes, settings.way, marks=settings.marks)
+    read, level, scale = network_reads(planes, settings.way, marks=settings.marks,
+                                       compressed_noise=settings.compressed_noise)
     if settings.level_jitter:
         read, level, scale = network_reads(planes, settings.way, *jittered(level, scale, rng),
-                                           marks=settings.marks)
+                                           marks=settings.marks, compressed_noise=settings.compressed_noise)
     baseline = compressed(planes[BASELINE[settings.way]], level, scale)
     truth = compressed(planes["starless"], level, scale)
     # Weighed up where stars were, and where galaxies are, made or the clean
@@ -293,6 +319,19 @@ def spikeless_windows(bank: Bank, peak: float = BRIGHT_PEAK) -> np.ndarray:
     return np.array(found, dtype=np.int64)
 
 
+def galaxy_windows(bank: Bank, pixels: int = GALAXY_PIXELS) -> np.ndarray:
+    """The windows of `bank` whose made galaxies' light tops the noise over
+    at least `pixels` valid pixels away from the clean sky's own galaxies,
+    in order."""
+    found = []
+    for index in range(bank.count):
+        over = ((np.asarray(bank.planes[GALAXY][index]) > np.asarray(bank.planes["noise"][index]))
+                & (np.asarray(bank.planes["valid"][index]) > 0) & (np.asarray(bank.planes["galaxy_mask"][index]) == 0))
+        if int(over.sum()) >= pixels:
+            found.append(index)
+    return np.array(found, dtype=np.int64)
+
+
 def drawn(count: int, picks: list[tuple[np.ndarray, float]], batch: int, rng: np.random.Generator) -> np.ndarray:
     """A batch's windows: of each of `picks`, (windows, share), that share
     of the batch (rounded) from those windows, the rest from all `count`;
@@ -311,9 +350,9 @@ def loss_of(model: torch.nn.Module, batch: dict[str, torch.Tensor], settings: Se
     """The run's loss on `batch`, its baseline's (the residual 0, and no
     halos or spikes), and their parts, detached: the starless image's
     penalty and, with layers, each of its `channels`' (before its weight),
-    each beside its baseline's (`<part>_baseline`). The spike layer's
-    penalty and weight are `settings`' (the others' without); the galaxies'
-    layer is penalised by its own weights (`galaxy_weight`)."""
+    each beside its baseline's (`<part>_baseline`). The spike and galaxy
+    layers' penalties and weights are `settings`' (the others' without);
+    the galaxies' layer is penalised by its own weights (`galaxy_weight`)."""
     settings = settings or Settings()
     out = model(batch["planes"])
 
@@ -329,8 +368,9 @@ def loss_of(model: torch.nn.Module, batch: dict[str, torch.Tensor], settings: Se
     parts = {"starless": run.detach(), "starless_baseline": base}
     names = settings.channels if settings.outputs == out.shape[1] else LAYERS[:out.shape[1] - 1]
     for channel, name in enumerate(names, start=1):
-        quadratic, heavy = ((settings.spike_quadratic, settings.spike_weight) if name == "spikes"
-                            else (CHARBONNIER, LAYER_WEIGHT))
+        quadratic, heavy = {"spikes": (settings.spike_quadratic, settings.spike_weight),
+                            GALAXY: (settings.galaxy_quadratic, settings.galaxy_weight)}.get(
+                                name, (CHARBONNIER, LAYER_WEIGHT))
         weight = batch["galaxy_weight"] if name == GALAXY else batch["weight"]
         part = penalty(out[:, channel], batch[name], quadratic, weight)
         part_base = penalty(torch.zeros_like(batch[name]), batch[name], quadratic, weight).detach()
@@ -355,26 +395,32 @@ def run_directory(store: Store, name: str) -> Path:
 def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, settings: Settings,
           steps: int = 10_000, batch: int = 8, learning_rate: float = 3e-4, seed: int = 0, log_every: int = 250,
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
-          init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0
-          ) -> dict[str, Any]:
+          init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
+          galaxy_share: float = 0.0) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
     `spike_share`, that share of every batch is drawn from the windows that
     show spikes (`spiky_windows`); with `spikeless_share`, that share from
-    those with bright stars and no spikes (`spikeless_windows`)."""
-    for share in (spike_share, spikeless_share):
-        if not 0.0 <= share <= 1.0 or (share and not settings.layers):
+    those with bright stars and no spikes (`spikeless_windows`); with
+    `galaxy_share`, that share from those with made galaxies
+    (`galaxy_windows`)."""
+    for share, needs in ((spike_share, settings.layers), (spikeless_share, settings.layers),
+                         (galaxy_share, settings.galaxies)):
+        if not 0.0 <= share <= 1.0 or (share and not needs):
             raise ValueError(f"a share of {share} of windows is not one for this run")
-    if spike_share + spikeless_share > 1.0:
-        raise ValueError(f"shares of {spike_share} and {spikeless_share} take more than a batch")
+    if spike_share + spikeless_share + galaxy_share > 1.0:
+        raise ValueError(f"shares of {spike_share}, {spikeless_share} and {galaxy_share} take more than a batch")
     where = where or device()
     torch.manual_seed(seed)
     train_bank = Bank(bank)
-    spiky = spiky_windows(train_bank) if spike_share else np.zeros(0, dtype=np.int64)
-    spikeless = spikeless_windows(train_bank) if spikeless_share else np.zeros(0, dtype=np.int64)
-    for share, windows, kind in ((spike_share, spiky, "with spikes"), (spikeless_share, spikeless,
-                                                                         "with bright stars and no spikes")):
+    none = np.zeros(0, dtype=np.int64)
+    spiky = spiky_windows(train_bank) if spike_share else none
+    spikeless = spikeless_windows(train_bank) if spikeless_share else none
+    galactic = galaxy_windows(train_bank) if galaxy_share else none
+    for share, windows, kind in ((spike_share, spiky, "with spikes"),
+                                 (spikeless_share, spikeless, "with bright stars and no spikes"),
+                                 (galaxy_share, galactic, "with made galaxies")):
         if share and not len(windows):
             raise ValueError(f"{bank} has no windows {kind} to draw a share from")
     held = Bank(validation_bank) if validation_bank else None
@@ -393,7 +439,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
               "asinh": ASINH, "star_weight": STAR_WEIGHT, "windows": train_bank.count,
               "layers": list(settings.channels), "layer_weight": LAYER_WEIGHT,
               "spike_share": spike_share, "spiky_windows": len(spiky), "spikeless_share": spikeless_share,
-              "spikeless_windows": len(spikeless),
+              "spikeless_windows": len(spikeless), "galaxy_share": galaxy_share, "galaxy_windows": len(galactic),
               "parameters": sum(p.numel() for p in model.parameters())}
     (directory / "config.json").write_text(json.dumps(config, indent=2))
     checks = []
@@ -417,7 +463,8 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     running: dict[str, float] = {}
     for step in range(1, steps + 1):
         rng = np.random.default_rng([seed, step])
-        chosen = drawn(train_bank.count, [(spiky, spike_share), (spikeless, spikeless_share)], batch, rng)
+        chosen = drawn(train_bank.count, [(spiky, spike_share), (spikeless, spikeless_share),
+                                          (galactic, galaxy_share)], batch, rng)
         found = batch_from(train_bank, chosen, settings, rng)
         moved = {key: value.to(where) for key, value in found.items()}
         run_loss, base_loss, parts = loss_of(model, moved, settings)
@@ -471,7 +518,8 @@ def layers(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Sett
     `galaxies`). Read about the window's own level and noise, or those given
     (`network_reads`)."""
     where = where or next(model.parameters()).device
-    read, level, scale = network_reads(planes, settings.way, level, scale, marks=settings.marks)
+    read, level, scale = network_reads(planes, settings.way, level, scale, marks=settings.marks,
+                                       compressed_noise=settings.compressed_noise)
     baseline = compressed(planes[BASELINE[settings.way]], level, scale)
     with torch.no_grad():
         out = model(torch.from_numpy(np.stack(read)[None].astype(np.float32)).to(where))[0].cpu().numpy()

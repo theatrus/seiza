@@ -87,6 +87,30 @@ def test_the_stars_model_is_read_about_zero_and_the_images_about_the_sky(small_b
     assert level > 50.0 * scale / sm.ASINH
 
 
+def test_the_noise_map_can_be_read_compressed(small_bank):
+    _, directory = small_bank
+    found = sm.Bank(directory)
+    planes = {name: np.asarray(found.planes[name][0]) for name in found.planes}
+    planes["noise"] = planes["noise"].copy()
+    planes["noise"][10, 10] = 3e4 * float(np.median(planes["noise"]))
+    plain, _, scale = sm.network_reads(planes, "fit")
+    eased, _, _ = sm.network_reads(planes, "fit", compressed_noise=True)
+    at = sm.READS["fit"].index("noise")
+    # As it is, a bright star's raised noise reads tens of thousands; through
+    # asinh, about ten, and the rest of the planes read the same.
+    np.testing.assert_allclose(plain[at], planes["noise"] / scale)
+    np.testing.assert_allclose(eased[at], np.arcsinh(planes["noise"] / scale), rtol=1e-6)
+    assert float(plain[at].max()) > 1e4 and float(eased[at].max()) < 12.0
+    for index, name in enumerate(sm.READS["fit"]):
+        if name != "noise":
+            np.testing.assert_array_equal(plain[index], eased[index])
+    settings = sm.Settings(way="fit", tile=64, width=8, levels=3, compressed_noise=True)
+    example = sm.example(found, 0, settings, np.random.default_rng(3))
+    assert float(example["planes"][at].max()) < 12.0
+    # A run kept before the setting reads the noise as it is.
+    assert sm.Settings(way="fit", tile=256, width=32, levels=5).compressed_noise is False
+
+
 def test_the_loss_weighs_where_stars_were_and_skips_what_is_not_valid(small_bank):
     _, directory = small_bank
     found = sm.Bank(directory)
@@ -417,6 +441,46 @@ def test_a_galaxy_run_gives_their_layer_within_the_starless_image(small_bank):
     old = ResidualUNet(inputs=len(plain.reads), outputs=plain.outputs, width=8, levels=3)
     assert not sm.layers(old, planes, plain)[sm.GALAXY].any()
     assert not sm.kept(sm.layers(old, planes, plain), 0.0)[sm.GALAXY].any()
+
+
+def test_the_galaxy_penalty_and_share_are_settings_as_the_spikes_are(small_bank):
+    store, directory = small_bank
+    found = sm.Bank(directory)
+    plain = sm.Settings(way="image", tile=64, width=8, levels=3, layers=True, galaxies=True)
+    eased = sm.Settings(way="image", tile=64, width=8, levels=3, layers=True, galaxies=True,
+                        galaxy_quadratic=0.25, galaxy_weight=4.0)
+    torch.manual_seed(3)
+    model = ResidualUNet(inputs=len(plain.reads), outputs=plain.outputs, width=8, levels=3)
+    torch.nn.init.normal_(model.last.weight, std=0.05)
+    batch = sm.batch_from(found, np.array([0, 5]), plain, np.random.default_rng(2))
+    with torch.no_grad():
+        run, _, parts = sm.loss_of(model, batch, plain)
+        run_eased, _, parts_eased = sm.loss_of(model, batch, eased)
+    # Eased, only the galaxies' part changes, and it weighs four times.
+    for name in ("starless", *sm.LAYERS):
+        assert float(parts_eased[name]) == pytest.approx(float(parts[name]))
+    assert float(parts_eased[sm.GALAXY]) < float(parts[sm.GALAXY])
+    assert float(run_eased) == pytest.approx(float(run) - float(parts[sm.GALAXY])
+                                             + 4.0 * float(parts_eased[sm.GALAXY]), rel=1e-5)
+    with pytest.raises(ValueError):
+        sm.Settings(layers=True, galaxy_quadratic=0.25)
+    with pytest.raises(ValueError):
+        sm.Settings(layers=True, galaxies=True, galaxy_weight=-1.0)
+    # The windows with made galaxies are those whose light tops the noise
+    # over enough valid pixels, away from the clean sky's own galaxies.
+    over = [int(((np.asarray(found.planes[sm.GALAXY][index]) > np.asarray(found.planes["noise"][index]))
+                 & (np.asarray(found.planes["valid"][index]) > 0)
+                 & (np.asarray(found.planes["galaxy_mask"][index]) == 0)).sum()) for index in range(found.count)]
+    for pixels in (1, 20):
+        np.testing.assert_array_equal(sm.galaxy_windows(found, pixels),
+                                      [index for index, count in enumerate(over) if count >= pixels])
+    with pytest.raises(ValueError):
+        sm.train(store, name="no-galaxies", bank=directory, validation_bank=None,
+                 settings=sm.Settings(way="image", tile=64, width=8, levels=3, layers=True), steps=1,
+                 galaxy_share=0.25)
+    with pytest.raises(ValueError):
+        sm.train(store, name="too-much", bank=directory, validation_bank=None, settings=plain, steps=1,
+                 spike_share=0.5, galaxy_share=0.75)
 
 
 def test_the_galaxies_kept_read_the_truth_as_all_and_its_sky_as_none(small_bank):
