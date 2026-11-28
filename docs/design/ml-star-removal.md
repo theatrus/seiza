@@ -704,6 +704,55 @@ light taken out where no star is listed:
 - Stars fainter than the catalogue's limit stay in the starless image, as
   they stay in the clean skies the runs learn from.
 
+### Ninth runs (2026-11-28)
+
+X21 (`fit`) and X22 (`image`) are X19 and X20 with the galaxy layer
+(`--galaxies`) and the stars' marks (`--marks`), 40,000 steps, on the
+version 5 banks: made galaxies kept in the starless truth, and clean skies
+that keep their galaxies. X23, X21 at 80,000 steps, collapsed near step
+6,500 (its loss equal to the fit's alone from then on: the network gave
+nothing) and was stopped. Medians over 128 windows of the version 5
+validation bank:
+
+| | stars, rms | sky, rms | made galaxies kept | halos found | spikes found |
+|---|---|---|---|---|---|
+| the fit alone | 0.691 | 0.062 | 0.97 | | |
+| X19, fit-first | 0.399 | 0.063 | 0.96 | 0.83 | 0.63 |
+| X21, galaxies and marks | 0.471 | 0.094 | 0.55 | 0.18 | 0.08 |
+| X20, image only | 0.493 | 0.137 | 0.02 | 0.58 | 0.73 |
+| X22, galaxies and marks | 0.471 | 0.068 | 0.95 | 0.54 | 0.74 |
+
+On whole images, Coma's galaxies' light kept and the light taken out where
+no star is listed:
+
+| | Coma's small galaxies | NGC 4889 | NGC 4874 | Coma, unlisted | M51, unlisted |
+|---|---|---|---|---|---|
+| X19 | 0.71 to 1.01 | 0.97 | 0.99 | 1.2% | 1.5% |
+| X21 | 0.55 to 0.86 | 0.80 | 0.88 | 1.5% | 1.8% |
+| X20 | about 0 | 0.55 | 0.62 | 5.0% | 25% |
+| X22 | 0.99 to 1.00 | 0.97 | 0.99 | 1.5% | 1.7% |
+
+- The image-only network keeps galaxies now. The marks tell it which
+  compact things are listed, and the made galaxies show it what to leave.
+  Its sky error halves (0.068, from 0.137), its stars' falls 4%, and M51's
+  and NGC 5195's cores stay whole. On the four nebula stacks it takes out
+  0.4% to 0.9% of its light where no star is listed (X20 0.5% to 1.2%).
+- Thin edge-on galaxies are still partly taken out by it: of IC 4277, 61 ×
+  7 px, it keeps 0.39.
+- The galaxy layer learns nothing in either run (it finds 0.001 of the
+  made galaxies' light), as the spike layer did before its penalty was
+  eased. The setting that moves galaxies to their own output does not work
+  yet.
+- The fit-first network trains badly with them: its validation loss stalls
+  from step 10,000, its training loss now and then jumps above the fit's
+  alone, it finds few halos and spikes, and run longer it collapses. The
+  wider fit-first run (X17) stalled the same way on the older banks.
+  Gradients are clipped, and X23 collapsed while its learning rate was
+  still low, so a few windows, or the marks, may be the cause; not yet
+  known.
+- X19, trained without galaxies, is still the best: it keeps 0.96 of the
+  made galaxies' light, and has the least error on the stars.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
