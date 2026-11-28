@@ -371,6 +371,23 @@ def test_a_made_galaxy_is_of_unit_light_centred_and_as_long_as_asked():
     assert stars.galaxy_stamp(15, 0.3, 0.1, 0.5, 0.5, 0.8, 0.0).sum() == pytest.approx(1.0)
 
 
+def test_a_thin_edge_on_disc_sampled_finer_stays_thin_and_whole():
+    # A disc of axis ratio 0.08 at 30 degrees, its minor axis under a pixel:
+    # sampled finer, it keeps its light and its thinness; at the pixels'
+    # centres alone, it is not the same disc.
+    fine = stars.galaxy_stamp(61, 6.0, 1.0, 0.0, 0.08, 0.8, 30.0, oversample=stars.OVERSAMPLE)
+    coarse = stars.galaxy_stamp(61, 6.0, 1.0, 0.0, 0.08, 0.8, 30.0, oversample=1)
+    assert fine.sum() == pytest.approx(1.0)
+    yy, xx = np.mgrid[0:61, 0:61] - 30.0
+    cov = np.array([[(fine * xx * xx).sum(), (fine * xx * yy).sum()],
+                    [(fine * xx * yy).sum(), (fine * yy * yy).sum()]])
+    values, vectors = np.linalg.eigh(cov)
+    assert math.degrees(math.atan2(vectors[1, 1], vectors[0, 1])) % 180.0 == pytest.approx(30.0, abs=2.0)
+    assert math.sqrt(values[0] / values[1]) < 0.15
+    assert float(np.abs(fine - coarse).sum()) > 0.1
+    assert 0.0 < bank.GALAXY_THIN < 1.0 and bank.GALAXY_THIN_RATIO[1] <= bank.GALAXY_RATIO[0] * 1.5
+
+
 def test_a_composite_keeps_its_galaxies_in_the_starless_truth(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (1500.0, 1500.0))
     rng = np.random.default_rng(21)
