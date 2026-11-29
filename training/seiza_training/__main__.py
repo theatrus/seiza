@@ -287,6 +287,12 @@ def main(argv: list[str] | None = None) -> int:
     starless.add_argument("--seed", type=int, default=0)
     starless.add_argument("--workers", type=int, default=2, help="prepare this many stacks at once")
     starless.add_argument("--limit", type=int, help="at most this many stacks")
+    starless.add_argument("--sharpened", type=float, default=0.0,
+                          help="sharpen this share of the composites, input and truths alike, before fitting them "
+                               "(default 0)")
+    starless.add_argument("--sharpener", action="append", dest="sharpeners",
+                          help="a sharpener a sharpened composite may be given, drawn evenly: deconvolve, or "
+                               "module:function (default: deconvolve)")
 
     psf = commands.add_parser("psf-fields", help="measure each sharpening source's PSF field once and keep it in "
                                                  "the store, under psf/ (reads the manifest only)")
@@ -854,7 +860,8 @@ def run(arguments: argparse.Namespace, manifest: Manifest, store: Store, only: s
         products = products[:arguments.limit] if arguments.limit else products
         return starless_bank.cut(store, products, work=arguments.work, draws=arguments.draws,
                                  windows=arguments.windows, side=arguments.side, seed=arguments.seed,
-                                 workers=arguments.workers)
+                                 workers=arguments.workers, sharpened=arguments.sharpened,
+                                 sharpeners=tuple(arguments.sharpeners or ("deconvolve",)))
     if command == "clean-sky":
         from . import starless_sky
 
