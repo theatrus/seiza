@@ -463,6 +463,26 @@ def test_large_galaxies_go_in_a_share_of_the_windows_bright_to_their_peak(monkey
     assert 0.0 < made["listed"][0, 3] < galaxies.sum()
 
 
+def test_no_made_star_outshines_what_its_stack_allows(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
+    rng = np.random.default_rng(23)
+    sky, table, summary, noise = clean_sky_case(rng, count=150)
+    # A table with stars measured absurdly bright, as some stacks' are.
+    col = {name: index for index, name in enumerate(ss.STAR_COLUMNS)}
+    table[:20, col["magnitude"]], table[:20, col["flux"]] = -5.0, 10 ** (-0.4 * (-5.0 - 25.0))
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    loose = {key: value for key, value in summary.items() if key != "clip_level"}
+    made = bank.composite(sky, table, loose, telescope, np.random.default_rng(1), noise, brightest=5000.0)
+    assert 2500.0 < made["light"].max() <= 5000.0 * 1.05
+    # Listed at the light it was put with.
+    slope, zero = bank.magnitude_light(table)
+    np.testing.assert_allclose(made["placed"][:, 3], 10 ** (-0.4 * (slope * made["placed"][:, 2] + zero)),
+                               rtol=1e-9)
+    # Where the stack clips, up to PEAK_OVER_CLIP times its clip level.
+    clipped = bank.composite(sky, table, summary, telescope, np.random.default_rng(1), noise)
+    assert summary["clip_level"] < clipped["light"].max() <= bank.PEAK_OVER_CLIP * summary["clip_level"] * 1.05
+
+
 def test_a_galaxy_s_sources_are_left_and_a_star_before_it_is_not():
     galaxies = np.array([[100.0, 100.0, 40.0, 20.0, 0.0]])
     x = np.array([100.0, 120.0, 120.0, 100.0, 104.0, 130.0, 300.0])
