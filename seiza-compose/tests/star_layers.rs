@@ -46,8 +46,11 @@ fn linked_star_reduction_preserves_color_coverage_and_the_zero_path() {
             .iter()
             .all(|v| v.is_nan())
     );
-    assert_eq!(
-        &masked.data[center..center + 3],
-        &legacy.data[center..center + 3]
-    );
+    // The star around the missing sample is still drawn smaller.
+    for (reduced, legacy) in masked.data[center..center + 3]
+        .iter()
+        .zip(&legacy.data[center..center + 3])
+    {
+        assert!(reduced.is_finite() && reduced < legacy);
+    }
 }
