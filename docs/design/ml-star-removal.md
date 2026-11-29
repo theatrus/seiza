@@ -979,6 +979,37 @@ out. Their light over the sky, in noise units, in rings out from the star:
 twentieth of the noise, up to 511 px, past the window's edge if it runs
 on, and its tail is as shallow as the real ones (β 1.1 to 2, from 1.2).
 
+### After sharpening
+
+Taking the stars out of a sharpened image will be among the commonest
+uses. The six test stacks were sharpened as the sharpening goal sharpens,
+at a middle and a strong setting, and run through X24 and X30:
+
+- After the strong sharpening, both runs leave the Coma Cluster's
+  brightest stars whole. The fit, with the PSF field measured on the
+  sharpened image, gives the brightest a negative flux and calls it a poor
+  fit, so it takes none of it out; and the networks, which have only met
+  stars the fit took most of, leave what it leaves. X30 even lifts their
+  cores.
+- The runs have never met a sharpened image: tighter cores, halos shrunk
+  or grown, a clipped core sharpened into a peak.
+
+**Sharpened composites.** `cut-starless --sharpened SHARE` sharpens that
+share of the composites before they are fitted, by a sharpener drawn from
+those given (`--sharpener`, repeated): `deconvolve`, a linear Gaussian
+deconvolution to 0.5 to 0.85 of the stars' width, or any other as
+`module:function`. The input is sharpened, and the starless truth is the
+clean sky (with its galaxies) sharpened alike, so the stars layer is what
+sharpening the composite adds to it and the two add back to the input. The
+halos' and spikes' light is what sharpening adds with each over the
+starless truth, the galaxies' what it takes away without them. The fit
+runs on the sharpened input, its PSF field measured there, as at runtime,
+and so fails there as it fails on real sharpened stacks, which is what the
+network learns to heal. A sharpener that finds the PSF from the image
+itself must be given one width for all of a composite's planes: the
+starless truth has no stars to find it from, and sharpened unalike, the
+galaxies leave a disc of their own in the stars layer.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
