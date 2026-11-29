@@ -34,6 +34,9 @@ enum ColorCommand {
     StarStretch(StarStretchArgs),
     /// Screen an already stretched RGB stars-only layer over a display nebula
     ScreenStarLayer(ScreenStarLayerArgs),
+    /// Split a one-shot-color stack into red, green and blue channel stacks,
+    /// or into the emission lines a dual-band filter passes
+    Bands(crate::osc_bands::BandsArgs),
     /// Combine red, green, and blue mono stacks
     Rgb(RgbArgs),
     /// Combine luminance, red, green, and blue mono stacks
@@ -396,6 +399,7 @@ pub(crate) fn run(args: ColorArgs) -> Result<()> {
         ColorCommand::ScreenStars(args) => run_screen_stars(args),
         ColorCommand::StarStretch(args) => run_star_stretch(args),
         ColorCommand::ScreenStarLayer(args) => run_screen_star_layer(args),
+        ColorCommand::Bands(args) => crate::osc_bands::run(args),
         ColorCommand::Rgb(args) => run_rgb(args),
         ColorCommand::Lrgb(args) => run_lrgb(args),
         ColorCommand::Narrowband(args) => run_narrowband(args),

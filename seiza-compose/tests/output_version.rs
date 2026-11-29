@@ -728,3 +728,100 @@ fn independently_stretched_rgb_stars_keep_their_output() {
         ],
     );
 }
+
+/// A one-shot-color stack of two lines as an IMX571 records them, over a
+/// sky per plane, with a jitter that stands for noise.
+fn dual_band_stack() -> LinearImage {
+    let (width, height) = (24, 18);
+    let ha = seiza_compose::LineResponse::IMX571_HA;
+    let oiii = seiza_compose::LineResponse::IMX571_OIII;
+    let mut data = Vec::new();
+    for index in 0..width * height {
+        let (x, y) = ((index % width) as f64, (index / width) as f64);
+        let (h, o) = (40.0 * x, 30.0 * y);
+        let jitter = |seed: u32| {
+            let mut mixed = (index as u32 * 3 + seed).wrapping_mul(2_654_435_761);
+            mixed ^= mixed >> 15;
+            mixed = mixed.wrapping_mul(2_246_822_519);
+            mixed ^= mixed >> 13;
+            f64::from(mixed % 1000) / 100.0
+        };
+        data.push((500.0 + h * ha.red + o * oiii.red + jitter(1)) as f32);
+        data.push((700.0 + h * ha.green + o * oiii.green + 0.6 * jitter(2)) as f32);
+        data.push((400.0 + h * ha.blue + o * oiii.blue + 1.4 * jitter(3)) as f32);
+    }
+    data[3 * (width + 1) + 2] = f32::NAN;
+    LinearImage::new(width, height, 3, data).unwrap()
+}
+
+/// A mono image's sum over covered pixels, its uncovered pixels and two of
+/// its pixels.
+fn mono_summary(image: &LinearImage) -> Vec<f64> {
+    let covered = image.data.iter().filter(|value| value.is_finite());
+    vec![
+        covered.clone().map(|value| f64::from(*value)).sum(),
+        (image.data.len() - covered.count()) as f64,
+        f64::from(image.data[9 * image.width + 12]),
+        f64::from(image.data[3 * image.width + 4]),
+    ]
+}
+
+#[test]
+fn one_shot_color_channel_stacks_keep_their_output() {
+    // A planted change to the noise weighting, every plane weighted alike,
+    // made the UNMIX_LINES case fail.
+    let stack = dual_band_stack();
+    let planes = seiza_compose::split_rgb(&stack).unwrap();
+    let split: Vec<f64> = planes.iter().flat_map(mono_summary).collect();
+    check("SPLIT_RGB", &split, SPLIT_RGB);
+    let unmix = seiza_compose::unmix_lines(
+        &stack,
+        &[
+            seiza_compose::LineResponse::IMX571_HA,
+            seiza_compose::LineResponse::IMX571_OIII,
+        ],
+        &seiza_compose::LineUnmixOptions::default(),
+    )
+    .unwrap();
+    let mut lines: Vec<f64> = unmix.lines.iter().flat_map(mono_summary).collect();
+    lines.extend(unmix.report.weights.iter().flatten());
+    lines.extend(unmix.report.noise);
+    lines.extend(unmix.report.line_sky.iter());
+    check("UNMIX_LINES", &lines, UNMIX_LINES);
+}
+
+const SPLIT_RGB: &[f64] = &[
+    4.2184417e5,
+    0.0000000e0,
+    9.9295001e2,
+    6.6506000e2,
+    4.3571550e5,
+    0.0000000e0,
+    1.0264600e3,
+    8.1229199e2,
+    2.5855848e5,
+    1.0000000e0,
+    6.1198798e2,
+    4.7116199e2,
+];
+const UNMIX_LINES: &[f64] = &[
+    4.2128323e5,
+    1.0000000e0,
+    9.9221375e2,
+    6.7239813e2,
+    4.3528238e5,
+    1.0000000e0,
+    1.0256523e3,
+    8.4617767e2,
+    1.0049771e0,
+    -4.3004526e-2,
+    -3.5229268e-3,
+    -1.1060776e-1,
+    9.5075337e-1,
+    8.6069814e-2,
+    3.4176525e0,
+    1.7863780e0,
+    4.7112695e0,
+    9.8396002e2,
+    1.0092820e3,
+];

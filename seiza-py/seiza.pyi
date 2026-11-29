@@ -2878,6 +2878,24 @@ def screen_rgb_stars_reduced(
     ...
 
 
+def split_rgb(
+    image: npt.NDArray[np.float32],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """The red, green and blue planes of a linear one-shot-color stack, each a mono array."""
+    ...
+
+
+def unmix_lines(
+    image: npt.NDArray[np.float32],
+    responses: Sequence[Mapping[str, float]],
+    *,
+    noise: tuple[float, float, float] | None = None,
+    sky: tuple[float, float, float] | None = None,
+) -> tuple[list[npt.NDArray[np.float32]], dict[str, Any]]:
+    """Separate the emission lines a dual-band filter passes from a linear one-shot-color stack."""
+    ...
+
+
 def stretch_rgb_stars(original: npt.NDArray[np.float32], starless: npt.NDArray[np.float32], amount: float = 5.0) -> npt.NDArray[np.float32]:
     """Extract a LINEAR RGB residual, normalize once, and apply a rational star tone [0,8]."""
     ...

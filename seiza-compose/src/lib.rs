@@ -10,6 +10,9 @@
 //! - [`balance_narrowband`] balances narrowband lines, and
 //!   [`stretch_rgb_stars`] and [`screen_rgb_stars`] put stars back over a
 //!   starless picture.
+//! - [`split_rgb`] and [`unmix_lines`] turn a one-shot-color stack into
+//!   channel stacks: red, green and blue, or the emission lines a dual-band
+//!   filter passes.
 //! - [`write_color_fits_f32`] writes a composition as FITS.
 //! - [`picture::Picture`] describes any color picture as layers, masks and
 //!   finishing steps, and [`render::render`] renders one in tiles: the one
@@ -40,6 +43,7 @@ pub mod grade;
 pub mod heal;
 pub mod multiscale;
 mod narrowband_balance;
+mod osc;
 pub mod picture;
 pub mod render;
 pub mod space;
@@ -78,5 +82,6 @@ pub use narrowband_balance::{
     NarrowbandBalanceOptions, NarrowbandBalanceReport, NarrowbandChannelBalance,
     balance_narrowband, cross_erosion, screen_rgb_stars, screen_rgb_stars_reduced,
 };
+pub use osc::{LineResponse, LineUnmix, LineUnmixOptions, LineUnmixReport, split_rgb, unmix_lines};
 pub use star_reduction::StarPatches;
 pub use star_stretch::{screen_rgb_star_layer, stretch_rgb_stars};

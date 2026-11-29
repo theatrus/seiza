@@ -1109,6 +1109,14 @@ cargo build -p seiza-cabi --release
 
 Consumers link the artifact for their platform and include `seiza_cabi.h`.
 
+`seiza_color_split_rgb(rgb, width, height, red, green, blue, error_out)` writes
+the three planes of a linear one-shot-color stack as mono images.
+`seiza_color_unmix_lines_json(rgb, width, height, request_json, lines,
+error_out)` separates the emission lines a dual-band filter passes: the request
+holds `responses`, the sensor's `red`, `green` and `blue` shares of each line,
+and optionally `noise` and `sky`; `lines` receives one mono image per response,
+and the returned JSON report gives the weights, noise and sky levels used.
+
 `seiza_color_stretch_rgb_stars(original, starless, output, width, height, amount,
 error_out)` extracts a linear RGB residual and writes a separately stretched
 display stars-only layer. Amount is [0,8], typically 5; lower values subdue stars.

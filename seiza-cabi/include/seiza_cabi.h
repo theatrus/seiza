@@ -4857,6 +4857,45 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
                                     char **error_out);
 
 /*
+ Split a linear one-shot-color stack, interleaved RGB, into its red, green
+ and blue planes as three mono images. An uncovered sample stays uncovered
+ in its own plane. Errors leave the outputs unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; red, green and blue each
+ address width*height writable floats. error_out, if non-null, is writable.
+ */
+bool seiza_color_split_rgb(const float *rgb,
+                           size_t width,
+                           size_t height,
+                           float *red,
+                           float *green,
+                           float *blue,
+                           char **error_out);
+
+/*
+ Separate the emission lines a dual-band filter passes from a linear
+ one-shot-color stack, interleaved RGB. Request JSON contains `responses`,
+ one to three objects with `red`, `green` and `blue` shares, and optionally
+ `noise` and `sky`, each three numbers for the red, green and blue planes;
+ without them each is measured from the stack. `lines` receives one mono
+ image per response, plane after plane in the order of `responses`. Returns
+ a JSON report with weights, noise, sky, lineSky and lineNoise; free it with
+ seiza_string_free. Errors return null and leave `lines` unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; lines addresses
+ width*height*response-count writable floats. request_json is
+ NUL-terminated UTF-8 and error_out, if non-null, is writable.
+ */
+char *seiza_color_unmix_lines_json(const float *rgb,
+                                   size_t width,
+                                   size_t height,
+                                   const char *request_json,
+                                   float *lines,
+                                   char **error_out);
+
+/*
  Measure a circular aperture at each supplied position on one linear mono
  plane. Request JSON is {"positions": [[x, y], ...], "options": {"geometry":
  {"apertureRadius", "annulusInner", "annulusOuter"}, "saturation"?, "gain"?}}.

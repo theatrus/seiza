@@ -2427,6 +2427,18 @@ fit/manual weight is rejected even when the raw source revisions are unchanged;
 update the explicit zero levels and snapshots after recalibration. Reports and
 cache identities retain the snapshots.
 
+`split_rgb(image)` returns the red, green and blue planes of a **linear**
+one-shot-color stack as three mono arrays: channel stacks for the color
+composition functions. `unmix_lines(image, responses, noise=None, sky=None)`
+separates the emission lines a dual-band filter passes instead. Each response
+is a mapping of the sensor's `red`, `green` and `blue` shares of one line, such
+as `{"red": 1.0, "green": 0.11, "blue": 0.07}` for H-alpha and
+`{"red": 0.045, "green": 1.0, "blue": 0.63}` for OIII on a Sony IMX571. It
+returns `(lines, report)`: one mono array per response, and the `weights`,
+`noise`, `sky`, `lineSky` and `lineNoise` it used. `noise` and `sky` are
+measured from the stack unless given, three numbers each. The result is linear
+and signed, and a pixel uncovered in any plane is uncovered in every line.
+
 `stretch_rgb_stars(original, starless, amount=5)` takes an aligned **linear** RGB
 original and its linear starless result, extracts the residual, and returns
 stars stretched with the SetiAstro-style rational tone. Amount [0,8] controls

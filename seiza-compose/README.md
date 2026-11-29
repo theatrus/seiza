@@ -101,6 +101,21 @@ pulled the crop in. `crop_report` and `covered_region` expose the same search
 for callers cropping something other than a composition; `crop_report` takes
 borrowed `ChannelSamples`, so a host measuring its own buffers copies nothing.
 
+## Channel stacks from a one-shot-color stack
+
+`split_rgb(&stack)` gives the red, green and blue planes of a color camera's
+stack as three mono images. `unmix_lines(&stack, &responses, &options)`
+separates the emission lines a dual-band filter passes: each
+`LineResponse` holds the sensor's red, green and blue shares of one line,
+and `LineResponse::IMX571_HA`, `IMX571_OIII` and `IMX571_SII` are those of a
+Sony IMX571. The lines are solved by least squares weighted by each plane's
+noise, measured from the stack unless `LineUnmixOptions` gives it. The result
+is linear and signed: one channel stack per line, for `combine_narrowband` and
+the other composition functions. The report gives the weights and the noise
+and sky levels used. See the
+[design](../docs/design/dual-band-extraction.md) for the model, what the
+built-in responses assume, and what was measured.
+
 ## Display narrowband balance and RGB stars
 
 `balance_narrowband(&mut image, &options)` takes three aligned interleaved
