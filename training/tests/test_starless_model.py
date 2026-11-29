@@ -152,6 +152,25 @@ def test_the_loss_can_weigh_the_sky_s_sharp_structure_up(small_bank):
         sm.Settings(structure_weight=0.0)
 
 
+def test_windows_too_bright_for_a_stack_can_be_left_out_of_the_draws(small_bank):
+    _, directory = small_bank
+    found = sm.Bank(directory)
+    peaks = []
+    for index in range(found.count):
+        light = np.asarray(found.planes["input"][index], np.float64) - found.planes["starless"][index]
+        peaks.append(light.max() / np.median(found.planes["noise"][index]))
+    limit = float(np.median(peaks))
+    bright = sm.bright_windows(found, limit)
+    np.testing.assert_array_equal(bright, np.flatnonzero(np.array(peaks) > limit))
+    # Drawn from a pool, a batch holds none of the others; from a count,
+    # it is drawn as before.
+    pool = np.setdiff1d(np.arange(found.count), bright)
+    chosen = sm.drawn(pool, [], 64, np.random.default_rng(1))
+    assert set(chosen.tolist()) <= set(pool.tolist())
+    np.testing.assert_array_equal(sm.drawn(found.count, [], 8, np.random.default_rng(2)),
+                                  np.random.default_rng(2).integers(0, found.count, 8))
+
+
 def test_a_short_run_beats_its_baseline(small_bank, tmp_path):
     store, directory = small_bank
     record = sm.train(store, name="tiny", bank=directory, validation_bank=directory,

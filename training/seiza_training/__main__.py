@@ -257,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     trains.add_argument("--marks", action="store_true", help="also read where the points plane marks any star")
     trains.add_argument("--compressed-noise", action="store_true", help="read the noise map through asinh, as "
                         "the other planes are compressed, so a bright star's raised noise cannot throw the network")
+    trains.add_argument("--skip-peak", type=float, default=0.0, help="draw no window whose stars' light peaks "
+                        "past this many times its noise (banks before version 7 hold a few made too bright)")
     trains.add_argument("--structure-weight", type=float, default=1.0, help="weigh the sky's sharp structure "
                         "(a nebula's edges) away from stars and galaxies this many times in the loss")
     trains.add_argument("--steps", type=int, default=10_000)
@@ -989,7 +991,7 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       learning_rate=arguments.learning_rate, seed=arguments.seed,
                                       init_from=arguments.init_from, spike_share=arguments.spike_share,
                                       spikeless_share=arguments.spikeless_share,
-                                      galaxy_share=arguments.galaxy_share)
+                                      galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak)
         return {"name": arguments.name, "last": record["history"][-1] if record["history"] else None}
 
     if arguments.command == "evaluate-starless":
