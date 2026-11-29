@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use seiza_background::{
     BackgroundConfig, BackgroundFit, CorrectionMode, ModelConfig, SampleStatus,
-    fit_background_masked,
+    fit_background_against_reference, fit_background_masked,
 };
 
 type PyBackgroundSample = (usize, usize, Vec<f32>, f32, f32, &'static str);
@@ -67,6 +67,9 @@ impl PyBackgroundModel {
             }
             model_selection.set_item("candidates", candidates)?;
             diagnostics.set_item("model_selection", model_selection)?;
+        }
+        if let Some(scale) = &self.fit.diagnostics.reference_scale {
+            diagnostics.set_item("reference_scale", scale.clone())?;
         }
         Ok(diagnostics)
     }
@@ -194,15 +197,24 @@ impl PyBackgroundModel {
 
 /// Fit a deterministic robust background or gradient model to a linear image.
 ///
+/// ``model="multiscale"`` models the background from the whole image down
+/// to ``scale``, a fraction of the longest side, with ``smoothness`` and
+/// ``protection`` from 0 to 1. With ``reference``, an image of the same sky
+/// on the same pixel grid that has no gradient of its own, the multiscale
+/// model is fitted to what the image has and the reference has not;
+/// ``diagnostics["reference_scale"]`` then holds the factor per channel
+/// that brings the reference's brightness to the image's.
+///
 /// The input arrays are read in place while the GIL is released; do not
 /// mutate them from another thread until the call returns.
 #[pyfunction]
-#[pyo3(signature = (image, *, mask=None, model="polynomial", degree=2, ridge=1.0e-8, rbf_smoothing=0.01, max_control_points=192, allow_radial_basis=false, minimum_improvement=0.12, samples_per_axis=12, sample_radius=None, search_steps=4, sample_rejection_sigma=3.5, fit_rejection_sigma=3.0, fit_rejection_iterations=3, border_fraction=0.03))]
+#[pyo3(signature = (image, *, mask=None, reference=None, model="polynomial", degree=2, ridge=1.0e-8, rbf_smoothing=0.01, max_control_points=192, allow_radial_basis=false, minimum_improvement=0.12, scale=0.125, smoothness=0.5, protection=1.0, samples_per_axis=12, sample_radius=None, search_steps=4, sample_rejection_sigma=3.5, fit_rejection_sigma=3.0, fit_rejection_iterations=3, border_fraction=0.03))]
 #[allow(clippy::too_many_arguments)]
 fn fit_background(
     py: Python<'_>,
     image: PyReadonlyArrayDyn<'_, f32>,
     mask: Option<PyReadonlyArrayDyn<'_, bool>>,
+    reference: Option<PyReadonlyArrayDyn<'_, f32>>,
     model: &str,
     degree: u8,
     ridge: f64,
@@ -210,6 +222,9 @@ fn fit_background(
     max_control_points: usize,
     allow_radial_basis: bool,
     minimum_improvement: f64,
+    scale: f64,
+    smoothness: f64,
+    protection: f64,
     samples_per_axis: usize,
     sample_radius: Option<usize>,
     search_steps: usize,
@@ -233,15 +248,37 @@ fn fit_background(
         }
         None => None,
     };
-    let model = background_model(
-        model,
-        degree,
-        ridge,
-        rbf_smoothing,
-        max_control_points,
-        allow_radial_basis,
-        minimum_improvement,
-    )?;
+    let model = if model.eq_ignore_ascii_case("multiscale") {
+        ModelConfig::Multiscale {
+            scale,
+            smoothness,
+            protection,
+        }
+    } else {
+        background_model(
+            model,
+            degree,
+            ridge,
+            rbf_smoothing,
+            max_control_points,
+            allow_radial_basis,
+            minimum_improvement,
+        )?
+    };
+    let reference = match &reference {
+        Some(reference) => {
+            let view = float_image_view(reference)?;
+            if (view.width, view.height, view.channels)
+                != (image.width, image.height, image.channels)
+            {
+                return Err(PyValueError::new_err(
+                    "background reference must have the image's shape",
+                ));
+            }
+            Some(view.data)
+        }
+        None => None,
+    };
     let config = BackgroundConfig {
         model,
         samples_per_axis,
@@ -254,15 +291,24 @@ fn fit_background(
         protected_regions: Vec::new(),
     };
     let fit = py
-        .detach(|| {
-            fit_background_masked(
+        .detach(|| match reference {
+            Some(reference) => fit_background_against_reference(
+                image.data,
+                reference,
+                image.width,
+                image.height,
+                image.channels,
+                mask,
+                &config,
+            ),
+            None => fit_background_masked(
                 image.data,
                 image.width,
                 image.height,
                 image.channels,
                 mask,
                 &config,
-            )
+            ),
         })
         .map_err(|error| crate::EngineError::new_err(error.to_string()))?;
     Ok(PyBackgroundModel { fit })
@@ -292,7 +338,7 @@ fn background_model(
             max_control_points,
         }),
         _ => Err(PyValueError::new_err(
-            "background model must be automatic, polynomial, or radial_basis",
+            "background model must be automatic, polynomial, radial_basis, or multiscale",
         )),
     }
 }

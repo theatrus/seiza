@@ -991,6 +991,36 @@ SeizaBackgroundModel *seiza_background_fit(const float *data,
                                            char **error_out);
 
 /*
+ Fits the gradient an image has and a reference image of the same sky
+ has not.
+
+ `reference` is the reference on the image's own pixel grid, with the
+ same channels and length, and non-finite where it covers nothing. The
+ configuration's model must be `multiscale`. The returned model is used
+ and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+ holds `diagnostics.reference_scale`, the factor per channel that brings
+ the reference's brightness to the image's. Returns null on failure.
+
+ # Safety
+ `data` and `reference` must each point to as many readable floats as
+ their length says. A non-null `mask` must point to `mask_length` readable
+ bytes containing only zero or one. A non-null `config_json` must be
+ NUL-terminated. When non-null, `error_out` must point to writable storage
+ for one pointer.
+ */
+SeizaBackgroundModel *seiza_background_fit_against_reference(const float *data,
+                                                             size_t data_length,
+                                                             const float *reference,
+                                                             size_t reference_length,
+                                                             size_t width,
+                                                             size_t height,
+                                                             size_t channels,
+                                                             const uint8_t *mask,
+                                                             size_t mask_length,
+                                                             const char *config_json,
+                                                             char **error_out);
+
+/*
  # Safety
  `model` must be null or a live pointer returned by [`seiza_background_fit`].
  */

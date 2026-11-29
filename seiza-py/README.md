@@ -698,6 +698,19 @@ partial = model.correct(stack, strength=0.6)      # tune without refitting
 background = model.render()                      # explicit full-size model
 ```
 
+`model="multiscale"` models the background from the whole frame down to
+`scale`, a fraction of the longest side (default an eighth), and passes under
+stars and objects smaller than each scale; `smoothness` and `protection` run
+from 0 to 1. With `reference`, an image of the same sky registered to the
+same pixel grid that has no gradient of its own, the model is fitted to what
+the image has and the reference has not, and `scale` can be much smaller:
+
+```python
+model = seiza.fit_background(stack, model="multiscale", scale=0.125)
+model = seiza.fit_background(stack, model="multiscale", scale=1 / 32, reference=survey)
+print(model.diagnostics["reference_scale"])      # reference to image brightness
+```
+
 Fitting uses deterministic low-noise sample windows, robust sample rejection,
 and independent per-channel surfaces. Automatic mode chooses among polynomial
 degrees from held-out sample errors. Use `model="radial_basis"` with

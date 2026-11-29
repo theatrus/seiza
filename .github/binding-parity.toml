@@ -905,6 +905,7 @@ seiza_calibration_apply_residual_flat_response = "apply_residual_flat_response"
 
 # --- background and deconvolution -------------------------------------------
 seiza_background_fit = "fit_background"
+seiza_background_fit_against_reference = "fit_background"
 seiza_background_model_width = "BackgroundModel.width"
 seiza_background_model_height = "BackgroundModel.height"
 seiza_background_model_channels = "BackgroundModel.channels"

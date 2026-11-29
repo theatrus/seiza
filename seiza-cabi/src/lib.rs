@@ -24,7 +24,10 @@ use seiza::catalog::StarCatalog;
 use seiza::downloads::{CachePolicy, CatalogManager, CatalogSet, Dataset, DownloadEvent};
 use seiza::field_objects::{FieldObject, FieldObjects, FieldOutline};
 use seiza::prior::SolveSource;
-use seiza_background::{BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_masked};
+use seiza_background::{
+    BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_against_reference,
+    fit_background_masked,
+};
 use seiza_compose::{
     ChannelCoverage, ChannelSamples, ColorComposition, ColorCrop, ColorNormalization, ColorOptions,
     CropReport, ForaxxOptions, LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette,
@@ -2675,6 +2678,88 @@ pub unsafe extern "C" fn seiza_background_fit(
         let config = background_config(config_json)?;
         let fit = fit_background_masked(data, width, height, channels, mask.as_deref(), &config)
             .map_err(|error| error.to_string())?;
+        let diagnostics_json =
+            CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
+                .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;
+        Ok(SeizaBackgroundModel {
+            fit,
+            diagnostics_json,
+        })
+    })
+    .map_or(ptr::null_mut(), |model| Box::into_raw(Box::new(model)))
+}
+
+#[unsafe(no_mangle)]
+/// Fits the gradient an image has and a reference image of the same sky
+/// has not.
+///
+/// `reference` is the reference on the image's own pixel grid, with the
+/// same channels and length, and non-finite where it covers nothing. The
+/// configuration's model must be `multiscale`. The returned model is used
+/// and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+/// holds `diagnostics.reference_scale`, the factor per channel that brings
+/// the reference's brightness to the image's. Returns null on failure.
+///
+/// # Safety
+/// `data` and `reference` must each point to as many readable floats as
+/// their length says. A non-null `mask` must point to `mask_length` readable
+/// bytes containing only zero or one. A non-null `config_json` must be
+/// NUL-terminated. When non-null, `error_out` must point to writable storage
+/// for one pointer.
+pub unsafe extern "C" fn seiza_background_fit_against_reference(
+    data: *const f32,
+    data_length: usize,
+    reference: *const f32,
+    reference_length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    mask: *const u8,
+    mask_length: usize,
+    config_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaBackgroundModel {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if !matches!(channels, 1 | 3) {
+            return Err("background fitting requires one or three channels".into());
+        }
+        let pixels = width
+            .checked_mul(height)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        let expected = pixels
+            .checked_mul(channels)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        if data_length != expected {
+            return Err(format!(
+                "background input has {data_length} floats; expected {expected}"
+            ));
+        }
+        if reference_length != expected {
+            return Err(format!(
+                "background reference has {reference_length} floats; expected {expected}"
+            ));
+        }
+        if !mask.is_null() && mask_length != pixels {
+            return Err(format!(
+                "background mask has {mask_length} bytes; expected {pixels}"
+            ));
+        }
+        let data = unsafe { required_f32_slice(data, data_length, "background input")? };
+        let reference =
+            unsafe { required_f32_slice(reference, reference_length, "background reference")? };
+        let mask = unsafe { optional_mask(mask, mask_length, "background")? };
+        let config = background_config(config_json)?;
+        let fit = fit_background_against_reference(
+            data,
+            reference,
+            width,
+            height,
+            channels,
+            mask.as_deref(),
+            &config,
+        )
+        .map_err(|error| error.to_string())?;
         let diagnostics_json =
             CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
                 .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;

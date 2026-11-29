@@ -32,8 +32,10 @@ gradients.
 
 Seiza uses polynomial and thin-plate radial-basis surfaces because both stay
 compact, work with irregular masked samples, and fit the existing model/apply
-API. It does not add a second full-frame mesh path. Held-out sample scoring
-chooses among the candidates enabled in automatic mode.
+API. Held-out sample scoring chooses among the candidates enabled in
+automatic mode. The multiscale model is the mesh family, at several scales,
+behind the same API; [The multiscale model](#the-multiscale-model) describes
+it.
 
 ADBE's source is CC BY-NC. `seiza-background` is an independent Apache-2.0
 implementation of the general technique, not a translation or incorporation
@@ -66,7 +68,7 @@ the selected model. The library default remains the prior quadratic model for
 API compatibility; the CLI opts into polynomial-only automatic mode by
 default.
 
-The fitting pipeline is:
+The fitting pipeline for these surfaces is:
 
 1. Distribute deterministic seed points across the usable image area. The
    longest axis receives `samples_per_axis` seeds and the other axis is scaled
@@ -118,6 +120,100 @@ can pass solved outlines through the existing background JSON:
 The sampler pads each protected region by the resolved sample-window radius,
 so a window centered just outside a catalog contour does not pull target pixels
 into its median.
+
+## The multiscale model
+
+`ModelConfig::Multiscale` is the mesh family the reference methods section
+describes, built at several scales. It is for a gradient no low polynomial
+follows, such as a glow from one corner, in a field where a radial-basis
+surface would also follow the target.
+
+1. Divide the image into cells: `1 / scale` nodes along the longest side, two
+   cells per node each way where a cell stays at least 32 pixels across. A
+   scale that asks for smaller cells gets 32-pixel ones, so a bright star
+   covers a small part of any cell.
+2. Each cell's level is the median of its pixels after three passes of
+   2.5-sigma clipping, which takes stars out. Masked and non-finite pixels,
+   the border fraction, and cells whose middle is inside a protected region
+   are left out. A cell larger than 4096 pixels is read on a regular stride.
+3. Fit a plane to the cell levels.
+4. For grids of 2, 4, 8, ... cells along the longest side, ending at the
+   nodes: take the median, in each grid cell, of what the model so far
+   leaves in the measured cells; fill cells with no measurement from their
+   neighbours; hold each cell to its surroundings (protection); blend with
+   the 3-by-3 binomial average (smoothness); add the grid, read as a
+   Catmull-Rom spline, to the model.
+5. The fit is the model at the nodes, a `FittedModel::Grid`: a Catmull-Rom
+   spline through them that continues in a straight line past the outermost
+   nodes. The reference level is the median of the model over the cells.
+
+Two things keep an object out of the model. A median over a grid cell does
+not move for an object smaller than half the cell, so the coarse scales pass
+under everything small. For an object about one cell across, protection
+replaces a cell by the median of itself and the means of its four pairs of
+opposite neighbours. On a slope every such mean equals the cell, so a
+gradient is untouched however steep; an object stands above all four. Where
+the background itself curves at a scale the median takes a little of the
+curve, and the next scale, with cells half the size, gives most of it back.
+A cell on an edge uses its one pair and the line through the two cells
+inward; a corner cell keeps its value, because a gradient is often steepest
+in a corner.
+
+Whether a structure is an object or a gradient is, for this model, only a
+matter of its size against `scale`. An earlier design rejected cells that
+stood out from the robust scatter of the rest. On a frame with a glow in one
+corner the scatter is set by the flat three quarters of the frame, the glow
+itself was rejected as an object, and the model lost the gradient it was
+for. A structure larger than the scale that should stay needs a protected
+region, a mask, or a reference.
+
+Settings: `scale` in `[1/64, 1/2]`, default 1/8; `smoothness` in `[0, 1]`,
+default 0.5; `protection` in `[0, 1]`, default 1. The sample-window settings
+are not used.
+
+On the synthetic field of `tests/multiscale.rs` (512 by 384, stars, noise of
+0.002, a tilt plus a corner glow spanning 0.05, and an object of peak 0.004
+that is 60 pixels across) the default leaves 0.7 % of the gradient's span as
+a root mean square and 6 % at worst, in the glow's corner, where a quadratic
+leaves several times as much; the object keeps 89 % of its flux. An image
+with no gradient changes by under 15 % of the pixel noise.
+
+## Fitting against a reference
+
+`fit_background_against_reference` takes a second image of the same sky on
+the image's pixel grid, registered by the caller and non-finite where it
+covers nothing, that has no gradient of its own: a survey image, or a wider
+field taken under a dark sky. It need not share the image's brightness
+scale or pedestal.
+
+Both images are measured in the same cells. The factor that brings the
+reference to the image's brightness is a regression of each cell's mean,
+against the mean of its opposite neighbours, in one image on the other. A
+smooth gradient cancels in that difference, and a cell's mean holds a star's
+whole flux whatever either image's resolution, so the stars both show carry
+the fit. Only cells where the reference's difference is three times its
+noise are used, the noise's share is taken out of the regressor's sum of
+squares, and cells far from the line are dropped once. Clipped medians
+cannot be used for this: what a star leaves in a clipped median follows the
+noise, not the star's brightness. With fewer than five cells to compare the
+factor is zero and the fit is that of the image alone.
+
+The cell levels of the image less the scaled reference are then the
+gradient plus a constant, and the multiscale model is fitted to them. An
+object both images show is in neither's difference, so `scale` is the size
+above which the reference is trusted and can be much smaller than in a fit
+of the image alone. `FitDiagnostics::reference_scale` holds each channel's
+factor. Whatever gradient the reference has is added to the image, and so
+is its noise, scaled by the factor, at the scale of a cell.
+
+On the same synthetic field, with the image 2.86 times as bright as the
+reference, a sixteenth of the frame and no protection, the factor comes
+within 5 %, under 1 % of the gradient's span is left as a root mean square,
+and the object keeps over 95 % of its flux; the same settings without the
+reference keep 41 %.
+
+Seiza does not fetch a reference. A host that wants a survey image fetches
+it on a person's request and registers it by the image's plate solution.
 
 ## Correction semantics
 
@@ -188,9 +284,8 @@ added.
 - Pre-stack correction should normally use a plane and identical conservative
   settings across frames. The primary initial use is a registered stack.
 
-Future `ModelConfig` variants can add multiscale models and learned masks or
-estimators without changing FITS loading, correction semantics, or the
-fit/apply API.
+Future `ModelConfig` variants can add learned masks or estimators without
+changing FITS loading, correction semantics, or the fit/apply API.
 
 ## Initial real-image validation
 

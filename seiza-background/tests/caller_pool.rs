@@ -10,7 +10,7 @@
 use rayon::ThreadPoolBuilder;
 use seiza_background::{
     BackgroundConfig, BackgroundFit, CorrectionMode, FittedModel, ModelConfig, fit_background,
-    select_shared_model,
+    fit_background_against_reference, select_shared_model,
 };
 
 const WIDTH: usize = 256;
@@ -61,6 +61,9 @@ fn fit_bits(fit: &BackgroundFit) -> Vec<u32> {
         }
         FittedModel::RadialBasis { coefficients, .. } => {
             out.extend(bits64(coefficients.iter().flatten().copied()));
+        }
+        FittedModel::Grid { values, .. } => {
+            out.extend(bits64(values.iter().flatten().copied()));
         }
         _ => unreachable!("an unknown model family"),
     }
@@ -132,6 +135,26 @@ fn run(pool: &rayon::ThreadPool) -> Vec<(&'static str, Vec<u32>)> {
             out.extend(bits(&corrected));
         }
         results.push(("shared model", out));
+
+        // The multiscale model measures its cells in parallel, and a fit
+        // against a reference measures two images.
+        let config = BackgroundConfig {
+            model: ModelConfig::Multiscale {
+                scale: 0.25,
+                smoothness: 0.5,
+                protection: 1.0,
+            },
+            ..BackgroundConfig::default()
+        };
+        let fit = fit_background(&image, WIDTH, HEIGHT, 3, &config).unwrap();
+        let mut out = fit_bits(&fit);
+        out.extend(bits(&fit.render_model().unwrap()));
+        results.push(("multiscale", out));
+        let reference: Vec<f32> = image.iter().map(|value| 0.5 * value + 0.01).collect();
+        let fit =
+            fit_background_against_reference(&image, &reference, WIDTH, HEIGHT, 3, None, &config)
+                .unwrap();
+        results.push(("against a reference", fit_bits(&fit)));
         results
     })
 }
