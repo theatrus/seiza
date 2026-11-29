@@ -910,6 +910,37 @@ peak at 13,500 times the noise, not 10^8.
   peak past 300,000 times the noise are left out (`--skip-peak`); below
   them the brightest windows peak near 200,000, as a clipped stack can.
 
+### Eleventh runs: the structure weight on version 6 (2026-11-29)
+
+X29 and X30 ran their 40,000 steps without collapse, the seven windows
+left out. On the version 6 validation bank (128 windows; medians over all
+of them, means where they say so; errors in the noise):
+
+| | structure | structure, mean | stars | sky | cores | galaxies kept | halos found | spikes found | galaxies found |
+|---|---|---|---|---|---|---|---|---|---|
+| X24 | 0.63 | 6.0 | 0.425 | 0.067 | 0.020 | 0.976 | 0.80 | 0.72 | 0.76 |
+| X29 | 0.081 | 0.56 | 0.429 | 0.060 | 0.038 | 0.952 | 0.50 | 0.36 | 0.31 |
+| X30 | 0.10 | 0.84 | 0.411 | 0.052 | 0.032 | 0.958 | 0.83 | 0.68 | 0.49 |
+| X19 | 0.13 | 3.9 | 0.415 | 0.061 | 0.035 | 0.846 | 0.84 | 0.73 | |
+| X22 | 0.057 | 1.08 | 0.470 | 0.069 | 0.062 | 0.910 | 0.84 | 0.78 | 0.00 |
+| X25 | 0.39 | 4.2 | 0.500 | 0.079 | 0.047 | 0.920 | 0.59 | 0.78 | 0.52 |
+
+- **The weight does what it was for.** The error over a nebula's sharp
+  structure falls six to eight times against X24's, in the median and in
+  the mean: X24 was the worst of the fit-first runs there, and X29 and X30
+  are now the best, near the image-only X22.
+- **It costs the cores a little.** Their mean error goes from 0.020 to
+  about 0.035, X19's level, and the light left from 0.0006 to 0.0012. The
+  galaxies kept drop from 0.976 to 0.95.
+- **Without the galaxy share (X30) is better** on nearly every measure:
+  stars, sky, cores, and above all the layers. X29's halos, spikes and
+  galaxies found fall to half X24's; X30's halos and spikes are X24's, its
+  galaxies found 0.49 against 0.76. With both the structure weight and the
+  galaxy share, a quarter of each batch is galaxy windows and the sharp
+  sky weighs ten times, and the halo and spike windows lose their share.
+- So the structure weight stays, and the galaxy share goes, or is made
+  smaller, unless the version 7 banks (X27, X28) say otherwise.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
