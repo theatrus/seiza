@@ -354,17 +354,39 @@ def galaxy_windows(bank: Bank, pixels: int = GALAXY_PIXELS) -> np.ndarray:
     return np.array(found, dtype=np.int64)
 
 
-def drawn(count: int, picks: list[tuple[np.ndarray, float]], batch: int, rng: np.random.Generator) -> np.ndarray:
+def drawn(count: int | np.ndarray, picks: list[tuple[np.ndarray, float]], batch: int,
+          rng: np.random.Generator) -> np.ndarray:
     """A batch's windows: of each of `picks`, (windows, share), that share
-    of the batch (rounded) from those windows, the rest from all `count`;
-    with no shares, as every run before drew them."""
+    of the batch (rounded) from those windows, the rest from all `count`
+    (or from the windows `count` lists); with no shares, as every run
+    before drew them."""
+    pool = None if isinstance(count, int) else np.asarray(count)
+
+    def rest_of(n: int) -> np.ndarray:
+        return rng.integers(0, count, n) if pool is None else pool[rng.integers(0, len(pool), n)]
+
     some = [(windows, round(share * batch)) for windows, share in picks if len(windows) and round(share * batch)]
     if not some:
-        return rng.integers(0, count, batch)
+        return rest_of(batch)
     rest = batch - sum(n for _, n in some)
     if rest < 0:
         raise ValueError(f"shares of {[share for _, share in picks]} take more than a batch of {batch}")
-    return np.concatenate([rng.integers(0, count, rest)] + [rng.choice(windows, n) for windows, n in some])
+    return np.concatenate([rest_of(rest)] + [rng.choice(windows, n) for windows, n in some])
+
+
+def bright_windows(bank: Bank, peak: float) -> np.ndarray:
+    """The windows of `bank` whose stars' light (the input less the
+    starless truth) peaks past `peak` times the window's noise (its
+    median), in order. Banks before version 7 hold a few whose made stars
+    are thousands of times brighter than their stacks allow
+    (`starless_bank.PEAK_OVER_CLIP`), and the fit's hole under one can
+    throw a fit-first run."""
+    found = []
+    for index in range(bank.count):
+        light = np.asarray(bank.planes["input"][index], dtype=np.float64) - bank.planes["starless"][index]
+        if float(light.max()) > peak * float(np.median(np.asarray(bank.planes["noise"][index]))):
+            found.append(index)
+    return np.array(found, dtype=np.int64)
 
 
 def loss_of(model: torch.nn.Module, batch: dict[str, torch.Tensor], settings: Settings | None = None
@@ -418,7 +440,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
           steps: int = 10_000, batch: int = 8, learning_rate: float = 3e-4, seed: int = 0, log_every: int = 250,
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
           init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
-          galaxy_share: float = 0.0) -> dict[str, Any]:
+          galaxy_share: float = 0.0, skip_peak: float = 0.0) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
@@ -426,7 +448,8 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     show spikes (`spiky_windows`); with `spikeless_share`, that share from
     those with bright stars and no spikes (`spikeless_windows`); with
     `galaxy_share`, that share from those with made galaxies
-    (`galaxy_windows`)."""
+    (`galaxy_windows`). With `skip_peak`, the windows whose stars peak past
+    that many times their noise are drawn for nothing (`bright_windows`)."""
     for share, needs in ((spike_share, settings.layers), (spikeless_share, settings.layers),
                          (galaxy_share, settings.galaxies)):
         if not 0.0 <= share <= 1.0 or (share and not needs):
@@ -440,6 +463,11 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     spiky = spiky_windows(train_bank) if spike_share else none
     spikeless = spikeless_windows(train_bank) if spikeless_share else none
     galactic = galaxy_windows(train_bank) if galaxy_share else none
+    skipped = bright_windows(train_bank, skip_peak) if skip_peak else none
+    pool: int | np.ndarray = train_bank.count
+    if len(skipped):
+        pool = np.setdiff1d(np.arange(train_bank.count), skipped)
+        spiky, spikeless, galactic = (np.setdiff1d(windows, skipped) for windows in (spiky, spikeless, galactic))
     for share, windows, kind in ((spike_share, spiky, "with spikes"),
                                  (spikeless_share, spikeless, "with bright stars and no spikes"),
                                  (galaxy_share, galactic, "with made galaxies")):
@@ -462,6 +490,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
               "layers": list(settings.channels), "layer_weight": LAYER_WEIGHT,
               "spike_share": spike_share, "spiky_windows": len(spiky), "spikeless_share": spikeless_share,
               "spikeless_windows": len(spikeless), "galaxy_share": galaxy_share, "galaxy_windows": len(galactic),
+              "skip_peak": skip_peak, "skipped_windows": [int(index) for index in skipped],
               "parameters": sum(p.numel() for p in model.parameters())}
     (directory / "config.json").write_text(json.dumps(config, indent=2))
     checks = []
@@ -485,7 +514,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     running: dict[str, float] = {}
     for step in range(1, steps + 1):
         rng = np.random.default_rng([seed, step])
-        chosen = drawn(train_bank.count, [(spiky, spike_share), (spikeless, spikeless_share),
+        chosen = drawn(pool, [(spiky, spike_share), (spikeless, spikeless_share),
                                           (galactic, galaxy_share)], batch, rng)
         found = batch_from(train_bank, chosen, settings, rng)
         moved = {key: value.to(where) for key, value in found.items()}
