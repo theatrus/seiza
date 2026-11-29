@@ -182,6 +182,28 @@ pub fn search_region(path: &[[f32; 2]], radius: f32, size: (u32, u32)) -> Option
     region_around(path, reach, &[[0.0, 0.0]], size)
 }
 
+/// As [`search_region`], for a host that can read only so much of the
+/// picture for one stroke: the region that holds the places
+/// [`find_source`] tries out to the farthest of its distances whose region
+/// has no more than `most_pixels` pixels. [`find_source`] given that region
+/// tries the places inside it. `None` when even the nearest places need
+/// more, as a very wide brush's do.
+pub fn search_region_within(
+    path: &[[f32; 2]],
+    radius: f32,
+    size: (u32, u32),
+    most_pixels: usize,
+) -> Option<ReferenceRegion> {
+    let around = radius.max(0.0) + ring_width(radius) + 2.0;
+    let unit = radius.max(3.0);
+    let farthest = search_reach(radius);
+    std::iter::once(farthest)
+        .chain(DISTANCES.iter().rev().map(|radii| radii * unit))
+        .filter(|reach| *reach <= farthest)
+        .filter_map(|reach| region_around(path, around + reach, &[[0.0, 0.0]], size))
+        .find(|region| region.width * region.height <= most_pixels)
+}
+
 /// How far each pixel of an area is from a stroke's path.
 struct Distances {
     x: i64,
@@ -918,6 +940,36 @@ mod tests {
         let chosen =
             find_source(&long, 4.0, &flat, 3, whole(), (WIDTH as u32, HEIGHT as u32)).unwrap();
         assert!(chosen[1].abs() >= 8, "{chosen:?}");
+    }
+
+    #[test]
+    fn a_search_within_fewer_pixels_looks_nearer() {
+        let size = (4000, 3000);
+        let path = [[2000.0, 1500.0]];
+        let whole = search_region(&path, 40.0, size).unwrap();
+        // Room for everything: the same region.
+        assert_eq!(
+            search_region_within(&path, 40.0, size, usize::MAX),
+            Some(whole)
+        );
+        // Less room: a smaller region that still holds the nearest places,
+        // 2.5 radii away with the stroke's ring around them.
+        let nearer = search_region_within(&path, 40.0, size, 200_000).unwrap();
+        assert!(nearer.width * nearer.height <= 200_000);
+        assert!(nearer.width < whole.width);
+        assert!(nearer.width as f32 >= 2.0 * (40.0 + 24.0 + 100.0));
+        // No room for the nearest: nothing to search.
+        assert_eq!(search_region_within(&path, 40.0, size, 10_000), None);
+        // A source is still found in the smaller region, inside it.
+        let flat: Vec<f32> = (0..nearer.width * nearer.height)
+            .map(|at| 0.2 + 0.004 * noise((at % nearer.width) as f32, (at / nearer.width) as f32))
+            .collect();
+        let offset = find_source(&path, 40.0, &flat, 1, nearer, size).unwrap();
+        let far = ((offset[0] * offset[0] + offset[1] * offset[1]) as f32).sqrt();
+        assert!(
+            (90.0..=nearer.width as f32 / 2.0).contains(&far),
+            "{offset:?}"
+        );
     }
 
     #[test]
