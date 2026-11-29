@@ -27,6 +27,12 @@ where the image and its truth differ by more than the noise (where stars
 were), where the healing is learned. Validation is the same loss over fixed
 batches of a validation bank, with the baseline's alone beside it.
 
+Weighed so, a nebula's sharp edges and filaments count for a tenth of a
+star's pixels, and a network may take a little of them out with the stars
+cheaply. With `Settings.structure_weight` the loss weighs the sky's sharp
+structure away from stars and galaxies (`sky_structure`) that many times
+too, so that losing it costs as much as leaving a star.
+
 A run with `layers` gives two planes more: the stars' halos and rings, and
 their diffraction spikes, each the light the bank keeps apart for it, read
 about zero through the same compression and penalised alike beside the
@@ -120,6 +126,12 @@ BRIGHT_PEAK = 500.0
 # A window shows galaxies when its made galaxies' light tops the noise over
 # this many pixels (away from the clean sky's own galaxies).
 GALAXY_PIXELS = 500
+# The sky's sharp structure, which a starless image must keep (a nebula's
+# edges and filaments, a galaxy's arms): where the truth's mean over the
+# first box differs from its mean over the second by over `STRUCTURE_NOISE`
+# times the noise, the second box all valid.
+STRUCTURE_BOXES = (5, 65)
+STRUCTURE_NOISE = 2.0
 
 
 @dataclass(frozen=True)
@@ -138,7 +150,9 @@ class Settings:
     are compressed: a bright star raises the noise map about it, up to tens
     of thousands of times its median on a few windows, and read as it is,
     one such tile throws the network's output to thousands and its
-    gradient to thousands of times its usual size."""
+    gradient to thousands of times its usual size. And how many times the
+    loss weighs the sky's sharp structure away from stars and galaxies
+    (`sky_structure`; 1, as the rest of the sky)."""
 
     way: str = "fit"
     tile: int = 256
@@ -153,6 +167,7 @@ class Settings:
     galaxy_quadratic: float = CHARBONNIER
     galaxy_weight: float = LAYER_WEIGHT
     compressed_noise: bool = False
+    structure_weight: float = 1.0
 
     @property
     def outputs(self) -> int:
@@ -184,6 +199,8 @@ class Settings:
                 raise ValueError(f"a {what} penalty quadratic to {quadratic} and weighed {weight} times is not one")
         if not self.galaxies and (self.galaxy_quadratic, self.galaxy_weight) != (CHARBONNIER, LAYER_WEIGHT):
             raise ValueError("a galaxy penalty is set for a run that gives no galaxies' layer")
+        if self.structure_weight <= 0.0:
+            raise ValueError(f"the sky's structure weighed {self.structure_weight} times is not a weight")
 
 
 class Bank:
@@ -274,6 +291,11 @@ def example(bank: Bank, index: int, settings: Settings, rng: np.random.Generator
     if GALAXY in planes:
         heavy |= (planes[GALAXY] > planes["noise"]) | (planes["galaxy_mask"] > 0)
     weight = valid.astype(np.float32) * (1.0 + (STAR_WEIGHT - 1.0) * heavy)
+    if settings.structure_weight != 1.0:
+        # And the sky's sharp structure away from them, which a network may
+        # otherwise take out with the stars cheaply.
+        sharp = ~heavy & sky_structure(planes["starless"], planes["noise"], valid)
+        weight = weight * np.where(sharp, np.float32(settings.structure_weight), np.float32(1.0))
     extras = {"baseline": baseline, "truth": truth, "weight": weight}
     if settings.layers:
         extras.update({name: compressed(planes[name], 0.0, scale) for name in LAYERS})
@@ -595,6 +617,18 @@ def box_mean(plane: np.ndarray, size: int) -> np.ndarray:
     return boxed(sums) / boxed(counts)
 
 
+def sky_structure(truth: np.ndarray, noise: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Where a starless truth has sharp structure (`STRUCTURE_BOXES`,
+    `STRUCTURE_NOISE`): its mean over a small box differs from that over a
+    large one by over that many times the noise, or does within the small
+    box (on an edge itself the two means meet), the large box all valid (an
+    edge of the valid pixels is no structure)."""
+    small, large = STRUCTURE_BOXES
+    truth = np.asarray(truth, dtype=np.float64)
+    sharp = np.abs(box_mean(truth, small) - box_mean(truth, large)) > STRUCTURE_NOISE * noise
+    return (box_mean(sharp, small) > 0) & (box_mean(~np.asarray(valid, dtype=bool), large) == 0)
+
+
 def local_noise(plane: np.ndarray, blur: int = FILL_BLUR) -> np.ndarray:
     """A plane's local noise variance: its variance about a `blur` box mean
     over a `FILL_WINDOW` box, scaled for what the box mean takes of white
@@ -685,7 +719,10 @@ def measures(estimate: np.ndarray, planes: dict[str, np.ndarray]) -> dict[str, f
     bank holds galaxies: how much of the made galaxies' light the estimate
     keeps (the scale of their light that best meets what it holds over the
     truth without them, where their light tops the noise; 1 all, 0 none),
-    and the error's root mean square within the clean sky's own galaxies."""
+    and the error's root mean square within the clean sky's own galaxies.
+    And the error's root mean square over the sky's sharp structure
+    (`sky_structure`) away from stars' light (4 px) and galaxies (15 px):
+    a nebula's edges, which a run may take out with the stars."""
     scale = float(np.median(planes["noise"])) or 1.0
     level = float(np.nanmedian(planes["input"]))
     valid = planes["valid"] > 0
@@ -713,6 +750,10 @@ def measures(estimate: np.ndarray, planes: dict[str, np.ndarray]) -> dict[str, f
            "cores_mean": float(error[cores].mean()) if cores.any() else None,
            "light_left": float((error[stars] * scale).sum()) / total if total > 0 else None,
            "stars_stretched": stretched(stars), "sky_stretched": stretched(sky), "noise_kept": kept}
+    away = sky & (box_mean(stars, 9) == 0)
+    if GALAXY in planes:
+        away &= box_mean((planes[GALAXY] > 0.01 * planes["noise"]) | (planes["galaxy_mask"] > 0), 31) == 0
+    out["structure_rms"] = rms(away & sky_structure(planes["starless"], planes["noise"], valid))
     if GALAXY in planes:
         galaxies = planes[GALAXY].astype(np.float64)
         made = valid & (galaxies > planes["noise"]) & (planes["galaxy_mask"] == 0)

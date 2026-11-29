@@ -120,6 +120,38 @@ def test_the_loss_weighs_where_stars_were_and_skips_what_is_not_valid(small_bank
     assert (weight == sm.STAR_WEIGHT).any() and (weight == 1.0).any()
 
 
+def test_the_sky_s_sharp_structure_is_found_away_from_the_valid_edge():
+    rng = np.random.default_rng(4)
+    noise = np.full((160, 160), 2.0)
+    sky = 100.0 + rng.standard_normal((160, 160)) * 2.0
+    # A nebula's edge: a step of ten times the noise down the middle.
+    sky[:, 80:] += 20.0
+    valid = np.ones((160, 160), bool)
+    sharp = sm.sky_structure(sky, noise, valid)
+    assert sharp[40:120, 70:90].all()
+    # The large box sees the step from up to half its side away.
+    assert not sharp[40:120, :48].any() and not sharp[40:120, 112:].any()
+    # Within the large box of an invalid pixel, nothing is structure.
+    valid[:, :8] = False
+    assert not sm.sky_structure(sky, noise, valid)[:, :40].any()
+
+
+def test_the_loss_can_weigh_the_sky_s_sharp_structure_up(small_bank):
+    _, directory = small_bank
+    found = sm.Bank(directory)
+    plain = sm.Settings(way="image", tile=128, width=8, levels=3)
+    weighed = sm.Settings(way="image", tile=128, width=8, levels=3, structure_weight=4.0)
+    index = next(i for i in range(found.count)
+                 if sm.sky_structure(np.asarray(found.planes["starless"][i]), np.asarray(found.planes["noise"][i]),
+                                     np.asarray(found.planes["valid"][i]) > 0).any())
+    a = sm.example(found, index, plain, np.random.default_rng(5))["weight"]
+    b = sm.example(found, index, weighed, np.random.default_rng(5))["weight"]
+    # Only sky pixels of weight 1 move, and only to the structure's weight.
+    assert set(np.unique(b[a != b])) == {4.0} and set(np.unique(a[a != b])) == {1.0}
+    with pytest.raises(ValueError):
+        sm.Settings(structure_weight=0.0)
+
+
 def test_a_short_run_beats_its_baseline(small_bank, tmp_path):
     store, directory = small_bank
     record = sm.train(store, name="tiny", bank=directory, validation_bank=directory,
@@ -349,6 +381,7 @@ def test_the_measures_read_the_truth_as_perfect_and_the_input_as_all_the_stars_l
     perfect = sm.measures(planes["starless"], planes)
     assert perfect["stars_rms"] == 0.0 and perfect["sky_rms"] == 0.0 and perfect["light_left"] == 0.0
     assert perfect["stars_stretched"] == 0.0 and perfect["sky_stretched"] == 0.0
+    assert perfect["structure_rms"] in (0.0, None)
     untouched = sm.measures(planes["input"], planes)
     assert untouched["light_left"] == pytest.approx(1.0) and untouched["cores_mean"] > 10.0
     # A hole: the truth less the stars' light reads as a negative core.

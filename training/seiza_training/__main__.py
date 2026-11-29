@@ -257,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     trains.add_argument("--marks", action="store_true", help="also read where the points plane marks any star")
     trains.add_argument("--compressed-noise", action="store_true", help="read the noise map through asinh, as "
                         "the other planes are compressed, so a bright star's raised noise cannot throw the network")
+    trains.add_argument("--structure-weight", type=float, default=1.0, help="weigh the sky's sharp structure "
+                        "(a nebula's edges) away from stars and galaxies this many times in the loss")
     trains.add_argument("--steps", type=int, default=10_000)
     trains.add_argument("--batch", type=int, default=8)
     trains.add_argument("--learning-rate", type=float, default=3e-4)
@@ -980,7 +982,7 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                            levels=arguments.levels, layers=arguments.layers,
                                            level_jitter=arguments.level_jitter, galaxies=arguments.galaxies,
                                            marks=arguments.marks, compressed_noise=arguments.compressed_noise,
-                                           **spike)
+                                           structure_weight=arguments.structure_weight, **spike)
         record = starless_model.train(store, name=arguments.name, bank=arguments.bank,
                                       validation_bank=arguments.validation_bank, settings=settings,
                                       steps=arguments.steps, batch=arguments.batch,
