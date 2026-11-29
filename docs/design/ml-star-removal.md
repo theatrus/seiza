@@ -938,6 +938,18 @@ of them, means where they say so; errors in the noise):
   galaxies found 0.49 against 0.76. With both the structure weight and the
   galaxy share, a quarter of each batch is galaxy windows and the sharp
   sky weighs ten times, and the halo and spike windows lose their share.
+- On whole test images:
+  - **M51 keeps its core.** X24 took the nuclei of M51 and NGC 5195 out
+    as stars, and 9.4% of the light it took out lay where the catalogue
+    lists no star. X29 and X30 keep both nuclei, and that share falls to
+    1.6% and 2.0%.
+  - **Coma's galaxies** are kept as X24 kept them (0.92 to 1.00 of the
+    large ones' light), except NGC 4738, edge on, of which X29 keeps 0.65.
+  - **The nebula's ridges** (C925) are about as before: the light taken
+    out off the catalogue's stars is 0.7% to 0.8% for all three, and each
+    still bites small notches out of an edge where an unlisted star sits
+    on it.
+  - **Bright stars** leave the least behind in X30's.
 - So the structure weight stays, and the galaxy share goes, or is made
   smaller, unless the version 7 banks (X27, X28) say otherwise.
 
