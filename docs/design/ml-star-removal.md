@@ -1021,6 +1021,45 @@ itself must be given one width for all of a composite's planes: the
 starless truth has no stars to find it from, and sharpened unalike, the
 galaxies leave a disc of their own in the stars layer.
 
+### Eleventh runs: the version 7 banks (2026-11-29)
+
+X27 and X28 ran their 40,000 steps on the version 7 banks without
+collapse. On the version 7 validation bank (128 windows, a fifth with a
+large made galaxy; medians, means where they say so; errors in the noise):
+
+| | structure | structure, mean | stars | sky | cores | galaxies kept | halos found | spikes found | galaxies found |
+|---|---|---|---|---|---|---|---|---|---|
+| X24 | 1.17 | 7.3 | 0.429 | 0.091 | 0.029 | 0.969 | 0.68 | 0.62 | 0.62 |
+| X27 | 0.145 | 0.40 | 0.472 | 0.069 | 0.030 | 0.927 | 0.35 | 0.19 | 0.17 |
+| X28 | 0.136 | 1.53 | 0.424 | 0.063 | 0.036 | 0.955 | 0.54 | 0.45 | 0.39 |
+| X19 | 0.30 | 3.6 | 0.418 | 0.069 | 0.021 | 0.910 | 0.80 | 0.71 | |
+| X22 | 0.105 | 2.6 | 0.477 | 0.068 | 0.049 | 0.961 | 0.61 | 0.81 | 0.00 |
+
+- **The version 7 banks agree with version 6.** The structure weight cuts
+  the error over sharp structure eight times against X24's, and without
+  the galaxy share (X28) the stars, sky and layers are better than with it
+  (X27), whose spikes and galaxies found fall to a third of X24's.
+- **The layers cost more here.** X28 finds 0.54 of the halos' light where
+  X24 finds 0.68; on version 6, X30 found as much as X24. The large made
+  galaxies, with the sharp sky weighed ten times, take a share of the loss
+  the halos and spikes had.
+- So the twelfth runs keep the structure weight and drop the galaxy
+  share.
+
+### Twelfth runs (planned)
+
+- **X31**: X30's recipe (the structure weight, no galaxy share) on the
+  version 8 banks, whose made halos reach as far as their light, for 80,000
+  steps: longer has helped more than wider.
+- **X32**: the same on the version 8 sharpened banks, half of whose
+  composites are sharpened: two in three as the sharpening goal sharpens,
+  at drawn settings (stars sharpened 0.2 to 0.7, the rest 0.25 to 1, the
+  halos shrunk by up to half or grown a fifth), one in three by `deconvolve`.
+  Of the validation bank's 556 windows, 304 are sharpened.
+- Both measured with X30 and X28 on the plain and the sharpened version 8
+  validation banks, and on the test stacks raw and sharpened, beside the
+  competitor model.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
