@@ -993,6 +993,17 @@ at a middle and a strong setting, and run through X24 and X30:
   cores.
 - The runs have never met a sharpened image: tighter cores, halos shrunk
   or grown, a clipped core sharpened into a peak.
+- It is the 2 px stars that fail. X30's light left at the brightest two
+  stars' middles (in noise units; the input's there is 900 to 9,000):
+
+  | | middle sharpening | strong sharpening |
+  |---|---|---|
+  | C925, 10 px stars (two stacks) | -3 to 1 | -4 to 1 |
+  | Ultracat, 2 px stars (four stacks) | 4 to 58,000 | 2 to 31,000 |
+
+  On the 10 px stars the sharpened halos come out as cleanly as the raw
+  ones. On every Ultracat stack at least one of the two brightest is left
+  in part or whole, often brighter than it came in.
 
 **Sharpened composites.** `cut-starless --sharpened SHARE` sharpens that
 share of the composites before they are fitted, by a sharpener drawn from
