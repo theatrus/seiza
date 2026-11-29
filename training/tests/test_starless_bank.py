@@ -524,3 +524,49 @@ def test_a_galaxy_s_sources_are_left_and_a_star_before_it_is_not():
     assert mask.sum() == pytest.approx(math.pi * 40.0 * 20.0, rel=0.03)
     assert mask[100, 139] and not mask[100, 141] and mask[119, 100] and not mask[121, 100]
     assert not ss.galaxy_mask(np.zeros((0, 5)), (20, 20)).any()
+
+
+def test_the_built_in_sharpening_narrows_stars_keeps_the_level_and_is_linear():
+    sharpen, what = bank.deconvolving(np.random.default_rng(3), 6.0)
+    assert what["sharpener"] == "deconvolve"
+    assert bank.DECONVOLVE_RATIO[0] <= what["ratio"] <= bank.DECONVOLVE_RATIO[1]
+    star = np.zeros((128, 128), np.float32)
+    bank.add_star(star, stars.moffat_stamp(63, 6.0, 3.0), 64.0, 64.0, 1000.0)
+    sky = 100.0 + star
+    sky[:8, :8] = np.nan
+    out = sharpen(sky)
+    # Not finite where the input is not, the level kept, the star narrower
+    # (its peak higher for its light).
+    assert np.isnan(out[:8, :8]).all()
+    assert float(np.nanmean(out[32:96, 32:96])) == pytest.approx(float(np.nanmean(sky[32:96, 32:96])), rel=1e-3)
+    assert out[64, 64] - 100.0 > 1.3 * star[64, 64]
+    # Linear: the sum's sharpening is the sharpenings' sum.
+    other = np.random.default_rng(4).standard_normal((128, 128)).astype(np.float32)
+    np.testing.assert_allclose(sharpen(star + other), sharpen(star) + sharpen(other), atol=1e-3)
+
+
+def test_a_sharpened_composite_s_layers_still_add_back_to_its_input(monkeypatch):
+    monkeypatch.setattr(bank, "LARGE_SHARE", 0.0)
+    rng = np.random.default_rng(5)
+    sky, table, summary, noise = clean_sky_case(rng)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    made = bank.composite(sky, table, summary, telescope, rng, noise)
+    sharpen, _ = bank.deconvolving(np.random.default_rng(1), 4.0)
+    sharp = bank.sharpened(made, sharpen)
+    # The input and the starless truth are each sharpened; the stars layer
+    # is what lies between them, and the halos', spikes' and galaxies'
+    # light is sharpened with them (exactly, for a linear sharpening).
+    np.testing.assert_allclose(sharp["input"], sharpen(made["input"]), atol=1e-3)
+    np.testing.assert_allclose(sharp["starless"], sharpen(made["starless"]), atol=1e-3)
+    for name in ("halos", "spikes", "galaxies"):
+        np.testing.assert_allclose(sharp[name], sharpen(made[name]) - sharpen(np.zeros_like(sky)), atol=2e-2)
+    assert sharp["placed"] is made["placed"]
+    # A sharpener is named, or found as module:function.
+    assert bank.sharpener("deconvolve") is bank.deconvolving
+    assert bank.sharpener("seiza_training.starless_bank:deconvolving") is bank.deconvolving
+    with pytest.raises(ValueError):
+        bank.sharpener("nothing")
+    # The clip level is kept for the fit unless the sharpening lifted the
+    # image past it.
+    assert bank.clip_after(np.array([[1.0, 5.0]]), 5.0) == 5.0
+    assert bank.clip_after(np.array([[1.0, 6.0]]), 5.0) is None

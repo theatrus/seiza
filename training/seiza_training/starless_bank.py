@@ -33,6 +33,11 @@ halos' and spikes' are (`galaxies`), and where the clean sky's own
 catalogue galaxies are (`galaxy_mask`), whose light is not known apart
 from the sky's.
 
+A share of the composites is sharpened, as a user sharpens a stack before
+taking its stars out (`sharpened`): the input and each truth by the same
+sharpening, so that the layers still add back to the sharpened input, and
+the composite fitted after it.
+
 So that a network can be trained to heal what the catalogue fit leaves, each
 composite is also fitted as the runtime fits an image: its stars, listed at
 the places they were put (as a catalogue lists them), fitted with the PSF
@@ -47,10 +52,12 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import importlib
 import json
 import math
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -148,6 +155,11 @@ HALO_BETA = (1.1, 2.0)
 HALO_FADE = 0.05
 HALO_REACH = 511
 RING_SHARE = 0.3
+# The built-in sharpening of a sharpened draw (`deconvolving`): the stars'
+# width brought down to between these shares of their own, by a Gaussian
+# deconvolution that raises no frequency more than between these gains.
+DECONVOLVE_RATIO = (0.5, 0.85)
+DECONVOLVE_GAIN = (2.0, 8.0)
 RING_LIGHT = (0.002, 0.02)
 RING_RADIUS = (6.0, 20.0)
 # Made galaxies: so many a million pixels, drawn evenly in the logarithm;
@@ -487,6 +499,73 @@ def halo_reach(light: float, fwhm: float, beta: float, floor: float) -> float:
     return float(min(max(reach, 2.0 * fwhm), HALO_REACH))
 
 
+Sharpening = Callable[[np.ndarray], np.ndarray]
+
+
+def deconvolving(rng: np.random.Generator, fwhm: float) -> tuple[Sharpening, dict[str, Any]]:
+    """A linear sharpening of stars `fwhm` px wide, drawn: a Gaussian
+    deconvolution that brings them down to `DECONVOLVE_RATIO` of their width,
+    no frequency raised by more than `DECONVOLVE_GAIN`, the image's level
+    kept. Where the image is not finite it stays so, and its median stands in
+    for it meanwhile. Answers the sharpening and what it is."""
+    ratio, gain = float(rng.uniform(*DECONVOLVE_RATIO)), float(rng.uniform(*DECONVOLVE_GAIN))
+    taken = (fwhm / 2.3548) ** 2 * (1.0 - ratio**2)
+
+    def sharpen(image: np.ndarray) -> np.ndarray:
+        image = np.asarray(image, dtype=np.float64)
+        finite = np.isfinite(image)
+        filled = np.where(finite, image, float(np.median(image[finite])) if finite.any() else 0.0)
+        height, width = filled.shape
+        frequency = (2.0 * np.pi) ** 2 * (np.fft.fftfreq(height)[:, None] ** 2 + np.fft.rfftfreq(width)[None, :] ** 2)
+        boost = np.minimum(np.exp(0.5 * taken * frequency), gain)
+        out = np.fft.irfft2(np.fft.rfft2(filled) * boost, s=(height, width))
+        return np.where(finite, out, np.nan).astype(np.float32)
+
+    return sharpen, {"sharpener": "deconvolve", "ratio": round(ratio, 3), "gain": round(gain, 2)}
+
+
+SHARPENERS = {"deconvolve": deconvolving}
+
+
+def sharpener(name: str) -> Callable[[np.random.Generator, float], tuple[Sharpening, dict[str, Any]]]:
+    """The sharpener `name`: one of `SHARPENERS`, or `module:function`, a
+    function of a random generator and the stars' width that answers a
+    sharpening (an image to an image of its shape) and what it is."""
+    if name in SHARPENERS:
+        return SHARPENERS[name]
+    module, _, function = name.partition(":")
+    if not function:
+        raise ValueError(f"unknown sharpener {name!r}: not one of {sorted(SHARPENERS)} nor module:function")
+    return getattr(importlib.import_module(module), function)
+
+
+def sharpened(made: dict[str, Any], sharpen: Sharpening) -> dict[str, Any]:
+    """`made` (a `composite`) as a user sharpens a stack before taking its
+    stars out: the input sharpened, and the starless truth its own clean
+    sky and galaxies sharpened, so the stars layer is what sharpening the
+    composite adds to them and the two still add back to the input. The
+    halos' and spikes' light is what sharpening adds with each over the
+    starless truth, and the galaxies' what it takes away without them (the
+    starless truth holds them). Places, lists and the rest are kept."""
+    out = dict(made)
+    starless = np.asarray(made["starless"], dtype=np.float32)
+    out["starless"] = sharpen(starless)
+    out["input"] = sharpen(np.asarray(made["input"], dtype=np.float32))
+    for name in ("halos", "spikes"):
+        out[name] = sharpen(starless + np.asarray(made[name], dtype=np.float32)) - out["starless"]
+    if np.any(made["galaxies"]):
+        out["galaxies"] = out["starless"] - sharpen(starless - np.asarray(made["galaxies"], dtype=np.float32))
+    return out
+
+
+def clip_after(image: np.ndarray, clip: float | None) -> float | None:
+    """The clip level a fit of `image` is given: the stack's, unless a
+    sharpening has lifted the image past it."""
+    if clip and float(np.nanmax(image)) > 1.0001 * float(clip):
+        return None
+    return clip
+
+
 def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: float) -> None:
     """Add `flux` × `stamp`, centred at (x, y), to `light`, clipped at its
     edges: moved within its pixel by Lanczos-3, as the fit draws a star
@@ -663,10 +742,12 @@ def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Gener
 
 
 def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, draws: int, windows: int,
-             side: int, seed: int) -> dict[str, Any]:
-    """`draws` composites of one cleaned product, each fitted, and up to
-    `windows` windows of each: their planes (`PLANES`) and records. In a
-    process of its own; an error comes back as the product's record."""
+             side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",)
+             ) -> dict[str, Any]:
+    """`draws` composites of one cleaned product, `share` of them sharpened
+    by one of `sharpeners` (`sharpened`), each fitted, and up to `windows`
+    windows of each: their planes (`PLANES`) and records. In a process of
+    its own; an error comes back as the product's record."""
     from . import psf_fields
     from .noise_model import image_sigma
 
@@ -695,8 +776,12 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
             telescope = source_telescope(store, product, rng, fwhm)
             made = composite(sky, table, summary, telescope, rng, noise_sky,
                              large_places(corners, side, np.isfinite(sky), rng), brightest)
+            sharpening = None
+            if share and rng.random() < share:
+                sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
+                made = sharpened(made, sharpen)
             noise = image_sigma(made["input"]).astype(np.float32)
-            fit = fitted(made, noise, clip, fwhm)
+            fit = fitted(made, noise, clip_after(made["input"], clip), fwhm)
             plane = points_plane(catalogued(made), sky.shape)
             full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
                     "fit_model": fit["model"], "noise": noise, "valid": valid.astype(np.uint8), "points": plane,
@@ -708,7 +793,8 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                               "record": {"product": product["id"], "draw": draw, "top": top, "left": left,
                                          "telescope": telescope.description, "fwhm_px": fwhm,
                                          "stars": int(len(made["placed"])), "telescope_kind":
-                                             "pupil" if telescope.field is None else "field"}})
+                                             "pupil" if telescope.field is None else "field",
+                                         "sharpened": sharpening}})
         return {"status": "cut", "product": product["id"], "windows": found}
     except Exception as error:  # noqa: BLE001 - reported in the summary
         return {"status": "dropped", "product": product["id"], "error": f"{type(error).__name__}: {error}",
@@ -716,14 +802,19 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
 
 
 def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int = 2, windows: int = 8,
-        side: int = 512, seed: int = 0, workers: int = 2) -> dict[str, Any]:
+        side: int = 512, seed: int = 0, workers: int = 2, sharpened: float = 0.0,
+        sharpeners: tuple[str, ...] = ("deconvolve",)) -> dict[str, Any]:
     """Cut a bank of composites of `products` (cleaned by the clean-sky
     pass) under `work`, named by a hash of what went into it: `draws`
     composites a product, up to `windows` windows of `side` a composite.
     Windows go into memory-mapped planes; `sources.json` names each
-    window's product, draw, place and telescope, and `done.json`, written
-    last, the count. A finished bank is not cut again."""
+    window's product, draw, place, telescope and sharpening, and
+    `done.json`, written last, the count. `sharpened` of the composites are
+    sharpened, each by one of `sharpeners` drawn (`sharpener`). A finished
+    bank is not cut again."""
     parts = [BANK_VERSION, seed, draws, windows, side, [product["id"] for product in products]]
+    if sharpened:
+        parts += [sharpened, list(sharpeners)]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = work / name
     if (directory / "done.json").exists():
@@ -735,7 +826,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                                                shape=(capacity, side, side)) for plane in PLANES}
     records, dropped, count = [], [], 0
     task = functools.partial(prepared, str(store.root), str(store.scratch), draws=draws, windows=windows, side=side,
-                             seed=seed)
+                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners))
     from .noise_model import in_order
 
     began = time.monotonic()
@@ -755,7 +846,8 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
     (directory / "sources.json").write_text(json.dumps(records))
     summary = {"version": BANK_VERSION, "name": name, "windows": count, "capacity": capacity, "side": side,
                "draws": draws, "per_draw": windows, "seed": seed, "products": len(products), "dropped": dropped,
-               "planes": list(PLANES),
+               "planes": list(PLANES), "sharpened": sharpened, "sharpeners": list(sharpeners) if sharpened else [],
+               "sharpened_windows": sum(1 for record in records if record.get("sharpened")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
