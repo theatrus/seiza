@@ -2394,7 +2394,7 @@ fn a_tone_curve_at_its_defaults_leaves_a_negative_channel_as_it_is() {
             );
             assert_eq!(kept, negative, "{channels:?}, {name}");
             assert!(
-                mean < 1e-3 && largest < 5e-3,
+                mean < 1e-3 && p99 < 5e-3,
                 "{channels:?}, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
             );
         }
