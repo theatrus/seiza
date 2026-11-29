@@ -218,6 +218,63 @@ fn a_picture_s_headroom_makes_its_tone_hdr() {
     );
 }
 
+/// Curves after the steps that lift an HDR picture's highlights keeps what
+/// is above SDR white, as a step on the picture and as an adjustment layer,
+/// on the GPU as on the CPU.
+#[test]
+fn curves_keep_an_hdr_picture_s_highlights() {
+    use seiza_compose::picture::{Adjustment, FinishKind, FinishStep, Layer, LayerKind};
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let mut lifted = everything();
+    lifted.computed[0].smoothing = 0.0;
+    lifted.headroom = 2.0;
+    for step in &mut lifted.finish {
+        if let FinishKind::Tone(tone) = &mut step.kind {
+            tone.hdr = false;
+            tone.exposure = 1.5;
+        }
+    }
+    let above = |values: &[f32]| values.iter().filter(|value| **value > 1.0).count();
+    let Some((before, _)) = both(&lifted, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let lit = above(&before);
+    assert!(lit > 100, "the picture reaches above SDR white: {lit}");
+    for (name, amount) in [("steeper", 0.6_f32), ("flatter", -0.4)] {
+        // As a step on the picture.
+        let mut stepped = lifted.clone();
+        stepped.finish.push(FinishStep {
+            kind: FinishKind::Curves(amount),
+            opacity: 1.0,
+            mask: None,
+            range: None,
+        });
+        // As an adjustment layer over every layer.
+        let mut adjusted = lifted.clone();
+        adjusted
+            .layers
+            .push(Layer::new(LayerKind::Adjustment(Adjustment::Curves(
+                amount,
+            ))));
+        for (kind, picture) in [("step", &stepped), ("adjustment", &adjusted)] {
+            let (cpu, gpu) = both(picture, &images).unwrap();
+            let kept = above(&cpu);
+            eprintln!("{name} {kind}: {kept} of {lit} values above white");
+            if kind == "step" && amount > 0.0 {
+                // A steeper curve passes every value above white as it is.
+                assert_eq!(kept, lit, "{name} {kind}");
+            }
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            assert!(
+                mean < 2e-3 && p99 < 1e-2,
+                "{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+        }
+    }
+}
+
 /// An HDR Tone step's highlights above SDR white are drawn on the GPU as
 /// the CPU renders them.
 #[test]

@@ -374,7 +374,8 @@ pub enum LuminanceTarget {
 pub enum Adjustment {
     /// Brightens or darkens by this many stops.
     Exposure(f32),
-    /// A contrast curve, from -1 to 1.
+    /// A contrast curve, from -1 to 1. It shapes the values up to SDR white
+    /// and keeps what is above it, so an HDR picture keeps its highlights.
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
@@ -654,7 +655,8 @@ pub enum FinishKind {
     /// Tone and color: a curve of the luminance applied with each pixel's
     /// color kept, then vibrance and saturation.
     Tone(crate::tone::Tone),
-    /// A contrast curve, from -1 to 1.
+    /// A contrast curve, from -1 to 1. It shapes the values up to SDR white
+    /// and keeps what is above it, so an HDR picture keeps its highlights.
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),

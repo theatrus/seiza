@@ -227,17 +227,21 @@ impl Sink for ImageSink {
 }
 
 /// A contrast curve: an S-curve for a positive amount, a flattening one
-/// for a negative amount. 0 keeps `x`, held within 0 to 1.
+/// for a negative amount. 0 keeps `x`, held at 0 or above.
+///
+/// The curve shapes the values up to SDR white and keeps what is above it:
+/// a positive amount passes a value above 1 as it is, and a negative amount
+/// draws it toward mid gray along the same line as the values beneath, so
+/// an HDR picture keeps its highlights.
 pub(crate) fn contrast_curve(x: f32, amount: f32) -> f32 {
-    let clamped = x.clamp(0.0, 1.0);
+    let x = if x.is_nan() { x } else { x.max(0.0) };
     if amount >= 0.0 {
-        mix(
-            clamped,
-            clamped * clamped * (3.0 - 2.0 * clamped),
-            amount.min(1.0),
-        )
+        if x >= 1.0 {
+            return x;
+        }
+        mix(x, x * x * (3.0 - 2.0 * x), amount.min(1.0))
     } else {
-        mix(clamped, 0.5, (-amount).min(1.0) * 0.5)
+        mix(x, 0.5, (-amount).min(1.0) * 0.5)
     }
 }
 
@@ -1363,6 +1367,31 @@ mod tests {
         assert!((at(&erased, 40, 20) - 0.25).abs() < 1e-6);
         assert!((at(&erased, 20, 20) - 1.0).abs() < 1e-6);
         assert_eq!(at(&erased, 40, 2), 0.0);
+    }
+
+    #[test]
+    fn a_contrast_curve_keeps_what_is_above_white() {
+        use super::contrast_curve;
+        // Up to white, as before: the ends and the middle stay, and a
+        // positive amount steepens the middle.
+        for amount in [-1.0, -0.4, 0.0, 0.4, 1.0] {
+            assert!((contrast_curve(0.5, amount) - 0.5).abs() < 1e-6);
+        }
+        assert_eq!(contrast_curve(0.0, 0.6), 0.0);
+        assert_eq!(contrast_curve(1.0, 0.6), 1.0);
+        assert!(contrast_curve(0.75, 0.6) > 0.75 && contrast_curve(0.25, 0.6) < 0.25);
+        assert_eq!(contrast_curve(-0.2, 0.6), 0.0);
+        // Above white a positive amount passes the value, so the curve
+        // meets it at white and the headroom keeps its order.
+        assert_eq!(contrast_curve(1.4, 0.6), 1.4);
+        assert_eq!(contrast_curve(2.2, 1.0), 2.2);
+        assert!(contrast_curve(0.999, 1.0) < contrast_curve(1.001, 1.0));
+        // A negative amount draws it toward mid gray along the line the
+        // values beneath follow.
+        let flat = |x: f32| contrast_curve(x, -0.5);
+        assert!((flat(2.0) - (2.0 + (0.5 - 2.0) * 0.25)).abs() < 1e-6);
+        assert!(((flat(2.0) - flat(1.0)) - (flat(1.0) - flat(0.0))).abs() < 1e-6);
+        assert!(flat(2.0) > flat(1.5) && flat(1.5) > flat(1.0));
     }
 
     #[test]

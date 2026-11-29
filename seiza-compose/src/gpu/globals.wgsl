@@ -201,13 +201,19 @@ struct Globals {
 @group(0) @binding(3) var layered_maps: texture_2d_array<f32>;
 
 // An S-shaped contrast curve for a positive amount, and a flattening one for
-// a negative amount. 0 leaves x unchanged.
+// a negative amount. 0 leaves x unchanged. The curve shapes the values up to
+// SDR white: a positive amount passes a value above 1 as it is, and a
+// negative amount draws it toward mid gray along the line of the values
+// beneath, as `render::contrast_curve` does.
 fn contrast_curve(x: f32, amount: f32) -> f32 {
-    let clamped = clamp(x, 0.0, 1.0);
+    let held = max(x, 0.0);
     if amount >= 0.0 {
-        return mix(clamped, clamped * clamped * (3.0 - 2.0 * clamped), min(amount, 1.0));
+        if held >= 1.0 {
+            return held;
+        }
+        return mix(held, held * held * (3.0 - 2.0 * held), min(amount, 1.0));
     }
-    return mix(clamped, 0.5, min(-amount, 1.0) * 0.5);
+    return mix(held, 0.5, min(-amount, 1.0) * 0.5);
 }
 
 // The constants of `seiza_compose::tone`, which says what each one is.
