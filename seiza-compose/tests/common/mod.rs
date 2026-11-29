@@ -10,6 +10,35 @@ use seiza_compose::tone::Tone;
 use seiza_stacking::{LinearImage, ReferenceRegion};
 use seiza_stretch::{ResolvedCurve, StretchConfig, StretchModel};
 
+/// What a heal of a stroke from `from` to `to` with `radius` adds along
+/// it: a surface that waves by `size` along the stroke and differs between
+/// its sides and its channels.
+pub fn matched(
+    from: [f32; 2],
+    to: [f32; 2],
+    radius: f32,
+    size: f32,
+) -> std::sync::Arc<seiza_compose::heal::HealMatch> {
+    use seiza_compose::heal::{HealMatch, KNOTS};
+    let delta = [to[0] - from[0], to[1] - from[1]];
+    let span = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
+    let axis = [delta[0] / span, delta[1] / span];
+    let mut surface = HealMatch::level([0.0; 3]);
+    surface.origin = [from[0] - axis[0] * radius, from[1] - axis[1] * radius];
+    surface.axis = axis;
+    surface.length = span + 2.0 * radius;
+    surface.half_width = radius;
+    for (side, values) in surface.sides.iter_mut().enumerate() {
+        for (knot, value) in values.iter_mut().enumerate() {
+            let along = knot as f32 / (KNOTS - 1) as f32;
+            *value = std::array::from_fn(|channel| {
+                size * ((along * 9.0 + channel as f32).sin() + 0.5 * side as f32 - 0.2)
+            });
+        }
+    }
+    std::sync::Arc::new(surface)
+}
+
 /// A plane of a faint sky with structure, stars and, with `gap`, one
 /// uncovered pixel.
 pub fn plane(width: usize, height: usize, seed: u32, gap: bool) -> LinearImage {
@@ -79,6 +108,7 @@ pub fn everything() -> Picture {
         kind: FinishKind::Heal {
             offset: [17, -9],
             shift: [0.01, 0.0, -0.01],
+            matched: Some(matched([300.0, 300.0], [330.0, 310.0], 25.0, 0.04)),
         },
         opacity: 1.0,
         mask: Some(1),
@@ -114,6 +144,7 @@ pub fn everything() -> Picture {
         kind: FinishKind::Heal {
             offset: [-23, 11],
             shift: [0.0; 3],
+            matched: None,
         },
         opacity: 1.0,
         mask: Some(1),
@@ -166,6 +197,7 @@ pub fn everything() -> Picture {
                 before_transfer: true,
                 offset: [-23, 11],
                 shift: 0.0,
+                matched: Some(matched([90.0, 90.0], [140.0, 95.0], 20.0, 0.01)),
                 mask: 2,
             },
             LayerHeal {
@@ -173,6 +205,7 @@ pub fn everything() -> Picture {
                 before_transfer: false,
                 offset: [14, 5],
                 shift: 0.02,
+                matched: Some(matched([200.0, 150.0], [420.0, 260.0], 60.0, 0.05)),
                 mask: 0,
             },
         ],

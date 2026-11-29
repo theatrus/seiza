@@ -410,6 +410,7 @@ fn steps_in_the_stack_do_not_depend_on_tiling() {
                 ..step(FinishKind::Heal {
                     offset: [21, -13],
                     shift: [0.0; 3],
+                    matched: None,
                 })
             },
             Layer::added(read(2), [0.2, 0.1, 0.8]),
@@ -456,6 +457,7 @@ fn a_heal_inside_a_group_copies_its_members() {
                     ..Layer::new(LayerKind::Step(FinishKind::Heal {
                         offset: [20, 0],
                         shift: [0.0; 3],
+                        matched: None,
                     }))
                 })
                 .into_iter()

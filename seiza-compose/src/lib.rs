@@ -29,6 +29,7 @@ mod crop;
 mod fits;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod heal;
 mod narrowband_balance;
 pub mod picture;
 pub mod render;

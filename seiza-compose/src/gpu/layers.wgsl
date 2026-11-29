@@ -443,7 +443,8 @@ fn healed_sample(index: i32, place: i32, pixel: vec2i) -> f32 {
         }
         let source = pixel + vec2i(heal.offset.xy);
         if all(source >= vec2i(0)) && all(source < size) {
-            let copy = textureLoad(healed_layers, source, place, 0).r + heal.what.w;
+            let copy = textureLoad(healed_layers, source, place, 0).r + heal.what.w
+                + matched_at(heal.matched, heal.matched_rows, doc_of(pixel), 0.0, 1.0);
             sample = mix(sample, copy, textureLoad(layer_masks, pixel, i32(heal.what.z), 0).r);
         }
     }
@@ -524,7 +525,8 @@ fn healed_value(index: i32, pixel: vec2i, doc: vec2f, uv: vec2f) -> f32 {
             let copy = layer_curve(
                 layered(stretched(healed_sample(index, place, source), layer.stretch.x), index, doc, uv),
                 layer.stretch.w,
-            ) + heal.what.w;
+            ) + heal.what.w
+                + matched_at(heal.matched, heal.matched_rows, doc_of(pixel), 0.0, 1.0);
             value = mix(value, copy, textureLoad(layer_masks, pixel, i32(heal.what.z), 0).r);
         }
     }

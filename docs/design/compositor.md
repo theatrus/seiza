@@ -50,7 +50,19 @@ A `Picture` lists:
   coverage-weighted Gaussian blur, with painted strokes added or removed.
   Foraxx's blend factors are such masks.
 - **Painted masks and heals:** brush strokes in document pixels, and heals
-  of an input, a layer or the whole picture.
+  of an input, a layer or the whole picture. A heal copies the pixels
+  `offset` away over its stroke and adds a `shift`, and with a
+  `heal::HealMatch` an amount that varies over the stroke, so the copy
+  keeps the source's grain and meets the place healed all along it.
+  `heal::fit_match` fits that surface to the difference between the ring
+  around the stroke and the ring around its source: two sides' values at
+  64 places along the stroke's long direction, by least squares with a
+  penalty on bending, leaving out pixels far from the fit, such as a star
+  in either ring. `heal::find_source` chooses an offset when a person has
+  not: the nearby place, clear of the stroke, whose surroundings are most
+  like the stroke's and whose own area holds nothing that stands out from
+  them. The GPU reads each surface from rows of the stretch table, so it
+  adds what the CPU adds.
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
   plans), Tone and color, curves and saturation, heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,

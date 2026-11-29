@@ -569,7 +569,7 @@ pub struct Segment {
 
 /// A heal of one layer: where its mask is painted, the layer takes its own
 /// samples from `offset` pixels away.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayerHeal {
     /// The layer healed, as an index into [`Picture::layers`].
     pub layer: usize,
@@ -579,8 +579,39 @@ pub struct LayerHeal {
     pub offset: [i64; 2],
     /// The brightness added to what is copied.
     pub shift: f32,
+    /// A brightness that varies over the stroke, added to what is copied
+    /// with `shift`: its first channel at each pixel healed.
+    pub matched: Option<std::sync::Arc<crate::heal::HealMatch>>,
     /// The heal's stroke, as an index into [`Picture::masks`].
     pub mask: usize,
+}
+
+impl LayerHeal {
+    /// What the heal adds to the sample it copies to the picture's pixel
+    /// (`x`, `y`).
+    pub fn added(&self, x: i64, y: i64) -> f32 {
+        self.shift
+            + self.matched.as_ref().map_or(0.0, |matched| {
+                matched.at([x as f32 + 0.5, y as f32 + 0.5])[0]
+            })
+    }
+}
+
+/// What a heal of the picture adds to the color it copies to the picture's
+/// pixel (`x`, `y`): `shift`, and `matched` where the pixel is.
+pub fn heal_added(
+    shift: [f32; 3],
+    matched: Option<&crate::heal::HealMatch>,
+    x: i64,
+    y: i64,
+) -> [f32; 3] {
+    match matched {
+        Some(matched) => {
+            let varying = matched.at([x as f32 + 0.5, y as f32 + 0.5]);
+            std::array::from_fn(|channel| shift[channel] + varying[channel])
+        }
+        None => shift,
+    }
 }
 
 /// What a step of the finished picture does.
@@ -596,8 +627,13 @@ pub enum FinishKind {
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
     /// Where the step's mask is painted, the picture from `offset` pixels
-    /// away, with `shift` added.
-    Heal { offset: [i64; 2], shift: [f32; 3] },
+    /// away, with `shift` added, and with `matched`, an amount that varies
+    /// over the stroke so the copy meets the place healed all along it.
+    Heal {
+        offset: [i64; 2],
+        shift: [f32; 3],
+        matched: Option<std::sync::Arc<crate::heal::HealMatch>>,
+    },
 }
 
 /// One step of the finished picture.

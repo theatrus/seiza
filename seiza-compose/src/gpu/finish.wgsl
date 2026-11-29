@@ -143,7 +143,13 @@ fn finished(pixel: vec2i) -> vec3f {
             // A heal. Its source must be on the surface to be copied.
             let source = pixel + vec2i(step.heal.xy);
             if all(source >= vec2i(0)) && all(source < size) {
-                color = mix(color, before(source, index) + step.shift.rgb, covered);
+                let doc = doc_of(pixel);
+                let added = step.shift.rgb + vec3f(
+                    matched_at(step.matched, step.matched_rows, doc, 0.0, 3.0),
+                    matched_at(step.matched, step.matched_rows, doc, 1.0, 3.0),
+                    matched_at(step.matched, step.matched_rows, doc, 2.0, 3.0),
+                );
+                color = mix(color, before(source, index) + added, covered);
             }
         }
     }

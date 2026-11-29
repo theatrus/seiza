@@ -817,6 +817,7 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
                 ..step(FinishKind::Heal {
                     offset: [21, -13],
                     shift: [0.0; 3],
+                    matched: None,
                 })
             },
             Layer::added(read(2), [0.2, 0.1, 0.8]),
@@ -838,6 +839,7 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
                 ..step(FinishKind::Heal {
                     offset: [-17, 24],
                     shift: [0.0; 3],
+                    matched: None,
                 })
             },
             // A group in the group, with a heal limited by a clip and a
@@ -851,6 +853,7 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
                 ..step(FinishKind::Heal {
                     offset: [9, -14],
                     shift: [0.02, 0.0, -0.01],
+                    matched: None,
                 })
             },
             Layer {
@@ -1378,6 +1381,7 @@ fn what_the_gpu_cannot_draw_is_named_and_what_it_cannot_hold_is_batched() {
             before_transfer: true,
             offset: [5, 0],
             shift: 0.0,
+            matched: None,
             mask: 0,
         }],
         ..Picture::default()
@@ -1501,6 +1505,7 @@ fn a_picture_past_every_limit_is_drawn_in_batches_as_the_cpu_draws_it() {
                 ..Layer::new(LayerKind::Step(FinishKind::Heal {
                     offset: [40, -25],
                     shift: [0.0; 3],
+                    matched: None,
                 }))
             });
         }
@@ -1635,6 +1640,7 @@ fn finish_steps_of_a_batched_picture_stay_finish_steps() {
         kind: FinishKind::Heal {
             offset: [30, 0],
             shift: [0.0; 3],
+            matched: None,
         },
         opacity: 1.0,
         mask: Some(0),
@@ -1700,6 +1706,7 @@ fn what_a_later_batch_leaves_out_is_named_by_its_place_in_the_picture() {
         before_transfer: true,
         offset: [3, 3],
         shift: 0.0,
+        matched: None,
         mask,
     };
     let luminance = Picture {

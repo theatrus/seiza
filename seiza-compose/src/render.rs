@@ -601,14 +601,7 @@ impl LayerPlanes {
                 // Heals before the transfer copy the unhealed samples.
                 let mut healed = samples.clone();
                 for heal in heals.iter().filter(|heal| heal.before_transfer) {
-                    copy_heal(
-                        &mut healed,
-                        &samples,
-                        padded,
-                        heal.offset,
-                        heal.shift,
-                        &masks[heal.mask],
-                    );
+                    copy_heal(&mut healed, &samples, padded, heal, &masks[heal.mask]);
                 }
                 read.transfer.apply_guided(
                     &mut healed,
@@ -624,14 +617,7 @@ impl LayerPlanes {
                 // Heals after it copy the transferred, healed values.
                 let transferred = healed.clone();
                 for heal in heals.iter().filter(|heal| !heal.before_transfer) {
-                    copy_heal(
-                        &mut healed,
-                        &transferred,
-                        padded,
-                        heal.offset,
-                        heal.shift,
-                        &masks[heal.mask],
-                    );
+                    copy_heal(&mut healed, &transferred, padded, heal, &masks[heal.mask]);
                 }
                 Some(healed)
             })
@@ -640,14 +626,13 @@ impl LayerPlanes {
     }
 }
 
-/// Where `mask` is painted, `values` take `from` at `offset` pixels away,
-/// with `shift` added.
+/// Where `mask` is painted, `values` take `from` at the heal's offset away,
+/// with what the heal adds there.
 fn copy_heal(
     values: &mut [f32],
     from: &[f32],
     padded: &Padded,
-    offset: [i64; 2],
-    shift: f32,
+    heal: &crate::picture::LayerHeal,
     mask: &[f32],
 ) {
     for y in 0..padded.height as i64 {
@@ -656,8 +641,9 @@ fn copy_heal(
             if mask[at] <= 0.0 {
                 continue;
             }
-            if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
-                values[at] = mix(values[at], from[source] + shift, mask[at]);
+            if let Some(source) = padded.at(x + heal.offset[0], y + heal.offset[1]) {
+                let added = heal.added(padded.x + x, padded.y + y);
+                values[at] = mix(values[at], from[source] + added, mask[at]);
             }
         }
     }
@@ -921,7 +907,11 @@ fn apply_step(
     space: WorkingSpace,
 ) {
     match kind {
-        FinishKind::Heal { offset, shift } => {
+        FinishKind::Heal {
+            offset,
+            shift,
+            matched,
+        } => {
             let from = rgb.to_vec();
             for y in 0..padded.height as i64 {
                 for x in 0..padded.width as i64 {
@@ -930,8 +920,14 @@ fn apply_step(
                         continue;
                     }
                     if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
+                        let added = crate::picture::heal_added(
+                            *shift,
+                            matched.as_deref(),
+                            padded.x + x,
+                            padded.y + y,
+                        );
                         for channel in 0..3 {
-                            let copied = from[source * 3 + channel] + shift[channel];
+                            let copied = from[source * 3 + channel] + added[channel];
                             rgb[at * 3 + channel] = mix(rgb[at * 3 + channel], copied, cover[at]);
                         }
                     }
@@ -1031,7 +1027,11 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                 * ranged.as_ref().map_or(1.0, |weights| weights[at])
         };
         match &step.kind {
-            FinishKind::Heal { offset, shift } => {
+            FinishKind::Heal {
+                offset,
+                shift,
+                matched,
+            } => {
                 let from = plain.clone();
                 for y in 0..padded.height as i64 {
                     for x in 0..padded.width as i64 {
@@ -1041,8 +1041,14 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                             continue;
                         }
                         if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
+                            let added = crate::picture::heal_added(
+                                *shift,
+                                matched.as_deref(),
+                                padded.x + x,
+                                padded.y + y,
+                            );
                             for channel in 0..3 {
-                                let copied = from[source * 3 + channel] + shift[channel];
+                                let copied = from[source * 3 + channel] + added[channel];
                                 out[at * 3 + channel] = mix(out[at * 3 + channel], copied, applies);
                             }
                         }

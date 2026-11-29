@@ -50,8 +50,16 @@ pub const STRETCH_TABLE_WIDTH: usize = 4096;
 /// follows it.
 pub const LAYER_ROWS: usize = MAX_LAYERS + MAX_LAYERED;
 /// The rows of the stretch table: the layers', then three per Finish step
-/// that maps the picture through curves.
-const STRETCH_TABLE_ROWS: usize = LAYER_ROWS + 3 * MAX_FINISH_STEPS;
+/// that maps the picture through curves, then the heals'.
+const STRETCH_TABLE_ROWS: usize = HEAL_ROWS_FROM + 2 * MAX_HEALS + 6 * MAX_FINISH_STEPS;
+/// The first of the table's rows that hold what heals add along their
+/// strokes: two for each heal of one layer and six for each step that
+/// heals, a row for each side's channel.
+const HEAL_ROWS_FROM: usize = LAYER_ROWS + 3 * MAX_FINISH_STEPS;
+/// The numbers of a Finish step as the shaders read it.
+const FINISH_FLOATS: usize = 28;
+/// The numbers of a heal of one layer as the shaders read it.
+const HEAL_FLOATS: usize = 16;
 /// The mask layer that holds the overlay.
 const OVERLAY_LAYER: u32 = MAX_MASKS as u32;
 
@@ -142,7 +150,7 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
     computed: Vec<([f32; 16], f32)>,
-    finish: Vec<([f32; 20], Option<[i64; 2]>)>,
+    finish: Vec<([f32; FINISH_FLOATS], Option<[i64; 2]>)>,
     /// How many of [`Self::finish`] are the Finish stage's: the steps in
     /// the stack follow them.
     finish_count: usize,
@@ -153,7 +161,10 @@ pub struct GpuScene {
     /// are drawn in stages that end at each.
     stages: Vec<StackStage>,
     healed: Vec<[f32; 4]>,
-    heals: Vec<([f32; 8], [i64; 2])>,
+    heals: Vec<([f32; HEAL_FLOATS], [i64; 2])>,
+    /// What heals add along their strokes, a row of the stretch table for
+    /// each side's channel, from [`HEAL_ROWS_FROM`].
+    heal_rows: Vec<Vec<f32>>,
     rows: Vec<Vec<f32>>,
     finish_rows: Vec<[Vec<f32>; 3]>,
     masks: Vec<Vec<GpuSegment>>,
@@ -555,7 +566,7 @@ fn batch_picture(
             .map(|heal| crate::picture::LayerHeal {
                 layer: heal.layer - range.start,
                 mask: painted_at(Some(heal.mask)).unwrap_or(usize::MAX),
-                ..**heal
+                ..(*heal).clone()
             })
             .collect(),
         finish: steps
@@ -1025,19 +1036,15 @@ impl GpuScene {
                 healed_layers.len() - 1
             });
             scene.layers[heal.layer][5] = place as f32;
-            scene.heals.push((
-                [
-                    heal.layer as f32,
-                    if heal.before_transfer { 0.0 } else { 1.0 },
-                    heal.mask as f32,
-                    heal.shift,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ],
-                heal.offset,
-            ));
+            let mut packed = [0.0_f32; HEAL_FLOATS];
+            packed[..4].copy_from_slice(&[
+                heal.layer as f32,
+                if heal.before_transfer { 0.0 } else { 1.0 },
+                heal.mask as f32,
+                heal.shift,
+            ]);
+            packed[8..].copy_from_slice(&scene.pack_match(heal.matched.as_deref(), 1));
+            scene.heals.push((packed, heal.offset));
         }
         for (index, step) in picture.finish_steps().iter().enumerate() {
             if scene.finish.len() == MAX_FINISH_STEPS {
@@ -1131,6 +1138,38 @@ impl GpuScene {
             .collect();
         scene
     }
+    /// What a heal adds along its stroke, as the shaders read it: where the
+    /// surface's axis starts and its direction, then its length, how far
+    /// each side is from it, and the first of its rows of the stretch
+    /// table, -1 for a heal with none. The rows are the left side's
+    /// `channels` channels, then the right side's.
+    fn pack_match(
+        &mut self,
+        matched: Option<&crate::heal::HealMatch>,
+        channels: usize,
+    ) -> [f32; 8] {
+        let Some(matched) = matched else {
+            return [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0];
+        };
+        let first = HEAL_ROWS_FROM + self.heal_rows.len();
+        for side in 0..2 {
+            for channel in 0..channels {
+                self.heal_rows
+                    .push(matched.table_row(side, channel, STRETCH_TABLE_WIDTH));
+            }
+        }
+        [
+            matched.origin[0],
+            matched.origin[1],
+            matched.axis[0],
+            matched.axis[1],
+            matched.length,
+            matched.half_width,
+            first as f32,
+            0.0,
+        ]
+    }
+
     /// One step packed as the shaders read it, with a heal's offset.
     /// `local` says whether its neighborhoods can be measured: a Finish
     /// step's can, while there is room.
@@ -1143,8 +1182,10 @@ impl GpuScene {
         range: Option<crate::picture::RangeMask>,
         local: bool,
         index: usize,
-    ) -> ([f32; 20], Option<[i64; 2]>) {
-        let mut slot = [0.0_f32; 20];
+    ) -> ([f32; FINISH_FLOATS], Option<[i64; 2]>) {
+        let mut slot = [0.0_f32; FINISH_FLOATS];
+        // No heal's match, unless the step is one with one.
+        slot[26] = -1.0;
         slot[2] = mask;
         slot[3] = opacity.clamp(0.0, 1.0);
         // The range mask after the step's own range.x: low, high, feather.
@@ -1160,9 +1201,14 @@ impl GpuScene {
                 slot[0] = 2.0;
                 slot[1] = *amount;
             }
-            FinishKind::Heal { offset: by, shift } => {
+            FinishKind::Heal {
+                offset: by,
+                shift,
+                matched,
+            } => {
                 slot[0] = 3.0;
                 slot[8..11].copy_from_slice(shift);
+                slot[20..].copy_from_slice(&self.pack_match(matched.as_deref(), 3));
                 offset = Some(*by);
             }
             FinishKind::Stretch(plan) => {
@@ -1248,9 +1294,9 @@ struct Globals {
     screen: [f32; 4],
     counts: [f32; 4],
     layers: [[f32; LAYER_FLOATS]; MAX_LAYERS],
-    finish: [[f32; 20]; MAX_FINISH_STEPS],
+    finish: [[f32; FINISH_FLOATS]; MAX_FINISH_STEPS],
     healed: [[f32; 4]; MAX_HEALED_LAYERS],
-    heals: [[f32; 8]; MAX_HEALS],
+    heals: [[f32; HEAL_FLOATS]; MAX_HEALS],
     computed: [[f32; 16]; MAX_COMPUTED_MASKS],
     local: [f32; 4],
     area: [f32; 4],
@@ -2203,9 +2249,9 @@ impl GpuCompositor {
                 0.0,
             ],
             layers: [[0.0; LAYER_FLOATS]; MAX_LAYERS],
-            finish: [[0.0; 20]; MAX_FINISH_STEPS],
+            finish: [[0.0; FINISH_FLOATS]; MAX_FINISH_STEPS],
             healed: [[-1.0, -1.0, 0.0, 0.0]; MAX_HEALED_LAYERS],
-            heals: [[0.0; 8]; MAX_HEALS],
+            heals: [[0.0; HEAL_FLOATS]; MAX_HEALS],
             computed: [[0.0; 16]; MAX_COMPUTED_MASKS],
             local: [
                 scene.local.first().map_or(-1.0, |step| *step as f32),
@@ -2353,12 +2399,19 @@ impl GpuCompositor {
                     .enumerate()
                     .map(move |(channel, curve)| (LAYER_ROWS + 3 * table + channel, curve))
             });
+        let heal_rows = scene
+            .heal_rows
+            .iter()
+            .take(STRETCH_TABLE_ROWS - HEAL_ROWS_FROM)
+            .enumerate()
+            .map(|(row, values)| (HEAL_ROWS_FROM + row, values));
         let rows = scene
             .rows
             .iter()
             .take(LAYER_ROWS)
             .enumerate()
-            .chain(finish_rows);
+            .chain(finish_rows)
+            .chain(heal_rows);
         for (row, table) in rows {
             let target = &mut bits[row * STRETCH_TABLE_WIDTH..(row + 1) * STRETCH_TABLE_WIDTH];
             for (bits, value) in target.iter_mut().zip(table) {

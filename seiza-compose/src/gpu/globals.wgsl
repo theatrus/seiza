@@ -86,6 +86,14 @@ struct FinishStep {
     // of SDR white: 1 for SDR. y, z, w: the range mask by the luminance of
     // the picture beneath the step: low, high and feather, -1 for none.
     range: vec4f,
+    // For a heal, what it adds beside `shift`, which varies over its
+    // stroke. xy: where the surface's axis starts, in picture pixels.
+    // zw: the axis's direction.
+    matched: vec4f,
+    // x: the axis's length. y: how far each side is from the axis. z: the
+    // first of the surface's rows of the stretch table, or -1 for none:
+    // the left side's red, green and blue, then the right side's.
+    matched_rows: vec4f,
 }
 
 // How much of a layer or step a range mask lets apply at a brightness:
@@ -115,6 +123,12 @@ struct LayerHeal {
     what: vec4f,
     // xy: where the copy comes from, in surface pixels.
     offset: vec4f,
+    // What the heal adds beside `what.w`, which varies over its stroke, as
+    // a Finish step's: the surface's axis, then its length, its sides'
+    // distance and its first row, the left side's, with the right side's
+    // after it.
+    matched: vec4f,
+    matched_rows: vec4f,
 }
 
 // A mask computed at each pixel from one or two bands.
@@ -216,6 +230,44 @@ fn table_value(value: f32, row: f32) -> f32 {
         (row + 0.5) / size.y,
     );
     return textureSampleLevel(stretch_table, linear_sampler, at, 0.0).r;
+}
+
+// The picture's pixels at the center of a surface pixel.
+fn doc_of(pixel: vec2i) -> vec2f {
+    let clip = vec2f(
+        (f32(pixel.x) + 0.5) / globals.screen.x * 2.0 - 1.0,
+        1.0 - (f32(pixel.y) + 0.5) / globals.screen.y * 2.0,
+    );
+    return (clip - globals.view.zw) / globals.view.xy;
+}
+
+// One row of the stretch table at a place from 0 to 1 along it.
+fn table_along(place: f32, row: f32) -> f32 {
+    let size = vec2f(textureDimensions(stretch_table));
+    let at = vec2f(
+        (clamp(place, 0.0, 1.0) * (size.x - 1.0) + 0.5) / size.x,
+        (row + 0.5) / size.y,
+    );
+    return textureSampleLevel(stretch_table, linear_sampler, at, 0.0).r;
+}
+
+// What a heal adds at a place in the picture beside its shift, for one of
+// its `channels` channels: its surface's two sides at the place along the
+// axis, mixed by the place across it. As `HealMatch::at` in Rust.
+fn matched_at(surface: vec4f, rows: vec4f, doc: vec2f, channel: f32, channels: f32) -> f32 {
+    if rows.z < 0.0 {
+        return 0.0;
+    }
+    let offset = doc - surface.xy;
+    let along = dot(offset, surface.zw) / max(rows.x, 1.0e-6);
+    let across = clamp(
+        (offset.y * surface.z - offset.x * surface.w) / (2.0 * max(rows.y, 1.0e-6)) + 0.5,
+        0.0,
+        1.0,
+    );
+    let left = table_along(along, rows.z + channel);
+    let right = table_along(along, rows.z + channels + channel);
+    return mix(left, right, across);
 }
 
 // A stretch of the picture. Its three rows map red, green and blue. With

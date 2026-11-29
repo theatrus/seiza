@@ -23,7 +23,9 @@ edge-preserving base, so stars get no halos.
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and
 Tone's neighborhoods, reflected at the picture's edge, so any tiling gives
-the same pixels. Every
+the same pixels. `heal::fit_match` matches a heal's copy to the place it
+heals along the whole stroke, and `heal::find_source` chooses where a heal
+copies from. Every
 `combine_*` call below builds a picture and renders it here.
 
 With the default `gpu` feature, `gpu::GpuCompositor` draws the same picture
