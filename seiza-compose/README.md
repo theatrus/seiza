@@ -15,10 +15,16 @@ them on it.
 input through its `Transfer` (Seiza stretch curves, a sample domain,
 normalization) in a color, solid colors, groups, adjustments, and LRGB's
 luminance layers, limited by painted and computed masks, with heals and
-finishing steps (Seiza stretch plans, Tone and color, curves, saturation).
+finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
+color mixer, a color grading).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
 edge-preserving base, so stars get no halos.
+`grade::ColorMixer` changes the hue, saturation and luminance of each of
+eight ranges of hue, and `grade::ColorGrading` tints the shadows, midtones
+and highlights, as Lightroom's color panels do. Both work in OKLCh, so a
+hue shift keeps a color's brightness, and neither clips what is above SDR
+white.
 `render::render` renders one in tiles from a `Source` into a `Sink`, in
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and

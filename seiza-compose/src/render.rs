@@ -1136,6 +1136,22 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| saturated(*pixel, *amount, space))
             .collect(),
+        FinishKind::ColorMixer(mixer) => {
+            let (mixer, ok) = (mixer.resolved(), crate::grade::Oklab::of(space));
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| mixer.apply(*pixel, &ok))
+                .collect()
+        }
+        FinishKind::ColorGrading(grading) => {
+            let (grading, ok) = (grading.resolved(), crate::grade::Oklab::of(space));
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| grading.apply(*pixel, &ok))
+                .collect()
+        }
         FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }

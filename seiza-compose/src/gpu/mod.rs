@@ -56,8 +56,12 @@ const STRETCH_TABLE_ROWS: usize = HEAL_ROWS_FROM + 2 * MAX_HEALS + 6 * MAX_FINIS
 /// strokes: two for each heal of one layer and six for each step that
 /// heals, a row for each side's channel.
 const HEAL_ROWS_FROM: usize = LAYER_ROWS + 3 * MAX_FINISH_STEPS;
-/// The numbers of a Finish step as the shaders read it.
-const FINISH_FLOATS: usize = 28;
+/// The numbers of a Finish step as the shaders read it: 28, then the 24 a
+/// color mixer or a color grading packs.
+const FINISH_FLOATS: usize = 52;
+/// The first of a Finish step's numbers that hold a color mixer or a color
+/// grading.
+const FINISH_COLOR: usize = 28;
 /// The numbers of a heal of one layer as the shaders read it.
 const HEAL_FLOATS: usize = 16;
 /// The mask layer that holds the overlay.
@@ -189,6 +193,8 @@ pub struct GpuScene {
     masks: Vec<Vec<GpuSegment>>,
     /// The weights of the picture's luminance, from its working space.
     luma: [f32; 3],
+    /// The picture's working space, for the steps that work in OKLab.
+    space: crate::space::WorkingSpace,
     /// The brightest value the picture shows, which screen works up to.
     peak: f32,
     /// Each layered stretch the layers read: its constants as the shader
@@ -780,6 +786,7 @@ impl GpuScene {
     fn pack(picture: &Picture, inputs: &[GpuInput], start: (usize, usize), naming: Naming) -> Self {
         let mut scene = Self {
             luma: picture.space.luma_weights(),
+            space: picture.space,
             peak: picture.peak(),
             ..Self::default()
         };
@@ -1205,6 +1212,7 @@ impl GpuScene {
         let mut slot = [0.0_f32; FINISH_FLOATS];
         // No heal's match, unless the step is one with one.
         slot[26] = -1.0;
+        let color = FINISH_COLOR..FINISH_COLOR + 24;
         slot[2] = mask;
         slot[3] = opacity.clamp(0.0, 1.0);
         // The range mask after the step's own range.x: low, high, feather.
@@ -1227,8 +1235,16 @@ impl GpuScene {
             } => {
                 slot[0] = 3.0;
                 slot[8..11].copy_from_slice(shift);
-                slot[20..].copy_from_slice(&self.pack_match(matched.as_deref(), 3));
+                slot[20..28].copy_from_slice(&self.pack_match(matched.as_deref(), 3));
                 offset = Some(*by);
+            }
+            FinishKind::ColorMixer(mixer) => {
+                slot[0] = 6.0;
+                slot[color].copy_from_slice(&mixer.resolved().packed());
+            }
+            FinishKind::ColorGrading(grading) => {
+                slot[0] = 7.0;
+                slot[color].copy_from_slice(&grading.resolved().packed());
             }
             FinishKind::Stretch(plan) => {
                 let curves = plan.curves();
@@ -1323,6 +1339,8 @@ struct Globals {
     layered: [[f32; LAYERED_CONSTANTS]; MAX_LAYERED],
     stage: [f32; 4],
     outputs: [f32; 4],
+    to_lms: [[f32; 4]; 3],
+    from_lms: [[f32; 4]; 3],
 }
 
 /// Where the picture sits in the area drawn.
@@ -2278,6 +2296,7 @@ impl GpuCompositor {
             |radius: usize| (radius as f64 * view.zoom).round().min(MAX_WINDOW_RADIUS) as f32;
         let (width, height) = (f64::from(rect[2]), f64::from(rect[3]));
         let scale = [2.0 * view.zoom / width, -2.0 * view.zoom / height];
+        let oklab = crate::grade::Oklab::of(scene.space);
         let mut globals = Globals {
             view: [
                 scale[0] as f32,
@@ -2326,6 +2345,8 @@ impl GpuCompositor {
                 let (depth, flattened) = scene.carried.unwrap_or_default();
                 [0.0, depth as f32, flattened as f32, 0.0]
             },
+            to_lms: oklab.to_lms.map(|[l, m, s]| [l, m, s, 0.0]),
+            from_lms: oklab.from_lms.map(|[l, m, s]| [l, m, s, 0.0]),
         };
         for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
             *slot = *constants;

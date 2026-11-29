@@ -660,6 +660,14 @@ pub enum FinishKind {
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
+    /// A color mixer: the hue, saturation and luminance of each of eight
+    /// ranges of hue. Values above SDR white are changed as those beneath
+    /// it and are not clipped.
+    ColorMixer(crate::grade::ColorMixer),
+    /// A color grading: a tint and a luminance for the shadows, the
+    /// midtones, the highlights and the whole picture. Values above SDR
+    /// white are highlights in full and are not clipped.
+    ColorGrading(crate::grade::ColorGrading),
     /// Where the step's mask is painted, the picture from `offset` pixels
     /// away, with `shift` added, and with `matched`, an amount that varies
     /// over the stroke so the copy meets the place healed all along it.

@@ -1792,3 +1792,159 @@ fn what_a_later_batch_leaves_out_is_named_by_its_place_in_the_picture() {
         ["a heal of layer 27"]
     );
 }
+
+/// A color mixer and a color grading, as steps on the picture and as steps
+/// in the stack, under opacity, a painted mask and a range mask, in an SDR
+/// picture and in an HDR one whose values rise above SDR white, are drawn
+/// on the GPU as the CPU renders them.
+#[test]
+fn a_color_mixer_and_a_color_grading_match_the_cpu() {
+    use seiza_compose::grade::{ColorGrading, ColorMixer, Grade, HueAdjust};
+    use seiza_compose::picture::{
+        Adjustment, FinishKind, FinishStep, InputRead, Layer, LayerKind, RangeMask, Transfer,
+        TransferStage,
+    };
+    use seiza_compose::space::WorkingSpace;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let adjust = |hue, saturation, luminance| HueAdjust {
+        hue,
+        saturation,
+        luminance,
+    };
+    let mixer = FinishKind::ColorMixer(ColorMixer {
+        red: adjust(0.8, 0.5, -0.6),
+        orange: adjust(-0.4, -0.7, 0.5),
+        green: adjust(-1.0, 1.0, 1.0),
+        aqua: adjust(0.6, -1.0, 0.0),
+        blue: adjust(0.3, 0.6, -1.0),
+        magenta: adjust(-0.7, 0.4, 0.8),
+        ..ColorMixer::default()
+    });
+    let grade = |hue, saturation, luminance| Grade {
+        hue,
+        saturation,
+        luminance,
+    };
+    let grading = FinishKind::ColorGrading(ColorGrading {
+        shadows: grade(230.0, 0.9, -0.6),
+        midtones: grade(20.0, 0.5, 0.4),
+        highlights: grade(55.0, 1.0, 1.0),
+        global: grade(300.0, 0.3, -0.2),
+        blending: 0.7,
+        balance: -0.4,
+    });
+    // Three colors, lifted so an HDR picture reaches above SDR white.
+    let layers = |stops: f32| {
+        vec![
+            Layer::added(read(0), [1.0, 0.25, 0.1]),
+            Layer::added(read(1), [0.1, 0.8, 0.9]),
+            Layer::added(read(2), [0.3, 0.1, 0.9]),
+            Layer::new(LayerKind::Adjustment(Adjustment::Exposure(stops))),
+        ]
+    };
+    let step = |kind: &FinishKind| FinishStep {
+        kind: kind.clone(),
+        opacity: 1.0,
+        mask: None,
+        range: None,
+    };
+    let masks = vec![common::layered_stroke([120.0, 90.0], [400.0, 300.0], 70.0)];
+    let range = Some(RangeMask {
+        low: 0.25,
+        high: 2.0,
+        feather: 0.15,
+    });
+    for (name, space, headroom, stops) in [
+        ("sdr", WorkingSpace::Srgb, 0.0, 0.0),
+        ("hdr", WorkingSpace::Rec2020, 2.0, 1.2),
+    ] {
+        let shell = Picture {
+            layers: layers(stops),
+            masks: masks.clone(),
+            space,
+            headroom,
+            ..Picture::default()
+        };
+        let Some((plain, _)) = both(&shell, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let above = plain.iter().filter(|value| **value > 1.0).count();
+        if headroom > 0.0 {
+            assert!(above > 1000, "the picture reaches above SDR white: {above}");
+        }
+        // Each step whole; then both with opacity, a painted mask and a
+        // range mask; then both in the stack, one inside a group.
+        let whole = |kind: &FinishKind| Picture {
+            finish: vec![step(kind)],
+            ..shell.clone()
+        };
+        let limited = Picture {
+            finish: vec![
+                FinishStep {
+                    opacity: 0.6,
+                    mask: Some(0),
+                    ..step(&mixer)
+                },
+                FinishStep {
+                    range,
+                    ..step(&grading)
+                },
+            ],
+            ..shell.clone()
+        };
+        let mut stacked = shell.clone();
+        stacked.layers.insert(
+            2,
+            Layer {
+                opacity: 0.8,
+                mask: Some(0),
+                ..Layer::new(LayerKind::Step(grading.clone()))
+            },
+        );
+        stacked.layers.insert(0, Layer::new(LayerKind::GroupBegin));
+        stacked.layers.insert(
+            2,
+            Layer {
+                range,
+                ..Layer::new(LayerKind::Step(mixer.clone()))
+            },
+        );
+        stacked.layers.insert(3, Layer::new(LayerKind::GroupEnd));
+        for (kind, picture) in [
+            ("mixer", whole(&mixer)),
+            ("grading", whole(&grading)),
+            ("limited", limited),
+            ("stacked", stacked),
+        ] {
+            let (cpu, gpu) = both(&picture, &images).unwrap();
+            // The step changes the picture, and keeps what is above white
+            // above it.
+            let changed = cpu
+                .iter()
+                .zip(&plain)
+                .filter(|(a, b)| (*a - *b).abs() > 0.02)
+                .count();
+            assert!(changed > 10_000, "{name} {kind}: {changed} values changed");
+            let kept = cpu.iter().filter(|value| **value > 1.0).count();
+            eprintln!("{name} {kind}: {kept} values above white, {above} before");
+            if headroom > 0.0 {
+                assert!(kept > 1000, "{name} {kind}: {kept} above white");
+            }
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            eprintln!("{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+            assert!(
+                mean < 2e-3 && p99 < 1e-2,
+                "{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+        }
+    }
+}

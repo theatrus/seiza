@@ -50,7 +50,7 @@ fn maps_pixels(step: FinishStep) -> bool {
 // A step that maps each pixel alone, or a Tone step that reads the windows
 // around `pixel`.
 fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
-    if step.kind.x > 4.5 {
+    if step.kind.x > 4.5 && step.kind.x < 5.5 {
         if step.local.z > 0.5 {
             let layer = i32(step.local.z) - 1;
             return tone(

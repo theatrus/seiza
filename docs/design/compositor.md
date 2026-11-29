@@ -71,7 +71,8 @@ A `Picture` lists:
   them. The GPU reads each surface from rows of the stretch table, so it
   adds what the CPU adds.
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
-  plans), Tone and color, curves and saturation, heals.
+  plans), Tone and color, curves and saturation, a color mixer and a color
+  grading, heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,
   which changes what is beneath it: inside a group, the group's members
   beneath it; at the top, every layer beneath it. Its opacity, masks and
@@ -113,6 +114,38 @@ core, is not taken for one. Each Tone step that reads neighborhoods adds
 its window to a tile's margin, since it reads around a picture an earlier
 one already read around. With none of these controls set, the step is a
 curve of each pixel's luminance, as before.
+
+## Color mixer and color grading
+
+`seiza_compose::grade` holds two steps modeled on Lightroom's color panels.
+Each maps a pixel alone, so it adds nothing to a tile's margin, and each is
+a `FinishKind`: a step on the picture or, as `LayerKind::Step`, an
+adjustment layer in the stack, with the opacity and masks of any step.
+
+Both work in OKLCh, the polar form of OKLab. HSV and HSL are cheaper, but
+their value and lightness are not how bright a color looks: a blue turned
+to yellow in HSV is several times brighter. OKLab's lightness follows the
+eye closely, so a hue turned or a chroma scaled at one lightness leaves the
+picture's brightness nearly as it was. A pixel is decoded from the sRGB
+curve to light, taken to OKLab through the working space's primaries,
+changed, and brought back. A result outside the working space is
+desaturated toward the gray of its luminance until no channel is negative.
+
+| Step | Controls | What they do |
+|---|---|---|
+| `ColorMixer` | Hue, Saturation and Luminance for each of red, orange, yellow, green, aqua, blue, purple and magenta, each from -1 to 1 | A range's center is the OKLab hue of that color at full strength in sRGB. A color between two centers takes a smoothstep mix of the two ranges' settings, so the eight weights add up to 1 at every hue and have no slope at a center. Hue at 1 turns a color at the center to the next range's center, and at -1 to the one before. Saturation multiplies the chroma by 1 plus the setting. Luminance multiplies the light by 2 to the setting, in stops, fading to nothing toward gray, which has no hue. |
+| `ColorGrading` | Hue (0 to 360 on the color wheel), Saturation (0 to 1) and Luminance (-1 to 1) for the shadows, the midtones, the highlights and the whole picture; Blending (0 to 1); Balance (-1 to 1) | A pixel's luminance, with the working space's weights, places it among three tonal ranges whose weights add up to 1. Blending sets the width of the ramps between them, from a fifth to four fifths of the range from black to white. Balance moves the middle, so more of the picture counts as highlights above 0 and as shadows below. Saturation adds chroma of the range's hue in proportion to the pixel's lightness, up to 0.12 of it. Luminance multiplies the light by 2 to half the setting, in stops. |
+
+Above SDR white no control clips. A hue shift, a saturation change and a
+tint keep a pixel's OKLab lightness, so the brighter of two pixels stays
+the brighter. A luminance change is a multiple of the light. A color
+grading reads a pixel above white as a highlight in full, so every such
+pixel gets one factor. Neither step limits its result to the picture's
+peak.
+
+On the GPU each step is computed in the shader from the same resolved
+numbers the CPU uses (`ResolvedMixer`, `ResolvedGrading`), with the working
+space's matrices to and from OKLab's cone responses in the globals.
 
 A pixel any layer's input does not cover is not covered in the output: it
 is `NaN`, as `combine_*` return today.

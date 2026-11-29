@@ -121,17 +121,17 @@ fn signed_encode(light: f32) -> f32 {
     extended_srgb_encode(light.abs()).copysign(light)
 }
 
-fn apply(matrix: [[f32; 3]; 3], color: [f32; 3]) -> [f32; 3] {
+pub(crate) fn apply(matrix: [[f32; 3]; 3], color: [f32; 3]) -> [f32; 3] {
     matrix.map(|row| row[0].mul_add(color[0], row[1].mul_add(color[1], row[2] * color[2])))
 }
 
-fn multiply(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+pub(crate) fn multiply(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     std::array::from_fn(|row| {
         std::array::from_fn(|column| (0..3).map(|k| a[row][k] * b[k][column]).sum())
     })
 }
 
-fn inverse(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+pub(crate) fn inverse(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let m = m.map(|row| row.map(f64::from));
     let cofactor =
         |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];

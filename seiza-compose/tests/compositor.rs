@@ -388,6 +388,107 @@ fn a_step_changes_only_what_is_beneath_it() {
     assert!(close(&grouped, &sum, 1e-6));
 }
 
+/// A color mixer and a color grading are steps like any other: on the
+/// picture or in the stack they give each pixel what `apply` gives it, and
+/// a painted mask and an opacity limit them.
+#[test]
+fn color_steps_apply_to_each_pixel_within_their_mask_and_opacity() {
+    use seiza_compose::grade::{ColorGrading, ColorMixer, Grade, HueAdjust};
+    use seiza_compose::picture::{FinishKind, FinishStep};
+    let (inputs, read) = stacked_inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let region = whole(&inputs[0]);
+    let mixer = ColorMixer {
+        red: HueAdjust {
+            hue: 0.7,
+            saturation: 0.5,
+            luminance: -0.4,
+        },
+        green: HueAdjust {
+            hue: -1.0,
+            saturation: -0.6,
+            luminance: 0.8,
+        },
+        ..ColorMixer::default()
+    };
+    let grading = ColorGrading {
+        shadows: Grade {
+            hue: 220.0,
+            saturation: 0.8,
+            luminance: -0.5,
+        },
+        highlights: Grade {
+            hue: 45.0,
+            saturation: 0.6,
+            luminance: 0.5,
+        },
+        ..ColorGrading::default()
+    };
+    let layers = vec![
+        Layer::added(read(0), [1.0, 0.2, 0.1]),
+        Layer::added(read(1), [0.1, 0.9, 0.3]),
+    ];
+    let plain = Picture {
+        layers: layers.clone(),
+        masks: vec![common::stroke([60.0, 60.0], [150.0, 110.0], 30.0)],
+        ..Picture::default()
+    };
+    let before = render(&plain, &images, region, 4096);
+    let space = plain.space;
+    type Apply<'a> = &'a dyn Fn([f32; 3]) -> [f32; 3];
+    let kinds: [(FinishKind, Apply); 2] = [
+        (FinishKind::ColorMixer(mixer), &|color| {
+            mixer.apply(color, space)
+        }),
+        (FinishKind::ColorGrading(grading), &|color| {
+            grading.apply(color, space)
+        }),
+    ];
+    for (kind, apply) in kinds {
+        let wanted: Vec<f32> = before
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| apply(*pixel))
+            .collect();
+        assert!(
+            !close(&wanted, &before, 0.05),
+            "the step changes the picture"
+        );
+        let finished = |opacity, mask| Picture {
+            finish: vec![FinishStep {
+                kind: kind.clone(),
+                opacity,
+                mask,
+                range: None,
+            }],
+            ..plain.clone()
+        };
+        let whole_step = render(&finished(1.0, None), &images, region, 64);
+        assert!(close(&whole_step, &wanted, 1e-6));
+        let mut stacked = plain.clone();
+        stacked.layers.push(step(kind.clone()));
+        let in_stack = render(&stacked, &images, region, 4096);
+        assert!(
+            in_stack
+                .iter()
+                .zip(&whole_step)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        // Under a mask at half opacity: untouched outside the stroke, and
+        // halfway to the step's result where the stroke covers in full.
+        let limited = render(&finished(0.5, Some(0)), &images, region, 4096);
+        let at = |x: usize, y: usize| (y * region.width + x) * 3;
+        let (outside, inside) = (at(200, 20), at(100, 82));
+        assert_eq!(limited[outside..outside + 3], before[outside..outside + 3]);
+        for channel in inside..inside + 3 {
+            let halfway = (before[channel] + wanted[channel]) / 2.0;
+            assert!((limited[channel] - halfway).abs() < 1e-6);
+        }
+        assert!((wanted[inside] - before[inside]).abs() > 0.01);
+    }
+}
+
 /// Steps in the stack that read neighboring pixels, a local Tone step and
 /// a heal, give the same pixels in any tiling: a tile reads far enough
 /// around it for each.
