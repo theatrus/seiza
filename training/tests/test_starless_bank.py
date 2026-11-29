@@ -136,6 +136,31 @@ def test_the_brightest_stars_carry_halos_wider_than_their_stamps():
     assert annulus({"light": halos}, bright, 30, 40) > 20 * own
 
 
+def test_a_halo_reaches_as_far_as_its_light_stays_over_the_noise(monkeypatch):
+    # A halo's reach is where its profile falls to HALO_FADE of the noise.
+    for light, fwhm, beta in ((1e6, 10.0, 1.2), (3e4, 6.0, 1.8)):
+        reach = bank.halo_reach(light, fwhm, beta, 2.0)
+        alpha = fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / beta) - 1.0))
+        middle = light * (beta - 1.0) / (math.pi * alpha**2)
+        assert middle * (1 + reach**2 / alpha**2) ** -beta == pytest.approx(bank.HALO_FADE * 2.0, rel=1e-6)
+    assert bank.halo_reach(1e12, 10.0, 1.1, 2.0) == bank.HALO_REACH
+    assert bank.halo_reach(1.0, 10.0, 1.5, 2.0) == 20.0
+    # On 2 px stars, a bright star's shallow halo runs on far past the 6 × 8
+    # star widths (48 px) its stamps once ended at, past the window's edge.
+    monkeypatch.setattr(bank, "HALO_BETA", (1.2, 1.2))
+    monkeypatch.setattr(bank, "HALO_LIGHT", (0.1, 0.1))
+    monkeypatch.setattr(bank, "RING_SHARE", 0.0)
+    plain = stars.moffat_stamp(bank.WIDE_STAMP, 2.0, 3.0)
+    telescope = bank.Telescope(stamp=plain, fwhm=2.0)
+    sky, table, summary, noise = one_bright_star_case(np.random.default_rng(6))
+    summary = dict(summary, fwhm_px=2.0, clip_level=None)
+    made = bank.composite(sky, table, summary, telescope, np.random.default_rng(16), noise)
+    bright = made["placed"][np.argmin(made["placed"][:, 2])]
+    halos = {"light": made["halos"]}
+    assert annulus(halos, bright, 60, 80) > 0.25 * 2.0
+    assert annulus(halos, bright, 60, 80) < annulus(halos, bright, 30, 40)
+
+
 def test_a_bright_star_is_drawn_as_far_as_its_light_reaches(monkeypatch):
     monkeypatch.setattr(bank, "HALO_STARS", 0.0)
     plain = stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 1.5)

@@ -70,8 +70,10 @@ from .store import Store
 # sources not taken out). 6: a quarter of the made galaxies thin discs seen
 # edge-on, each sampled finer wherever its disc is thin. 7: large made
 # galaxies, one in some windows, their bulges up to bright stars' peaks; no
-# made star brighter than its stack allows (`PEAK_OVER_CLIP`).
-BANK_VERSION = 7
+# made star brighter than its stack allows (`PEAK_OVER_CLIP`). 8: halos
+# drawn as far as their light reaches (`halo_reach`), with tails as shallow
+# as real ones (`HALO_BETA`).
+BANK_VERSION = 8
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
 # network reads, made from the input alone (`image_sigma`); where the loss
@@ -135,6 +137,16 @@ WING_BETA = (1.8, 3.0)
 HALO_STARS = 0.005
 HALO_LIGHT = (0.005, 0.15)
 HALO_WIDTH = (3.0, 8.0)
+# A halo's tail falls as a Moffat of `HALO_BETA`: real ones fall as r^-2 to
+# r^-2.5 past a few star widths (β 1 to 1.25). Its stamp reaches as far as
+# its light stays over `HALO_FADE` of the noise, `HALO_REACH` px at most: on
+# a 254-frame stack of 2.1 px stars, a G 4 star's halo stands 45 times the
+# noise at 20 px, 10 at 36 and 2 to 3 at 60 to 80 px (2026-11-29). Stamps of
+# 6 × 8 star widths ended such halos at 50 px, and runs left a bright ring
+# there and a dark disc inside it.
+HALO_BETA = (1.1, 2.0)
+HALO_FADE = 0.05
+HALO_REACH = 511
 RING_SHARE = 0.3
 RING_LIGHT = (0.002, 0.02)
 RING_RADIUS = (6.0, 20.0)
@@ -464,6 +476,17 @@ def large_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray,
     return places
 
 
+def halo_reach(light: float, fwhm: float, beta: float, floor: float) -> float:
+    """How far a halo of `light`, a Moffat profile of `fwhm` and `beta` (over
+    1), stays over `HALO_FADE` of the noise `floor`: `HALO_REACH` px at most,
+    and two of its widths at least."""
+    alpha = fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / beta) - 1.0))
+    middle = light * (beta - 1.0) / (math.pi * alpha**2)
+    over = middle / (HALO_FADE * floor) if floor > 0 else math.inf
+    reach = alpha * math.sqrt(over ** (1.0 / beta) - 1.0) if over > 1.0 else 0.0
+    return float(min(max(reach, 2.0 * fwhm), HALO_REACH))
+
+
 def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: float) -> None:
     """Add `flux` × `stamp`, centred at (x, y), to `light`, clipped at its
     edges: moved within its pixel by Lanczos-3, as the fit draws a star
@@ -534,9 +557,10 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
         if spikes is not None:
             add_star(spike_light, spikes, x, y, flux)
         if magnitude <= halo_cut:
-            size = 2 * int(min(height, width, 6 * HALO_WIDTH[1] * fwhm) // 2) - 1
             share = log_uniform(rng, HALO_LIGHT)
-            halo = rounded(stars.halo_wings(size, rng.uniform(*HALO_WIDTH) * fwhm, rng.uniform(1.2, 2.0)))
+            wide, beta = rng.uniform(*HALO_WIDTH) * fwhm, rng.uniform(*HALO_BETA)
+            size = 2 * math.ceil(halo_reach(flux * share, wide, beta, floor)) + 1
+            halo = rounded(stars.halo_wings(size, wide, beta))
             for target in (light, halo_light):
                 add_star(target, halo, x, y, flux * share)
             if rng.random() < RING_SHARE:
