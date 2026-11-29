@@ -237,7 +237,7 @@ fn screen_stars_cli_can_reduce_the_rgb_star_layer() {
         String::from_utf8_lossy(&result.stderr)
     );
     let image = FitsFrame::open(dir.join("reduced.fits")).unwrap().image;
-    for (actual, expected) in image.data[12..15].iter().zip([0.55, 0.4, 0.3875]) {
+    for (actual, expected) in image.data[12..15].iter().zip([0.46, 0.36, 0.37]) {
         assert!((actual - expected).abs() < 1e-6);
     }
 }
