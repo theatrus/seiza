@@ -21,7 +21,8 @@ reflection is not centred), each a stamp of unit light to be scaled.
 
 A galaxy is not a star, and the small ones look like stars: a disc and a
 bulge (`galaxy_stamp`, Sérsic profiles of index 1 and 4) of unit light,
-blurred by the telescope as its stars are.
+blurred by the telescope as its stars are; a near one many pixels across,
+its disc wound into arms (`large_galaxy_parts`).
 """
 
 from __future__ import annotations
@@ -36,6 +37,11 @@ import numpy as np
 # odd, so the middle pixel's centre is a fine sample, where the pattern's
 # middle is put.
 OVERSAMPLE = 5
+# A large galaxy's bulge is drawn `BULGE_REACH` of its half-light radii
+# out, sampled finer where it is under `BULGE_FINE` px across its minor
+# axis's half-light radius.
+BULGE_REACH = 20.0
+BULGE_FINE = 4.0
 # The broad filters' wavelengths, relative to their middle, summed over.
 BROAD = (0.8, 0.9, 1.0, 1.1, 1.2)
 NARROW = (1.0,)
@@ -177,6 +183,37 @@ def galaxy_stamp(size: int, disc: float, bulge: float, bulge_share: float, disc_
         light += share * profile / profile.sum()
     pixels = light.reshape(size, oversample, size, oversample).sum(axis=(1, 3))
     return pixels / pixels.sum()
+
+
+def large_galaxy_parts(size: int, disc: float, bulge: float, disc_ratio: float, bulge_ratio: float,
+                       angle_deg: float, arms: float = 0.0, pitch_deg: float = 20.0,
+                       arm_phase: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """A large galaxy's disc and bulge, each of unit light on a size × size
+    stamp centred on its middle pixel, before the telescope's blur: as
+    `galaxy_stamp`'s, but the disc, many pixels across, sampled at the
+    pixels, and the bulge `BULGE_REACH` of its radii out, sampled
+    `OVERSAMPLE` times finer where it is small. The disc can be wound into
+    two arms: its light times 1 + `arms` cos(2(φ − ln(r / disc) /
+    tan(pitch)) + phase), in the disc's plane, the arms fading in toward
+    the middle."""
+    centre = (size - 1) / 2.0
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float64) - centre
+    angle = math.radians(angle_deg)
+    along = xx * math.cos(angle) + yy * math.sin(angle)
+    across = (-xx * math.sin(angle) + yy * math.cos(angle)) / disc_ratio
+    radius = np.hypot(along, across)
+    light = sersic(radius, disc, 1.0)
+    if arms > 0.0:
+        wound = 2.0 * (np.arctan2(across, along)
+                       - np.log(np.maximum(radius, 0.5) / disc) / math.tan(math.radians(pitch_deg))) + arm_phase
+        light = light * (1.0 + arms * (1.0 - np.exp(-((radius / (0.5 * disc)) ** 2))) * np.cos(wound))
+    reach = min(size, 2 * int(math.ceil(BULGE_REACH * bulge)) + 1)
+    start = (size - reach) // 2
+    middle = np.zeros((size, size))
+    middle[start:start + reach, start:start + reach] = galaxy_stamp(
+        reach, 1.0, bulge, 1.0, 1.0, bulge_ratio, angle_deg,
+        oversample=OVERSAMPLE if bulge * bulge_ratio < BULGE_FINE else 1)
+    return light / light.sum(), middle / middle.sum()
 
 
 def reflection_ring(size: int, radius: float, width: float, x: float = 0.0, y: float = 0.0) -> np.ndarray:

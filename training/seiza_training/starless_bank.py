@@ -68,8 +68,9 @@ from .store import Store
 # transform (`add_star`). 5: made galaxies, kept in the starless truth, and
 # the clean sky's galaxies' ellipses, on clean skies of version 4 (galaxies'
 # sources not taken out). 6: a quarter of the made galaxies thin discs seen
-# edge-on, each sampled finer wherever its disc is thin.
-BANK_VERSION = 6
+# edge-on, each sampled finer wherever its disc is thin. 7: large made
+# galaxies, one in some windows, their bulges up to bright stars' peaks.
+BANK_VERSION = 7
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
 # network reads, made from the input alone (`image_sigma`); where the loss
@@ -157,6 +158,33 @@ GALAXY_CORE = (0.5, 2.0)
 GALAXY_REACH = 6.0
 GALAXY_BLUR = 3.0
 GALAXY_FINE = 2.0
+# Large galaxies, as a near one fills a window and its bulge looks like a
+# bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
+# within the window's middle `LARGE_MIDDLE` of its side, its disc of
+# half-light radius `LARGE_DISC` px and axis ratio `LARGE_RATIO`, its bulge
+# `LARGE_BULGE` star widths (at most half the disc's) of axis ratio
+# `GALAXY_BULGE_RATIO`, and `LARGE_ARMED` of them wound into two arms of
+# `LARGE_ARMS` of the disc's light, pitched `LARGE_PITCH` degrees
+# (`starless_stars.large_galaxy_parts`). The disc's middle is `LARGE_LIGHT`
+# times the noise, and the bulge's, blurred, `LARGE_BULGE_PEAK` times the
+# disc's (each evenly in the logarithm): up to a bright star's peak, and
+# past where the stack clips. `GALAXY_LISTED` of them carry a catalogue
+# source at their middle, the light of its blurred galaxy within a star's
+# width of it times `LARGE_CORE`. Its stamp reaches `LARGE_REACH` disc
+# radii, and at most `LARGE_STAMP` px across.
+LARGE_SHARE = 0.2
+LARGE_MIDDLE = 0.75
+LARGE_DISC = (15.0, 150.0)
+LARGE_RATIO = (0.3, 1.0)
+LARGE_BULGE = (1.0, 12.0)
+LARGE_ARMED = 0.6
+LARGE_ARMS = (0.2, 0.8)
+LARGE_PITCH = (10.0, 30.0)
+LARGE_LIGHT = (2.0, 300.0)
+LARGE_BULGE_PEAK = (1.0, 100.0)
+LARGE_CORE = (0.5, 1.5)
+LARGE_REACH = 5.0
+LARGE_STAMP = 2047
 
 
 def log_uniform(rng: np.random.Generator, bounds: tuple[float, float]) -> float:
@@ -367,6 +395,62 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
     return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
 
 
+def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], scale: tuple[float, float],
+                   telescope: Telescope, floor: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """A large galaxy at each of `places` (the module's `LARGE_*`) for a
+    composite of `shape` whose noise is `floor`: their light, noise-free,
+    and the catalogue sources some carry, as (x, y, magnitude, flux)."""
+    light = np.zeros(shape, dtype=np.float64)
+    listed: list[tuple[float, float, float, float]] = []
+    slope, zero = scale
+    fwhm = telescope.fwhm
+    for x, y in places:
+        disc = log_uniform(rng, LARGE_DISC)
+        bulge = min(fwhm * log_uniform(rng, LARGE_BULGE), 0.5 * disc)
+        ratio, bulge_ratio = rng.uniform(*LARGE_RATIO), rng.uniform(*GALAXY_BULGE_RATIO)
+        armed = rng.random() < LARGE_ARMED
+        arms = rng.uniform(*LARGE_ARMS) if armed else 0.0
+        pitch, phase, angle = rng.uniform(*LARGE_PITCH), rng.uniform(0.0, 2.0 * math.pi), rng.uniform(0.0, 180.0)
+        middle = log_uniform(rng, LARGE_LIGHT) * floor
+        peak = log_uniform(rng, LARGE_BULGE_PEAK) * middle
+        is_listed = rng.random() < GALAXY_LISTED
+        core = rng.uniform(*LARGE_CORE)
+        half = min(LARGE_STAMP // 2, int(math.ceil(LARGE_REACH * disc + GALAXY_BLUR * fwhm)))
+        size = 2 * half + 1
+        blur = cropped(blur_for(telescope, x, y), size)
+        disc_light, bulge_light = stars.large_galaxy_parts(size, disc, bulge, ratio, bulge_ratio, angle, arms,
+                                                           pitch, phase)
+        disc_light = rounded(disc_light, inner=0.8)
+        # The disc's middle before the blur (its arms fade in toward it).
+        disc_flux = middle / float(disc_light[half, half])
+        bulge_blurred = np.clip(stars.convolved(bulge_light, blur), 0.0, None)
+        blurred = (disc_flux * np.clip(stars.convolved(disc_light, blur), 0.0, None)
+                   + peak / float(bulge_blurred.max()) * bulge_blurred)
+        flux = float(blurred.sum())
+        add_star(light, blurred / flux, x, y, flux)
+        if is_listed:
+            within = blurred[radii(size) <= fwhm].sum() * core
+            magnitude = (-2.5 * math.log10(within) - zero) / slope
+            listed.append((x, y, magnitude, within))
+    return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
+
+
+def large_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray,
+                 rng: np.random.Generator) -> list[tuple[float, float]]:
+    """Where a composite's large galaxies go: in `LARGE_SHARE` of its
+    windows (top left `corners`, `side` across), one each, within the
+    window's middle `LARGE_MIDDLE`, where the sky is finite."""
+    margin = side * (1.0 - LARGE_MIDDLE) / 2.0
+    places = []
+    for top, left in corners:
+        if rng.random() >= LARGE_SHARE:
+            continue
+        x, y = left + rng.uniform(margin, side - margin), top + rng.uniform(margin, side - margin)
+        if finite[int(round(y)), int(round(x))]:
+            places.append((x, y))
+    return places
+
+
 def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: float) -> None:
     """Add `flux` × `stamp`, centred at (x, y), to `light`, clipped at its
     edges: moved within its pixel by Lanczos-3, as the fit draws a star
@@ -387,8 +471,10 @@ def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: flo
 
 
 def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
-              rng: np.random.Generator, noise: np.ndarray) -> dict[str, Any]:
-    """`sky` with stars and galaxies put back (the module's list): the input,
+              rng: np.random.Generator, noise: np.ndarray,
+              large_at: list[tuple[float, float]] | None = None) -> dict[str, Any]:
+    """`sky` with stars and galaxies put back (the module's list), a large
+    galaxy at each of `large_at` (`large_galaxies`): the input,
     both truths, the stars' noise-free light and, of it, the halos' and
     rings' (`halos`) and the diffraction spikes' (`spikes`), the stars as (x,
     y, magnitude, flux) in the order they were put, the galaxies' light
@@ -439,6 +525,9 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
                     add_star(target, ring, x, y, ring_flux)
         placed.append((x, y, float(magnitude), flux))
     galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng)
+    if large_at:
+        large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng)
+        galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
     photon = float(summary.get("photon_term") or 0.0)
     shot = rng.standard_normal((height, width)) * np.sqrt(photon * np.clip(light, 0, None))
     starless = sky.astype(np.float64)
@@ -545,22 +634,25 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
         galaxy_mask = starless_sky.galaxy_mask(starless_sky.galaxies_of(here), sky.shape)
         found = []
         noise_sky = image_sigma(sky).astype(np.float32)
+        # Only the clean sky's own mask is kept out of the loss, where its
+        # truth is not to be trusted; where the fit fails is where healing is
+        # learned. A composite is finite where its sky is.
+        valid = np.isfinite(sky) & ~mask
         for draw in range(draws):
             rng = np.random.default_rng([seed, int(hashlib.sha256(product["id"].encode()).hexdigest()[:8], 16), draw])
+            # The windows first, so that large galaxies can be put in some.
+            corners = window_corners(valid, side, windows, rng)
             telescope = source_telescope(store, product, rng, fwhm)
-            made = composite(sky, table, summary, telescope, rng, noise_sky)
+            made = composite(sky, table, summary, telescope, rng, noise_sky,
+                             large_places(corners, side, np.isfinite(sky), rng))
             noise = image_sigma(made["input"]).astype(np.float32)
             fit = fitted(made, noise, clip, fwhm)
-            # Only the clean sky's own mask is kept out of the loss, where its
-            # truth is not to be trusted; where the fit fails is where healing
-            # is learned.
-            valid = np.isfinite(made["input"]) & np.isfinite(sky) & ~mask
             plane = points_plane(catalogued(made), sky.shape)
             full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
                     "fit_model": fit["model"], "noise": noise, "valid": valid.astype(np.uint8), "points": plane,
                     "halos": made["halos"], "spikes": made["spikes"], "galaxies": made["galaxies"],
                     "galaxy_mask": galaxy_mask.astype(np.uint8)}
-            for top, left in window_corners(valid, side, windows, rng):
+            for top, left in corners:
                 cut = (slice(top, top + side), slice(left, left + side))
                 found.append({"planes": {name: np.nan_to_num(full[name][cut]) for name in PLANES},
                               "record": {"product": product["id"], "draw": draw, "top": top, "left": left,
