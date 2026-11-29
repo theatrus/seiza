@@ -69,7 +69,8 @@ from .store import Store
 # the clean sky's galaxies' ellipses, on clean skies of version 4 (galaxies'
 # sources not taken out). 6: a quarter of the made galaxies thin discs seen
 # edge-on, each sampled finer wherever its disc is thin. 7: large made
-# galaxies, one in some windows, their bulges up to bright stars' peaks.
+# galaxies, one in some windows, their bulges up to bright stars' peaks; no
+# made star brighter than its stack allows (`PEAK_OVER_CLIP`).
 BANK_VERSION = 7
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
@@ -95,6 +96,14 @@ AHEAD = 8
 # A composite holds between these shares of the stars the clean-sky pass
 # took out of its stack.
 DENSITY = (0.5, 1.5)
+# A made star's peak, before clipping, is at most this many times the clip
+# level where its stack clips (a saturated star's core runs past it), and
+# where it does not, at most the stack's own brightest pixel. Some stacks
+# that do not clip list stars of magnitude -5 to -7 against a median of 17,
+# measured from their wings: drawn as they are, such a star peaked at 10^8
+# times the noise, where the stack itself reaches 10^4, and the fit's hole
+# under it threw a training run (2026-11-29).
+PEAK_OVER_CLIP = 100.0
 # The share of composites whose stars are a pupil's, with spikes, rather
 # than the stack's own PSF field.
 PUPIL_SHARE = 0.5
@@ -396,10 +405,12 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
 
 
 def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], scale: tuple[float, float],
-                   telescope: Telescope, floor: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+                   telescope: Telescope, floor: float, rng: np.random.Generator,
+                   most: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """A large galaxy at each of `places` (the module's `LARGE_*`) for a
-    composite of `shape` whose noise is `floor`: their light, noise-free,
-    and the catalogue sources some carry, as (x, y, magnitude, flux)."""
+    composite of `shape` whose noise is `floor`, its disc's and bulge's
+    peaks at most `most`: their light, noise-free, and the catalogue
+    sources some carry, as (x, y, magnitude, flux)."""
     light = np.zeros(shape, dtype=np.float64)
     listed: list[tuple[float, float, float, float]] = []
     slope, zero = scale
@@ -413,6 +424,8 @@ def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], sc
         pitch, phase, angle = rng.uniform(*LARGE_PITCH), rng.uniform(0.0, 2.0 * math.pi), rng.uniform(0.0, 180.0)
         middle = log_uniform(rng, LARGE_LIGHT) * floor
         peak = log_uniform(rng, LARGE_BULGE_PEAK) * middle
+        if most:
+            middle, peak = min(middle, most), min(peak, most)
         is_listed = rng.random() < GALAXY_LISTED
         core = rng.uniform(*LARGE_CORE)
         half = min(LARGE_STAMP // 2, int(math.ceil(LARGE_REACH * disc + GALAXY_BLUR * fwhm)))
@@ -472,9 +485,12 @@ def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: flo
 
 def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
               rng: np.random.Generator, noise: np.ndarray,
-              large_at: list[tuple[float, float]] | None = None) -> dict[str, Any]:
+              large_at: list[tuple[float, float]] | None = None, brightest: float | None = None
+              ) -> dict[str, Any]:
     """`sky` with stars and galaxies put back (the module's list), a large
-    galaxy at each of `large_at` (`large_galaxies`): the input,
+    galaxy at each of `large_at` (`large_galaxies`), no star's peak past
+    `PEAK_OVER_CLIP` times the stack's clip level or, where it has none,
+    past its `brightest` pixel (none, unbounded): the input,
     both truths, the stars' noise-free light and, of it, the halos' and
     rings' (`halos`) and the diffraction spikes' (`spikes`), the stars as (x,
     y, magnitude, flux) in the order they were put, the galaxies' light
@@ -500,12 +516,20 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
     # The brightest `HALO_STARS` of them, by count, carry halos (none at 0).
     halos = int(round(HALO_STARS * count))
     halo_cut = float(np.sort(drawn)[halos - 1]) if halos else -np.inf
+    clip = summary.get("clip_level")
+    most = PEAK_OVER_CLIP * float(clip) if clip else brightest
     for magnitude in drawn:
         x, y = rng.uniform(0, width - 1), rng.uniform(0, height - 1)
         if not finite[int(round(y)), int(round(x))]:
             continue
         flux = 10 ** (-0.4 * (slope * magnitude + zero))
         stamp, spikes = telescope.stamps_for(x, y, flux, floor)
+        listed_as = float(magnitude)
+        if most and flux * float(stamp.max()) > most:
+            # No brighter than the stack allows, and listed at its light.
+            stamp, spikes = telescope.stamps_for(x, y, most / float(stamp.max()), floor)
+            flux = most / float(stamp.max())
+            listed_as = (-2.5 * math.log10(flux) - zero) / slope
         add_star(light, stamp, x, y, flux)
         if spikes is not None:
             add_star(spike_light, spikes, x, y, flux)
@@ -523,10 +547,10 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
                 ring_flux = flux * log_uniform(rng, RING_LIGHT)
                 for target in (light, halo_light):
                     add_star(target, ring, x, y, ring_flux)
-        placed.append((x, y, float(magnitude), flux))
+        placed.append((x, y, listed_as, flux))
     galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng)
     if large_at:
-        large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng)
+        large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng, most)
         galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
     photon = float(summary.get("photon_term") or 0.0)
     shot = rng.standard_normal((height, width)) * np.sqrt(photon * np.clip(light, 0, None))
@@ -535,7 +559,6 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
         starless = starless + galaxies + rng.standard_normal((height, width)) * np.sqrt(
             photon * np.clip(galaxies, 0, None))
     image = starless + light + shot
-    clip = summary.get("clip_level")
     if clip:
         image = np.minimum(image, float(clip))
         starless = np.minimum(starless, float(clip))
@@ -620,6 +643,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
     """`draws` composites of one cleaned product, each fitted, and up to
     `windows` windows of each: their planes (`PLANES`) and records. In a
     process of its own; an error comes back as the product's record."""
+    from . import psf_fields
     from .noise_model import image_sigma
 
     store = Store(store_root, scratch)
@@ -631,6 +655,8 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
         summary = json.loads((here / "sky.json").read_text())
         fwhm = float(summary.get("fwhm_px") or 3.0)
         clip = summary.get("clip_level")
+        # Where the stack does not clip, no made star outshines it.
+        brightest = None if clip else float(np.nanmax(psf_fields.load_image(store, product)))
         galaxy_mask = starless_sky.galaxy_mask(starless_sky.galaxies_of(here), sky.shape)
         found = []
         noise_sky = image_sigma(sky).astype(np.float32)
@@ -644,7 +670,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
             corners = window_corners(valid, side, windows, rng)
             telescope = source_telescope(store, product, rng, fwhm)
             made = composite(sky, table, summary, telescope, rng, noise_sky,
-                             large_places(corners, side, np.isfinite(sky), rng))
+                             large_places(corners, side, np.isfinite(sky), rng), brightest)
             noise = image_sigma(made["input"]).astype(np.float32)
             fit = fitted(made, noise, clip, fwhm)
             plane = points_plane(catalogued(made), sky.shape)
