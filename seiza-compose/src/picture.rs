@@ -599,7 +599,7 @@ impl LayerHeal {
 
 /// What a heal of the picture adds to the color it copies to the picture's
 /// pixel (`x`, `y`): `shift`, and `matched` where the pixel is.
-pub fn heal_added(
+pub(crate) fn heal_added(
     shift: [f32; 3],
     matched: Option<&crate::heal::HealMatch>,
     x: i64,

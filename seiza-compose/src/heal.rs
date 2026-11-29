@@ -121,7 +121,7 @@ fn ring_width(radius: f32) -> f32 {
 }
 
 /// How far from a stroke [`find_source`] looks for a source, in pixels.
-pub fn search_reach(radius: f32) -> f32 {
+fn search_reach(radius: f32) -> f32 {
     (radius.max(0.0) * SEARCH_RADII).max(SEARCH_LEAST)
 }
 
@@ -630,8 +630,8 @@ pub fn fit_match(
 /// `channels` channels interleaved; [`search_region`] gives a region that
 /// holds every place tried. `size` is the whole picture's.
 ///
-/// Places are tried in [`DIRECTIONS`] directions at several distances up to
-/// [`search_reach`]. A place counts when the stroke moved there lies inside
+/// Places are tried in 16 directions at several distances, up to eight
+/// radii of the stroke and at least 48 pixels away. A place counts when the stroke moved there lies inside
 /// the picture and clear of the stroke itself. The one chosen has the ring
 /// around it most like the ring around the stroke, and the least in its own
 /// area that stands out from its ring, as a star does; nearer places are
