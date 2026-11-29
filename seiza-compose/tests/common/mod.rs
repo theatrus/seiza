@@ -81,7 +81,37 @@ pub fn stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<Segment> {
         radius,
         hardness: 0.4,
         value: 1.0,
+        ..Segment::default()
     }]
+}
+
+/// A stroke painted at part strength in two overlapping segments, which
+/// raise the mask to `value` once, then an eraser across it that lowers
+/// the mask to `floor`, then a segment that moves the mask toward 1 again:
+/// the three blends in an order that matters.
+pub fn layered_stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<Segment> {
+    use seiza_compose::picture::SegmentBlend;
+    let middle = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+    let across = [to[1] - from[1], from[0] - to[0]];
+    let segment = |from, to, value, blend| Segment {
+        from,
+        to,
+        radius,
+        hardness: 0.4,
+        value,
+        blend,
+    };
+    vec![
+        segment(from, middle, 0.6, SegmentBlend::Raise),
+        segment(middle, to, 0.6, SegmentBlend::Raise),
+        segment(
+            [middle[0] - across[0] * 0.5, middle[1] - across[1] * 0.5],
+            [middle[0] + across[0] * 0.5, middle[1] + across[1] * 0.5],
+            0.25,
+            SegmentBlend::Lower,
+        ),
+        segment(to, to, 1.0, SegmentBlend::Toward),
+    ]
 }
 
 /// A picture with every kind of entry the compositor draws.
@@ -187,7 +217,7 @@ pub fn everything() -> Picture {
         ],
         computed: vec![ComputedMask::foraxx(vec![stretched(0), stretched(1)], 4.0)],
         masks: vec![
-            stroke([200.0, 150.0], [420.0, 260.0], 60.0),
+            layered_stroke([200.0, 150.0], [420.0, 260.0], 60.0),
             stroke([300.0, 300.0], [330.0, 310.0], 25.0),
             stroke([90.0, 90.0], [140.0, 95.0], 20.0),
         ],

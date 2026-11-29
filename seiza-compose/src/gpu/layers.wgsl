@@ -749,3 +749,28 @@ fn stroke_fragment(in: StrokeVertex) -> @location(0) vec4f {
     // brush.z is 1 to add to the mask and 0 to subtract from it.
     return vec4f(in.brush.z, 0.0, 0.0, coverage);
 }
+
+// How much of a pixel a brush segment covers.
+fn stroke_coverage(in: StrokeVertex) -> f32 {
+    let delta = in.ends.zw - in.ends.xy;
+    let along = clamp(
+        dot(in.doc - in.ends.xy, delta) / max(dot(delta, delta), 0.0001),
+        0.0,
+        1.0,
+    );
+    let distance = distance(in.doc, in.ends.xy + delta * along);
+    let radius = in.brush.x;
+    return 1.0 - smoothstep(radius * in.brush.y, radius, distance);
+}
+
+// A segment that raises the mask to its value: the target keeps the larger.
+@fragment
+fn stroke_raise_fragment(in: StrokeVertex) -> @location(0) vec4f {
+    return vec4f(in.brush.z * stroke_coverage(in), 0.0, 0.0, 1.0);
+}
+
+// A segment that lowers the mask to its value: the target keeps the smaller.
+@fragment
+fn stroke_lower_fragment(in: StrokeVertex) -> @location(0) vec4f {
+    return vec4f(1.0 - (1.0 - in.brush.z) * stroke_coverage(in), 0.0, 0.0, 1.0);
+}

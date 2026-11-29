@@ -116,7 +116,8 @@ struct GpuSegment {
     radius: f32,
     hardness: f32,
     value: f32,
-    _pad: f32,
+    /// 0 moves the mask toward the value, 1 raises it, 2 lowers it.
+    blend: f32,
 }
 
 impl From<&Segment> for GpuSegment {
@@ -127,9 +128,27 @@ impl From<&Segment> for GpuSegment {
             radius: segment.radius,
             hardness: segment.hardness,
             value: segment.value,
-            _pad: 0.0,
+            blend: match segment.blend {
+                crate::picture::SegmentBlend::Toward => 0.0,
+                crate::picture::SegmentBlend::Raise => 1.0,
+                crate::picture::SegmentBlend::Lower => 2.0,
+            },
         }
     }
+}
+
+/// A mask's segments as runs that blend alike, in the order painted: each
+/// run's blend, its first segment counted from `first`, and how many.
+fn blend_runs(segments: &[GpuSegment], first: u32) -> Vec<(usize, u32, u32)> {
+    let mut runs: Vec<(usize, u32, u32)> = Vec::new();
+    for (at, segment) in segments.iter().enumerate() {
+        let blend = (segment.blend as usize).min(2);
+        match runs.last_mut() {
+            Some((last, _, count)) if *last == blend => *count += 1,
+            _ => runs.push((blend, first + at as u32, 1)),
+        }
+    }
+    runs
 }
 
 /// The floats of one layer as the shaders read it: six vec4s.
@@ -1464,12 +1483,17 @@ pub struct GpuCompositor {
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
     blur_pipelines: [wgpu::RenderPipeline; 2],
-    stroke_pipeline: wgpu::RenderPipeline,
+    /// One for each [`crate::picture::SegmentBlend`], in its order.
+    stroke_pipelines: [wgpu::RenderPipeline; 3],
     finish_pipeline: wgpu::RenderPipeline,
     step_pipeline: wgpu::RenderPipeline,
     tile_instances: wgpu::Buffer,
     masks: StrokeBuffer,
-    mask_ranges: Vec<(u32, u32)>,
+    /// Per mask, its segments as runs that blend alike, in order: the
+    /// blend, the first segment and how many.
+    mask_ranges: Vec<Vec<(usize, u32, u32)>>,
+    /// The overlay's segments as such runs.
+    overlay_runs: Vec<(usize, u32, u32)>,
     overlay: StrokeBuffer,
     tables_version: Option<u64>,
     masks_version: Option<u64>,
@@ -1724,19 +1748,45 @@ impl GpuCompositor {
                 &smoothed_targets,
             )
         });
-        let stroke_pipeline = pipeline(
-            "compose strokes",
-            &layers_shader,
-            None,
-            None,
-            ("stroke_vertex", "stroke_fragment"),
-            true,
-            &[Some(wgpu::ColorTargetState {
-                format: MASK_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::RED,
-            })],
-        );
+        // A segment moves the mask toward its value, raises it or lowers
+        // it: one pipeline for each, which differ in how the target blends.
+        let limit = |operation| wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation,
+        };
+        let stroke_pipelines = [
+            ("stroke_fragment", wgpu::BlendState::ALPHA_BLENDING),
+            (
+                "stroke_raise_fragment",
+                wgpu::BlendState {
+                    color: limit(wgpu::BlendOperation::Max),
+                    alpha: limit(wgpu::BlendOperation::Max),
+                },
+            ),
+            (
+                "stroke_lower_fragment",
+                wgpu::BlendState {
+                    color: limit(wgpu::BlendOperation::Min),
+                    alpha: limit(wgpu::BlendOperation::Min),
+                },
+            ),
+        ]
+        .map(|(fragment, blend)| {
+            pipeline(
+                "compose strokes",
+                &layers_shader,
+                None,
+                None,
+                ("stroke_vertex", fragment),
+                true,
+                &[Some(wgpu::ColorTargetState {
+                    format: MASK_FORMAT,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::RED,
+                })],
+            )
+        });
         let finish_pipeline = pipeline(
             "compose finish",
             &finish_shader,
@@ -1867,11 +1917,12 @@ impl GpuCompositor {
             healed_pipeline,
             smoothed_pipeline,
             blur_pipelines,
-            stroke_pipeline,
+            stroke_pipelines,
             finish_pipeline,
             step_pipeline,
             tile_instances,
             mask_ranges: Vec::new(),
+            overlay_runs: Vec::new(),
             tables_version: None,
             masks_version: None,
         }
@@ -2181,6 +2232,7 @@ impl GpuCompositor {
         last: bool,
     ) {
         let overlay: Vec<GpuSegment> = overlay.iter().map(GpuSegment::from).collect();
+        self.overlay_runs = blend_runs(&overlay, 0);
         self.overlay.reserve(&self.device, overlay.len());
         self.queue
             .write_buffer(&self.overlay.buffer, 0, bytemuck::cast_slice(&overlay));
@@ -2207,7 +2259,6 @@ impl GpuCompositor {
             scene,
             targets,
             &groups,
-            overlay.len() as u32,
             (rect, scissor),
             first,
             last,
@@ -2440,9 +2491,9 @@ impl GpuCompositor {
             .masks
             .iter()
             .map(|mask| {
-                let range = (first, mask.len() as u32);
+                let runs = blend_runs(mask, first);
                 first += mask.len() as u32;
-                range
+                runs
             })
             .collect();
     }
@@ -2549,7 +2600,6 @@ impl GpuCompositor {
         scene: &GpuScene,
         targets: &GpuTargets,
         tiles: &[&wgpu::BindGroup],
-        overlay: u32,
         (rect, scissor): ([u32; 4], [u32; 4]),
         first: bool,
         last: bool,
@@ -2579,20 +2629,28 @@ impl GpuCompositor {
             .mask_ranges
             .iter()
             .enumerate()
-            .map(|(layer, range)| (layer, &self.masks.buffer, *range))
-            .chain([(OVERLAY_LAYER as usize, &self.overlay.buffer, (0, overlay))]);
-        for (layer, buffer, (first_segment, count)) in strokes {
+            .map(|(layer, runs)| (layer, &self.masks.buffer, runs))
+            .chain([(
+                OVERLAY_LAYER as usize,
+                &self.overlay.buffer,
+                &self.overlay_runs,
+            )]);
+        for (layer, buffer, runs) in strokes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("compose mask"),
                 color_attachments: &[Some(clear(&targets.mask_layers[layer]))],
                 ..Default::default()
             });
             within(&mut pass);
-            if count > 0 {
-                pass.set_pipeline(&self.stroke_pipeline);
+            if !runs.is_empty() {
                 pass.set_bind_group(0, &self.common, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..4, first_segment..first_segment + count);
+            }
+            // In the order painted: a later stroke changes what an earlier
+            // one left.
+            for (blend, first_segment, count) in runs {
+                pass.set_pipeline(&self.stroke_pipelines[*blend]);
+                pass.draw(0..4, *first_segment..first_segment + count);
             }
         }
         let draw_tiles = |pass: &mut wgpu::RenderPass| {

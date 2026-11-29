@@ -170,6 +170,7 @@ fn a_painted_mask_limits_its_layer() {
             radius: 10.0,
             hardness: 1.0,
             value: 1.0,
+            ..Segment::default()
         }]],
         ..Picture::default()
     };
@@ -230,6 +231,7 @@ fn a_painted_mask_on_its_own_is_the_layer_s_mask() {
         radius: 8.0,
         hardness: 1.0,
         value: 1.0,
+        ..Segment::default()
     }];
     let region = ReferenceRegion {
         x: 20,

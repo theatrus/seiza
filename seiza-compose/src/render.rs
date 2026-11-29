@@ -1262,7 +1262,7 @@ fn draw_segment(mask: &mut [f32], padded: &Padded, segment: &Segment) {
                 continue;
             }
             let at = y * padded.width + x;
-            mask[at] = mask[at] * (1.0 - coverage) + segment.value * coverage;
+            mask[at] = segment.painted(mask[at], coverage);
         }
     }
 }
@@ -1295,6 +1295,75 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::screen;
+
+    #[test]
+    fn a_stroke_at_part_strength_is_that_strength_along_its_whole_length() {
+        use crate::ReferenceRegion;
+        use crate::picture::{Segment, SegmentBlend};
+        use crate::render::paint_mask;
+        let region = ReferenceRegion {
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 40,
+        };
+        let segment = |from: [f32; 2], to: [f32; 2], value, blend| Segment {
+            from,
+            to,
+            radius: 8.0,
+            hardness: 0.5,
+            value,
+            blend,
+        };
+        let at = |mask: &[f32], x: usize, y: usize| mask[y * region.width + x];
+        // Two segments that meet at (40, 20): where both cover, the mask is
+        // raised once.
+        let raised = [
+            segment([10.0, 20.0], [40.0, 20.0], 0.5, SegmentBlend::Raise),
+            segment([40.0, 20.0], [70.0, 20.0], 0.5, SegmentBlend::Raise),
+        ];
+        let mask = paint_mask(&raised, region);
+        for x in [12, 30, 40, 41, 60] {
+            assert!((at(&mask, x, 20) - 0.5).abs() < 1e-6, "{x}");
+        }
+        assert_eq!(at(&mask, 40, 2), 0.0);
+        // Moved toward the value in place of raised, the same two add up
+        // where they meet.
+        let toward: Vec<Segment> = raised
+            .iter()
+            .map(|segment| Segment {
+                blend: SegmentBlend::Toward,
+                ..*segment
+            })
+            .collect();
+        assert!((at(&paint_mask(&toward, region), 40, 20) - 0.5).abs() < 1e-6);
+        let soft = paint_mask(&toward, region);
+        let once = paint_mask(&toward[..1], region);
+        assert!(at(&soft, 40, 13) > at(&once, 40, 13));
+        // Raised, the soft edge where they meet is the fuller of the two.
+        let alone = [0, 1].map(|one| at(&paint_mask(&raised[one..one + 1], region), 40, 13));
+        assert!((at(&mask, 40, 13) - alone[0].max(alone[1])).abs() < 1e-6);
+        // Raising does not lower a mask that is fuller, and an eraser at
+        // part strength lowers it to its level and raises nothing.
+        let mut full = vec![segment(
+            [10.0, 20.0],
+            [70.0, 20.0],
+            1.0,
+            SegmentBlend::Toward,
+        )];
+        full.push(raised[0]);
+        assert!((at(&paint_mask(&full, region), 30, 20) - 1.0).abs() < 1e-6);
+        full.push(segment(
+            [40.0, 5.0],
+            [40.0, 35.0],
+            0.25,
+            SegmentBlend::Lower,
+        ));
+        let erased = paint_mask(&full, region);
+        assert!((at(&erased, 40, 20) - 0.25).abs() < 1e-6);
+        assert!((at(&erased, 20, 20) - 1.0).abs() < 1e-6);
+        assert_eq!(at(&erased, 40, 2), 0.0);
+    }
 
     #[test]
     fn below_white_curves_up_to_white_and_passes_the_headroom() {

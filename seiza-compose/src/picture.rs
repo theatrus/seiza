@@ -555,16 +555,48 @@ impl ComputedMask {
     }
 }
 
+/// How a segment changes the mask it is painted on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SegmentBlend {
+    /// The mask moves toward `value` by the segment's coverage. Segments
+    /// that overlap each move it again, so the segments of one stroke at
+    /// less than full strength add up where they meet.
+    #[default]
+    Toward,
+    /// The mask is raised to `value` where the segment covers in full, to
+    /// `value` times the coverage at its soft edge, and lowered nowhere.
+    /// Segments that overlap raise it once, so a stroke painted at half
+    /// strength is half along its whole length.
+    Raise,
+    /// The mask is lowered to `value` where the segment covers in full,
+    /// and raised nowhere: an eraser at part strength.
+    Lower,
+}
+
 /// One segment of a brush stroke, in the picture's pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Segment {
     pub from: [f32; 2],
     pub to: [f32; 2],
     pub radius: f32,
     /// Where the stroke's edge starts to soften, as a share of `radius`.
     pub hardness: f32,
-    /// 1 adds to the mask, 0 takes away from it.
+    /// The level the mask moves to: with [`SegmentBlend::Toward`], 1 adds
+    /// to the mask and 0 takes away from it.
     pub value: f32,
+    pub blend: SegmentBlend,
+}
+
+impl Segment {
+    /// The mask's value after the segment, where it covers `coverage` of a
+    /// pixel that held `mask`.
+    pub fn painted(&self, mask: f32, coverage: f32) -> f32 {
+        match self.blend {
+            SegmentBlend::Toward => mask * (1.0 - coverage) + self.value * coverage,
+            SegmentBlend::Raise => mask.max(self.value * coverage),
+            SegmentBlend::Lower => mask.min(1.0 - (1.0 - self.value) * coverage),
+        }
+    }
 }
 
 /// A heal of one layer: where its mask is painted, the layer takes its own

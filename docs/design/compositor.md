@@ -50,7 +50,14 @@ A `Picture` lists:
   coverage-weighted Gaussian blur, with painted strokes added or removed.
   Foraxx's blend factors are such masks.
 - **Painted masks and heals:** brush strokes in document pixels, and heals
-  of an input, a layer or the whole picture. A heal copies the pixels
+  of an input, a layer or the whole picture. A stroke's segment moves the
+  mask toward its value by its coverage (`SegmentBlend::Toward`), or
+  raises it to the value (`Raise`) or lowers it to the value (`Lower`).
+  Raising and lowering keep the fuller or the emptier of the mask and the
+  segment, so the overlapping segments of one stroke painted at part
+  strength change the mask once and the stroke is that strength along its
+  whole length. The GPU draws the three with one pipeline each, in runs,
+  in the order painted. A heal copies the pixels
   `offset` away over its stroke and adds a `shift`, and with a
   `heal::HealMatch` an amount that varies over the stroke, so the copy
   keeps the source's grain and meets the place healed all along it.
