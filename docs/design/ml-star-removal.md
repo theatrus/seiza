@@ -904,6 +904,11 @@ peak at 13,500 times the noise, not 10^8.
   **X28**: the same without the galaxy share, the question X26 was to
   answer. Both 40,000 steps, measured beside X24, X19 and X22 on the
   version 7 validation bank, and on whole images.
+- **X29** and **X30**: the same two on the version 6 banks while the
+  version 7 ones are cut, so the structure weight's effect is seen apart
+  from the new bank's. The version 6 train bank's seven windows whose stars
+  peak past 300,000 times the noise are left out (`--skip-peak`); below
+  them the brightest windows peak near 200,000, as a clipped stack can.
 
 ### Galaxies
 
