@@ -17,6 +17,9 @@
 //! - [`tone::Tone`], [`curve::ToneCurve`], [`grade::ColorMixer`] and
 //!   [`grade::ColorGrading`] are finishing steps modeled on Camera Raw's
 //!   and Lightroom's panels.
+//! - [`multiscale::Multiscale`] is a finishing step that moves a picture's
+//!   large-scale brightness and keeps its detail: Multiscale HDR, and HDR
+//!   to SDR.
 //!
 //! The channels are [`seiza_stacking::LinearImage`]s, as stacking makes
 //! them, and calls return [`seiza_stacking::Error`].
@@ -35,6 +38,7 @@ mod fits;
 pub mod gpu;
 pub mod grade;
 pub mod heal;
+pub mod multiscale;
 mod narrowband_balance;
 pub mod picture;
 pub mod render;

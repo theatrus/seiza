@@ -672,6 +672,11 @@ pub enum FinishKind {
     /// midtones, the highlights and the whole picture. Values above SDR
     /// white are highlights in full and are not clipped.
     ColorGrading(crate::grade::ColorGrading),
+    /// A curve of the picture's large-scale brightness, with the detail
+    /// over it kept: Multiscale HDR, which compresses a bright core beneath
+    /// white or lifts it into the headroom, or HDR to SDR, which leaves
+    /// nothing above SDR white. It reads each pixel's surroundings.
+    Multiscale(crate::multiscale::Multiscale),
     /// Where the step's mask is painted, the picture from `offset` pixels
     /// away, with `shift` added, and with `matched`, an amount that varies
     /// over the stroke so the copy meets the place healed all along it.
@@ -757,6 +762,11 @@ impl Picture {
                 FinishKind::Tone(tone) if whole => peak = tone.peak(),
                 FinishKind::Tone(tone) => peak = peak.max(tone.peak()),
                 FinishKind::Curves(_) | FinishKind::Stretch(_) if whole => peak = 1.0,
+                FinishKind::Multiscale(step)
+                    if whole && step.mode == crate::multiscale::MultiscaleMode::ToSdr =>
+                {
+                    peak = 1.0
+                }
                 _ => {}
             }
         }
@@ -764,9 +774,16 @@ impl Picture {
     }
 
     /// A step as the picture renders it: with headroom, a Tone step is an
-    /// HDR one with the picture's headroom.
+    /// HDR one with the picture's headroom, and a multiscale step works up
+    /// to the picture's peak.
     pub(crate) fn rendered_kind(&self, kind: &FinishKind) -> FinishKind {
         match kind {
+            FinishKind::Multiscale(step) if self.headroom > 0.0 => {
+                FinishKind::Multiscale(crate::multiscale::Multiscale {
+                    peak: self.peak(),
+                    ..*step
+                })
+            }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
                 headroom: self.headroom,
@@ -776,8 +793,8 @@ impl Picture {
         }
     }
 
-    /// The Finish steps as the picture renders them: with headroom, each
-    /// Tone step is an HDR one with the picture's headroom.
+    /// The Finish steps as the picture renders them: each as
+    /// [`Self::rendered_kind`] gives it.
     pub(crate) fn finish_steps(&self) -> std::borrow::Cow<'_, [FinishStep]> {
         if self.headroom <= 0.0 {
             return std::borrow::Cow::Borrowed(&self.finish);
@@ -785,16 +802,9 @@ impl Picture {
         std::borrow::Cow::Owned(
             self.finish
                 .iter()
-                .map(|step| match &step.kind {
-                    FinishKind::Tone(tone) => FinishStep {
-                        kind: FinishKind::Tone(crate::tone::Tone {
-                            hdr: true,
-                            headroom: self.headroom,
-                            ..*tone
-                        }),
-                        ..step.clone()
-                    },
-                    _ => step.clone(),
+                .map(|step| FinishStep {
+                    kind: self.rendered_kind(&step.kind),
+                    ..step.clone()
                 })
                 .collect(),
         )

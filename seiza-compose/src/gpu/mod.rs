@@ -84,8 +84,9 @@ const LOCAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The most layers with a layered stretch one draw stretches on the GPU;
 /// another is drawn with its curve alone and named in `left_out`.
 pub const MAX_LAYERED: usize = 12;
-/// The most Tone steps one draw reads neighborhoods for; another is drawn
-/// with each pixel alone and named in `left_out`.
+/// The most steps one draw measures windows for, Tone steps that read
+/// neighborhoods and multiscale steps together; another is drawn with each
+/// pixel alone and named in `left_out`.
 pub const MAX_LOCAL_TONES: usize = 4;
 /// The widest a local window is drawn, in drawn pixels either side, however
 /// far the view is zoomed in.
@@ -180,6 +181,10 @@ pub struct GpuScene {
     /// The Finish steps whose neighborhoods the local passes measure, in
     /// order: each one's layer in the local textures is its place here.
     local: Vec<usize>,
+    /// The half-widths of each such step's two windows, in picture pixels:
+    /// Tone's local and detail windows, or a multiscale step's wide and
+    /// fine ones.
+    local_windows: Vec<[usize; 2]>,
     /// The steps in the stack that read neighbors, in order: the layers
     /// are drawn in stages that end at each.
     stages: Vec<StackStage>,
@@ -752,6 +757,7 @@ impl GpuScene {
         let reads_before = picture.finish.iter().any(|step| match &step.kind {
             FinishKind::Heal { .. } => true,
             FinishKind::Tone(tone) => tone.is_local(),
+            FinishKind::Multiscale(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -1138,7 +1144,11 @@ impl GpuScene {
                 continue;
             }
             let heal = matches!(kind, FinishKind::Heal { .. });
-            let local = matches!(&kind, FinishKind::Tone(tone) if tone.is_local());
+            let local = match &kind {
+                FinishKind::Tone(tone) => tone.is_local(),
+                FinishKind::Multiscale(step) => step.is_local(),
+                _ => false,
+            };
             if heal || local {
                 let packed = scene.pack_step(&kind, -2.0, 1.0, layer.range, true, at);
                 let local = (packed.0[14] > 0.5).then(|| packed.0[14] as usize - 1);
@@ -1277,6 +1287,28 @@ impl GpuScene {
                 };
                 self.finish_rows.push(rows);
             }
+            FinishKind::Multiscale(step) => {
+                slot[0] = 9.0;
+                let packed = step.resolved().packed();
+                slot[1] = packed[0];
+                slot[4..8].copy_from_slice(&packed[1..5]);
+                slot[8] = packed[5];
+                // A layer of the local textures, as a Tone step that reads
+                // neighborhoods takes; without one, the step is the curve
+                // of each pixel alone.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(step.windows());
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
             FinishKind::Tone(tone) => {
                 let held = tone.held();
                 slot[0] = 5.0;
@@ -1307,6 +1339,8 @@ impl GpuScene {
                 } else if tone.is_local() {
                     if self.local.len() < MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
+                        self.local_windows
+                            .push([crate::tone::LOCAL_RADIUS, crate::tone::DETAIL_RADIUS]);
                         slot[14] = self.local.len() as f32;
                     } else {
                         // Drawn with each pixel alone, where a veil is the
@@ -1487,6 +1521,9 @@ pub struct GpuCompositor {
     device: wgpu::Device,
     queue: wgpu::Queue,
     finished_format: wgpu::TextureFormat,
+    /// Drawn pixels per picture pixel in the draw under way: what a local
+    /// window's half-width is multiplied by.
+    zoom: f64,
     globals: wgpu::Buffer,
     common: wgpu::BindGroup,
     /// What the shared bind group is made of, to make it again when the
@@ -1930,6 +1967,7 @@ impl GpuCompositor {
             device: device.clone(),
             queue: queue.clone(),
             finished_format,
+            zoom: 1.0,
             globals,
             common,
             common_layout,
@@ -2228,6 +2266,7 @@ impl GpuCompositor {
         let rect = within(area.viewport, targets.size());
         let scissor = within(area.scissor, targets.size());
         let area = picture_area(tiles, view, rect, scissor);
+        self.zoom = view.zoom;
         // Each batch's globals, tables and masks are written for it alone:
         // a pass reads them as they are at the next submit, and each batch
         // submits its passes before the next one writes its own.
@@ -2306,8 +2345,7 @@ impl GpuCompositor {
         (rect, area): ([u32; 4], [u32; 4]),
         overlay_strength: f32,
     ) {
-        let window =
-            |radius: usize| (radius as f64 * view.zoom).round().min(MAX_WINDOW_RADIUS) as f32;
+        let window = |radius: usize| drawn_window(radius, view.zoom);
         let (width, height) = (f64::from(rect[2]), f64::from(rect[3]));
         let scale = [2.0 * view.zoom / width, -2.0 * view.zoom / height];
         let oklab = crate::grade::Oklab::of(scene.space);
@@ -2533,16 +2571,18 @@ impl GpuCompositor {
             .collect();
     }
 
-    /// The local passes of one Tone step that reads neighborhoods, into its
-    /// `layer` of the local textures: the measurements of the picture as the
-    /// steps before `step` leave it, then their means over the local window
-    /// and over the detail window, each across then down.
+    /// The local passes of one Tone step that reads neighborhoods, or of a
+    /// multiscale step, into its `layer` of the local textures: the
+    /// measurements of the picture as the steps before `step` leave it,
+    /// then their means over the step's two `windows`, each across then
+    /// down.
     fn measure_local(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &GpuTargets,
         local: &LocalTargets,
         (layer, step): (usize, usize),
+        windows: [usize; 2],
         (rect, scissor): ([u32; 4], [u32; 4]),
     ) {
         // The measure pass reads which step it measures before from the
@@ -2557,7 +2597,11 @@ impl GpuCompositor {
         self.queue.write_buffer(
             &self.globals,
             std::mem::offset_of!(Globals, local) as u64,
-            bytemuck::bytes_of(&(step as f32)),
+            bytemuck::bytes_of(&[
+                step as f32,
+                drawn_window(windows[0], self.zoom),
+                drawn_window(windows[1], self.zoom),
+            ]),
         );
         let pass_into = |encoder: &mut wgpu::CommandEncoder,
                          label: &str,
@@ -2890,6 +2934,7 @@ impl GpuCompositor {
                     targets,
                     local,
                     (layer, stage.step),
+                    scene.local_windows[layer],
                     (rect, scissor),
                 );
             }
@@ -2927,7 +2972,14 @@ impl GpuCompositor {
         if let Some(local) = &local {
             for (layer, step) in scene.local.iter().enumerate() {
                 if *step < scene.finish_count {
-                    self.measure_local(encoder, targets, local, (layer, *step), (rect, scissor));
+                    self.measure_local(
+                        encoder,
+                        targets,
+                        local,
+                        (layer, *step),
+                        scene.local_windows[layer],
+                        (rect, scissor),
+                    );
                 }
             }
         }
@@ -2961,6 +3013,12 @@ impl GpuCompositor {
         );
         pass.draw(0..3, 0..1);
     }
+}
+
+/// A local window's half-width in drawn pixels, at `zoom` drawn pixels per
+/// picture pixel.
+fn drawn_window(radius: usize, zoom: f64) -> f32 {
+    (radius as f64 * zoom).round().min(MAX_WINDOW_RADIUS) as f32
 }
 
 /// The part of the targets a local window reads: the scissor, within the

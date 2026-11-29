@@ -16,7 +16,7 @@ input through its `Transfer` (Seiza stretch curves, a sample domain,
 normalization) in a color, solid colors, groups, adjustments, and LRGB's
 luminance layers, limited by painted and computed masks, with heals and
 finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
-tone curve, a color mixer, a color grading).
+tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
 edge-preserving base, so stars get no halos.
@@ -29,6 +29,11 @@ white.
 splits and a monotone curve through up to 16 points, of the luminance or of
 red, green and blue. Above SDR white it continues along a line, so an HDR
 picture keeps its highlights.
+`multiscale::Multiscale` maps a picture's large-scale brightness and keeps
+the detail over it: Multiscale HDR compresses a bright core beneath white,
+as HDRMultiscaleTransform does, or lifts it into the HDR headroom, and HDR
+to SDR brings an HDR picture under SDR white. Its base is edge-aware over
+two window sizes, so stars get no halos.
 `render::render` renders one in tiles from a `Source` into a `Sink`, in
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and

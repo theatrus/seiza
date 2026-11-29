@@ -964,6 +964,145 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
     );
 }
 
+/// Multiscale steps, in the Finish stage and in the stack, in an HDR
+/// picture: the GPU measures each one's wide and fine windows in its own
+/// layer of the local textures, with the step's own half-widths, and maps
+/// the base as the CPU does. Multiscale HDR lifts the picture above white
+/// and HDR to SDR brings it back under.
+#[test]
+fn multiscale_steps_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::multiscale::Multiscale;
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs[1..].iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.2,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let finish = |kind| FinishStep {
+        kind,
+        opacity: 1.0,
+        mask: None,
+        range: None,
+    };
+    let lift = Multiscale {
+        amount: 0.9,
+        starts_at: 0.35,
+        scale: 20.0,
+        detail: 0.6,
+        into_headroom: 0.8,
+        ..Multiscale::hdr()
+    };
+    let compress = Multiscale {
+        amount: 0.7,
+        starts_at: 0.3,
+        scale: 12.0,
+        detail: 0.3,
+        into_headroom: 0.0,
+        ..Multiscale::hdr()
+    };
+    let to_sdr = Multiscale {
+        starts_at: 0.6,
+        scale: 16.0,
+        detail: 0.4,
+        ..Multiscale::to_sdr()
+    };
+    let layers = vec![
+        Layer::added(read(0), [1.0, 0.5, 0.3]),
+        Layer::added(read(1), [0.2, 0.6, 0.9]),
+    ];
+    let places: Vec<GpuInput> = (0..2).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let cases = [
+        (
+            "lifted",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![finish(FinishKind::Multiscale(lift))],
+                headroom: 2.0,
+                ..Picture::default()
+            },
+        ),
+        (
+            "compressed, SDR",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![finish(FinishKind::Multiscale(compress))],
+                ..Picture::default()
+            },
+        ),
+        (
+            "lifted, then to SDR",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![
+                    finish(FinishKind::Multiscale(lift)),
+                    finish(FinishKind::Multiscale(to_sdr)),
+                ],
+                headroom: 2.0,
+                ..Picture::default()
+            },
+        ),
+        (
+            "in the stack",
+            Picture {
+                layers: vec![
+                    layers[0].clone(),
+                    Layer {
+                        mask: Some(0),
+                        opacity: 0.8,
+                        ..Layer::new(LayerKind::Step(FinishKind::Multiscale(lift)))
+                    },
+                    layers[1].clone(),
+                    Layer::new(LayerKind::Step(FinishKind::Multiscale(to_sdr))),
+                ],
+                masks: vec![common::stroke([200.0, 150.0], [320.0, 260.0], 60.0)],
+                headroom: 2.0,
+                ..Picture::default()
+            },
+        ),
+    ];
+    for (name, picture) in &cases {
+        assert_eq!(
+            GpuScene::new(picture, &places).left_out,
+            Vec::<String>::new()
+        );
+        let Some((cpu, gpu)) = both(picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let brightest = cpu.iter().copied().fold(0.0_f32, f32::max);
+        match *name {
+            "lifted" => assert!(brightest > 1.2, "{name}: {brightest}"),
+            "compressed, SDR" => {}
+            _ => assert!(brightest <= 1.0, "{name}: {brightest}"),
+        }
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("multiscale, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+    // The step changes the picture: without it the render is far from this
+    // one, so the comparison above is of the step and not of its absence.
+    let plain = Picture {
+        layers,
+        headroom: 2.0,
+        ..Picture::default()
+    };
+    if let Some((without, _)) = both(&plain, &images) {
+        let (with, _) = both(&cases[0].1, &images).unwrap();
+        let (mean, _, _) = gap(&without, &with);
+        assert!(mean > 0.02, "the step moved the picture by {mean:e}");
+    }
+}
+
 /// Groups as deep as they nest, each ended with its own blend and opacity,
 /// with a step that reads neighbors inside the deepest: the GPU keeps what
 /// is beneath every one of them, as the CPU does. One group more is

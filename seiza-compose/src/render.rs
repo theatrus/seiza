@@ -341,11 +341,18 @@ impl Plan {
             .unwrap_or(0)
             + stacked_heals;
         // A Tone step that reads neighborhoods reads that far around, in
-        // a picture an earlier such step already read around.
+        // a picture an earlier such step already read around; a multiscale
+        // step reads its wide window.
         let local = steps()
             .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
             .count()
-            * crate::tone::LOCAL_RADIUS;
+            * crate::tone::LOCAL_RADIUS
+            + steps()
+                .filter_map(|kind| match kind {
+                    FinishKind::Multiscale(step) if step.is_local() => Some(step.windows()[0]),
+                    _ => None,
+                })
+                .sum::<usize>();
         Self {
             inputs: picture.inputs(),
             margin: blur + (layer_heals + finish_heals) as usize + local,
@@ -961,6 +968,26 @@ fn apply_step(
                     *pixel = cover_mix(*pixel, toned, cover[at]);
                 });
         }
+        FinishKind::Multiscale(step) if step.is_local() => {
+            let measured = crate::multiscale::luminances(rgb, space);
+            let [radius, fine] = step.windows();
+            let around = crate::multiscale::surroundings(
+                &measured,
+                padded.width,
+                padded.height,
+                radius,
+                fine,
+            );
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let mapped = step.apply_around(*pixel, measured[at], &around[at], space);
+                    *pixel = cover_mix(*pixel, mapped, cover[at]);
+                });
+        }
         kind => {
             let adjusted = adjust_finish(kind, rgb, space);
             for (at, (pixel, new)) in rgb
@@ -1089,6 +1116,32 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                         });
                 }
             }
+            FinishKind::Multiscale(step) if step.is_local() => {
+                // The surroundings are of the picture as the steps before
+                // left it, heals left out, as a local Tone step's are.
+                let measured = crate::multiscale::luminances(&plain, picture.space);
+                let [radius, fine] = step.windows();
+                let around = crate::multiscale::surroundings(
+                    &measured,
+                    padded.width,
+                    padded.height,
+                    radius,
+                    fine,
+                );
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let mapped =
+                                step.apply_around(*pixel, measured[at], &around[at], picture.space);
+                            *pixel = cover_mix(*pixel, mapped, cover(at));
+                        });
+                }
+            }
             kind => {
                 for buffer in [&mut out, &mut plain] {
                     let adjusted = adjust_finish(kind, buffer, picture.space);
@@ -1158,6 +1211,14 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
                 .0
                 .iter()
                 .flat_map(|pixel| grading.apply(*pixel, &ok))
+                .collect()
+        }
+        FinishKind::Multiscale(step) => {
+            let step = step.resolved();
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| step.apply(*pixel, space))
                 .collect()
         }
         FinishKind::Heal { .. } => rgb.to_vec(),

@@ -72,7 +72,8 @@ A `Picture` lists:
   adds what the CPU adds.
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
   plans), Tone and color, curves and saturation, a tone curve, a color
-  mixer and a color grading, heals.
+  mixer and a color grading, the multiscale steps (Multiscale HDR and HDR
+  to SDR), heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,
   which changes what is beneath it: inside a group, the group's members
   beneath it; at the top, every layer beneath it. Its opacity, masks and
@@ -84,7 +85,8 @@ A `Picture` lists:
 The CPU render blends the layers up to each step over a tile and its
 margin, applies the step to that blend, and goes on from there. A step that
 reads neighbors reads the blend beneath it, so a tile's margin grows by each
-local Tone step's window and adds each heal's reach.
+local Tone step's window and each multiscale step's wide window, and adds
+each heal's reach.
 
 ## Tone and color
 
@@ -152,6 +154,53 @@ difference from the identity: the table is half floats, whose 11 bits then
 go to the change the curve makes and not to values up to 1, and a curve
 that changes nothing is exact. The step's uniforms hold the value at white
 and the slope above it.
+
+## Multiscale HDR and HDR to SDR
+
+`seiza_compose::multiscale::Multiscale` is one operator that makes two
+steps. Each splits a pixel's luminance into a large-scale base and the
+detail over it, maps the base with a curve, puts the detail back, and
+scales red, green and blue alike so the pixel keeps its color. Each is a
+`FinishKind`: a step on the picture or an adjustment layer in the stack.
+
+| Step | What it does |
+|---|---|
+| Multiscale HDR (`MultiscaleMode::Hdr`) | Where the base is above **Starts at**, it moves by **Amount**. **Into headroom** divides the move: at 0 the base is compressed beneath SDR white, as PixInsight's HDRMultiscaleTransform compresses a bright core (a base at white comes a quarter of the way down to the threshold at full Amount); at 1 the base rises into the picture's headroom (a base at white goes to the peak). A picture with no headroom is compressed whatever the setting. |
+| HDR to SDR (`MultiscaleMode::ToSdr`) | The base's range from the knee, **Starts at**, to the picture's peak is brought onto the range from the knee to SDR white, with slope 1 at the knee and still rising at the peak. A pixel's detail rolls off toward white from its mapped base, and no channel is left above 1. |
+
+**Scale**, 4 to 256 picture pixels, is the half-width of the window whose
+mean is the base. **Detail**, 0 to 1, adds up to twice the detail again
+where the base is brightest; at 0 the detail keeps the contrast it had,
+where a curve of each pixel would flatten it with the base.
+
+The base is edge-aware over two scales, as a guided filter makes one. A
+fine window, a quarter as wide, gives a fine base: its mean, drawn toward
+the pixel where its variance is large. The base is the wide window's mean,
+drawn toward the fine base where the wide window's variance is large. A
+variance is large against a tenth of the window's mean, squared, so the
+test is of contrast and holds in a bright core and in dark sky alike. In a
+smooth area the base is the wide mean. Beside a star or across a core's
+rim, where the wide window holds an edge, the base is the fine mean, which
+the star is not in; on the star it is the star. A bloated star of 0.9 over
+a sky of 0.3 moves the sky around it by under 0.01, where a plain mean
+moves it by 0.037.
+
+Two windows were chosen over a stack of wavelet layers because Tone and
+color already measures two windows of means on both renders: the GPU draws
+a multiscale step with the same local passes, with the step's own
+half-widths in the globals, and it takes one of a draw's four layers of the
+local textures. On the CPU a row's running sum is of whole numbers, each
+sample in steps of 2 to the -32, so a window of any width costs the same
+and a mean is the same to the bit wherever a tile starts. A tile's margin
+grows by the wide window.
+
+A picture with headroom gives the step its peak when it renders it, as it
+makes a Tone step an HDR one. `Picture::peak` is 1 after an HDR to SDR
+step over the whole picture of a picture with no headroom of its own.
+
+The Layered, HDR stretch compresses a core as part of a stretch, on linear
+samples, from maps at a quarter of the resolution. A multiscale step works
+on the stretched picture, after any stretch, at full resolution.
 
 ## Color mixer and color grading
 
@@ -293,7 +342,8 @@ The compositor never holds a whole picture. It renders the output in square
 tiles. Each tile reads its inputs over the tile and a margin wide enough for
 everything that reads beyond a pixel: the largest mask smoothing (its blur
 reaches four standard deviations, as Foraxx's does), plus the largest heal
-offsets, plus the local window of a Tone step that reads neighborhoods. Inputs come from a `Source`, which reads a rectangle of the named
+offsets, plus the local window of a Tone step that reads neighborhoods and
+the wide window of a multiscale step. Inputs come from a `Source`, which reads a rectangle of the named
 planes; outputs go to a `Sink`, which takes finished tiles in any order.
 
 What needs the whole picture is measured before rendering, once, from
@@ -332,13 +382,14 @@ black. A Tone step's windows are cut at the edge of the picture drawn,
 within the scissor, and are measured in drawn pixels: zoomed out, a window
 covers the same part of the picture at the canvas's resolution; zoomed in
 past about five times, a window is capped at 256 drawn pixels either side.
-Up to four Tone steps per draw read neighborhoods, each measured into its
-own layer of the local textures after the steps before it; a picture with
-more is drawn in batches.
+Up to four steps per draw read windows, Tone steps that read neighborhoods
+and multiscale steps together, each measured into its own layer of the
+local textures after the steps before it, with its own half-widths; a
+picture with more is drawn in batches.
 A step in the stack that maps each pixel alone is drawn by the layers
 pass itself, from its entry after the Finish steps in their table. One
-that reads neighbors, a heal or a Tone step with local controls, ends a
-stage, in a group or not. The layers pass draws the layers beneath it into
+that reads neighbors, a heal, a Tone step with local controls or a
+multiscale step, ends a stage, in a group or not. The layers pass draws the layers beneath it into
 the combined texture; further passes of the same layers write what is
 beneath each group the step is in (a layer of an array per depth) and the
 step's whole cover: its opacity, masks, clip and computed mask. One pass
