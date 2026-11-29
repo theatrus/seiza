@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use seiza_background::{BackgroundConfig, CorrectionMode, ModelConfig, fit_background};
+use seiza_background::{
+    BackgroundConfig, CorrectionMode, ModelConfig, fit_background, fit_background_against_reference,
+};
 use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{LinearImage, write_processed_image_fits_f32};
 use std::path::PathBuf;
@@ -45,6 +47,22 @@ pub(crate) struct BackgroundArgs {
     /// Validation-error gain needed to select a more flexible automatic model
     #[arg(long, default_value_t = 0.12)]
     minimum_improvement: f64,
+    /// Multiscale model: the smallest structure it follows, as a fraction of
+    /// the image's longest side, from 1/64 to 1/2
+    #[arg(long, default_value_t = 0.125)]
+    scale: f64,
+    /// Multiscale model: smoothing of each scale across its neighbours, 0 to 1
+    #[arg(long, default_value_t = 0.5)]
+    smoothness: f64,
+    /// Multiscale model: how far a region one cell across is held to its
+    /// surroundings, so the model passes under an object that size, 0 to 1
+    #[arg(long, default_value_t = 1.0)]
+    protection: f64,
+    /// An image of the same sky on the same pixel grid with no gradient of
+    /// its own; the multiscale model is fitted to what the input has and
+    /// this has not
+    #[arg(long)]
+    reference: Option<PathBuf>,
     /// Deterministic sample seeds along the longest image axis
     #[arg(long, default_value_t = 12)]
     samples_per_axis: usize,
@@ -73,6 +91,7 @@ enum BackgroundModelArg {
     Automatic,
     Polynomial,
     RadialBasis,
+    Multiscale,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -113,6 +132,9 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
     if let Some(path) = &args.diagnostics {
         roles.push(("background diagnostics".into(), path.as_path()));
     }
+    if let Some(path) = &args.reference {
+        roles.push(("background reference".into(), path.as_path()));
+    }
     crate::provenance::validate_path_roles(roles)?;
 
     let mut frame = crate::common::open_frame(&args.input, "background input")?;
@@ -139,6 +161,11 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
             smoothing: args.rbf_smoothing,
             max_control_points: args.max_control_points,
         },
+        BackgroundModelArg::Multiscale => ModelConfig::Multiscale {
+            scale: args.scale,
+            smoothness: args.smoothness,
+            protection: args.protection,
+        },
     };
     let config = BackgroundConfig {
         model,
@@ -151,13 +178,42 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
         border_fraction: args.border_fraction,
         protected_regions: Vec::new(),
     };
-    let fit = fit_background(
-        &frame.image.data,
-        frame.image.width,
-        frame.image.height,
-        frame.image.channels,
-        &config,
-    )
+    let fit = match &args.reference {
+        None => fit_background(
+            &frame.image.data,
+            frame.image.width,
+            frame.image.height,
+            frame.image.channels,
+            &config,
+        ),
+        Some(path) => {
+            let reference = crate::common::open_frame(path, "background reference")?;
+            let same_grid = (
+                reference.image.width,
+                reference.image.height,
+                reference.image.channels,
+            ) == (
+                frame.image.width,
+                frame.image.height,
+                frame.image.channels,
+            );
+            if !same_grid {
+                anyhow::bail!(
+                    "the reference {} is not on the input's pixel grid: register it to the input first",
+                    path.display()
+                );
+            }
+            fit_background_against_reference(
+                &frame.image.data,
+                &reference.image.data,
+                frame.image.width,
+                frame.image.height,
+                frame.image.channels,
+                None,
+                &config,
+            )
+        }
+    }
     .context("could not fit background model")?;
 
     if let Some(path) = &args.model_output {

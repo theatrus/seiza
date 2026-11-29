@@ -1455,13 +1455,24 @@ impl FitsImage {
     /// The color filter array layout, when the `BAYERPAT` header marks
     /// this as a raw one-shot-color mosaic.
     pub fn bayer_pattern(&self) -> Option<BayerPattern> {
-        BayerPattern::parse(self.header_str("BAYERPAT")?)
+        BayerPattern::parse(self.header_word("BAYERPAT")?)
+    }
+
+    /// A header's word, whether its value was written in quotes or not. An
+    /// XISF keyword may carry a word without quotes, as N.I.N.A. writes
+    /// `BAYERPAT` and `ROWORDER`, and it is then read as
+    /// [`HeaderValue::Raw`].
+    fn header_word(&self, key: &str) -> Option<&str> {
+        match self.header(key)? {
+            HeaderValue::String(word) | HeaderValue::Raw(word) => Some(word.trim()),
+            _ => None,
+        }
     }
 
     /// Declared row direction, or `None` when absent or unrecognized.
     /// Reading an image always preserves the stored pixel order.
     pub fn row_order(&self) -> Option<RowOrder> {
-        RowOrder::parse(self.header_str("ROWORDER")?)
+        RowOrder::parse(self.header_word("ROWORDER")?)
     }
 
     /// CFA pattern at the first stored pixel, before origin offsets.

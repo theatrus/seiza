@@ -133,3 +133,32 @@ def test_a_rectangle_outside_the_fitted_image_is_refused() -> None:
         model.correct_region(tile, 0, image.shape[0] - 15)
     with pytest.raises(ValueError, match="channel count"):
         model.correct_region(np.zeros((4, 4, 3), dtype=np.float32), 0, 0)
+
+
+def test_multiscale_model_follows_a_glow_and_a_reference_scales_to_the_image() -> None:
+    rng = np.random.default_rng(7)
+    height, width = 256, 384
+    y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+    glow = 0.03 * np.exp(-(((width - x) / width) ** 2 + (y / height) ** 2) / 0.18)
+    sky = np.zeros((height, width), dtype=np.float32)
+    for _ in range(120):
+        cx, cy = rng.uniform(0, width), rng.uniform(0, height)
+        sky += rng.uniform(0.05, 0.5) * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / 4.5)
+    noise = lambda: rng.normal(0.0, 0.002, (height, width))
+    image = np.asarray(0.1 + 2.0 * sky + glow + noise(), dtype=np.float32)
+    reference = np.asarray(0.03 + 0.5 * sky + noise(), dtype=np.float32)
+
+    model = seiza.fit_background(image, model="multiscale", scale=0.125)
+    assert model.model_kind == "grid"
+    rendered = model.render()
+    error = rendered - glow
+    assert np.std(error) < 0.002
+
+    against = seiza.fit_background(image, model="multiscale", scale=0.125, reference=reference)
+    assert abs(against.diagnostics["reference_scale"][0] / 4.0 - 1.0) < 0.1
+    assert np.std(against.render() - glow) < 0.002
+
+    with pytest.raises(seiza.EngineError, match="multiscale"):
+        seiza.fit_background(image, reference=reference)
+    with pytest.raises(ValueError, match="shape"):
+        seiza.fit_background(image, model="multiscale", reference=reference[:100])

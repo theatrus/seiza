@@ -54,7 +54,7 @@ def test_linked_star_reduction_shrinks_only_the_screen_star_layer():
     stars = levels[...,None] * np.array([1,.5,.25], dtype=np.float32)
     original = np.ascontiguousarray(1-(1-starless)*(1-stars))
     result = seiza.screen_rgb_stars_reduced(nebula, original, starless, .5)
-    np.testing.assert_allclose(result[1,1], [.55,.4,.3875], rtol=1e-6)
+    np.testing.assert_allclose(result[1,1], [.46,.36,.37], rtol=1e-6)
     np.testing.assert_array_equal(nebula[1,1], np.array([.1,.2,.3], dtype=np.float32))
     with pytest.raises(ValueError):
         seiza.screen_rgb_stars_reduced(nebula, original, starless, -1)

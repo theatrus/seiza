@@ -912,8 +912,8 @@ bool seiza_color_screen_rgb_stars(float *nebula,
                                   char **error_out);
 
 /*
- Screen display RGB stars after linked one-pixel cross erosion. Reduction
- in [0,1] blends toward the eroded star intensity while preserving RGB ratios.
+ Screen display RGB stars with optional reduction in [0,1], which draws
+ each star smaller about its center and keeps its colors; 1 is half size.
  Zero preserves ordinary screen output; all buffers share RGB display [0,1].
  Errors leave nebula unchanged. This does not change scientific linear data.
 
@@ -989,6 +989,36 @@ SeizaBackgroundModel *seiza_background_fit(const float *data,
                                            size_t mask_length,
                                            const char *config_json,
                                            char **error_out);
+
+/*
+ Fits the gradient an image has and a reference image of the same sky
+ has not.
+
+ `reference` is the reference on the image's own pixel grid, with the
+ same channels and length, and non-finite where it covers nothing. The
+ configuration's model must be `multiscale`. The returned model is used
+ and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+ holds `diagnostics.reference_scale`, the factor per channel that brings
+ the reference's brightness to the image's. Returns null on failure.
+
+ # Safety
+ `data` and `reference` must each point to as many readable floats as
+ their length says. A non-null `mask` must point to `mask_length` readable
+ bytes containing only zero or one. A non-null `config_json` must be
+ NUL-terminated. When non-null, `error_out` must point to writable storage
+ for one pointer.
+ */
+SeizaBackgroundModel *seiza_background_fit_against_reference(const float *data,
+                                                             size_t data_length,
+                                                             const float *reference,
+                                                             size_t reference_length,
+                                                             size_t width,
+                                                             size_t height,
+                                                             size_t channels,
+                                                             const uint8_t *mask,
+                                                             size_t mask_length,
+                                                             const char *config_json,
+                                                             char **error_out);
 
 /*
  # Safety
@@ -3481,6 +3511,54 @@ bool seiza_reproject(const float *samples,
                      char **error_out);
 
 /*
+ Resample an image onto an `output_width` × `output_height` grid through
+ an affine transform, as `seiza_stacking::resample_affine` does: a turn,
+ a flip, a shift, a scale or any mix of them. It suits a picture that has
+ been stretched, in 0 to 1 or with highlights above 1, as well as linear
+ data: it measures no noise and compares no sample with zero.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels). `transform_json` is `{"matrix": [[a, b], [c, d]],
+ "translationX": tx, "translationY": ty}`, as
+ [`seiza_wcs_transform_json`] takes it: a source pixel `(x, y)` lands at
+ `(a x + b y + tx, c x + d y + ty)` on the output, pixels counting from 0
+ with their centres on whole numbers.
+
+ `options_json`, when non-null, is `{"interpolation": "lanczos3" |
+ "bilinear", "fill": number}`. Lanczos-3, the default, reads the 6 × 6
+ nearest samples and limits the result to their range, so it leaves no
+ dark ring beside a bright star; where one of them is not finite it reads
+ the four nearest bilinearly. An output pixel whose centre lands on a
+ source pixel's centre takes that sample unchanged, so a quarter turn or
+ a flip keeps every sample. `fill` is the value of an output pixel whose
+ centre lies outside the source, NaN when it is absent or null. A sample
+ whose source samples are not finite is NaN whatever `fill` is.
+
+ `image_out` receives `output_width * output_height * channels` floats.
+ It runs on the CPU. Returns false with `error_out` set on invalid input,
+ such as a transform that cannot be inverted; free that string with
+ [`seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats, and `image_out` to
+ `image_length` writable ones. `transform_json`, and a non-null
+ `options_json`, must be valid NUL-terminated UTF-8 strings. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_resample_affine(const float *samples,
+                           size_t length,
+                           size_t width,
+                           size_t height,
+                           size_t channels,
+                           const char *transform_json,
+                           size_t output_width,
+                           size_t output_height,
+                           const char *options_json,
+                           float *image_out,
+                           size_t image_length,
+                           char **error_out);
+
+/*
  A WCS as FITS header cards. `wcs_json` is a WCS as
  [`seiza_solve_image_json`] returns it: `crval`, `crpix`, `cd`, an
  optional `sip` and an optional `pixelOrigin` (0, the default, when
@@ -4825,6 +4903,45 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
                                     const float *noise,
                                     size_t length,
                                     char **error_out);
+
+/*
+ Split a linear one-shot-color stack, interleaved RGB, into its red, green
+ and blue planes as three mono images. An uncovered sample stays uncovered
+ in its own plane. Errors leave the outputs unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; red, green and blue each
+ address width*height writable floats. error_out, if non-null, is writable.
+ */
+bool seiza_color_split_rgb(const float *rgb,
+                           size_t width,
+                           size_t height,
+                           float *red,
+                           float *green,
+                           float *blue,
+                           char **error_out);
+
+/*
+ Separate the emission lines a dual-band filter passes from a linear
+ one-shot-color stack, interleaved RGB. Request JSON contains `responses`,
+ one to three objects with `red`, `green` and `blue` shares, and optionally
+ `noise` and `sky`, each three numbers for the red, green and blue planes;
+ without them each is measured from the stack. `lines` receives one mono
+ image per response, plane after plane in the order of `responses`. Returns
+ a JSON report with weights, noise, sky, lineSky and lineNoise; free it with
+ seiza_string_free. Errors return null and leave `lines` unchanged.
+
+ # Safety
+ rgb addresses width*height*3 readable floats; lines addresses
+ width*height*response-count writable floats. request_json is
+ NUL-terminated UTF-8 and error_out, if non-null, is writable.
+ */
+char *seiza_color_unmix_lines_json(const float *rgb,
+                                   size_t width,
+                                   size_t height,
+                                   const char *request_json,
+                                   float *lines,
+                                   char **error_out);
 
 /*
  Measure a circular aperture at each supplied position on one linear mono

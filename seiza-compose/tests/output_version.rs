@@ -620,8 +620,8 @@ fn rgb_star_reduction_fixture(center_gain: f32) -> (LinearImage, LinearImage, Li
 
 #[test]
 fn reduced_rgb_stars_keep_their_output() {
-    // Reference: half blend of centre .8 and cross-neighbour minimum .2
-    // gives .5, or a common RGB star-layer gain of .625.
+    // The centre of a three by three star at half reduction: its own
+    // sample, dimmed by half the core cut of its peak.
     let (mut nebula, original, starless) = rgb_star_reduction_fixture(1.0);
     seiza_compose::screen_rgb_stars_reduced(&mut nebula, &original, &starless, 0.5).unwrap();
     check(
@@ -630,7 +630,80 @@ fn reduced_rgb_stars_keep_their_output() {
             .iter()
             .map(|v| f64::from(*v))
             .collect::<Vec<_>>(),
-        &[0.55, 0.4, 0.3875],
+        &[4.6000004e-1, 3.5999995e-1, 3.7000000e-1],
+    );
+}
+
+#[test]
+fn reduced_star_fields_keep_their_output() {
+    // Four round stars of different sizes, levels and colors on a flat
+    // display sky, reduced by half and in full: the sums of each channel
+    // over the field, and how many samples are brighter than the sky by
+    // more than 0.05 in red.
+    let (width, height) = (64, 64);
+    let sky = [0.1_f32, 0.12, 0.15];
+    let stars = [
+        (16.0_f32, 16.0_f32, 1.5_f32, 0.9_f32, [1.0_f32, 0.7, 0.4]),
+        (46.0, 18.0, 3.0, 0.95, [0.8, 0.9, 1.0]),
+        (20.0, 46.0, 4.5, 1.0, [1.0, 1.0, 1.0]),
+        (48.0, 48.0, 2.0, 0.3, [1.0, 0.5, 0.2]),
+    ];
+    let mut original = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            let mut star = [0.0_f32; 3];
+            for (cx, cy, sigma, peak, color) in stars {
+                let r2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                let level = peak * (-r2 / (2.0 * sigma * sigma)).exp();
+                for c in 0..3 {
+                    star[c] = (star[c] + level * color[c]).min(1.0);
+                }
+            }
+            for c in 0..3 {
+                original.push(1.0 - (1.0 - sky[c]) * (1.0 - star[c]));
+            }
+        }
+    }
+    let starless = LinearImage::new(width, height, 3, sky.repeat(width * height)).unwrap();
+    let original = LinearImage::new(width, height, 3, original).unwrap();
+    let mut summary = Vec::new();
+    for reduction in [0.5, 1.0] {
+        let mut nebula = starless.clone();
+        seiza_compose::screen_rgb_stars_reduced(&mut nebula, &original, &starless, reduction)
+            .unwrap();
+        for c in 0..3 {
+            summary.push(
+                nebula
+                    .data
+                    .iter()
+                    .skip(c)
+                    .step_by(3)
+                    .map(|v| f64::from(*v))
+                    .sum::<f64>(),
+            );
+        }
+        summary.push(
+            nebula
+                .data
+                .iter()
+                .step_by(3)
+                .filter(|v| **v > sky[0] + 0.05)
+                .count() as f64,
+        );
+    }
+    check(
+        "RGB_STAR_REDUCTION_FIELD",
+        &summary,
+        &[
+            4.7623171e2,
+            5.5559205e2,
+            6.7584878e2,
+            2.5200000e2,
+            4.3981733e2,
+            5.2051080e2,
+            6.4216880e2,
+            1.3600000e2,
+        ],
     );
 }
 
@@ -655,3 +728,100 @@ fn independently_stretched_rgb_stars_keep_their_output() {
         ],
     );
 }
+
+/// A one-shot-color stack of two lines as an IMX571 records them, over a
+/// sky per plane, with a jitter that stands for noise.
+fn dual_band_stack() -> LinearImage {
+    let (width, height) = (24, 18);
+    let ha = seiza_compose::LineResponse::IMX571_HA;
+    let oiii = seiza_compose::LineResponse::IMX571_OIII;
+    let mut data = Vec::new();
+    for index in 0..width * height {
+        let (x, y) = ((index % width) as f64, (index / width) as f64);
+        let (h, o) = (40.0 * x, 30.0 * y);
+        let jitter = |seed: u32| {
+            let mut mixed = (index as u32 * 3 + seed).wrapping_mul(2_654_435_761);
+            mixed ^= mixed >> 15;
+            mixed = mixed.wrapping_mul(2_246_822_519);
+            mixed ^= mixed >> 13;
+            f64::from(mixed % 1000) / 100.0
+        };
+        data.push((500.0 + h * ha.red + o * oiii.red + jitter(1)) as f32);
+        data.push((700.0 + h * ha.green + o * oiii.green + 0.6 * jitter(2)) as f32);
+        data.push((400.0 + h * ha.blue + o * oiii.blue + 1.4 * jitter(3)) as f32);
+    }
+    data[3 * (width + 1) + 2] = f32::NAN;
+    LinearImage::new(width, height, 3, data).unwrap()
+}
+
+/// A mono image's sum over covered pixels, its uncovered pixels and two of
+/// its pixels.
+fn mono_summary(image: &LinearImage) -> Vec<f64> {
+    let covered = image.data.iter().filter(|value| value.is_finite());
+    vec![
+        covered.clone().map(|value| f64::from(*value)).sum(),
+        (image.data.len() - covered.count()) as f64,
+        f64::from(image.data[9 * image.width + 12]),
+        f64::from(image.data[3 * image.width + 4]),
+    ]
+}
+
+#[test]
+fn one_shot_color_channel_stacks_keep_their_output() {
+    // A planted change to the noise weighting, every plane weighted alike,
+    // made the UNMIX_LINES case fail.
+    let stack = dual_band_stack();
+    let planes = seiza_compose::split_rgb(&stack).unwrap();
+    let split: Vec<f64> = planes.iter().flat_map(mono_summary).collect();
+    check("SPLIT_RGB", &split, SPLIT_RGB);
+    let unmix = seiza_compose::unmix_lines(
+        &stack,
+        &[
+            seiza_compose::LineResponse::IMX571_HA,
+            seiza_compose::LineResponse::IMX571_OIII,
+        ],
+        &seiza_compose::LineUnmixOptions::default(),
+    )
+    .unwrap();
+    let mut lines: Vec<f64> = unmix.lines.iter().flat_map(mono_summary).collect();
+    lines.extend(unmix.report.weights.iter().flatten());
+    lines.extend(unmix.report.noise);
+    lines.extend(unmix.report.line_sky.iter());
+    check("UNMIX_LINES", &lines, UNMIX_LINES);
+}
+
+const SPLIT_RGB: &[f64] = &[
+    4.2184417e5,
+    0.0000000e0,
+    9.9295001e2,
+    6.6506000e2,
+    4.3571550e5,
+    0.0000000e0,
+    1.0264600e3,
+    8.1229199e2,
+    2.5855848e5,
+    1.0000000e0,
+    6.1198798e2,
+    4.7116199e2,
+];
+const UNMIX_LINES: &[f64] = &[
+    4.2128323e5,
+    1.0000000e0,
+    9.9221375e2,
+    6.7239813e2,
+    4.3528238e5,
+    1.0000000e0,
+    1.0256523e3,
+    8.4617767e2,
+    1.0049771e0,
+    -4.3004526e-2,
+    -3.5229268e-3,
+    -1.1060776e-1,
+    9.5075337e-1,
+    8.6069814e-2,
+    3.4176525e0,
+    1.7863780e0,
+    4.7112695e0,
+    9.8396002e2,
+    1.0092820e3,
+];

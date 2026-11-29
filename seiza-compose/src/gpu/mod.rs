@@ -50,8 +50,20 @@ pub const STRETCH_TABLE_WIDTH: usize = 4096;
 /// follows it.
 pub const LAYER_ROWS: usize = MAX_LAYERS + MAX_LAYERED;
 /// The rows of the stretch table: the layers', then three per Finish step
-/// that maps the picture through curves.
-const STRETCH_TABLE_ROWS: usize = LAYER_ROWS + 3 * MAX_FINISH_STEPS;
+/// that maps the picture through curves, then the heals'.
+const STRETCH_TABLE_ROWS: usize = HEAL_ROWS_FROM + 2 * MAX_HEALS + 6 * MAX_FINISH_STEPS;
+/// The first of the table's rows that hold what heals add along their
+/// strokes: two for each heal of one layer and six for each step that
+/// heals, a row for each side's channel.
+const HEAL_ROWS_FROM: usize = LAYER_ROWS + 3 * MAX_FINISH_STEPS;
+/// The numbers of a Finish step as the shaders read it: 28, then the 24 a
+/// color mixer or a color grading packs.
+const FINISH_FLOATS: usize = 52;
+/// The first of a Finish step's numbers that hold a color mixer or a color
+/// grading.
+const FINISH_COLOR: usize = 28;
+/// The numbers of a heal of one layer as the shaders read it.
+const HEAL_FLOATS: usize = 16;
 /// The mask layer that holds the overlay.
 const OVERLAY_LAYER: u32 = MAX_MASKS as u32;
 
@@ -72,8 +84,9 @@ const LOCAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The most layers with a layered stretch one draw stretches on the GPU;
 /// another is drawn with its curve alone and named in `left_out`.
 pub const MAX_LAYERED: usize = 12;
-/// The most Tone steps one draw reads neighborhoods for; another is drawn
-/// with each pixel alone and named in `left_out`.
+/// The most steps one draw measures windows for, Tone steps that read
+/// neighborhoods and multiscale steps together; another is drawn with each
+/// pixel alone and named in `left_out`.
 pub const MAX_LOCAL_TONES: usize = 4;
 /// The widest a local window is drawn, in drawn pixels either side, however
 /// far the view is zoomed in.
@@ -108,7 +121,8 @@ struct GpuSegment {
     radius: f32,
     hardness: f32,
     value: f32,
-    _pad: f32,
+    /// 0 moves the mask toward the value, 1 raises it, 2 lowers it.
+    blend: f32,
 }
 
 impl From<&Segment> for GpuSegment {
@@ -119,9 +133,27 @@ impl From<&Segment> for GpuSegment {
             radius: segment.radius,
             hardness: segment.hardness,
             value: segment.value,
-            _pad: 0.0,
+            blend: match segment.blend {
+                crate::picture::SegmentBlend::Toward => 0.0,
+                crate::picture::SegmentBlend::Raise => 1.0,
+                crate::picture::SegmentBlend::Lower => 2.0,
+            },
         }
     }
+}
+
+/// A mask's segments as runs that blend alike, in the order painted: each
+/// run's blend, its first segment counted from `first`, and how many.
+fn blend_runs(segments: &[GpuSegment], first: u32) -> Vec<(usize, u32, u32)> {
+    let mut runs: Vec<(usize, u32, u32)> = Vec::new();
+    for (at, segment) in segments.iter().enumerate() {
+        let blend = (segment.blend as usize).min(2);
+        match runs.last_mut() {
+            Some((last, _, count)) if *last == blend => *count += 1,
+            _ => runs.push((blend, first + at as u32, 1)),
+        }
+    }
+    runs
 }
 
 /// The floats of one layer as the shaders read it: six vec4s.
@@ -142,23 +174,32 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
     computed: Vec<([f32; 16], f32)>,
-    finish: Vec<([f32; 20], Option<[i64; 2]>)>,
+    finish: Vec<([f32; FINISH_FLOATS], Option<[i64; 2]>)>,
     /// How many of [`Self::finish`] are the Finish stage's: the steps in
     /// the stack follow them.
     finish_count: usize,
     /// The Finish steps whose neighborhoods the local passes measure, in
     /// order: each one's layer in the local textures is its place here.
     local: Vec<usize>,
+    /// The half-widths of each such step's two windows, in picture pixels:
+    /// Tone's local and detail windows, or a multiscale step's wide and
+    /// fine ones.
+    local_windows: Vec<[usize; 2]>,
     /// The steps in the stack that read neighbors, in order: the layers
     /// are drawn in stages that end at each.
     stages: Vec<StackStage>,
     healed: Vec<[f32; 4]>,
-    heals: Vec<([f32; 8], [i64; 2])>,
+    heals: Vec<([f32; HEAL_FLOATS], [i64; 2])>,
+    /// What heals add along their strokes, a row of the stretch table for
+    /// each side's channel, from [`HEAL_ROWS_FROM`].
+    heal_rows: Vec<Vec<f32>>,
     rows: Vec<Vec<f32>>,
     finish_rows: Vec<[Vec<f32>; 3]>,
     masks: Vec<Vec<GpuSegment>>,
     /// The weights of the picture's luminance, from its working space.
     luma: [f32; 3],
+    /// The picture's working space, for the steps that work in OKLab.
+    space: crate::space::WorkingSpace,
     /// The brightest value the picture shows, which screen works up to.
     peak: f32,
     /// Each layered stretch the layers read: its constants as the shader
@@ -555,7 +596,7 @@ fn batch_picture(
             .map(|heal| crate::picture::LayerHeal {
                 layer: heal.layer - range.start,
                 mask: painted_at(Some(heal.mask)).unwrap_or(usize::MAX),
-                ..**heal
+                ..(*heal).clone()
             })
             .collect(),
         finish: steps
@@ -623,7 +664,8 @@ impl GpuScene {
     /// cannot draw at all (a computed mask of more than two inputs, say) is
     /// left out and named there too.
     pub fn new(picture: &Picture, inputs: &[GpuInput]) -> Self {
-        let whole = Self::pack(picture, inputs, (0, 0), Naming::WHOLE);
+        let peaks = picture.step_peaks();
+        let whole = Self::pack(picture, inputs, (0, 0), Naming::WHOLE, &peaks);
         if !whole.overflow {
             return whole;
         }
@@ -643,6 +685,7 @@ impl GpuScene {
                 inputs,
                 (0, 0),
                 Naming::WHOLE,
+                &peaks,
             )
             .overflow;
         let stacked = if keep_finish || picture.finish.is_empty() {
@@ -651,6 +694,9 @@ impl GpuScene {
             Some(stack_finish(picture))
         };
         let layered = stacked.as_ref().unwrap_or(picture);
+        // Each step's peak comes from the whole picture: a batch holds only
+        // some of the steps before it.
+        let peaks = layered.step_peaks();
         let finish_from = stacked.as_ref().map(|_| ends);
         let count = layered.layers.len();
         let mut batches: Vec<GpuScene> = Vec::new();
@@ -669,6 +715,7 @@ impl GpuScene {
                     inputs,
                     open,
                     naming,
+                    &peaks,
                 )
             };
             let (low, finish) = if from == count {
@@ -716,6 +763,7 @@ impl GpuScene {
         let reads_before = picture.finish.iter().any(|step| match &step.kind {
             FinishKind::Heal { .. } => true,
             FinishKind::Tone(tone) => tone.is_local(),
+            FinishKind::Multiscale(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -746,10 +794,19 @@ impl GpuScene {
     }
 
     /// One draw's packing of `picture`, whose first layer starts inside
-    /// `start` groups, kept and flattened.
-    fn pack(picture: &Picture, inputs: &[GpuInput], start: (usize, usize), naming: Naming) -> Self {
+    /// `start` groups, kept and flattened. `peaks` are the step peaks of
+    /// the whole picture `picture` is a batch of, whose layer
+    /// `naming.first` is this one's first.
+    fn pack(
+        picture: &Picture,
+        inputs: &[GpuInput],
+        start: (usize, usize),
+        naming: Naming,
+        peaks: &crate::picture::StepPeaks,
+    ) -> Self {
         let mut scene = Self {
             luma: picture.space.luma_weights(),
+            space: picture.space,
             peak: picture.peak(),
             ..Self::default()
         };
@@ -1025,21 +1082,26 @@ impl GpuScene {
                 healed_layers.len() - 1
             });
             scene.layers[heal.layer][5] = place as f32;
-            scene.heals.push((
-                [
-                    heal.layer as f32,
-                    if heal.before_transfer { 0.0 } else { 1.0 },
-                    heal.mask as f32,
-                    heal.shift,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ],
-                heal.offset,
-            ));
+            // A heal before the transfer adds to the input's sample, which
+            // the GPU holds divided by the input's scale, so what it adds
+            // is divided by the scale too. After the transfer the value is
+            // the picture's own.
+            let unit = if heal.before_transfer {
+                input(read).map_or(1.0, |input| input.scale.max(f32::MIN_POSITIVE))
+            } else {
+                1.0
+            };
+            let mut packed = [0.0_f32; HEAL_FLOATS];
+            packed[..4].copy_from_slice(&[
+                heal.layer as f32,
+                if heal.before_transfer { 0.0 } else { 1.0 },
+                heal.mask as f32,
+                heal.shift / unit,
+            ]);
+            packed[8..].copy_from_slice(&scene.pack_match(heal.matched.as_deref(), 1, unit));
+            scene.heals.push((packed, heal.offset));
         }
-        for (index, step) in picture.finish_steps().iter().enumerate() {
+        for (index, step) in picture.finish_steps(peaks).iter().enumerate() {
             if scene.finish.len() == MAX_FINISH_STEPS {
                 scene.left_out.push(format!(
                     "finishing step {index}, past the GPU's {MAX_FINISH_STEPS}"
@@ -1092,7 +1154,9 @@ impl GpuScene {
                     depth = depth.saturating_sub(1);
                     continue;
                 }
-                LayerKind::Step(kind) => picture.rendered_kind(kind),
+                LayerKind::Step(kind) => {
+                    picture.rendered_kind(kind, peaks.layers[naming.first + at])
+                }
                 _ => continue,
             };
             if scene.finish.len() == MAX_FINISH_STEPS {
@@ -1105,7 +1169,11 @@ impl GpuScene {
                 continue;
             }
             let heal = matches!(kind, FinishKind::Heal { .. });
-            let local = matches!(&kind, FinishKind::Tone(tone) if tone.is_local());
+            let local = match &kind {
+                FinishKind::Tone(tone) => tone.is_local(),
+                FinishKind::Multiscale(step) => step.is_local(),
+                _ => false,
+            };
             if heal || local {
                 let packed = scene.pack_step(&kind, -2.0, 1.0, layer.range, true, at);
                 let local = (packed.0[14] > 0.5).then(|| packed.0[14] as usize - 1);
@@ -1131,6 +1199,43 @@ impl GpuScene {
             .collect();
         scene
     }
+    /// What a heal adds along its stroke, as the shaders read it: where the
+    /// surface's axis starts and its direction, then its length, how far
+    /// each side is from it, and the first of its rows of the stretch
+    /// table, -1 for a heal with none. The rows are the left side's
+    /// `channels` channels, then the right side's, each value divided by
+    /// `unit`: 1 for a heal of the picture's own values.
+    fn pack_match(
+        &mut self,
+        matched: Option<&crate::heal::HealMatch>,
+        channels: usize,
+        unit: f32,
+    ) -> [f32; 8] {
+        let Some(matched) = matched else {
+            return [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0];
+        };
+        let first = HEAL_ROWS_FROM + self.heal_rows.len();
+        for side in 0..2 {
+            for channel in 0..channels {
+                let mut row = matched.table_row(side, channel, STRETCH_TABLE_WIDTH);
+                if unit != 1.0 {
+                    row.iter_mut().for_each(|value| *value /= unit);
+                }
+                self.heal_rows.push(row);
+            }
+        }
+        [
+            matched.origin[0],
+            matched.origin[1],
+            matched.axis[0],
+            matched.axis[1],
+            matched.length,
+            matched.half_width,
+            first as f32,
+            0.0,
+        ]
+    }
+
     /// One step packed as the shaders read it, with a heal's offset.
     /// `local` says whether its neighborhoods can be measured: a Finish
     /// step's can, while there is room.
@@ -1143,8 +1248,11 @@ impl GpuScene {
         range: Option<crate::picture::RangeMask>,
         local: bool,
         index: usize,
-    ) -> ([f32; 20], Option<[i64; 2]>) {
-        let mut slot = [0.0_f32; 20];
+    ) -> ([f32; FINISH_FLOATS], Option<[i64; 2]>) {
+        let mut slot = [0.0_f32; FINISH_FLOATS];
+        // No heal's match, unless the step is one with one.
+        slot[26] = -1.0;
+        let color = FINISH_COLOR..FINISH_COLOR + 24;
         slot[2] = mask;
         slot[3] = opacity.clamp(0.0, 1.0);
         // The range mask after the step's own range.x: low, high, feather.
@@ -1160,10 +1268,44 @@ impl GpuScene {
                 slot[0] = 2.0;
                 slot[1] = *amount;
             }
-            FinishKind::Heal { offset: by, shift } => {
+            FinishKind::Heal {
+                offset: by,
+                shift,
+                matched,
+            } => {
                 slot[0] = 3.0;
                 slot[8..11].copy_from_slice(shift);
+                slot[20..28].copy_from_slice(&self.pack_match(matched.as_deref(), 3, 1.0));
                 offset = Some(*by);
+            }
+            // A curve that changes nothing is drawn as no step at all: the
+            // CPU leaves such a pixel as it is, where the shader's curve
+            // would hold a channel below 0 at 0.
+            FinishKind::ToneCurve(curve) if curve.is_identity() => {
+                slot[0] = 8.0;
+                slot[1] = 1.0;
+            }
+            FinishKind::ToneCurve(curve) => {
+                let curve = curve.resolved();
+                slot[0] = 8.0;
+                slot[6] = first_row;
+                slot[7] = match curve.channels {
+                    crate::curve::CurveChannels::Luminance => 1.0,
+                    crate::curve::CurveChannels::Rgb => 0.0,
+                };
+                slot[8] = curve.white;
+                slot[9] = curve.slope;
+                // One row; a stretch's other two stay empty.
+                self.finish_rows
+                    .push([curve.row(STRETCH_TABLE_WIDTH), Vec::new(), Vec::new()]);
+            }
+            FinishKind::ColorMixer(mixer) => {
+                slot[0] = 6.0;
+                slot[color].copy_from_slice(&mixer.resolved().packed());
+            }
+            FinishKind::ColorGrading(grading) => {
+                slot[0] = 7.0;
+                slot[color].copy_from_slice(&grading.resolved().packed());
             }
             FinishKind::Stretch(plan) => {
                 let curves = plan.curves();
@@ -1181,6 +1323,28 @@ impl GpuScene {
                     0.0
                 };
                 self.finish_rows.push(rows);
+            }
+            FinishKind::Multiscale(step) => {
+                slot[0] = 9.0;
+                let packed = step.resolved().packed();
+                slot[1] = packed[0];
+                slot[4..8].copy_from_slice(&packed[1..5]);
+                slot[8] = packed[5];
+                // A layer of the local textures, as a Tone step that reads
+                // neighborhoods takes; without one, the step is the curve
+                // of each pixel alone.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(step.windows());
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
             }
             FinishKind::Tone(tone) => {
                 let held = tone.held();
@@ -1212,6 +1376,8 @@ impl GpuScene {
                 } else if tone.is_local() {
                     if self.local.len() < MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
+                        self.local_windows
+                            .push([crate::tone::LOCAL_RADIUS, crate::tone::DETAIL_RADIUS]);
                         slot[14] = self.local.len() as f32;
                     } else {
                         // Drawn with each pixel alone, where a veil is the
@@ -1248,9 +1414,9 @@ struct Globals {
     screen: [f32; 4],
     counts: [f32; 4],
     layers: [[f32; LAYER_FLOATS]; MAX_LAYERS],
-    finish: [[f32; 20]; MAX_FINISH_STEPS],
+    finish: [[f32; FINISH_FLOATS]; MAX_FINISH_STEPS],
     healed: [[f32; 4]; MAX_HEALED_LAYERS],
-    heals: [[f32; 8]; MAX_HEALS],
+    heals: [[f32; HEAL_FLOATS]; MAX_HEALS],
     computed: [[f32; 16]; MAX_COMPUTED_MASKS],
     local: [f32; 4],
     area: [f32; 4],
@@ -1258,6 +1424,9 @@ struct Globals {
     layered: [[f32; LAYERED_CONSTANTS]; MAX_LAYERED],
     stage: [f32; 4],
     outputs: [f32; 4],
+    to_lms: [[f32; 4]; 3],
+    from_lms: [[f32; 4]; 3],
+    viewport: [f32; 4],
 }
 
 /// Where the picture sits in the area drawn.
@@ -1390,6 +1559,9 @@ pub struct GpuCompositor {
     device: wgpu::Device,
     queue: wgpu::Queue,
     finished_format: wgpu::TextureFormat,
+    /// Drawn pixels per picture pixel in the draw under way: what a local
+    /// window's half-width is multiplied by.
+    zoom: f64,
     globals: wgpu::Buffer,
     common: wgpu::BindGroup,
     /// What the shared bind group is made of, to make it again when the
@@ -1418,12 +1590,17 @@ pub struct GpuCompositor {
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
     blur_pipelines: [wgpu::RenderPipeline; 2],
-    stroke_pipeline: wgpu::RenderPipeline,
+    /// One for each [`crate::picture::SegmentBlend`], in its order.
+    stroke_pipelines: [wgpu::RenderPipeline; 3],
     finish_pipeline: wgpu::RenderPipeline,
     step_pipeline: wgpu::RenderPipeline,
     tile_instances: wgpu::Buffer,
     masks: StrokeBuffer,
-    mask_ranges: Vec<(u32, u32)>,
+    /// Per mask, its segments as runs that blend alike, in order: the
+    /// blend, the first segment and how many.
+    mask_ranges: Vec<Vec<(usize, u32, u32)>>,
+    /// The overlay's segments as such runs.
+    overlay_runs: Vec<(usize, u32, u32)>,
     overlay: StrokeBuffer,
     tables_version: Option<u64>,
     masks_version: Option<u64>,
@@ -1678,19 +1855,45 @@ impl GpuCompositor {
                 &smoothed_targets,
             )
         });
-        let stroke_pipeline = pipeline(
-            "compose strokes",
-            &layers_shader,
-            None,
-            None,
-            ("stroke_vertex", "stroke_fragment"),
-            true,
-            &[Some(wgpu::ColorTargetState {
-                format: MASK_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::RED,
-            })],
-        );
+        // A segment moves the mask toward its value, raises it or lowers
+        // it: one pipeline for each, which differ in how the target blends.
+        let limit = |operation| wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation,
+        };
+        let stroke_pipelines = [
+            ("stroke_fragment", wgpu::BlendState::ALPHA_BLENDING),
+            (
+                "stroke_raise_fragment",
+                wgpu::BlendState {
+                    color: limit(wgpu::BlendOperation::Max),
+                    alpha: limit(wgpu::BlendOperation::Max),
+                },
+            ),
+            (
+                "stroke_lower_fragment",
+                wgpu::BlendState {
+                    color: limit(wgpu::BlendOperation::Min),
+                    alpha: limit(wgpu::BlendOperation::Min),
+                },
+            ),
+        ]
+        .map(|(fragment, blend)| {
+            pipeline(
+                "compose strokes",
+                &layers_shader,
+                None,
+                None,
+                ("stroke_vertex", fragment),
+                true,
+                &[Some(wgpu::ColorTargetState {
+                    format: MASK_FORMAT,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::RED,
+                })],
+            )
+        });
         let finish_pipeline = pipeline(
             "compose finish",
             &finish_shader,
@@ -1802,6 +2005,7 @@ impl GpuCompositor {
             device: device.clone(),
             queue: queue.clone(),
             finished_format,
+            zoom: 1.0,
             globals,
             common,
             common_layout,
@@ -1821,11 +2025,12 @@ impl GpuCompositor {
             healed_pipeline,
             smoothed_pipeline,
             blur_pipelines,
-            stroke_pipeline,
+            stroke_pipelines,
             finish_pipeline,
             step_pipeline,
             tile_instances,
             mask_ranges: Vec::new(),
+            overlay_runs: Vec::new(),
             tables_version: None,
             masks_version: None,
         }
@@ -2099,6 +2304,7 @@ impl GpuCompositor {
         let rect = within(area.viewport, targets.size());
         let scissor = within(area.scissor, targets.size());
         let area = picture_area(tiles, view, rect, scissor);
+        self.zoom = view.zoom;
         // Each batch's globals, tables and masks are written for it alone:
         // a pass reads them as they are at the next submit, and each batch
         // submits its passes before the next one writes its own.
@@ -2135,6 +2341,7 @@ impl GpuCompositor {
         last: bool,
     ) {
         let overlay: Vec<GpuSegment> = overlay.iter().map(GpuSegment::from).collect();
+        self.overlay_runs = blend_runs(&overlay, 0);
         self.overlay.reserve(&self.device, overlay.len());
         self.queue
             .write_buffer(&self.overlay.buffer, 0, bytemuck::cast_slice(&overlay));
@@ -2161,7 +2368,6 @@ impl GpuCompositor {
             scene,
             targets,
             &groups,
-            overlay.len() as u32,
             (rect, scissor),
             first,
             last,
@@ -2177,10 +2383,10 @@ impl GpuCompositor {
         (rect, area): ([u32; 4], [u32; 4]),
         overlay_strength: f32,
     ) {
-        let window =
-            |radius: usize| (radius as f64 * view.zoom).round().min(MAX_WINDOW_RADIUS) as f32;
+        let window = |radius: usize| drawn_window(radius, view.zoom);
         let (width, height) = (f64::from(rect[2]), f64::from(rect[3]));
         let scale = [2.0 * view.zoom / width, -2.0 * view.zoom / height];
+        let oklab = crate::grade::Oklab::of(scene.space);
         let mut globals = Globals {
             view: [
                 scale[0] as f32,
@@ -2203,9 +2409,9 @@ impl GpuCompositor {
                 0.0,
             ],
             layers: [[0.0; LAYER_FLOATS]; MAX_LAYERS],
-            finish: [[0.0; 20]; MAX_FINISH_STEPS],
+            finish: [[0.0; FINISH_FLOATS]; MAX_FINISH_STEPS],
             healed: [[-1.0, -1.0, 0.0, 0.0]; MAX_HEALED_LAYERS],
-            heals: [[0.0; 8]; MAX_HEALS],
+            heals: [[0.0; HEAL_FLOATS]; MAX_HEALS],
             computed: [[0.0; 16]; MAX_COMPUTED_MASKS],
             local: [
                 scene.local.first().map_or(-1.0, |step| *step as f32),
@@ -2229,6 +2435,9 @@ impl GpuCompositor {
                 let (depth, flattened) = scene.carried.unwrap_or_default();
                 [0.0, depth as f32, flattened as f32, 0.0]
             },
+            to_lms: oklab.to_lms.map(|[l, m, s]| [l, m, s, 0.0]),
+            from_lms: oklab.from_lms.map(|[l, m, s]| [l, m, s, 0.0]),
+            viewport: rect.map(|value| value as f32),
         };
         for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
             *slot = *constants;
@@ -2353,12 +2562,19 @@ impl GpuCompositor {
                     .enumerate()
                     .map(move |(channel, curve)| (LAYER_ROWS + 3 * table + channel, curve))
             });
+        let heal_rows = scene
+            .heal_rows
+            .iter()
+            .take(STRETCH_TABLE_ROWS - HEAL_ROWS_FROM)
+            .enumerate()
+            .map(|(row, values)| (HEAL_ROWS_FROM + row, values));
         let rows = scene
             .rows
             .iter()
             .take(LAYER_ROWS)
             .enumerate()
-            .chain(finish_rows);
+            .chain(finish_rows)
+            .chain(heal_rows);
         for (row, table) in rows {
             let target = &mut bits[row * STRETCH_TABLE_WIDTH..(row + 1) * STRETCH_TABLE_WIDTH];
             for (bits, value) in target.iter_mut().zip(table) {
@@ -2387,23 +2603,25 @@ impl GpuCompositor {
             .masks
             .iter()
             .map(|mask| {
-                let range = (first, mask.len() as u32);
+                let runs = blend_runs(mask, first);
                 first += mask.len() as u32;
-                range
+                runs
             })
             .collect();
     }
 
-    /// The local passes of one Tone step that reads neighborhoods, into its
-    /// `layer` of the local textures: the measurements of the picture as the
-    /// steps before `step` leave it, then their means over the local window
-    /// and over the detail window, each across then down.
+    /// The local passes of one Tone step that reads neighborhoods, or of a
+    /// multiscale step, into its `layer` of the local textures: the
+    /// measurements of the picture as the steps before `step` leave it,
+    /// then their means over the step's two `windows`, each across then
+    /// down.
     fn measure_local(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &GpuTargets,
         local: &LocalTargets,
         (layer, step): (usize, usize),
+        windows: [usize; 2],
         (rect, scissor): ([u32; 4], [u32; 4]),
     ) {
         // The measure pass reads which step it measures before from the
@@ -2418,7 +2636,11 @@ impl GpuCompositor {
         self.queue.write_buffer(
             &self.globals,
             std::mem::offset_of!(Globals, local) as u64,
-            bytemuck::bytes_of(&(step as f32)),
+            bytemuck::bytes_of(&[
+                step as f32,
+                drawn_window(windows[0], self.zoom),
+                drawn_window(windows[1], self.zoom),
+            ]),
         );
         let pass_into = |encoder: &mut wgpu::CommandEncoder,
                          label: &str,
@@ -2496,7 +2718,6 @@ impl GpuCompositor {
         scene: &GpuScene,
         targets: &GpuTargets,
         tiles: &[&wgpu::BindGroup],
-        overlay: u32,
         (rect, scissor): ([u32; 4], [u32; 4]),
         first: bool,
         last: bool,
@@ -2526,20 +2747,28 @@ impl GpuCompositor {
             .mask_ranges
             .iter()
             .enumerate()
-            .map(|(layer, range)| (layer, &self.masks.buffer, *range))
-            .chain([(OVERLAY_LAYER as usize, &self.overlay.buffer, (0, overlay))]);
-        for (layer, buffer, (first_segment, count)) in strokes {
+            .map(|(layer, runs)| (layer, &self.masks.buffer, runs))
+            .chain([(
+                OVERLAY_LAYER as usize,
+                &self.overlay.buffer,
+                &self.overlay_runs,
+            )]);
+        for (layer, buffer, runs) in strokes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("compose mask"),
                 color_attachments: &[Some(clear(&targets.mask_layers[layer]))],
                 ..Default::default()
             });
             within(&mut pass);
-            if count > 0 {
-                pass.set_pipeline(&self.stroke_pipeline);
+            if !runs.is_empty() {
                 pass.set_bind_group(0, &self.common, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..4, first_segment..first_segment + count);
+            }
+            // In the order painted: a later stroke changes what an earlier
+            // one left.
+            for (blend, first_segment, count) in runs {
+                pass.set_pipeline(&self.stroke_pipelines[*blend]);
+                pass.draw(0..4, *first_segment..first_segment + count);
             }
         }
         let draw_tiles = |pass: &mut wgpu::RenderPass| {
@@ -2716,7 +2945,11 @@ impl GpuCompositor {
             for level in 0..stage.depth {
                 layers_pass(encoder, level + 1, &targets.combined_beneath_layers[level]);
             }
-            layers_pass(encoder, 5, &targets.step_cover);
+            layers_pass(
+                encoder,
+                crate::picture::MAX_GROUP_DEPTH + 1,
+                &targets.step_cover,
+            );
             if stage.depth > 0 {
                 encoder.copy_texture_to_texture(
                     targets.combined_beneath.as_image_copy(),
@@ -2740,6 +2973,7 @@ impl GpuCompositor {
                     targets,
                     local,
                     (layer, stage.step),
+                    scene.local_windows[layer],
                     (rect, scissor),
                 );
             }
@@ -2777,7 +3011,14 @@ impl GpuCompositor {
         if let Some(local) = &local {
             for (layer, step) in scene.local.iter().enumerate() {
                 if *step < scene.finish_count {
-                    self.measure_local(encoder, targets, local, (layer, *step), (rect, scissor));
+                    self.measure_local(
+                        encoder,
+                        targets,
+                        local,
+                        (layer, *step),
+                        scene.local_windows[layer],
+                        (rect, scissor),
+                    );
                 }
             }
         }
@@ -2811,6 +3052,12 @@ impl GpuCompositor {
         );
         pass.draw(0..3, 0..1);
     }
+}
+
+/// A local window's half-width in drawn pixels, at `zoom` drawn pixels per
+/// picture pixel.
+fn drawn_window(radius: usize, zoom: f64) -> f32 {
+    (radius as f64 * zoom).round().min(MAX_WINDOW_RADIUS) as f32
 }
 
 /// The part of the targets a local window reads: the scissor, within the

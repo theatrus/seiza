@@ -303,6 +303,31 @@ The original `push_fits_pipelined` API and its explicit-worker override remain
 unchanged. Its existing Rayon fallback is intentional: wrapping the entire
 batch in `pool.install` does not enable overlapped preparation.
 
+## Turn, flip or scale a picture
+
+`resample_affine` resamples an image onto a new grid through an
+`AffineTransform`: a turn, a flip, a shift, a scale or any mix of them.
+`AffineResampling` chooses the kernel, `Interpolation::Bilinear` or
+`Interpolation::Lanczos3`, and the value of the pixels the source does not
+reach.
+
+Use it for a finished picture, stretched onto 0 to 1 or with highlights
+above 1. Registration's Lanczos-3 is built for a calibrated frame: it
+measures the frame's noise to decide where it may clamp, and its clamp
+compares samples with zero. `resample_affine` shares the kernel and does
+neither. It limits each Lanczos-3 sample to the range of the 6 × 6 samples
+it was read from, so a bright star gets no dark ring and no value leaves
+the range of the picture around it. Adding a constant to a picture, or
+multiplying it by a positive one, does the same to the result.
+
+The identity, a flip, a whole-pixel shift and a quarter turn keep every
+sample exactly. At the source's edge Lanczos-3 reads the edge's samples
+again in place of the ones past it. Where one of its 36 samples is not
+finite it reads the four nearest bilinearly, and where one of those is not
+finite the sample is `NaN`. The kernel does not widen for a transform that
+shrinks the picture, so a large reduction aliases. It runs on the CPU, in
+the calling thread's Rayon pool; it has no GPU path.
+
 ## Canonical sky orientation
 
 `SkyOrientationPlan` reprojects an integrated mono or RGB image onto a

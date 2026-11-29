@@ -227,17 +227,21 @@ impl Sink for ImageSink {
 }
 
 /// A contrast curve: an S-curve for a positive amount, a flattening one
-/// for a negative amount. 0 keeps `x`, held within 0 to 1.
+/// for a negative amount. 0 keeps `x`, held at 0 or above.
+///
+/// The curve shapes the values up to SDR white and keeps what is above it:
+/// a positive amount passes a value above 1 as it is, and a negative amount
+/// draws it toward mid gray along the same line as the values beneath, so
+/// an HDR picture keeps its highlights.
 pub(crate) fn contrast_curve(x: f32, amount: f32) -> f32 {
-    let clamped = x.clamp(0.0, 1.0);
+    let x = if x.is_nan() { x } else { x.max(0.0) };
     if amount >= 0.0 {
-        mix(
-            clamped,
-            clamped * clamped * (3.0 - 2.0 * clamped),
-            amount.min(1.0),
-        )
+        if x >= 1.0 {
+            return x;
+        }
+        mix(x, x * x * (3.0 - 2.0 * x), amount.min(1.0))
     } else {
-        mix(clamped, 0.5, (-amount).min(1.0) * 0.5)
+        mix(x, 0.5, (-amount).min(1.0) * 0.5)
     }
 }
 
@@ -337,11 +341,18 @@ impl Plan {
             .unwrap_or(0)
             + stacked_heals;
         // A Tone step that reads neighborhoods reads that far around, in
-        // a picture an earlier such step already read around.
+        // a picture an earlier such step already read around; a multiscale
+        // step reads its wide window.
         let local = steps()
             .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
             .count()
-            * crate::tone::LOCAL_RADIUS;
+            * crate::tone::LOCAL_RADIUS
+            + steps()
+                .filter_map(|kind| match kind {
+                    FinishKind::Multiscale(step) if step.is_local() => Some(step.windows()[0]),
+                    _ => None,
+                })
+                .sum::<usize>();
         Self {
             inputs: picture.inputs(),
             margin: blur + (layer_heals + finish_heals) as usize + local,
@@ -415,6 +426,7 @@ impl Plan {
         // The layers blend up to each step in the stack, which then works on
         // what they made over the whole padded area, and on from there.
         let mut state = vec![Blended::default(); padded.pixels()];
+        let peaks = picture.step_peaks();
         let mut start = 0;
         let ends = picture
             .layers
@@ -449,7 +461,7 @@ impl Plan {
                     })
                     .collect();
                 apply_step(
-                    &picture.rendered_kind(kind),
+                    &picture.rendered_kind(kind, peaks.layers[end]),
                     &cover,
                     &mut rgb,
                     &padded,
@@ -601,14 +613,7 @@ impl LayerPlanes {
                 // Heals before the transfer copy the unhealed samples.
                 let mut healed = samples.clone();
                 for heal in heals.iter().filter(|heal| heal.before_transfer) {
-                    copy_heal(
-                        &mut healed,
-                        &samples,
-                        padded,
-                        heal.offset,
-                        heal.shift,
-                        &masks[heal.mask],
-                    );
+                    copy_heal(&mut healed, &samples, padded, heal, &masks[heal.mask]);
                 }
                 read.transfer.apply_guided(
                     &mut healed,
@@ -624,14 +629,7 @@ impl LayerPlanes {
                 // Heals after it copy the transferred, healed values.
                 let transferred = healed.clone();
                 for heal in heals.iter().filter(|heal| !heal.before_transfer) {
-                    copy_heal(
-                        &mut healed,
-                        &transferred,
-                        padded,
-                        heal.offset,
-                        heal.shift,
-                        &masks[heal.mask],
-                    );
+                    copy_heal(&mut healed, &transferred, padded, heal, &masks[heal.mask]);
                 }
                 Some(healed)
             })
@@ -640,14 +638,13 @@ impl LayerPlanes {
     }
 }
 
-/// Where `mask` is painted, `values` take `from` at `offset` pixels away,
-/// with `shift` added.
+/// Where `mask` is painted, `values` take `from` at the heal's offset away,
+/// with what the heal adds there.
 fn copy_heal(
     values: &mut [f32],
     from: &[f32],
     padded: &Padded,
-    offset: [i64; 2],
-    shift: f32,
+    heal: &crate::picture::LayerHeal,
     mask: &[f32],
 ) {
     for y in 0..padded.height as i64 {
@@ -656,8 +653,9 @@ fn copy_heal(
             if mask[at] <= 0.0 {
                 continue;
             }
-            if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
-                values[at] = mix(values[at], from[source] + shift, mask[at]);
+            if let Some(source) = padded.at(x + heal.offset[0], y + heal.offset[1]) {
+                let added = heal.added(padded.x + x, padded.y + y);
+                values[at] = mix(values[at], from[source] + added, mask[at]);
             }
         }
     }
@@ -921,7 +919,11 @@ fn apply_step(
     space: WorkingSpace,
 ) {
     match kind {
-        FinishKind::Heal { offset, shift } => {
+        FinishKind::Heal {
+            offset,
+            shift,
+            matched,
+        } => {
             let from = rgb.to_vec();
             for y in 0..padded.height as i64 {
                 for x in 0..padded.width as i64 {
@@ -930,8 +932,14 @@ fn apply_step(
                         continue;
                     }
                     if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
+                        let added = crate::picture::heal_added(
+                            *shift,
+                            matched.as_deref(),
+                            padded.x + x,
+                            padded.y + y,
+                        );
                         for channel in 0..3 {
-                            let copied = from[source * 3 + channel] + shift[channel];
+                            let copied = from[source * 3 + channel] + added[channel];
                             rgb[at * 3 + channel] = mix(rgb[at * 3 + channel], copied, cover[at]);
                         }
                     }
@@ -959,6 +967,26 @@ fn apply_step(
                 .for_each(|(at, pixel)| {
                     let toned = tone.apply_around(*pixel, measured[at], &around[at], space);
                     *pixel = cover_mix(*pixel, toned, cover[at]);
+                });
+        }
+        FinishKind::Multiscale(step) if step.is_local() => {
+            let measured = crate::multiscale::luminances(rgb, space);
+            let [radius, fine] = step.windows();
+            let around = crate::multiscale::surroundings(
+                &measured,
+                padded.width,
+                padded.height,
+                radius,
+                fine,
+            );
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let mapped = step.apply_around(*pixel, measured[at], &around[at], space);
+                    *pixel = cover_mix(*pixel, mapped, cover[at]);
                 });
         }
         kind => {
@@ -1013,7 +1041,7 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
     }
     let mut out = combined.clone();
     let mut plain = combined;
-    for step in picture.finish_steps().iter() {
+    for step in picture.finish_steps(&picture.step_peaks()).iter() {
         // A range mask reads the picture as the steps before left it.
         let ranged: Option<Vec<f32>> = step.range.map(|range| {
             out.as_chunks::<3>()
@@ -1031,7 +1059,11 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                 * ranged.as_ref().map_or(1.0, |weights| weights[at])
         };
         match &step.kind {
-            FinishKind::Heal { offset, shift } => {
+            FinishKind::Heal {
+                offset,
+                shift,
+                matched,
+            } => {
                 let from = plain.clone();
                 for y in 0..padded.height as i64 {
                     for x in 0..padded.width as i64 {
@@ -1041,8 +1073,14 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                             continue;
                         }
                         if let Some(source) = padded.at(x + offset[0], y + offset[1]) {
+                            let added = crate::picture::heal_added(
+                                *shift,
+                                matched.as_deref(),
+                                padded.x + x,
+                                padded.y + y,
+                            );
                             for channel in 0..3 {
-                                let copied = from[source * 3 + channel] + shift[channel];
+                                let copied = from[source * 3 + channel] + added[channel];
                                 out[at * 3 + channel] = mix(out[at * 3 + channel], copied, applies);
                             }
                         }
@@ -1076,6 +1114,32 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                             let toned =
                                 tone.apply_around(*pixel, measured[at], &around[at], picture.space);
                             *pixel = cover_mix(*pixel, toned, cover(at));
+                        });
+                }
+            }
+            FinishKind::Multiscale(step) if step.is_local() => {
+                // The surroundings are of the picture as the steps before
+                // left it, heals left out, as a local Tone step's are.
+                let measured = crate::multiscale::luminances(&plain, picture.space);
+                let [radius, fine] = step.windows();
+                let around = crate::multiscale::surroundings(
+                    &measured,
+                    padded.width,
+                    padded.height,
+                    radius,
+                    fine,
+                );
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let mapped =
+                                step.apply_around(*pixel, measured[at], &around[at], picture.space);
+                            *pixel = cover_mix(*pixel, mapped, cover(at));
                         });
                 }
             }
@@ -1126,6 +1190,38 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| saturated(*pixel, *amount, space))
             .collect(),
+        FinishKind::ToneCurve(curve) => {
+            let curve = curve.resolved();
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| curve.apply(*pixel, space))
+                .collect()
+        }
+        FinishKind::ColorMixer(mixer) => {
+            let (mixer, ok) = (mixer.resolved(), crate::grade::Oklab::of(space));
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| mixer.apply(*pixel, &ok))
+                .collect()
+        }
+        FinishKind::ColorGrading(grading) => {
+            let (grading, ok) = (grading.resolved(), crate::grade::Oklab::of(space));
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| grading.apply(*pixel, &ok))
+                .collect()
+        }
+        FinishKind::Multiscale(step) => {
+            let step = step.resolved();
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| step.apply(*pixel, space))
+                .collect()
+        }
         FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }
@@ -1256,7 +1352,7 @@ fn draw_segment(mask: &mut [f32], padded: &Padded, segment: &Segment) {
                 continue;
             }
             let at = y * padded.width + x;
-            mask[at] = mask[at] * (1.0 - coverage) + segment.value * coverage;
+            mask[at] = segment.painted(mask[at], coverage);
         }
     }
 }
@@ -1289,6 +1385,100 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::screen;
+
+    #[test]
+    fn a_stroke_at_part_strength_is_that_strength_along_its_whole_length() {
+        use crate::ReferenceRegion;
+        use crate::picture::{Segment, SegmentBlend};
+        use crate::render::paint_mask;
+        let region = ReferenceRegion {
+            x: 0,
+            y: 0,
+            width: 80,
+            height: 40,
+        };
+        let segment = |from: [f32; 2], to: [f32; 2], value, blend| Segment {
+            from,
+            to,
+            radius: 8.0,
+            hardness: 0.5,
+            value,
+            blend,
+        };
+        let at = |mask: &[f32], x: usize, y: usize| mask[y * region.width + x];
+        // Two segments that meet at (40, 20): where both cover, the mask is
+        // raised once.
+        let raised = [
+            segment([10.0, 20.0], [40.0, 20.0], 0.5, SegmentBlend::Raise),
+            segment([40.0, 20.0], [70.0, 20.0], 0.5, SegmentBlend::Raise),
+        ];
+        let mask = paint_mask(&raised, region);
+        for x in [12, 30, 40, 41, 60] {
+            assert!((at(&mask, x, 20) - 0.5).abs() < 1e-6, "{x}");
+        }
+        assert_eq!(at(&mask, 40, 2), 0.0);
+        // Moved toward the value in place of raised, the same two add up
+        // where they meet.
+        let toward: Vec<Segment> = raised
+            .iter()
+            .map(|segment| Segment {
+                blend: SegmentBlend::Toward,
+                ..*segment
+            })
+            .collect();
+        assert!((at(&paint_mask(&toward, region), 40, 20) - 0.5).abs() < 1e-6);
+        let soft = paint_mask(&toward, region);
+        let once = paint_mask(&toward[..1], region);
+        assert!(at(&soft, 40, 13) > at(&once, 40, 13));
+        // Raised, the soft edge where they meet is the fuller of the two.
+        let alone = [0, 1].map(|one| at(&paint_mask(&raised[one..one + 1], region), 40, 13));
+        assert!((at(&mask, 40, 13) - alone[0].max(alone[1])).abs() < 1e-6);
+        // Raising does not lower a mask that is fuller, and an eraser at
+        // part strength lowers it to its level and raises nothing.
+        let mut full = vec![segment(
+            [10.0, 20.0],
+            [70.0, 20.0],
+            1.0,
+            SegmentBlend::Toward,
+        )];
+        full.push(raised[0]);
+        assert!((at(&paint_mask(&full, region), 30, 20) - 1.0).abs() < 1e-6);
+        full.push(segment(
+            [40.0, 5.0],
+            [40.0, 35.0],
+            0.25,
+            SegmentBlend::Lower,
+        ));
+        let erased = paint_mask(&full, region);
+        assert!((at(&erased, 40, 20) - 0.25).abs() < 1e-6);
+        assert!((at(&erased, 20, 20) - 1.0).abs() < 1e-6);
+        assert_eq!(at(&erased, 40, 2), 0.0);
+    }
+
+    #[test]
+    fn a_contrast_curve_keeps_what_is_above_white() {
+        use super::contrast_curve;
+        // Up to white, as before: the ends and the middle stay, and a
+        // positive amount steepens the middle.
+        for amount in [-1.0, -0.4, 0.0, 0.4, 1.0] {
+            assert!((contrast_curve(0.5, amount) - 0.5).abs() < 1e-6);
+        }
+        assert_eq!(contrast_curve(0.0, 0.6), 0.0);
+        assert_eq!(contrast_curve(1.0, 0.6), 1.0);
+        assert!(contrast_curve(0.75, 0.6) > 0.75 && contrast_curve(0.25, 0.6) < 0.25);
+        assert_eq!(contrast_curve(-0.2, 0.6), 0.0);
+        // Above white a positive amount passes the value, so the curve
+        // meets it at white and the headroom keeps its order.
+        assert_eq!(contrast_curve(1.4, 0.6), 1.4);
+        assert_eq!(contrast_curve(2.2, 1.0), 2.2);
+        assert!(contrast_curve(0.999, 1.0) < contrast_curve(1.001, 1.0));
+        // A negative amount draws it toward mid gray along the line the
+        // values beneath follow.
+        let flat = |x: f32| contrast_curve(x, -0.5);
+        assert!((flat(2.0) - (2.0 + (0.5 - 2.0) * 0.25)).abs() < 1e-6);
+        assert!(((flat(2.0) - flat(1.0)) - (flat(1.0) - flat(0.0))).abs() < 1e-6);
+        assert!(flat(2.0) > flat(1.5) && flat(1.5) > flat(1.0));
+    }
 
     #[test]
     fn below_white_curves_up_to_white_and_passes_the_headroom() {

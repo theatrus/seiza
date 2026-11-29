@@ -1761,6 +1761,7 @@ def fit_background(
     image: npt.NDArray[np.float32],
     *,
     mask: npt.NDArray[np.bool_] | None = None,
+    reference: npt.NDArray[np.float32] | None = None,
     model: str = "polynomial",
     degree: int = 2,
     ridge: float = 1.0e-8,
@@ -1768,6 +1769,9 @@ def fit_background(
     max_control_points: int = 192,
     allow_radial_basis: bool = False,
     minimum_improvement: float = 0.12,
+    scale: float = 0.125,
+    smoothness: float = 0.5,
+    protection: float = 1.0,
     samples_per_axis: int = 12,
     sample_radius: int | None = None,
     search_steps: int = 4,
@@ -2268,6 +2272,8 @@ def stretch(
     symmetry_point: float = 0.0,
     protect_shadows: float = 0.0,
     protect_highlights: float = 1.0,
+    headroom_start: float | None = None,
+    headroom_strength: float = 1.0,
     target_median: float | None = None,
     shadows_clip: float = -2.8,
     black_point_sigma: float | None = 2.7,
@@ -2303,6 +2309,8 @@ def resolve_stretch(
     symmetry_point: float = 0.0,
     protect_shadows: float = 0.0,
     protect_highlights: float = 1.0,
+    headroom_start: float | None = None,
+    headroom_strength: float = 1.0,
     target_median: float | None = None,
     shadows_clip: float = -2.8,
     black_point_sigma: float | None = 2.7,
@@ -2499,6 +2507,17 @@ def reproject(
     interpolation: Literal["bilinear", "lanczos3"] = "bilinear",
     antialias: bool = True,
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]: ...
+def resample_affine(
+    image: npt.NDArray[np.float32],
+    matrix: tuple[tuple[float, float], tuple[float, float]],
+    width: int,
+    height: int,
+    *,
+    translation_x: float = 0.0,
+    translation_y: float = 0.0,
+    interpolation: Literal["bilinear", "lanczos3"] = "lanczos3",
+    fill: float = ...,
+) -> npt.NDArray[np.float32]: ...
 def probe_frame(path: str | Path) -> FrameProbe: ...
 def plan_calibration(
     kind: str,
@@ -2866,7 +2885,25 @@ def screen_rgb_stars_reduced(
     nebula: npt.NDArray[np.float32], original: npt.NDArray[np.float32],
     starless: npt.NDArray[np.float32], reduction: float,
 ) -> npt.NDArray[np.float32]:
-    """Screen a linked RGB star layer reduced toward one-pixel erosion; inputs unchanged."""
+    """Screen an RGB star layer with each star drawn smaller; inputs unchanged."""
+    ...
+
+
+def split_rgb(
+    image: npt.NDArray[np.float32],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """The red, green and blue planes of a linear one-shot-color stack, each a mono array."""
+    ...
+
+
+def unmix_lines(
+    image: npt.NDArray[np.float32],
+    responses: Sequence[Mapping[str, float]],
+    *,
+    noise: tuple[float, float, float] | None = None,
+    sky: tuple[float, float, float] | None = None,
+) -> tuple[list[npt.NDArray[np.float32]], dict[str, Any]]:
+    """Separate the emission lines a dual-band filter passes from a linear one-shot-color stack."""
     ...
 
 

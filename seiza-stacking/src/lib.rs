@@ -41,6 +41,7 @@
 //! That program picks its own threads.
 
 mod acquisition;
+mod affine_resample;
 mod batch;
 mod binning;
 mod calibration;
@@ -95,6 +96,7 @@ mod stack;
 mod tasks;
 
 pub use acquisition::Acquisition;
+pub use affine_resample::{AffineResampling, resample_affine};
 pub use batch::{
     BatchFrameDiagnostics, BatchStackOptions, BatchStackPass, BatchStackResult,
     integrate_registered_frames, integrate_registered_frames_banded,
@@ -228,7 +230,7 @@ pub const EXTERNAL_EXCHANGE_VERSION: u32 = 4;
 /// folds back onto the frame far beyond it, which 0.40.0 sampled (#307). The
 /// value stayed at "0.40.0" because no cache keyed on it predates 0.42.0,
 /// the first release to export it.
-pub const OUTPUT_VERSION: &str = "0.62.0";
+pub const OUTPUT_VERSION: &str = "0.67.0";
 
 /// Anything that can go wrong while calibrating, registering, normalizing, or
 /// stacking frames.

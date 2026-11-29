@@ -1626,6 +1626,9 @@ pub enum Interpolation {
     /// it took FWHM from 2.63 to 2.47px, at about twice the resampling
     /// cost (measured before the noise gate). Falls back to bilinear within
     /// three pixels of the source edge and where a tap is not finite.
+    ///
+    /// [`crate::resample_affine`], which resamples a finished picture,
+    /// uses the same kernel and limits it differently: see it.
     Lanczos3,
 }
 
@@ -2057,7 +2060,7 @@ fn invert_warp(warp: &PolynomialWarp, target: (f64, f64), seed: (f64, f64)) -> O
 /// `(maximum_x, maximum_y)` at a source position: one on the frame, give or
 /// take rounding, or one that is not a number.
 #[inline(always)]
-fn within_source(source_x: f64, source_y: f64, maximum_x: f64, maximum_y: f64) -> bool {
+pub(crate) fn within_source(source_x: f64, source_y: f64, maximum_x: f64, maximum_y: f64) -> bool {
     const COORDINATE_EPSILON: f64 = 1.0e-9;
     !(source_x < -COORDINATE_EPSILON
         || source_y < -COORDINATE_EPSILON

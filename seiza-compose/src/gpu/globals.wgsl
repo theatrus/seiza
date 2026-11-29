@@ -65,19 +65,27 @@ struct LayeredStep {
 
 // One step of the Finish stage.
 struct FinishStep {
-    // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color.
-    // y: amount; for tone and color, exposure. z: the mask layer that
-    // limits the step, or -1 for everywhere. w: the step's opacity.
+    // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
+    // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step.
+    // y: amount; for tone and color, exposure; for a tone curve, 1 when
+    // it changes nothing. z: the mask layer that limits the step, or -1
+    // for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
     // z: for a stretch, the first of its three rows of the stretch table.
     // w: for a stretch, 1 when it maps luminance. For tone and color:
-    // contrast, highlights, shadows, whites.
+    // contrast, highlights, shadows, whites. For a tone curve, z: its row
+    // of the stretch table, w: 1 when it maps luminance. For a multiscale
+    // step: where it starts, its detail gain, the share of its change that
+    // is a lift into the headroom, and 1 for HDR to SDR.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
-    // and color: blacks, texture, clarity, dehaze.
+    // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
+    // value at SDR white, y: the slope it continues with above white. For
+    // a multiscale step, x: the peak of the picture it works on.
     shift: vec4f,
-    // For tone and color, x: vibrance, y: saturation, z: the step's layer in
+    // For tone and color, x: vibrance, y: saturation. z: for tone and color
+    // and for a multiscale step, the step's layer in
     // the local passes' textures counted from 1, or 0 when it reads none,
     // w: the variance of
     // fine detail Texture treats as half noise.
@@ -86,6 +94,23 @@ struct FinishStep {
     // of SDR white: 1 for SDR. y, z, w: the range mask by the luminance of
     // the picture beneath the step: low, high and feather, -1 for none.
     range: vec4f,
+    // For a heal, what it adds beside `shift`, which varies over its
+    // stroke. xy: where the surface's axis starts, in picture pixels.
+    // zw: the axis's direction.
+    matched: vec4f,
+    // x: the axis's length. y: how far each side is from the axis. z: the
+    // first of the surface's rows of the stretch table, or -1 for none:
+    // the left side's red, green and blue, then the right side's.
+    matched_rows: vec4f,
+    // For a color mixer, as `ResolvedMixer::packed` gives it: for the eight
+    // ranges of hue in order, the turn of the hue in radians (the first two
+    // vectors), the factor of the chroma (the next two) and the stops of
+    // light (the last two). For a color grading, as `ResolvedGrading::packed`
+    // gives it: for the shadows, the midtones, the highlights and the whole
+    // picture, xy the tint on OKLab's two color axes for a lightness of 1
+    // and z the stops of light; then x the width of the ramp between tonal
+    // ranges and y where a luminance of one half is placed among them.
+    color: array<vec4f, 6>,
 }
 
 // How much of a layer or step a range mask lets apply at a brightness:
@@ -115,6 +140,12 @@ struct LayerHeal {
     what: vec4f,
     // xy: where the copy comes from, in surface pixels.
     offset: vec4f,
+    // What the heal adds beside `what.w`, which varies over its stroke, as
+    // a Finish step's: the surface's axis, then its length, its sides'
+    // distance and its first row, the left side's, with the right side's
+    // after it.
+    matched: vec4f,
+    matched_rows: vec4f,
 }
 
 // A mask computed at each pixel from one or two bands.
@@ -169,11 +200,18 @@ struct Globals {
     // layers beneath; 0 when it starts from black.
     stage: vec4f,
     // What one layers pass writes and where its stage starts: x: 0 the
-    // picture so far, 1 to 4 what is beneath the group at that depth, 5 the
+    // picture so far, 1 to 5 what is beneath the group at that depth, 6 the
     // cover of the step that ends the stage. y: how many groups the stage
     // starts inside. z: how many groups past the deepest kept are open
     // there.
     outputs: vec4f,
+    // Linear light in the picture's working space to OKLab's cone
+    // responses, a row in each xyz, and back, as `grade::Oklab` in Rust.
+    to_lms: array<vec4f, 3>,
+    from_lms: array<vec4f, 3>,
+    // The viewport the passes draw in, in surface pixels: x, y, width and
+    // height. `view` maps the picture to clip space within it.
+    viewport: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -187,13 +225,19 @@ struct Globals {
 @group(0) @binding(3) var layered_maps: texture_2d_array<f32>;
 
 // An S-shaped contrast curve for a positive amount, and a flattening one for
-// a negative amount. 0 leaves x unchanged.
+// a negative amount. 0 leaves x unchanged. The curve shapes the values up to
+// SDR white: a positive amount passes a value above 1 as it is, and a
+// negative amount draws it toward mid gray along the line of the values
+// beneath, as `render::contrast_curve` does.
 fn contrast_curve(x: f32, amount: f32) -> f32 {
-    let clamped = clamp(x, 0.0, 1.0);
+    let held = max(x, 0.0);
     if amount >= 0.0 {
-        return mix(clamped, clamped * clamped * (3.0 - 2.0 * clamped), min(amount, 1.0));
+        if held >= 1.0 {
+            return held;
+        }
+        return mix(held, held * held * (3.0 - 2.0 * held), min(amount, 1.0));
     }
-    return mix(clamped, 0.5, min(-amount, 1.0) * 0.5);
+    return mix(held, 0.5, min(-amount, 1.0) * 0.5);
 }
 
 // The constants of `seiza_compose::tone`, which says what each one is.
@@ -216,6 +260,42 @@ fn table_value(value: f32, row: f32) -> f32 {
         (row + 0.5) / size.y,
     );
     return textureSampleLevel(stretch_table, linear_sampler, at, 0.0).r;
+}
+
+// The picture's pixels at the center of a surface pixel.
+fn doc_of(pixel: vec2i) -> vec2f {
+    let place = (vec2f(pixel) + 0.5 - globals.viewport.xy) / globals.viewport.zw;
+    let clip = vec2f(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0);
+    return (clip - globals.view.zw) / globals.view.xy;
+}
+
+// One row of the stretch table at a place from 0 to 1 along it.
+fn table_along(place: f32, row: f32) -> f32 {
+    let size = vec2f(textureDimensions(stretch_table));
+    let at = vec2f(
+        (clamp(place, 0.0, 1.0) * (size.x - 1.0) + 0.5) / size.x,
+        (row + 0.5) / size.y,
+    );
+    return textureSampleLevel(stretch_table, linear_sampler, at, 0.0).r;
+}
+
+// What a heal adds at a place in the picture beside its shift, for one of
+// its `channels` channels: its surface's two sides at the place along the
+// axis, mixed by the place across it. As `HealMatch::at` in Rust.
+fn matched_at(surface: vec4f, rows: vec4f, doc: vec2f, channel: f32, channels: f32) -> f32 {
+    if rows.z < 0.0 {
+        return 0.0;
+    }
+    let offset = doc - surface.xy;
+    let along = dot(offset, surface.zw) / max(rows.x, 1.0e-6);
+    let across = clamp(
+        (offset.y * surface.z - offset.x * surface.w) / (2.0 * max(rows.y, 1.0e-6)) + 0.5,
+        0.0,
+        1.0,
+    );
+    let left = table_along(along, rows.z + channel);
+    let right = table_along(along, rows.z + channels + channel);
+    return mix(left, right, across);
 }
 
 // A stretch of the picture. Its three rows map red, green and blue. With
@@ -341,6 +421,258 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
     return min(colorfulness(scaled, step.local.x, step.local.y), vec3f(peak));
 }
 
+// The constants of `seiza_compose::grade`, which says what each one is.
+const HUE_CENTERS = array<f32, 8>(29.23, 52.78, 109.77, 142.50, 194.77, 264.05, 293.77, 328.36);
+const NEUTRAL: f32 = 0.06;
+
+// The light of a value on the extended sRGB curve, and the value of light.
+fn curve_light(value: f32) -> f32 {
+    if value <= 0.04045 {
+        return max(value, 0.0) / 12.92;
+    }
+    return pow((value + 0.055) / 1.055, 2.4);
+}
+
+fn curve_value(light: f32) -> f32 {
+    if light <= 0.0031308 {
+        return 12.92 * max(light, 0.0);
+    }
+    return 1.055 * pow(light, 1.0 / 2.4) - 0.055;
+}
+
+// A pixel's OKLab lightness and two color axes, as `Oklab::lab` in Rust.
+fn oklab_of(color: vec3f) -> vec3f {
+    let light = vec3f(curve_light(color.r), curve_light(color.g), curve_light(color.b));
+    let roots = pow(
+        max(
+            vec3f(
+                dot(globals.to_lms[0].xyz, light),
+                dot(globals.to_lms[1].xyz, light),
+                dot(globals.to_lms[2].xyz, light),
+            ),
+            vec3f(0.0),
+        ),
+        vec3f(1.0 / 3.0),
+    );
+    return vec3f(
+        dot(vec3f(0.21045426, 0.7936178, -0.004072047), roots),
+        dot(vec3f(1.9779985, -2.4285922, 0.4505937), roots),
+        dot(vec3f(0.025904037, 0.78277177, -0.80867577), roots),
+    );
+}
+
+// The pixel of an OKLab color, desaturated toward the gray of its luminance
+// until no channel is negative, as `Oklab::color` in Rust.
+fn oklab_color(lab: vec3f) -> vec3f {
+    let roots = vec3f(
+        dot(vec3f(1.0, 0.39633778, 0.21580376), lab),
+        dot(vec3f(1.0, -0.105561346, -0.06385417), lab),
+        dot(vec3f(1.0, -0.08948418, -1.2914855), lab),
+    );
+    let cones = roots * roots * roots;
+    var light = vec3f(
+        dot(globals.from_lms[0].xyz, cones),
+        dot(globals.from_lms[1].xyz, cones),
+        dot(globals.from_lms[2].xyz, cones),
+    );
+    let least = min(light.r, min(light.g, light.b));
+    if least < 0.0 {
+        let luminance = dot(light, globals.luma.xyz);
+        if luminance <= 0.0 {
+            light = vec3f(0.0);
+        } else {
+            let share = luminance / (luminance - least);
+            light = max(vec3f(luminance) + share * (light - vec3f(luminance)), vec3f(0.0));
+        }
+    }
+    return vec3f(curve_value(light.r), curve_value(light.g), curve_value(light.b));
+}
+
+// One of a color mixer's three settings at a place between two ranges of
+// hue: `at` is 0 for the turns, 8 for the factors and 16 for the stops.
+fn mixer_value(step: FinishStep, at: i32, first: i32, second: i32, share: f32) -> f32 {
+    let low = step.color[(at + first) / 4][(at + first) % 4];
+    let high = step.color[(at + second) / 4][(at + second) % 4];
+    return low + (high - low) * share;
+}
+
+// A color mixer, as `ResolvedMixer::apply` in Rust.
+fn color_mixer(color: vec3f, step: FinishStep) -> vec3f {
+    let lab = oklab_of(color);
+    let chroma = length(lab.yz);
+    // A gray has no hue, and black no color.
+    if chroma <= 0.0 || lab.x <= 0.0 {
+        return color;
+    }
+    var hue = degrees(atan2(lab.z, lab.y));
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    // The two ranges the hue lies between. Below the first center, the hue
+    // is past the last one.
+    if hue < HUE_CENTERS[0] {
+        hue += 360.0;
+    }
+    var first = 7;
+    for (var index = 1; index < 8; index++) {
+        if hue < HUE_CENTERS[index] {
+            first = index - 1;
+            break;
+        }
+    }
+    let second = (first + 1) % 8;
+    let low = HUE_CENTERS[first];
+    var high = HUE_CENTERS[second];
+    if second == 0 {
+        high += 360.0;
+    }
+    let share = smoothstep(low, high, hue);
+    let shift = mixer_value(step, 0, first, second, share);
+    let gain = mixer_value(step, 8, first, second, share);
+    let stops = mixer_value(step, 16, first, second, share);
+    if shift == 0.0 && gain == 1.0 && stops == 0.0 {
+        return color;
+    }
+    let colored = smoothstep(0.0, NEUTRAL, chroma / lab.x);
+    let scale = exp2(stops * colored / 3.0);
+    let turned = vec2f(
+        lab.y * cos(shift) - lab.z * sin(shift),
+        lab.y * sin(shift) + lab.z * cos(shift),
+    );
+    return oklab_color(vec3f(lab.x * scale, gain * scale * turned));
+}
+
+// A color grading, as `ResolvedGrading::apply` in Rust.
+fn color_grading(color: vec3f, step: FinishStep) -> vec3f {
+    let edge = step.color[4].x;
+    let middle = step.color[4].y;
+    let tone = clamp(dot(color, globals.luma.xyz), 0.0, 1.0);
+    let placed = tone / ((1.0 / middle - 2.0) * (1.0 - tone) + 1.0);
+    let shadows = 1.0 - smoothstep(0.0, edge, placed);
+    let highlights = smoothstep(1.0 - edge, 1.0, placed);
+    let midtones = 1.0 - shadows - highlights;
+    let grade = shadows * step.color[0].xyz + midtones * step.color[1].xyz
+        + highlights * step.color[2].xyz + step.color[3].xyz;
+    if grade.x == 0.0 && grade.y == 0.0 && grade.z == 0.0 {
+        return color;
+    }
+    let lab = oklab_of(color);
+    let scale = exp2(grade.z / 3.0);
+    return oklab_color(vec3f(lab.x * scale, scale * (lab.yz + lab.x * grade.xy)));
+}
+
+// A tone curve at one value, as `ResolvedToneCurve::map` in Rust. Its row
+// of the stretch table holds the curve's difference from the identity up to
+// SDR white; above white the curve continues along a line.
+fn tone_curve_value(x: f32, step: FinishStep) -> f32 {
+    let held = max(x, 0.0);
+    if held >= 1.0 {
+        return step.shift.x + step.shift.y * (held - 1.0);
+    }
+    return held + table_value(held, step.heal.z);
+}
+
+// A tone curve of a pixel's luminance, with its color kept, or of red,
+// green and blue alike, as `ResolvedToneCurve::apply` in Rust.
+fn tone_curve(color: vec3f, step: FinishStep) -> vec3f {
+    if step.heal.w < 0.5 {
+        return vec3f(
+            tone_curve_value(color.r, step),
+            tone_curve_value(color.g, step),
+            tone_curve_value(color.b, step),
+        );
+    }
+    let luminance = dot(color, globals.luma.xyz);
+    let mapped = tone_curve_value(luminance, step);
+    if luminance <= 1.0e-8 {
+        return vec3f(mapped);
+    }
+    return max(color * (mapped / luminance), vec3f(0.0));
+}
+
+// The constants of `seiza_compose::multiscale`, which says what each one
+// is.
+const MULTISCALE_EDGE: f32 = 0.1;
+const MULTISCALE_EDGE_FLOOR: f32 = 1.0e-4;
+const MULTISCALE_COMPRESSION: f32 = 3.0;
+
+// A window's mean, drawn toward `value` where the window's variance is
+// large against its mean.
+fn multiscale_toward(means: vec2f, value: f32) -> f32 {
+    let variance = max(means.y - means.x * means.x, 0.0);
+    let edge = MULTISCALE_EDGE * means.x;
+    return means.x
+        + variance / (variance + edge * edge + MULTISCALE_EDGE_FLOOR) * (value - means.x);
+}
+
+// The curve of the base, as `ResolvedMultiscale::curve` in Rust.
+fn multiscale_curve(base: f32, step: FinishStep) -> f32 {
+    let start = step.heal.x;
+    let peak = step.shift.x;
+    if base <= start {
+        return base;
+    }
+    if step.heal.w > 0.5 {
+        let top = max(peak, 1.0);
+        let ratio = (top - start) / (1.0 - start);
+        let along = (min(base, top) - start) / (top - start);
+        return start + (1.0 - start) * along * ratio / (1.0 + (ratio - 1.0) * along);
+    }
+    let along = (base - start) / (1.0 - start);
+    let down = start + (1.0 - start) * along / (1.0 + MULTISCALE_COMPRESSION * along);
+    let within = min(along, 1.0);
+    let up = max(start + (1.0 - start) * within + (peak - 1.0) * within * within, base);
+    let moved = (1.0 - step.heal.z) * (down - base) + step.heal.z * (up - base);
+    return base + step.kind.y * moved;
+}
+
+// A multiscale step with the means over a pixel's wide and fine windows,
+// as `ResolvedMultiscale::apply_around` applies it. `measured` is the
+// luminance the means were measured with at this pixel.
+fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: FinishStep) -> vec3f {
+    let start = step.heal.x;
+    let to_sdr = step.heal.w > 0.5;
+    let peak = step.shift.x;
+    var ceiling = peak;
+    var top = 1.0;
+    if to_sdr {
+        ceiling = 1.0;
+        top = max(peak, 1.0);
+    }
+    let brightest = max(max(color.r, color.g), max(color.b, 0.0));
+    var limit = max(ceiling, brightest);
+    if to_sdr {
+        limit = ceiling;
+    }
+    let base = max(multiscale_toward(wide, multiscale_toward(fine, measured)), 0.0);
+    let own = dot(color, globals.luma.xyz);
+    let mapped = multiscale_curve(base, step);
+    let along = clamp((base - start) / (top - start), 0.0, 1.0);
+    let gain = step.heal.y * along * (2.0 - along);
+    let value = own + (mapped - base) + gain * (own - base);
+    var kept = own;
+    if to_sdr {
+        kept = min(own, start);
+    }
+    let floor = max(mapped, kept);
+    var luminance = max(value, 0.0);
+    if value > floor {
+        let room = ceiling - floor;
+        luminance = floor;
+        if room > 0.0 {
+            luminance = floor + room * (1.0 - exp(-(value - floor) / room));
+        }
+    }
+    if own <= 1.0e-8 {
+        return vec3f(min(luminance, limit));
+    }
+    var scale = luminance / own;
+    if brightest * scale > limit {
+        scale = limit / brightest;
+    }
+    return clamp(color * scale, vec3f(0.0), vec3f(limit));
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -352,9 +684,28 @@ fn alone(color: vec3f) -> array<vec4f, 2> {
 }
 
 // A step of the Finish stage that maps each pixel alone: a stretch, a
-// curve, a saturation, or a Tone step with each pixel's own means. The
-// Finish pass and a step in the stack of layers both apply it.
+// curve, a saturation, a color mixer, a color grading, a tone curve, or a
+// Tone step or a multiscale step with each pixel's own means. The Finish pass and a step in the stack of layers
+// both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    if step.kind.x > 8.5 {
+        let luminance = dot(color, globals.luma.xyz);
+        let means = vec2f(luminance, luminance * luminance);
+        return multiscale(color, luminance, means, means, step);
+    }
+    if step.kind.x > 7.5 {
+        // A tone curve at its defaults leaves the pixel as it is.
+        if step.kind.y > 0.5 {
+            return color;
+        }
+        return tone_curve(color, step);
+    }
+    if step.kind.x > 6.5 {
+        return color_grading(color, step);
+    }
+    if step.kind.x > 5.5 {
+        return color_mixer(color, step);
+    }
     if step.kind.x > 4.5 {
         let means = alone(color);
         return tone(color, means[0].x, means[0], means[1].xy, step);

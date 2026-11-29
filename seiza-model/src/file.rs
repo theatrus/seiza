@@ -394,11 +394,18 @@ fn open_region(
         }
         Err(error) => return Err(error.into()),
     };
+    // The pattern's word with or without quotes, as
+    // `FitsImage::bayer_pattern` reads it: an XISF keyword may carry it
+    // without, and it is then a raw value.
+    let pattern = |value: &HeaderValue| match value {
+        HeaderValue::String(word) | HeaderValue::Raw(word) => BayerPattern::parse(word.trim()),
+        _ => None,
+    };
     if window.planes == 1
-        && header.cards.iter().any(|(key, value)| {
-            key.eq_ignore_ascii_case("BAYERPAT")
-                && value.as_str().and_then(BayerPattern::parse).is_some()
-        })
+        && header
+            .cards
+            .iter()
+            .any(|(key, value)| key.eq_ignore_ascii_case("BAYERPAT") && pattern(value).is_some())
     {
         return Err(FileError::Bayer);
     }
@@ -597,6 +604,30 @@ mod tests {
             image.crop(center_region(width, height)).unwrap().data
         );
     }
+    /// A mosaic is refused whether its `BAYERPAT` is a quoted string or a
+    /// word without quotes, as N.I.N.A. writes it in an XISF keyword.
+    #[test]
+    fn a_region_of_a_mosaic_is_refused_however_its_pattern_is_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = LinearImage::new(8, 6, 1, (0..48).map(|v| v as f32).collect()).unwrap();
+        for (name, value) in [
+            ("quoted.fits", HeaderValue::String("RGGB".into())),
+            ("unquoted.fits", HeaderValue::Raw("RGGB".into())),
+        ] {
+            let path = directory.path().join(name);
+            let card = WriteHeaderCard::new("BAYERPAT", value.clone());
+            write_processed_image_fits_f32(&path, &image, &[], &[card]).unwrap();
+            // The file holds the value as written.
+            let header = read_header(&path).unwrap();
+            let stored = header.cards.iter().find(|(key, _)| key == "BAYERPAT");
+            assert_eq!(stored.map(|(_, value)| value), Some(&value), "{name}");
+            assert!(
+                matches!(open_center(&path), Err(FileError::Bayer)),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn explicit_regions_preserve_samples_and_reject_invalid_bounds() {
         let directory = tempfile::tempdir().unwrap();

@@ -64,6 +64,7 @@ internals, tradeoffs, and proposals.
   [distributed stacking](design/distributed-stacking.md), [binning](design/binned-stacking.md),
   [background](design/background-extraction.md),
   [stretching](design/stretching.md), [composition](design/color-composition.md),
+  [channel stacks from a color camera](design/dual-band-extraction.md),
   [color calibration](design/color-calibration.md), [deconvolution](design/deconvolution.md),
   [learned restoration](design/ml-restoration-training.md), its
   [training corpus](../training/README.md) and [runtime](design/ml-runtime.md),

@@ -12,6 +12,10 @@ use seiza_stats::{median_f64 as median, median_in_place, robust_sigma_in_place};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod multiscale;
+
+pub use multiscale::fit_background_against_reference;
+
 /// Parameters for estimating a smooth background from linear image samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,6 +159,45 @@ pub enum ModelConfig {
         #[serde(default = "default_rbf_max_control_points")]
         max_control_points: usize,
     },
+    /// A model of the background at several scales, from the whole image
+    /// down to `scale`, with stars and objects smaller than each scale left
+    /// out of it. It follows a gradient more closely than a polynomial and
+    /// holds less of a faint extended object than a radial-basis surface,
+    /// which follows every sample.
+    ///
+    /// The image is measured in cells rather than in sample windows, so
+    /// `samples_per_axis`, `sample_radius`, `search_steps`,
+    /// `sample_rejection_sigma`, `fit_rejection_sigma` and
+    /// `fit_rejection_iterations` are not used. The fit is a
+    /// [`FittedModel::Grid`].
+    Multiscale {
+        /// Size of the smallest structure the model follows, as a fraction
+        /// of the image's longest side, in `[1/64, 1/2]`. Smaller follows
+        /// more local gradients and holds more of an extended object.
+        #[serde(default = "default_multiscale_scale")]
+        scale: f64,
+        /// How much each scale is smoothed across its neighbours, in
+        /// `[0, 1]`.
+        #[serde(default = "default_multiscale_smoothness")]
+        smoothness: f64,
+        /// How far, in `[0, 1]`, a region the size of one cell of a scale
+        /// is held to what its surroundings give, so the model passes under
+        /// an object that size. Zero follows every cell.
+        #[serde(default = "default_multiscale_protection")]
+        protection: f64,
+    },
+}
+
+const fn default_multiscale_scale() -> f64 {
+    0.125
+}
+
+const fn default_multiscale_smoothness() -> f64 {
+    0.5
+}
+
+const fn default_multiscale_protection() -> f64 {
+    1.0
 }
 
 const fn default_automatic_max_degree() -> u8 {
@@ -235,6 +278,10 @@ pub struct FitDiagnostics {
     /// Candidate validation scores when automatic model selection was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_selection: Option<ModelSelectionDiagnostics>,
+    /// For a fit against a reference image, the factor per channel that
+    /// brings the reference's brightness to the image's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_scale: Option<Vec<f64>>,
 }
 
 /// Held-out errors and the selected surface from automatic model selection.
@@ -271,6 +318,20 @@ pub enum FittedModel {
         /// followed by the constant, x, and y affine terms.
         coefficients: Vec<Vec<f64>>,
     },
+    /// A smooth surface through a grid of nodes: a Catmull-Rom spline, which
+    /// passes through every node, has no creases, and follows a plane or a
+    /// quadratic through its nodes exactly.
+    ///
+    /// Node (`column`, `row`) is at the middle of cell (`column`, `row`) of
+    /// the image divided into `columns` by `rows` equal cells. Beyond the
+    /// outermost nodes the surface continues in a straight line.
+    Grid {
+        columns: usize,
+        rows: usize,
+        /// One value per node and channel, row by row:
+        /// `values[channel][row * columns + column]`.
+        values: Vec<Vec<f64>>,
+    },
 }
 
 impl FittedModel {
@@ -279,6 +340,7 @@ impl FittedModel {
         match self {
             Self::Polynomial { .. } => "polynomial",
             Self::RadialBasis { .. } => "radial_basis",
+            Self::Grid { .. } => "grid",
         }
     }
 }
@@ -367,6 +429,9 @@ pub fn fit_background_masked(
 ) -> Result<BackgroundFit> {
     validate_image(data, width, height, channels, exclusion_mask)?;
     validate_config(config)?;
+    if matches!(config.model, ModelConfig::Multiscale { .. }) {
+        return multiscale::fit(data, width, height, channels, exclusion_mask, config);
+    }
     let radius = resolved_radius(config.sample_radius, width, height);
     let mut samples = collect_samples(
         data,
@@ -535,6 +600,7 @@ pub fn fit_background_masked(
             sample_radius: radius,
             protected_regions: config.protected_regions.len(),
             model_selection,
+            reference_scale: None,
         },
     })
 }
@@ -646,6 +712,37 @@ impl BackgroundFit {
                     return Err(Error::InvalidFit(
                         "radial-basis coefficients must all be finite".into(),
                     ));
+                }
+            }
+            FittedModel::Grid {
+                columns,
+                rows,
+                values,
+            } => {
+                if *columns == 0 || *rows == 0 || *columns > 4_096 || *rows > 4_096 {
+                    return Err(Error::InvalidFit(
+                        "grid model needs between 1 and 4096 columns and rows".into(),
+                    ));
+                }
+                if values.len() != self.channels {
+                    return Err(Error::InvalidFit(format!(
+                        "grid model has {} channel value sets; expected {}",
+                        values.len(),
+                        self.channels
+                    )));
+                }
+                let expected = columns * rows;
+                if let Some((channel, actual)) =
+                    values.iter().enumerate().find_map(|(channel, values)| {
+                        (values.len() != expected).then_some((channel, values.len()))
+                    })
+                {
+                    return Err(Error::InvalidFit(format!(
+                        "grid channel {channel} has {actual} values; expected {expected}"
+                    )));
+                }
+                if values.iter().flatten().any(|value| !value.is_finite()) {
+                    return Err(Error::InvalidFit("grid values must all be finite".into()));
                 }
             }
         }
@@ -1023,6 +1120,28 @@ fn validate_config(config: &BackgroundConfig) -> Result<()> {
             smoothing,
             max_control_points,
         } => validate_rbf(smoothing, max_control_points),
+        ModelConfig::Multiscale {
+            scale,
+            smoothness,
+            protection,
+        } => {
+            if !scale.is_finite() || !(1.0 / 64.0..=0.5).contains(&scale) {
+                return Err(Error::InvalidConfig(
+                    "multiscale scale must be finite and in [1/64, 1/2]".into(),
+                ));
+            }
+            if !smoothness.is_finite() || !(0.0..=1.0).contains(&smoothness) {
+                return Err(Error::InvalidConfig(
+                    "multiscale smoothness must be finite and in [0, 1]".into(),
+                ));
+            }
+            if !protection.is_finite() || !(0.0..=1.0).contains(&protection) {
+                return Err(Error::InvalidConfig(
+                    "multiscale protection must be finite and in [0, 1]".into(),
+                ));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1147,6 +1266,7 @@ fn required_samples(model: &ModelConfig) -> usize {
         ModelConfig::Polynomial { degree, .. } => polynomial_required(*degree),
         ModelConfig::RadialBasis { .. } => 8,
         ModelConfig::Automatic { max_degree, .. } => polynomial_required(*max_degree),
+        ModelConfig::Multiscale { .. } => multiscale::REQUIRED_CELLS,
     }
 }
 
@@ -1563,6 +1683,11 @@ fn select_surface(
             };
             Ok((selected, Some(diagnostics)))
         }
+        // `fit_background_masked` hands a multiscale model to its own fit
+        // before any surface is selected.
+        ModelConfig::Multiscale { .. } => Err(Error::InvalidConfig(
+            "a multiscale model is not fitted to sample windows".into(),
+        )),
     }
 }
 
@@ -1932,7 +2057,120 @@ fn evaluate_model_normalized(model: &FittedModel, x: f64, y: f64, channel: usize
             let affine = &channel[centers.len()..];
             radial + affine[0] + affine[1] * x + affine[2] * y
         }
+        FittedModel::Grid {
+            columns,
+            rows,
+            values,
+        } => PaddedGrid::new(*columns, *rows, &values[channel]).at(x, y),
     }
+}
+
+/// Nodes kept either side of a grid, so the spline has four nodes to read at
+/// every pixel of the image.
+const GRID_PADDING: usize = 2;
+
+/// One channel of a grid model with [`GRID_PADDING`] nodes added on every
+/// side, each continuing the straight line through the two nodes inside it.
+/// With them the spline continues a gradient to the image's edge.
+struct PaddedGrid {
+    /// Nodes across and down, without the padding.
+    nodes: (usize, usize),
+    /// Nodes across, with the padding.
+    columns: usize,
+    values: Vec<f64>,
+}
+
+impl PaddedGrid {
+    fn new(columns: usize, rows: usize, values: &[f64]) -> Self {
+        let padded_columns = columns + 2 * GRID_PADDING;
+        let padded_rows = rows + 2 * GRID_PADDING;
+        let mut padded = vec![0.0; padded_columns * padded_rows];
+        for row in 0..rows {
+            let start = (row + GRID_PADDING) * padded_columns + GRID_PADDING;
+            padded[start..start + columns].copy_from_slice(&values[row * columns..][..columns]);
+        }
+        // Rows of the grid first, then whole columns, so the corners
+        // continue both ways.
+        for row in GRID_PADDING..GRID_PADDING + rows {
+            let line = &mut padded[row * padded_columns..][..padded_columns];
+            extend_line(line, 1, columns);
+        }
+        for column in 0..padded_columns {
+            extend_line(&mut padded[column..], padded_columns, rows);
+        }
+        Self {
+            nodes: (columns, rows),
+            columns: padded_columns,
+            values: padded,
+        }
+    }
+
+    /// The surface at a normalized coordinate. [`RowEvaluator`] makes the
+    /// same sums in the same order a row at a time.
+    fn at(&self, x: f64, y: f64) -> f64 {
+        let (row, row_weights) = grid_place(y, self.nodes.1);
+        let (column, column_weights) = grid_place(x, self.nodes.0);
+        let mut along_row = [0.0; 4];
+        for (offset, value) in along_row.iter_mut().enumerate() {
+            *value = self.down_column(column + offset, row, &row_weights);
+        }
+        spline_sum(&along_row, &column_weights)
+    }
+
+    /// The spline's sum down padded column `column`, over the four rows
+    /// from padded row `row`.
+    fn down_column(&self, column: usize, row: usize, weights: &[f64; 4]) -> f64 {
+        let mut nodes = [0.0; 4];
+        for (offset, node) in nodes.iter_mut().enumerate() {
+            *node = self.values[(row + offset) * self.columns + column];
+        }
+        spline_sum(&nodes, weights)
+    }
+}
+
+/// Fills the padding at both ends of one line of a padded grid: `count`
+/// nodes, `stride` apart, starting [`GRID_PADDING`] nodes into `line`.
+fn extend_line(line: &mut [f64], stride: usize, count: usize) {
+    let at = |index: usize| index * stride;
+    let first = line[at(GRID_PADDING)];
+    let last = line[at(GRID_PADDING + count - 1)];
+    let (rise_in, rise_out) = if count > 1 {
+        (
+            first - line[at(GRID_PADDING + 1)],
+            last - line[at(GRID_PADDING + count - 2)],
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    for step in 1..=GRID_PADDING {
+        line[at(GRID_PADDING - step)] = first + step as f64 * rise_in;
+        line[at(GRID_PADDING + count - 1 + step)] = last + step as f64 * rise_out;
+    }
+}
+
+/// Where a normalized coordinate falls among `count` grid nodes: the first
+/// of the four padded nodes the spline reads there, and their Catmull-Rom
+/// weights.
+fn grid_place(coordinate: f64, count: usize) -> (usize, [f64; 4]) {
+    let position = (coordinate + 1.0) * 0.5 * count as f64 - 0.5;
+    let floor = position.floor().clamp(-1.0, count as f64 - 1.0);
+    let t = position - floor;
+    let weights = [
+        (-t * t * t + 2.0 * t * t - t) * 0.5,
+        (3.0 * t * t * t - 5.0 * t * t + 2.0) * 0.5,
+        (-3.0 * t * t * t + 4.0 * t * t + t) * 0.5,
+        (t * t * t - t * t) * 0.5,
+    ];
+    // Node `floor - 1` is the first of the four; padding moves it up by
+    // `GRID_PADDING`.
+    (
+        (floor as isize + GRID_PADDING as isize - 1) as usize,
+        weights,
+    )
+}
+
+fn spline_sum(nodes: &[f64; 4], weights: &[f64; 4]) -> f64 {
+    nodes[0] * weights[0] + nodes[1] * weights[1] + nodes[2] * weights[2] + nodes[3] * weights[3]
 }
 
 fn normalized_coordinate(value: usize, extent: usize) -> f64 {
@@ -1961,6 +2199,10 @@ struct RowEvaluator<'a> {
     /// `power * width + column`: the same `powi` calls the per-pixel
     /// evaluation makes.
     column_powers: Vec<f64>,
+    /// For a grid, each channel's padded nodes and each column's place
+    /// among them.
+    grids: Vec<PaddedGrid>,
+    grid_columns: Vec<(usize, [f64; 4])>,
 }
 
 impl<'a> RowEvaluator<'a> {
@@ -1979,7 +2221,21 @@ impl<'a> RowEvaluator<'a> {
             FittedModel::Polynomial { degree, .. } => (0..=i32::from(*degree))
                 .flat_map(|power| columns.iter().map(move |x| x.powi(power)))
                 .collect(),
-            FittedModel::RadialBasis { .. } => Vec::new(),
+            FittedModel::RadialBasis { .. } | FittedModel::Grid { .. } => Vec::new(),
+        };
+        let (grids, grid_columns) = match &fit.model {
+            FittedModel::Grid {
+                columns: nodes,
+                rows,
+                values,
+            } => (
+                values
+                    .iter()
+                    .map(|values| PaddedGrid::new(*nodes, *rows, values))
+                    .collect(),
+                columns.iter().map(|&x| grid_place(x, *nodes)).collect(),
+            ),
+            _ => (Vec::new(), Vec::new()),
         };
         Self {
             model: &fit.model,
@@ -1988,6 +2244,8 @@ impl<'a> RowEvaluator<'a> {
             channels: fit.channels,
             columns,
             column_powers,
+            grids,
+            grid_columns,
         }
     }
 
@@ -1998,6 +2256,8 @@ impl<'a> RowEvaluator<'a> {
             kernel: match self.model {
                 FittedModel::Polynomial { .. } => Vec::new(),
                 FittedModel::RadialBasis { .. } => vec![0.0; self.width],
+                // One spline sum down each padded column of the grid.
+                FittedModel::Grid { columns, .. } => vec![0.0; columns + 2 * GRID_PADDING],
             },
         }
     }
@@ -2036,6 +2296,25 @@ impl<'a> RowEvaluator<'a> {
                 centers,
                 coefficients,
             ),
+            FittedModel::Grid { rows, .. } => {
+                let (row, row_weights) = grid_place(y_coordinate, *rows);
+                let sums = &mut buffer.kernel;
+                for (background, grid) in background.chunks_exact_mut(self.width).zip(&self.grids) {
+                    for (column, value) in sums.iter_mut().enumerate() {
+                        *value = grid.down_column(column, row, &row_weights);
+                    }
+                    for (value, (column, weights)) in background.iter_mut().zip(&self.grid_columns)
+                    {
+                        let nodes = [
+                            sums[*column],
+                            sums[*column + 1],
+                            sums[*column + 2],
+                            sums[*column + 3],
+                        ];
+                        *value = spline_sum(&nodes, weights);
+                    }
+                }
+            }
         }
         background
     }
@@ -2298,6 +2577,7 @@ mod tests {
                 sample_radius: 1,
                 protected_regions: 0,
                 model_selection: None,
+                reference_scale: None,
             },
         };
         let mut image = vec![2.0, 2.0];
@@ -2334,6 +2614,7 @@ mod tests {
                 sample_radius: 1,
                 protected_regions: 0,
                 model_selection: None,
+                reference_scale: None,
             },
         };
         let mut image = vec![2.0, 2.0];
@@ -2387,6 +2668,7 @@ mod tests {
                 sample_radius: 1,
                 protected_regions: 0,
                 model_selection: None,
+                reference_scale: None,
             },
         };
         assert!(matches!(fit.render_model(), Err(Error::InvalidFit(_))));
@@ -2939,6 +3221,7 @@ mod tests {
                 sample_radius: 1,
                 protected_regions: 0,
                 model_selection: None,
+                reference_scale: None,
             },
         }
     }
@@ -3232,7 +3515,71 @@ mod tests {
                 coefficients,
             });
         }
+        // Grids of one node, one line of nodes and more, coarser and finer
+        // than the image.
+        for (columns, rows) in [(1, 1), (1, 3), (4, 1), (3, 2), (9, 7)] {
+            models.push(FittedModel::Grid {
+                columns,
+                rows,
+                values: (0..channels)
+                    .map(|_| {
+                        (0..columns * rows)
+                            .map(|_| 3.0 + 0.1 * uniform(state))
+                            .collect()
+                    })
+                    .collect(),
+            });
+        }
         models
+    }
+
+    #[test]
+    fn a_grid_of_a_plane_is_that_plane_to_the_image_edge() {
+        let (width, height, columns, rows) = (40, 30, 5, 4);
+        let plane = |x: f64, y: f64| 2.0 + 0.3 * x - 0.2 * y;
+        let fit = BackgroundFit {
+            width,
+            height,
+            channels: 1,
+            model: FittedModel::Grid {
+                columns,
+                rows,
+                values: vec![
+                    (0..columns * rows)
+                        .map(|node| {
+                            plane(
+                                2.0 * ((node % columns) as f64 + 0.5) / columns as f64 - 1.0,
+                                2.0 * ((node / columns) as f64 + 0.5) / rows as f64 - 1.0,
+                            )
+                        })
+                        .collect(),
+                ],
+            },
+            reference: vec![2.0],
+            samples: Vec::new(),
+            diagnostics: FitDiagnostics {
+                candidate_samples: 0,
+                accepted_samples: 0,
+                rejected_noise: 0,
+                rejected_residual: 0,
+                rejection_iterations: 0,
+                sample_radius: 1,
+                protected_regions: 0,
+                model_selection: None,
+                reference_scale: None,
+            },
+        };
+        for (x, y) in [(0, 0), (39, 0), (0, 29), (39, 29), (17, 11)] {
+            let expected = plane(
+                normalized_coordinate(x, width),
+                normalized_coordinate(y, height),
+            );
+            let got = fit.value_at(x, y, 0).unwrap();
+            assert!(
+                (got - expected).abs() < 1.0e-12,
+                "({x}, {y}): {got} {expected}"
+            );
+        }
     }
 
     #[test]
@@ -3259,6 +3606,7 @@ mod tests {
                             sample_radius: 1,
                             protected_regions: 0,
                             model_selection: None,
+                            reference_scale: None,
                         },
                     };
                     fit.validate().unwrap();

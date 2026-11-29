@@ -89,6 +89,32 @@ layered stage rather than guess the image's size.
   stretch factor, local intensity, symmetry point, shadow/highlight protection,
   and input black/white points. The equations and parameter ranges follow the
   [GHS process documentation](https://www.ghsastro.co.uk/doc/tools/GeneralizedHyperbolicStretch/GeneralizedHyperbolicStretch.html).
+  Two more settings shape the curve above SDR white in an HDR picture. They
+  act only where a host continues the curve into a headroom with
+  `HdrTail::resolve` (see [HDR stretches](compositor.md#hdr-stretches)); a
+  `StretchPlan` gives 0 to 1 and is the same with or without them.
+  - `headroom_start` is where the curve leaves its SDR shape: an input
+    between black (0) and white (1), like the symmetry point. Up to it the
+    curve is the GHS curve; above it the tail continues with the same value
+    and slope. The slope is the curve's own derivative, not a difference. A
+    start where the curve gives less than 0.01 is moved up to the input that
+    gives 0.01. Left out (the default), the tail starts at the knee the host
+    passes in `HdrTailParams::knee`, an output. A start takes that knee's
+    place; they never both apply. `ResolvedGhs::input_at` gives the start
+    that matches a knee.
+  - `headroom_strength`, from 0 to 1 (default 1), is the share of the
+    host's headroom, in stops, that the brightest sample
+    (`HdrTailParams::white`) reaches. At 1 it reaches the picture's peak. At
+    0 it ends at SDR white and nothing is brighter than white. In between,
+    the tail's peak is the encoded value of 2 to `strength × headroom`, and
+    the range from the start to the brightest sample is spread as any tail
+    spreads it: from the curve's slope toward a constant slope in stops per
+    stop of input.
+
+  With both at their defaults the settings are not written to JSON, and the
+  tail is the one every other curve gets. A stretch factor of 0 resolves to
+  a linear curve, unless either setting is set: then it resolves to a GHS
+  curve that is linear and keeps them.
 - `AutoMtf` is the existing N.I.N.A./PixInsight-family median/MAD autostretch:
   a shadow clipping distance and target median resolve an explicit MTF curve.
 - `MedianAnchor` places the background median exactly on a target with one

@@ -443,7 +443,8 @@ fn healed_sample(index: i32, place: i32, pixel: vec2i) -> f32 {
         }
         let source = pixel + vec2i(heal.offset.xy);
         if all(source >= vec2i(0)) && all(source < size) {
-            let copy = textureLoad(healed_layers, source, place, 0).r + heal.what.w;
+            let copy = textureLoad(healed_layers, source, place, 0).r + heal.what.w
+                + matched_at(heal.matched, heal.matched_rows, doc_of(pixel), 0.0, 1.0);
             sample = mix(sample, copy, textureLoad(layer_masks, pixel, i32(heal.what.z), 0).r);
         }
     }
@@ -524,7 +525,8 @@ fn healed_value(index: i32, pixel: vec2i, doc: vec2f, uv: vec2f) -> f32 {
             let copy = layer_curve(
                 layered(stretched(healed_sample(index, place, source), layer.stretch.x), index, doc, uv),
                 layer.stretch.w,
-            ) + heal.what.w;
+            ) + heal.what.w
+                + matched_at(heal.matched, heal.matched_rows, doc_of(pixel), 0.0, 1.0);
             value = mix(value, copy, textureLoad(layer_masks, pixel, i32(heal.what.z), 0).r);
         }
     }
@@ -549,13 +551,14 @@ fn layer_cover(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
 }
 
 // The layers of one stage blended. `globals.outputs.x` says what the pass
-// writes: 0 the picture so far, 1 to 4 what is beneath the group at that
-// depth, 5 the cover of the step that ends the stage.
+// writes: 0 the picture so far, 1 to 5 what is beneath the group at that
+// depth, 6 the cover of the step that ends the stage. Groups nest five
+// deep, `MAX_GROUP_DEPTH`.
 @fragment
 fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
     let pixel = vec2i(in.position.xy);
     let output = i32(globals.outputs.x);
-    if output == 5 {
+    if output == 6 {
         return vec4f(layer_cover(i32(globals.stage.y), in.uv, pixel), 0.0, 0.0, 1.0);
     }
     // The layers blended so far: from black, or from what a step in the
@@ -563,7 +566,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
     var color = vec3f(0.0);
     // The picture beneath each group the layers are in, outermost first,
     // kept while the group's members blend on their own.
-    var beneath = array<vec3f, 4>(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0));
+    var beneath = array<vec3f, 5>(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0));
     var depth = 0;
     // Groups nested past the deepest kept, whose members blend into the
     // group around them.
@@ -660,7 +663,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         }
         if kind > 9.5 {
             // The start of a group: its members blend from nothing.
-            if depth == 4 {
+            if depth == 5 {
                 flattened += 1;
             } else {
                 beneath[depth] = color;
@@ -693,7 +696,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         color = flush(color, own, own_cover, own_mode, own_band, own_tint, own_value);
     }
     if output > 0 {
-        return vec4f(beneath[min(output - 1, 3)], 1.0);
+        return vec4f(beneath[min(output - 1, 4)], 1.0);
     }
     return vec4f(color, 1.0);
 }
@@ -745,4 +748,29 @@ fn stroke_fragment(in: StrokeVertex) -> @location(0) vec4f {
     let coverage = 1.0 - smoothstep(radius * in.brush.y, radius, distance);
     // brush.z is 1 to add to the mask and 0 to subtract from it.
     return vec4f(in.brush.z, 0.0, 0.0, coverage);
+}
+
+// How much of a pixel a brush segment covers.
+fn stroke_coverage(in: StrokeVertex) -> f32 {
+    let delta = in.ends.zw - in.ends.xy;
+    let along = clamp(
+        dot(in.doc - in.ends.xy, delta) / max(dot(delta, delta), 0.0001),
+        0.0,
+        1.0,
+    );
+    let distance = distance(in.doc, in.ends.xy + delta * along);
+    let radius = in.brush.x;
+    return 1.0 - smoothstep(radius * in.brush.y, radius, distance);
+}
+
+// A segment that raises the mask to its value: the target keeps the larger.
+@fragment
+fn stroke_raise_fragment(in: StrokeVertex) -> @location(0) vec4f {
+    return vec4f(in.brush.z * stroke_coverage(in), 0.0, 0.0, 1.0);
+}
+
+// A segment that lowers the mask to its value: the target keeps the smaller.
+@fragment
+fn stroke_lower_fragment(in: StrokeVertex) -> @location(0) vec4f {
+    return vec4f(1.0 - (1.0 - in.brush.z) * stroke_coverage(in), 0.0, 0.0, 1.0);
 }

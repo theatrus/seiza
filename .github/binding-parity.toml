@@ -614,6 +614,13 @@ objects = [
 "seiza-compose::render::render" = { none = "the hosts that build pictures of their own, PSF Guard and PSF Studio, are Rust hosts; C and Python hosts reach the compositor through the combine_* exports, which build their pictures in the core. A picture-level C and Python API waits for a host that needs one" }
 "seiza-compose::gpu::render_gpu" = { none = "the hosts that build pictures of their own, PSF Guard and PSF Studio, are Rust hosts; C and Python hosts reach the compositor through the combine_* exports, which build their pictures in the core. A picture-level C and Python API waits for a host that needs one" }
 "seiza-compose::render::paint_mask" = { none = "a painted mask belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::heal::fit_match" = { none = "a heal belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::heal::find_source" = { none = "a heal belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::heal::match_region" = { none = "a heal belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::heal::search_region" = { none = "a heal belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::heal::search_region_within" = { none = "a heal belongs to a picture, which only Rust hosts build; C and Python hosts reach the compositor through the combine_* exports" }
+"seiza-compose::multiscale::luminances" = { none = "a step of the compositor's multiscale steps, which C and Python hosts reach as the compositor itself: through the Rust hosts that build pictures" }
+"seiza-compose::multiscale::surroundings" = { none = "a step of the compositor's multiscale steps, which C and Python hosts reach as the compositor itself: through the Rust hosts that build pictures" }
 "seiza-compose::tone::neighborhoods" = { none = "a step of the compositor's Tone, which C and Python hosts reach as the compositor itself: through the Rust hosts that build pictures" }
 "seiza-stretch::rgb_luminance" = { none = "the luminance weights an interactive host combines red, green and blue with to give the layered stretch a guide; C and Python callers stretch an RGB image whole, which weighs the channels itself" }
 "seiza-stretch::fine_luminance" = { none = "the star-core blur an interactive host measures once per image for the layered stretch; C and Python callers run the layered stretch whole through the stretch functions, which blur it themselves" }
@@ -763,6 +770,7 @@ seiza_wcs_rotation_degrees = "Wcs.rotation_deg"
 seiza_wcs_pixel_to_world = "Wcs.pixel_to_world_array"
 seiza_wcs_world_to_pixel = "Wcs.world_to_pixel_array"
 seiza_reproject = "reproject"
+seiza_resample_affine = "resample_affine"
 
 # --- stacking ---------------------------------------------------------------
 seiza_live_stacker_create = "LiveStacker.from_array"
@@ -898,6 +906,7 @@ seiza_calibration_apply_residual_flat_response = "apply_residual_flat_response"
 
 # --- background and deconvolution -------------------------------------------
 seiza_background_fit = "fit_background"
+seiza_background_fit_against_reference = "fit_background"
 seiza_background_model_width = "BackgroundModel.width"
 seiza_background_model_height = "BackgroundModel.height"
 seiza_background_model_channels = "BackgroundModel.channels"
@@ -1028,6 +1037,8 @@ seiza_continuum_subtract_json = "subtract_continuum"
 seiza_aperture_photometry_json = "aperture_photometry"
 seiza_color_balance_narrowband_json = "balance_narrowband"
 seiza_color_stretch_rgb_stars = "stretch_rgb_stars"
+seiza_color_split_rgb = "split_rgb"
+seiza_color_unmix_lines_json = "unmix_lines"
 seiza_color_screen_rgb_star_layer = "screen_rgb_star_layer"
 seiza_color_screen_rgb_stars = "screen_rgb_stars"
 seiza_color_screen_rgb_stars_reduced = "screen_rgb_stars_reduced"

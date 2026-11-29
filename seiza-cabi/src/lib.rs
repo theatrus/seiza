@@ -2,6 +2,7 @@ mod analysis;
 mod continuum;
 mod emission;
 mod field_deconvolution;
+mod osc;
 mod photometry;
 
 use image::DynamicImage;
@@ -24,7 +25,10 @@ use seiza::catalog::StarCatalog;
 use seiza::downloads::{CachePolicy, CatalogManager, CatalogSet, Dataset, DownloadEvent};
 use seiza::field_objects::{FieldObject, FieldObjects, FieldOutline};
 use seiza::prior::SolveSource;
-use seiza_background::{BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_masked};
+use seiza_background::{
+    BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_against_reference,
+    fit_background_masked,
+};
 use seiza_compose::{
     ChannelCoverage, ChannelSamples, ColorComposition, ColorCrop, ColorNormalization, ColorOptions,
     CropReport, ForaxxOptions, LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette,
@@ -2479,8 +2483,8 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_stars(
     .is_some()
 }
 
-/// Screen display RGB stars after linked one-pixel cross erosion. Reduction
-/// in [0,1] blends toward the eroded star intensity while preserving RGB ratios.
+/// Screen display RGB stars with optional reduction in [0,1], which draws
+/// each star smaller about its center and keeps its colors; 1 is half size.
 /// Zero preserves ordinary screen output; all buffers share RGB display [0,1].
 /// Errors leave nebula unchanged. This does not change scientific linear data.
 ///
@@ -2675,6 +2679,88 @@ pub unsafe extern "C" fn seiza_background_fit(
         let config = background_config(config_json)?;
         let fit = fit_background_masked(data, width, height, channels, mask.as_deref(), &config)
             .map_err(|error| error.to_string())?;
+        let diagnostics_json =
+            CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
+                .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;
+        Ok(SeizaBackgroundModel {
+            fit,
+            diagnostics_json,
+        })
+    })
+    .map_or(ptr::null_mut(), |model| Box::into_raw(Box::new(model)))
+}
+
+#[unsafe(no_mangle)]
+/// Fits the gradient an image has and a reference image of the same sky
+/// has not.
+///
+/// `reference` is the reference on the image's own pixel grid, with the
+/// same channels and length, and non-finite where it covers nothing. The
+/// configuration's model must be `multiscale`. The returned model is used
+/// and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+/// holds `diagnostics.reference_scale`, the factor per channel that brings
+/// the reference's brightness to the image's. Returns null on failure.
+///
+/// # Safety
+/// `data` and `reference` must each point to as many readable floats as
+/// their length says. A non-null `mask` must point to `mask_length` readable
+/// bytes containing only zero or one. A non-null `config_json` must be
+/// NUL-terminated. When non-null, `error_out` must point to writable storage
+/// for one pointer.
+pub unsafe extern "C" fn seiza_background_fit_against_reference(
+    data: *const f32,
+    data_length: usize,
+    reference: *const f32,
+    reference_length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    mask: *const u8,
+    mask_length: usize,
+    config_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaBackgroundModel {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if !matches!(channels, 1 | 3) {
+            return Err("background fitting requires one or three channels".into());
+        }
+        let pixels = width
+            .checked_mul(height)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        let expected = pixels
+            .checked_mul(channels)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        if data_length != expected {
+            return Err(format!(
+                "background input has {data_length} floats; expected {expected}"
+            ));
+        }
+        if reference_length != expected {
+            return Err(format!(
+                "background reference has {reference_length} floats; expected {expected}"
+            ));
+        }
+        if !mask.is_null() && mask_length != pixels {
+            return Err(format!(
+                "background mask has {mask_length} bytes; expected {pixels}"
+            ));
+        }
+        let data = unsafe { required_f32_slice(data, data_length, "background input")? };
+        let reference =
+            unsafe { required_f32_slice(reference, reference_length, "background reference")? };
+        let mask = unsafe { optional_mask(mask, mask_length, "background")? };
+        let config = background_config(config_json)?;
+        let fit = fit_background_against_reference(
+            data,
+            reference,
+            width,
+            height,
+            channels,
+            mask.as_deref(),
+            &config,
+        )
+        .map_err(|error| error.to_string())?;
         let diagnostics_json =
             CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
                 .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;
@@ -8316,6 +8402,110 @@ pub unsafe extern "C" fn seiza_reproject(
             unsafe { required_f32_slice_mut(coverage_out, coverage_length, "coverage_out")? }
                 .copy_from_slice(&result.coverage);
         }
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+/// Optional camelCase settings of [`seiza_resample_affine`].
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct AffineResamplingJson {
+    /// `"lanczos3"` (the default) or `"bilinear"`.
+    interpolation: Option<seiza_stacking::Interpolation>,
+    /// The value outside the source; NaN when absent or null.
+    fill: Option<f32>,
+}
+
+#[unsafe(no_mangle)]
+/// Resample an image onto an `output_width` × `output_height` grid through
+/// an affine transform, as `seiza_stacking::resample_affine` does: a turn,
+/// a flip, a shift, a scale or any mix of them. It suits a picture that has
+/// been stretched, in 0 to 1 or with highlights above 1, as well as linear
+/// data: it measures no noise and compares no sample with zero.
+///
+/// `samples` holds `width * height * channels` interleaved floats (1 or 3
+/// channels). `transform_json` is `{"matrix": [[a, b], [c, d]],
+/// "translationX": tx, "translationY": ty}`, as
+/// [`seiza_wcs_transform_json`] takes it: a source pixel `(x, y)` lands at
+/// `(a x + b y + tx, c x + d y + ty)` on the output, pixels counting from 0
+/// with their centres on whole numbers.
+///
+/// `options_json`, when non-null, is `{"interpolation": "lanczos3" |
+/// "bilinear", "fill": number}`. Lanczos-3, the default, reads the 6 × 6
+/// nearest samples and limits the result to their range, so it leaves no
+/// dark ring beside a bright star; where one of them is not finite it reads
+/// the four nearest bilinearly. An output pixel whose centre lands on a
+/// source pixel's centre takes that sample unchanged, so a quarter turn or
+/// a flip keeps every sample. `fill` is the value of an output pixel whose
+/// centre lies outside the source, NaN when it is absent or null. A sample
+/// whose source samples are not finite is NaN whatever `fill` is.
+///
+/// `image_out` receives `output_width * output_height * channels` floats.
+/// It runs on the CPU. Returns false with `error_out` set on invalid input,
+/// such as a transform that cannot be inverted; free that string with
+/// [`seiza_string_free`].
+///
+/// # Safety
+/// `samples` must point to `length` readable floats, and `image_out` to
+/// `image_length` writable ones. `transform_json`, and a non-null
+/// `options_json`, must be valid NUL-terminated UTF-8 strings. When
+/// non-null, `error_out` must point to writable storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_resample_affine(
+    samples: *const f32,
+    length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    transform_json: *const c_char,
+    output_width: usize,
+    output_height: usize,
+    options_json: *const c_char,
+    image_out: *mut f32,
+    image_length: usize,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let source =
+            unsafe { linear_image_from_ffi(samples, length, width, height, channels, "image")? };
+        let transform: AffineTransformJson =
+            serde_json::from_str(&required_str(transform_json, "transform")?)
+                .map_err(|error| format!("invalid transform: {error}"))?;
+        let request: AffineResamplingJson = if options_json.is_null() {
+            Default::default()
+        } else {
+            parse_request(options_json, "affine resampling")?
+        };
+        let defaults = seiza_stacking::AffineResampling::default();
+        let resampling = seiza_stacking::AffineResampling {
+            interpolation: request.interpolation.unwrap_or(defaults.interpolation),
+            fill: request.fill.unwrap_or(defaults.fill),
+        };
+        let expected = output_width
+            .checked_mul(output_height)
+            .and_then(|pixels| pixels.checked_mul(channels))
+            .ok_or("output dimensions overflow")?;
+        if image_length != expected {
+            return Err(format!(
+                "image_out has {image_length} floats; expected {expected}"
+            ));
+        }
+        let image = seiza_stacking::resample_affine(
+            &source,
+            output_width,
+            output_height,
+            seiza_stacking::AffineTransform {
+                matrix: transform.matrix,
+                translation_x: transform.translation_x,
+                translation_y: transform.translation_y,
+            },
+            &resampling,
+        )
+        .map_err(|error| error.to_string())?;
+        unsafe { required_f32_slice_mut(image_out, image_length, "image_out")? }
+            .copy_from_slice(&image.data);
         Ok(true)
     })
     .unwrap_or(false)
@@ -19774,6 +19964,83 @@ mod tests {
         let mut error = ptr::null_mut();
         assert!(!call(ptr::null(), &mut short, ptr::null_mut(), &mut error));
         unsafe { seiza_string_free(error) };
+    }
+
+    #[test]
+    fn a_picture_is_resampled_through_an_affine_transform() {
+        // 4 × 3, each sample its own number.
+        let samples: Vec<f32> = (0..12).map(|index| index as f32 / 10.0).collect();
+        let call = |transform: &str,
+                    options: Option<&str>,
+                    size: (usize, usize),
+                    image: &mut [f32],
+                    error: &mut *mut c_char| {
+            let transform = CString::new(transform).unwrap();
+            let options = options.map(|options| CString::new(options).unwrap());
+            unsafe {
+                seiza_resample_affine(
+                    samples.as_ptr(),
+                    samples.len(),
+                    4,
+                    3,
+                    1,
+                    transform.as_ptr(),
+                    size.0,
+                    size.1,
+                    options
+                        .as_ref()
+                        .map_or(ptr::null(), |options| options.as_ptr()),
+                    image.as_mut_ptr(),
+                    image.len(),
+                    error,
+                )
+            }
+        };
+        let mut error = ptr::null_mut();
+        // A quarter turn onto 3 × 4 keeps every sample: (x, y) lands at
+        // (2 - y, x).
+        let mut turned = vec![0.0_f32; 12];
+        assert!(call(
+            r#"{"matrix": [[0, -1], [1, 0]], "translationX": 2}"#,
+            None,
+            (3, 4),
+            &mut turned,
+            &mut error
+        ));
+        assert!(error.is_null());
+        for y in 0..3 {
+            for x in 0..4 {
+                assert_eq!(turned[x * 3 + 2 - y], samples[y * 4 + x]);
+            }
+        }
+        // Half a pixel across: the first column is outside the source and
+        // takes the fill, or NaN without one.
+        let mut moved = vec![0.0_f32; 12];
+        let shift = r#"{"matrix": [[1, 0], [0, 1]], "translationX": 0.5}"#;
+        assert!(call(
+            shift,
+            Some(r#"{"interpolation": "bilinear", "fill": -1}"#),
+            (4, 3),
+            &mut moved,
+            &mut error
+        ));
+        assert_eq!(moved[0], -1.0);
+        assert!((moved[1] - 0.05).abs() < 1e-6);
+        assert!(call(shift, None, (4, 3), &mut moved, &mut error));
+        assert!(moved[0].is_nan());
+        assert!((0.0..=0.1).contains(&moved[1]));
+        // An unknown option, a flat transform and a short output are refused.
+        for (transform, options, length) in [
+            (shift, Some(r#"{"kernel": "cubic"}"#), 12),
+            (r#"{"matrix": [[1, 1], [1, 1]]}"#, None, 12),
+            (shift, None, 3),
+        ] {
+            let mut image = vec![0.0_f32; length];
+            let mut error = ptr::null_mut();
+            assert!(!call(transform, options, (4, 3), &mut image, &mut error));
+            assert!(!error.is_null());
+            unsafe { seiza_string_free(error) };
+        }
     }
 
     #[test]

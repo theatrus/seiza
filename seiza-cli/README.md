@@ -1275,6 +1275,31 @@ It is not pure line flux: broadband filters can transmit emission themselves.
 No clipping, pedestal, filter-throughput correction or LRGB blending is applied.
 See [the fit contract and defaults](../seiza-stacking/README.md#continuum-fitting-and-signed-residuals).
 
+### Channel stacks from a color camera's stack
+
+`seiza color bands` turns a linear one-shot-color stack into mono channel
+stacks, which `seiza color rgb` and `seiza color narrowband` then compose:
+
+```
+seiza color bands --input osc.fits --output r.fits g.fits b.fits
+
+seiza color bands --input osc.fits --lines ha,oiii \
+  --output ha.fits oiii.fits --report lines.json
+
+seiza color bands --input osc.fits --lines ha,oiii \
+  --response 1,0.11,0.07 --response 0.045,1,0.63 --output ha.fits oiii.fits
+```
+
+Without `--lines` the three planes become red, green and blue. With it, the
+lines a dual-band filter passes (`ha`, `oiii`, `sii`) are separated by the
+sensor's response to each, weighted by each plane's noise. The responses are
+those of a Sony IMX571 color sensor unless `--response red,green,blue` is
+given once per line. `--noise` and `--sky` take the planes' noise and sky
+levels, which are otherwise measured from the stack. Each output keeps the
+stack's WCS and observation headers, with `FILTER` set to its channel, and
+drops the Bayer headers. See
+[the design](../docs/design/dual-band-extraction.md).
+
 ### Color composition
 
 `seiza color` consumes mono `float32` FITS stacks. It can emit an RGB
@@ -1659,7 +1684,10 @@ shifts samples by its clipping points as N.I.N.A. does, so `--shadows 0.2
 rescales, as PixInsight's HistogramTransformation does, and
 reads the curve from a 24-bit table. The `ghs`
 subcommand exposes the deterministic GHS parameters; informed automatic
-selection can be layered over it later. RGB may use `linked`, `unlinked`, or
+selection can be layered over it later. Its `--headroom-start` and
+`--headroom-strength` are the stretch's HDR settings, which shape the curve
+above SDR white where a host draws it into an HDR picture; this command
+writes an SDR image, which is the same with or without them. RGB may use `linked`, `unlinked`, or
 `luminance-preserving` analysis/application.
 Stretching is never applied to linear stack output unless this command or a
 library caller explicitly requests it. See the

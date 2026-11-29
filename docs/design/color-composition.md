@@ -605,10 +605,21 @@ and maximum profile error.
 ### Display RGB star reduction
 
 `screen_rgb_stars_reduced` adds an explicit [0,1] reduction amount to screen
-recombination. It blends the extracted star intensity toward one-pixel cross
-erosion, applies one linked RGB gain and preserves missing coverage. Edge/
-invalid-neighbour pixels retain their unreduced stars. Zero keeps the previous
-screen path bitwise. C/Python twins and CLI `--reduction` share this operation;
+recombination. `StarPatches` finds each star as a connected patch of the
+brightest extracted star channel above a floor: 0.02, or five background
+deviations above the background median when that is higher. Reduction draws
+each patch again up to two times smaller about its center, weighted by the
+square of its level, reading only the patch's own samples, so every channel
+keeps its profile and colors. Each star is dimmed by up to 0.3 times the
+square of its peak, so bright cores come down more than faint stars. Samples
+in no patch fade by the reduction amount, and patches over 40,000 samples,
+more likely nebulosity than a star, are left as they are. Missing coverage
+masks whole pixels. Zero keeps the previous screen path bitwise.
+
+An earlier version blended toward a one-pixel cross erosion. That dimmed
+small stars without making large ones smaller, and in a strongly stretched
+layer, where a star's color is in its glow and its core is white, it left
+grey cores. C/Python twins and CLI `--reduction` share this operation;
 PSF Guard applies it only to restored RGB stars after other nebula display work.
 The analytic output-version fixture was recorded through the existing screen
 operation before adding reduction. Existing stacking/stretch summaries remain
@@ -650,8 +661,8 @@ physical units; do not normalize each channel or the stars-only layer to its
 own peak. The background offset cancels in the residual.
 
 Use `screen_rgb_star_layer(&mut nebula, &stars, reduction)` on the resulting
-display stars and display nebula. Reduction is 0–1 and applies the existing
-linked cross erosion only to the stars. Negative extraction noise is clipped
+display stars and display nebula. Reduction is 0–1 and draws the stars smaller
+as `screen_rgb_stars_reduced` does. Negative extraction noise is clipped
 only in the display layer; missing coverage masks whole RGB pixels. Linear
 inputs stay unchanged. This independently implements the published
 [SetiAstro tone](https://www.setiastro.com/pjsr-scripts), without replicating

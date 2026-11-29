@@ -30,6 +30,7 @@ mod emission;
 mod interrupt;
 mod master;
 mod model;
+mod osc_bands;
 pub(crate) use seiza_draw::ellipse_points;
 mod parallax_video;
 mod pipeline;

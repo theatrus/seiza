@@ -15,15 +15,32 @@ them on it.
 input through its `Transfer` (Seiza stretch curves, a sample domain,
 normalization) in a color, solid colors, groups, adjustments, and LRGB's
 luminance layers, limited by painted and computed masks, with heals and
-finishing steps (Seiza stretch plans, Tone and color, curves, saturation).
+finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
+tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
 edge-preserving base, so stars get no halos.
+`grade::ColorMixer` changes the hue, saturation and luminance of each of
+eight ranges of hue, and `grade::ColorGrading` tints the shadows, midtones
+and highlights, as Lightroom's color panels do. Both work in OKLCh, so a
+hue shift keeps a color's brightness, and neither clips what is above SDR
+white.
+`curve::ToneCurve` is Lightroom's Tone Curve: four regions with movable
+splits and a monotone curve through up to 16 points, of the luminance or of
+red, green and blue. Above SDR white it continues along a line, so an HDR
+picture keeps its highlights.
+`multiscale::Multiscale` maps a picture's large-scale brightness and keeps
+the detail over it: Multiscale HDR compresses a bright core beneath white,
+as HDRMultiscaleTransform does, or lifts it into the HDR headroom, and HDR
+to SDR brings an HDR picture under SDR white. Its base is edge-aware over
+two window sizes, so stars get no halos.
 `render::render` renders one in tiles from a `Source` into a `Sink`, in
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and
 Tone's neighborhoods, reflected at the picture's edge, so any tiling gives
-the same pixels. Every
+the same pixels. `heal::fit_match` matches a heal's copy to the place it
+heals along the whole stroke, and `heal::find_source` chooses where a heal
+copies from. Every
 `combine_*` call below builds a picture and renders it here.
 
 With the default `gpu` feature, `gpu::GpuCompositor` draws the same picture
@@ -83,6 +100,21 @@ and flags one that sits far from where the others agree — the channel that
 pulled the crop in. `crop_report` and `covered_region` expose the same search
 for callers cropping something other than a composition; `crop_report` takes
 borrowed `ChannelSamples`, so a host measuring its own buffers copies nothing.
+
+## Channel stacks from a one-shot-color stack
+
+`split_rgb(&stack)` gives the red, green and blue planes of a color camera's
+stack as three mono images. `unmix_lines(&stack, &responses, &options)`
+separates the emission lines a dual-band filter passes: each
+`LineResponse` holds the sensor's red, green and blue shares of one line,
+and `LineResponse::IMX571_HA`, `IMX571_OIII` and `IMX571_SII` are those of a
+Sony IMX571. The lines are solved by least squares weighted by each plane's
+noise, measured from the stack unless `LineUnmixOptions` gives it. The result
+is linear and signed: one channel stack per line, for `combine_narrowband` and
+the other composition functions. The report gives the weights and the noise
+and sky levels used. See the
+[design](../docs/design/dual-band-extraction.md) for the model, what the
+built-in responses assume, and what was measured.
 
 ## Display narrowband balance and RGB stars
 

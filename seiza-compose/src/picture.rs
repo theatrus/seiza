@@ -374,7 +374,8 @@ pub enum LuminanceTarget {
 pub enum Adjustment {
     /// Brightens or darkens by this many stops.
     Exposure(f32),
-    /// A contrast curve, from -1 to 1.
+    /// A contrast curve, from -1 to 1. It shapes the values up to SDR white
+    /// and keeps what is above it, so an HDR picture keeps its highlights.
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
@@ -424,7 +425,10 @@ pub enum LayerKind {
 }
 
 /// How deep groups nest. A group inside this many others is flattened.
-pub const MAX_GROUP_DEPTH: usize = 4;
+///
+/// A host whose documents nest one level less can draw a group of its own
+/// around any layer, such as a tool's result over the layer it ran on.
+pub const MAX_GROUP_DEPTH: usize = 5;
 
 /// One layer of a picture.
 #[derive(Clone, Debug, PartialEq)]
@@ -552,21 +556,53 @@ impl ComputedMask {
     }
 }
 
+/// How a segment changes the mask it is painted on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SegmentBlend {
+    /// The mask moves toward `value` by the segment's coverage. Segments
+    /// that overlap each move it again, so the segments of one stroke at
+    /// less than full strength add up where they meet.
+    #[default]
+    Toward,
+    /// The mask is raised to `value` where the segment covers in full, to
+    /// `value` times the coverage at its soft edge, and lowered nowhere.
+    /// Segments that overlap raise it once, so a stroke painted at half
+    /// strength is half along its whole length.
+    Raise,
+    /// The mask is lowered to `value` where the segment covers in full,
+    /// and raised nowhere: an eraser at part strength.
+    Lower,
+}
+
 /// One segment of a brush stroke, in the picture's pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Segment {
     pub from: [f32; 2],
     pub to: [f32; 2],
     pub radius: f32,
     /// Where the stroke's edge starts to soften, as a share of `radius`.
     pub hardness: f32,
-    /// 1 adds to the mask, 0 takes away from it.
+    /// The level the mask moves to: with [`SegmentBlend::Toward`], 1 adds
+    /// to the mask and 0 takes away from it.
     pub value: f32,
+    pub blend: SegmentBlend,
+}
+
+impl Segment {
+    /// The mask's value after the segment, where it covers `coverage` of a
+    /// pixel that held `mask`.
+    pub fn painted(&self, mask: f32, coverage: f32) -> f32 {
+        match self.blend {
+            SegmentBlend::Toward => mask * (1.0 - coverage) + self.value * coverage,
+            SegmentBlend::Raise => mask.max(self.value * coverage),
+            SegmentBlend::Lower => mask.min(1.0 - (1.0 - self.value) * coverage),
+        }
+    }
 }
 
 /// A heal of one layer: where its mask is painted, the layer takes its own
 /// samples from `offset` pixels away.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayerHeal {
     /// The layer healed, as an index into [`Picture::layers`].
     pub layer: usize,
@@ -576,8 +612,39 @@ pub struct LayerHeal {
     pub offset: [i64; 2],
     /// The brightness added to what is copied.
     pub shift: f32,
+    /// A brightness that varies over the stroke, added to what is copied
+    /// with `shift`: its first channel at each pixel healed.
+    pub matched: Option<std::sync::Arc<crate::heal::HealMatch>>,
     /// The heal's stroke, as an index into [`Picture::masks`].
     pub mask: usize,
+}
+
+impl LayerHeal {
+    /// What the heal adds to the sample it copies to the picture's pixel
+    /// (`x`, `y`).
+    pub fn added(&self, x: i64, y: i64) -> f32 {
+        self.shift
+            + self.matched.as_ref().map_or(0.0, |matched| {
+                matched.at([x as f32 + 0.5, y as f32 + 0.5])[0]
+            })
+    }
+}
+
+/// What a heal of the picture adds to the color it copies to the picture's
+/// pixel (`x`, `y`): `shift`, and `matched` where the pixel is.
+pub(crate) fn heal_added(
+    shift: [f32; 3],
+    matched: Option<&crate::heal::HealMatch>,
+    x: i64,
+    y: i64,
+) -> [f32; 3] {
+    match matched {
+        Some(matched) => {
+            let varying = matched.at([x as f32 + 0.5, y as f32 + 0.5]);
+            std::array::from_fn(|channel| shift[channel] + varying[channel])
+        }
+        None => shift,
+    }
 }
 
 /// What a step of the finished picture does.
@@ -588,13 +655,36 @@ pub enum FinishKind {
     /// Tone and color: a curve of the luminance applied with each pixel's
     /// color kept, then vibrance and saturation.
     Tone(crate::tone::Tone),
-    /// A contrast curve, from -1 to 1.
+    /// A contrast curve, from -1 to 1. It shapes the values up to SDR white
+    /// and keeps what is above it, so an HDR picture keeps its highlights.
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
+    /// A tone curve: four regions and a point curve, of the luminance or
+    /// of red, green and blue alike. A value above SDR white continues
+    /// along a line and is not clipped.
+    ToneCurve(crate::curve::ToneCurve),
+    /// A color mixer: the hue, saturation and luminance of each of eight
+    /// ranges of hue. Values above SDR white are changed as those beneath
+    /// it and are not clipped.
+    ColorMixer(crate::grade::ColorMixer),
+    /// A color grading: a tint and a luminance for the shadows, the
+    /// midtones, the highlights and the whole picture. Values above SDR
+    /// white are highlights in full and are not clipped.
+    ColorGrading(crate::grade::ColorGrading),
+    /// A curve of the picture's large-scale brightness, with the detail
+    /// over it kept: Multiscale HDR, which compresses a bright core beneath
+    /// white or lifts it into the headroom, or HDR to SDR, which leaves
+    /// nothing above SDR white. It reads each pixel's surroundings.
+    Multiscale(crate::multiscale::Multiscale),
     /// Where the step's mask is painted, the picture from `offset` pixels
-    /// away, with `shift` added.
-    Heal { offset: [i64; 2], shift: [f32; 3] },
+    /// away, with `shift` added, and with `matched`, an amount that varies
+    /// over the stroke so the copy meets the place healed all along it.
+    Heal {
+        offset: [i64; 2],
+        shift: [f32; 3],
+        matched: Option<std::sync::Arc<crate::heal::HealMatch>>,
+    },
 }
 
 /// One step of the finished picture.
@@ -607,6 +697,17 @@ pub struct FinishStep {
     pub mask: Option<usize>,
     /// A mask by the luminance of the picture as the steps before left it.
     pub range: Option<RangeMask>,
+}
+
+/// The brightest value a picture can hold before each of its steps, as the
+/// steps before leave it: 1 for an SDR picture, more after an HDR Tone step
+/// or in a picture with headroom. A multiscale step works up to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StepPeaks {
+    /// Before each of the picture's layers, in the group the layer is in.
+    pub layers: Vec<f32>,
+    /// Before each Finish step.
+    pub finish: Vec<f32>,
 }
 
 /// A color picture: what [`crate::render`] renders.
@@ -641,47 +742,84 @@ impl Picture {
     /// outside it as they were. A host presents and saves values only up to
     /// it.
     pub fn peak(&self) -> f32 {
-        if self.headroom > 0.0 {
-            let stops = self.headroom.min(crate::tone::MAX_HEADROOM);
-            return crate::tone::extended_srgb_encode(stops.exp2());
-        }
-        let mut peak = 1.0_f32;
-        // The steps in the stack at the top level, then the Finish steps;
-        // one in a group changes only the group.
-        let mut depth = 0_usize;
-        let mut stacked = Vec::new();
-        for layer in &self.layers {
-            match &layer.kind {
-                LayerKind::GroupBegin => depth += 1,
-                LayerKind::GroupEnd => depth = depth.saturating_sub(1),
-                LayerKind::Step(kind) if depth == 0 => stacked.push(FinishStep {
-                    kind: kind.clone(),
-                    opacity: layer.opacity,
-                    mask: layer
-                        .mask
-                        .or(layer.clip)
-                        .or(layer.computed.map(|_| usize::MAX)),
-                    range: layer.range,
-                }),
-                _ => {}
-            }
-        }
-        for step in stacked.iter().chain(&self.finish) {
-            let whole = step.mask.is_none() && step.range.is_none() && step.opacity >= 1.0;
-            match &step.kind {
-                FinishKind::Tone(tone) if whole => peak = tone.peak(),
-                FinishKind::Tone(tone) => peak = peak.max(tone.peak()),
-                FinishKind::Curves(_) | FinishKind::Stretch(_) if whole => peak = 1.0,
-                _ => {}
-            }
-        }
-        peak
+        self.peaks().2
     }
 
-    /// A step as the picture renders it: with headroom, a Tone step is an
-    /// HDR one with the picture's headroom.
-    pub(crate) fn rendered_kind(&self, kind: &FinishKind) -> FinishKind {
+    /// The brightest value the picture can hold before each of its steps:
+    /// see [`StepPeaks`].
+    pub(crate) fn step_peaks(&self) -> StepPeaks {
+        let (layers, finish, _) = self.peaks();
+        StepPeaks { layers, finish }
+    }
+
+    /// The brightest value the picture can hold before each layer, before
+    /// each Finish step, and after the last step.
+    fn peaks(&self) -> (Vec<f32>, Vec<f32>, f32) {
+        if self.headroom > 0.0 {
+            let stops = self.headroom.min(crate::tone::MAX_HEADROOM);
+            let peak = crate::tone::extended_srgb_encode(stops.exp2());
+            return (
+                vec![peak; self.layers.len()],
+                vec![peak; self.finish.len()],
+                peak,
+            );
+        }
+        // What a step leaves when the picture before it reaches `peak`.
+        let after = |peak: f32, kind: &FinishKind, whole: bool| match kind {
+            FinishKind::Tone(tone) if whole => tone.peak(),
+            FinishKind::Tone(tone) => peak.max(tone.peak()),
+            FinishKind::Curves(_) | FinishKind::Stretch(_) if whole => 1.0,
+            FinishKind::Multiscale(step)
+                if whole && step.mode == crate::multiscale::MultiscaleMode::ToSdr =>
+            {
+                1.0
+            }
+            _ => peak,
+        };
+        // The steps in the stack, then the Finish steps. A step in a group
+        // changes only the group, which starts from its own layers: the
+        // last entry is the peak inside the innermost open group, and the
+        // first is the picture's.
+        let mut open = vec![1.0_f32];
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let inside = open.len() - 1;
+            layers.push(open[inside]);
+            match &layer.kind {
+                LayerKind::GroupBegin => open.push(1.0),
+                LayerKind::GroupEnd if inside > 0 => {
+                    open.pop();
+                }
+                LayerKind::Step(kind) => {
+                    let whole = layer.mask.is_none()
+                        && layer.clip.is_none()
+                        && layer.computed.is_none()
+                        && layer.range.is_none()
+                        && layer.opacity >= 1.0;
+                    open[inside] = after(open[inside], kind, whole);
+                }
+                _ => {}
+            }
+        }
+        let mut peak = open[0];
+        let mut finish = Vec::with_capacity(self.finish.len());
+        for step in &self.finish {
+            finish.push(peak);
+            let whole = step.mask.is_none() && step.range.is_none() && step.opacity >= 1.0;
+            peak = after(peak, &step.kind, whole);
+        }
+        (layers, finish, peak)
+    }
+
+    /// A step as the picture renders it. A multiscale step works up to
+    /// `peak`, the brightest value of the picture as the steps before it
+    /// leave it, from [`Self::step_peaks`]. With headroom, a Tone step is
+    /// an HDR one with the picture's headroom.
+    pub(crate) fn rendered_kind(&self, kind: &FinishKind, peak: f32) -> FinishKind {
         match kind {
+            FinishKind::Multiscale(step) => {
+                FinishKind::Multiscale(crate::multiscale::Multiscale { peak, ..*step })
+            }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
                 headroom: self.headroom,
@@ -691,25 +829,24 @@ impl Picture {
         }
     }
 
-    /// The Finish steps as the picture renders them: with headroom, each
-    /// Tone step is an HDR one with the picture's headroom.
-    pub(crate) fn finish_steps(&self) -> std::borrow::Cow<'_, [FinishStep]> {
-        if self.headroom <= 0.0 {
+    /// The Finish steps as the picture renders them: each as
+    /// [`Self::rendered_kind`] gives it, with its peak of `peaks`.
+    pub(crate) fn finish_steps(&self, peaks: &StepPeaks) -> std::borrow::Cow<'_, [FinishStep]> {
+        let changed = |kind: &FinishKind| match kind {
+            FinishKind::Multiscale(_) => true,
+            FinishKind::Tone(_) => self.headroom > 0.0,
+            _ => false,
+        };
+        if !self.finish.iter().any(|step| changed(&step.kind)) {
             return std::borrow::Cow::Borrowed(&self.finish);
         }
         std::borrow::Cow::Owned(
             self.finish
                 .iter()
-                .map(|step| match &step.kind {
-                    FinishKind::Tone(tone) => FinishStep {
-                        kind: FinishKind::Tone(crate::tone::Tone {
-                            hdr: true,
-                            headroom: self.headroom,
-                            ..*tone
-                        }),
-                        ..step.clone()
-                    },
-                    _ => step.clone(),
+                .zip(&peaks.finish)
+                .map(|(step, peak)| FinishStep {
+                    kind: self.rendered_kind(&step.kind, *peak),
+                    ..step.clone()
                 })
                 .collect(),
         )
@@ -826,5 +963,65 @@ mod tests {
             .finish
             .push(step(FinishKind::Curves(0.3), 1.0, None));
         assert_eq!(picture.peak(), lifted);
+    }
+
+    #[test]
+    fn each_step_has_the_peak_the_steps_before_it_leave() {
+        let hdr = FinishKind::Tone(Tone {
+            hdr: true,
+            headroom: 2.0,
+            ..Tone::default()
+        });
+        let lifted = extended_srgb_encode(4.0);
+        let to_sdr = FinishKind::Multiscale(crate::multiscale::Multiscale::to_sdr());
+        let picture = Picture {
+            layers: vec![
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+                Layer::new(LayerKind::GroupBegin),
+                // A group starts from its own layers, at SDR white.
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::GroupEnd),
+                // After the group, the picture is as the step before it
+                // left it.
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+            ],
+            finish: vec![
+                step(to_sdr.clone(), 1.0, None),
+                step(hdr, 1.0, None),
+                step(to_sdr.clone(), 1.0, Some(0)),
+                step(to_sdr.clone(), 1.0, None),
+                step(to_sdr.clone(), 1.0, None),
+            ],
+            ..Picture::default()
+        };
+        let peaks = picture.step_peaks();
+        assert_eq!(
+            peaks.layers,
+            [1.0, 1.0, lifted, 1.0, 1.0, lifted, 1.0, lifted, 1.0]
+        );
+        assert_eq!(peaks.finish, [lifted, 1.0, lifted, lifted, 1.0]);
+        assert_eq!(picture.peak(), 1.0);
+        // The step is rendered with its peak.
+        let FinishKind::Multiscale(rendered) = picture.finish_steps(&peaks)[3].kind.clone() else {
+            panic!("a multiscale step stays one");
+        };
+        assert_eq!(rendered.peak, lifted);
+        // With headroom of its own, a picture reaches its peak throughout.
+        let own = Picture {
+            headroom: 2.0,
+            ..picture
+        };
+        let peaks = own.step_peaks();
+        assert!(
+            peaks
+                .layers
+                .iter()
+                .chain(&peaks.finish)
+                .all(|peak| *peak == lifted)
+        );
     }
 }

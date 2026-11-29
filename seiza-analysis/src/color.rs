@@ -26,9 +26,19 @@ pub struct SamplingInfo {
 
 pub(crate) fn split(image: FitsImage) -> Result<Vec<(FitsImage, SamplingInfo)>, String> {
     let (w, h) = (image.width, image.height);
-    let declared = image.header_str("BAYERPAT").map(str::to_owned);
+    // A word written without quotes, as N.I.N.A. writes an XISF keyword,
+    // is no FITS string; the pattern and row order read from it are named
+    // by their canonical spelling.
+    let declared = image.header_str("BAYERPAT").map(str::to_owned).or_else(|| {
+        image
+            .bayer_pattern()
+            .map(|pattern| pattern.as_str().to_owned())
+    });
     let pattern = image.bayer_pattern_in_storage_order();
-    let row_order = image.header_str("ROWORDER").map(str::to_owned);
+    let row_order = image
+        .header_str("ROWORDER")
+        .map(str::to_owned)
+        .or_else(|| image.row_order().map(|order| order.as_str().to_owned()));
     if !matches!(image.planes, 1 | 3) {
         return Err("analysis supports mono/CFA or three-plane RGB images".into());
     }

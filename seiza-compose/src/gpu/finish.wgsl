@@ -47,10 +47,10 @@ fn maps_pixels(step: FinishStep) -> bool {
     return step.kind.x < 2.5 || step.kind.x > 3.5;
 }
 
-// A step that maps each pixel alone, or a Tone step that reads the windows
-// around `pixel`.
+// A step that maps each pixel alone, or a Tone step or a multiscale step
+// that reads the windows around `pixel`.
 fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
-    if step.kind.x > 4.5 {
+    if step.kind.x > 4.5 && step.kind.x < 5.5 {
         if step.local.z > 0.5 {
             let layer = i32(step.local.z) - 1;
             return tone(
@@ -61,6 +61,16 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
                 step,
             );
         }
+    }
+    if step.kind.x > 8.5 && step.local.z > 0.5 {
+        let layer = i32(step.local.z) - 1;
+        return multiscale(
+            color,
+            textureLoad(local_measured, pixel, layer, 0).x,
+            textureLoad(local_means, pixel, layer, 0).xy,
+            textureLoad(detail_means, pixel, layer, 0).xy,
+            step,
+        );
     }
     return step_alone(color, step);
 }
@@ -143,7 +153,13 @@ fn finished(pixel: vec2i) -> vec3f {
             // A heal. Its source must be on the surface to be copied.
             let source = pixel + vec2i(step.heal.xy);
             if all(source >= vec2i(0)) && all(source < size) {
-                color = mix(color, before(source, index) + step.shift.rgb, covered);
+                let doc = doc_of(pixel);
+                let added = step.shift.rgb + vec3f(
+                    matched_at(step.matched, step.matched_rows, doc, 0.0, 3.0),
+                    matched_at(step.matched, step.matched_rows, doc, 1.0, 3.0),
+                    matched_at(step.matched, step.matched_rows, doc, 2.0, 3.0),
+                );
+                color = mix(color, before(source, index) + added, covered);
             }
         }
     }

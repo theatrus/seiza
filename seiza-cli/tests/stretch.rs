@@ -60,6 +60,11 @@ fn stretch_cli_accepts_manual_ghs_parameters() {
             "2.3978952727983707",
             "--symmetry-point",
             "0",
+            // The HDR settings are taken, and an SDR image is as without.
+            "--headroom-start",
+            "0.4",
+            "--headroom-strength",
+            "0.5",
         ])
         .output()
         .unwrap();
