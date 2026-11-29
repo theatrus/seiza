@@ -354,7 +354,7 @@ mod flux_and_green_tests {
 mod star_reduction_tests {
     use super::*;
     #[test]
-    fn reduced_stars_match_the_linked_reference_and_validate_before_writing() {
+    fn reduced_stars_keep_their_centre_and_validate_before_writing() {
         let mut nebula = [0.1_f32, 0.2, 0.3].repeat(9);
         let starless = [0.2_f32; 27];
         let mut original = Vec::new();
@@ -390,7 +390,9 @@ mod star_reduction_tests {
                 &mut error,
             )
         });
-        for (actual, expected) in nebula[12..15].iter().zip([0.55, 0.4, 0.3875]) {
+        // The center of the star keeps its sample, dimmed by half the core
+        // cut of its peak.
+        for (actual, expected) in nebula[12..15].iter().zip([0.46, 0.36, 0.37]) {
             assert!((actual - expected).abs() < 1e-6);
         }
     }

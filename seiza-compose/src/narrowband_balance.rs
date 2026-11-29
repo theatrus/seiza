@@ -1,5 +1,5 @@
 //! Display-only narrowband balance and replacement of narrowband stars.
-use crate::{Error, LinearImage, Result};
+use crate::{Error, LinearImage, Result, StarPatches};
 use rayon::prelude::*;
 use seiza_stretch::midtones_transfer_function;
 use serde::{Deserialize, Serialize};
@@ -346,11 +346,12 @@ pub fn cross_erosion(values: &[f32], width: usize, height: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Screen RGB stars with optional linked star-layer reduction. Reduction in
-/// [0,1] blends its maximum-channel intensity toward a one-pixel cross erosion.
-/// A shared per-pixel gain preserves star-layer RGB ratios; the starless nebula
-/// is untouched. Missing neighbours/borders retain the unreduced star layer.
-/// Zero follows the original screen path bit for bit. This changes display
+/// Screen RGB stars with optional star-layer reduction. Reduction in [0,1]
+/// draws each star of the extracted layer smaller about its center and dims
+/// bright cores, as [`StarPatches::reduce`] does, with the stars found once
+/// from the brightest channel so every channel keeps its color; the
+/// starless nebula is untouched. Zero follows the original screen path bit
+/// for bit. This changes display
 /// prominence/apparent size, not the PSF or any linear/scientific artifact.
 pub fn screen_rgb_stars_reduced(
     nebula: &mut LinearImage,
@@ -375,40 +376,43 @@ pub fn screen_rgb_stars_reduced(
         }
     };
     if reduction > 0.0 {
-        let intensity: Vec<_> = nebula
-            .data
-            .par_chunks(3)
-            .zip(original.data.par_chunks(3))
-            .zip(starless.data.par_chunks(3))
-            .map(|((n, o), b)| {
-                if n.iter().chain(o).chain(b).any(|v| !v.is_finite()) {
-                    f32::NAN
-                } else {
-                    (0..3)
-                        .map(|c| star_value(o[c], b[c]))
-                        .fold(0.0_f32, f32::max)
+        // The star layer, one plane per channel, and its brightest channel.
+        let mut planes = vec![vec![0.0_f32; nebula.width * nebula.height]; 3];
+        let mut brightest = vec![0.0_f32; nebula.width * nebula.height];
+        for i in 0..brightest.len() {
+            let (n, o, b) = (
+                &nebula.data[i * 3..i * 3 + 3],
+                &original.data[i * 3..i * 3 + 3],
+                &starless.data[i * 3..i * 3 + 3],
+            );
+            if n.iter().chain(o).chain(b).any(|v| !v.is_finite()) {
+                brightest[i] = f32::NAN;
+                for plane in &mut planes {
+                    plane[i] = f32::NAN;
                 }
-            })
+                continue;
+            }
+            for (c, plane) in planes.iter_mut().enumerate() {
+                plane[i] = star_value(o[c], b[c]);
+                brightest[i] = brightest[i].max(plane[i]);
+            }
+        }
+        let stars = StarPatches::find(&brightest, nebula.width, nebula.height);
+        let reduced: Vec<Vec<f32>> = planes
+            .iter()
+            .map(|plane| stars.reduce(plane, reduction as f32))
             .collect();
-        let eroded = cross_erosion(&intensity, nebula.width, nebula.height);
         nebula
             .data
             .par_chunks_mut(3)
             .enumerate()
             .for_each(|(i, pixel)| {
-                let value = intensity[i];
-                if !value.is_finite() {
+                if !brightest[i].is_finite() {
                     pixel.fill(f32::NAN);
                     return;
                 }
-                let minimum = eroded[i];
-                let reduced = value + (minimum - value) * reduction as f32;
-                let gain = if value > 0.0 { reduced / value } else { 0.0 };
                 for (channel, output) in pixel.iter_mut().enumerate() {
-                    let stars = star_value(
-                        original.data[i * 3 + channel],
-                        starless.data[i * 3 + channel],
-                    ) * gain;
+                    let stars = reduced[channel][i].clamp(0.0, 1.0);
                     *output = 1.0 - (1.0 - *output) * (1.0 - stars);
                 }
             });

@@ -2866,7 +2866,7 @@ def screen_rgb_stars_reduced(
     nebula: npt.NDArray[np.float32], original: npt.NDArray[np.float32],
     starless: npt.NDArray[np.float32], reduction: float,
 ) -> npt.NDArray[np.float32]:
-    """Screen a linked RGB star layer reduced toward one-pixel erosion; inputs unchanged."""
+    """Screen an RGB star layer with each star drawn smaller; inputs unchanged."""
     ...
 
 

@@ -2394,9 +2394,11 @@ and maximum profile error.
 
 `screen_rgb_stars_reduced(nebula, original, starless, reduction)` returns display
 RGB with a reduced screen-star layer. Reduction 0 preserves ordinary screen
-recombination; 1 uses full one-pixel cross erosion of star intensity. A shared
-RGB gain preserves star-layer color ratios, while invalid neighbours/borders
-retain the unreduced layer. The inputs and starless nebula are unchanged.
+recombination. Above 0, each star of the extracted layer is drawn again
+smaller about its center, half its size at 1, from its own samples, so it
+keeps its profile and colors; bright cores are dimmed more than faint stars,
+and the faintest stars fade out. Missing coverage masks whole pixels. The
+inputs and starless nebula are unchanged.
 This changes display prominence/apparent size, not linear or PSF measurements.
 
 Calibrated export requires `continuumCoefficients` (Python alias

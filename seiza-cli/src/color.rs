@@ -86,7 +86,7 @@ fn run_reduce_green(args: ReduceGreenArgs) -> Result<()> {
 
 #[derive(Args)]
 struct ScreenStarsArgs {
-    /// Linked RGB star-layer reduction (0 keeps stars; 1 full one-pixel cross erosion)
+    /// RGB star-layer reduction (0 keeps stars; 1 draws each star at half its size)
     #[arg(long, default_value_t = 0.0)]
     reduction: f64,
     #[arg(long)]

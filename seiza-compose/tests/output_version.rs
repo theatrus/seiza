@@ -620,8 +620,8 @@ fn rgb_star_reduction_fixture(center_gain: f32) -> (LinearImage, LinearImage, Li
 
 #[test]
 fn reduced_rgb_stars_keep_their_output() {
-    // Reference: half blend of centre .8 and cross-neighbour minimum .2
-    // gives .5, or a common RGB star-layer gain of .625.
+    // The centre of a three by three star at half reduction: its own
+    // sample, dimmed by half the core cut of its peak.
     let (mut nebula, original, starless) = rgb_star_reduction_fixture(1.0);
     seiza_compose::screen_rgb_stars_reduced(&mut nebula, &original, &starless, 0.5).unwrap();
     check(
@@ -630,7 +630,80 @@ fn reduced_rgb_stars_keep_their_output() {
             .iter()
             .map(|v| f64::from(*v))
             .collect::<Vec<_>>(),
-        &[0.55, 0.4, 0.3875],
+        &[4.6000004e-1, 3.5999995e-1, 3.7000000e-1],
+    );
+}
+
+#[test]
+fn reduced_star_fields_keep_their_output() {
+    // Four round stars of different sizes, levels and colors on a flat
+    // display sky, reduced by half and in full: the sums of each channel
+    // over the field, and how many samples are brighter than the sky by
+    // more than 0.05 in red.
+    let (width, height) = (64, 64);
+    let sky = [0.1_f32, 0.12, 0.15];
+    let stars = [
+        (16.0_f32, 16.0_f32, 1.5_f32, 0.9_f32, [1.0_f32, 0.7, 0.4]),
+        (46.0, 18.0, 3.0, 0.95, [0.8, 0.9, 1.0]),
+        (20.0, 46.0, 4.5, 1.0, [1.0, 1.0, 1.0]),
+        (48.0, 48.0, 2.0, 0.3, [1.0, 0.5, 0.2]),
+    ];
+    let mut original = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            let mut star = [0.0_f32; 3];
+            for (cx, cy, sigma, peak, color) in stars {
+                let r2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                let level = peak * (-r2 / (2.0 * sigma * sigma)).exp();
+                for c in 0..3 {
+                    star[c] = (star[c] + level * color[c]).min(1.0);
+                }
+            }
+            for c in 0..3 {
+                original.push(1.0 - (1.0 - sky[c]) * (1.0 - star[c]));
+            }
+        }
+    }
+    let starless = LinearImage::new(width, height, 3, sky.repeat(width * height)).unwrap();
+    let original = LinearImage::new(width, height, 3, original).unwrap();
+    let mut summary = Vec::new();
+    for reduction in [0.5, 1.0] {
+        let mut nebula = starless.clone();
+        seiza_compose::screen_rgb_stars_reduced(&mut nebula, &original, &starless, reduction)
+            .unwrap();
+        for c in 0..3 {
+            summary.push(
+                nebula
+                    .data
+                    .iter()
+                    .skip(c)
+                    .step_by(3)
+                    .map(|v| f64::from(*v))
+                    .sum::<f64>(),
+            );
+        }
+        summary.push(
+            nebula
+                .data
+                .iter()
+                .step_by(3)
+                .filter(|v| **v > sky[0] + 0.05)
+                .count() as f64,
+        );
+    }
+    check(
+        "RGB_STAR_REDUCTION_FIELD",
+        &summary,
+        &[
+            4.7623171e2,
+            5.5559205e2,
+            6.7584878e2,
+            2.5200000e2,
+            4.3981733e2,
+            5.2051080e2,
+            6.4216880e2,
+            1.3600000e2,
+        ],
     );
 }
 

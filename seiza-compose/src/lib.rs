@@ -33,6 +33,7 @@ mod narrowband_balance;
 pub mod picture;
 pub mod render;
 pub mod space;
+mod star_reduction;
 mod star_stretch;
 pub mod tone;
 
@@ -44,7 +45,7 @@ pub use seiza_stacking::{Error, LinearImage, ReferenceRegion};
 /// The release of this crate whose composition output a build reproduces.
 /// It moves to the next minor version when a change alters any output, and
 /// `tests/output_version.rs` holds it to recorded results.
-pub const OUTPUT_VERSION: &str = "0.1.0";
+pub const OUTPUT_VERSION: &str = "0.3.0";
 
 pub use color::{
     ColorComposition, ColorNormalization, ColorOptions, ColorTransfer, ForaxxOptions,
@@ -67,4 +68,5 @@ pub use narrowband_balance::{
     NarrowbandBalanceOptions, NarrowbandBalanceReport, NarrowbandChannelBalance,
     balance_narrowband, cross_erosion, screen_rgb_stars, screen_rgb_stars_reduced,
 };
+pub use star_reduction::StarPatches;
 pub use star_stretch::{screen_rgb_star_layer, stretch_rgb_stars};

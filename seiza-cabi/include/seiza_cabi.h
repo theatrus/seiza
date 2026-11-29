@@ -912,8 +912,8 @@ bool seiza_color_screen_rgb_stars(float *nebula,
                                   char **error_out);
 
 /*
- Screen display RGB stars after linked one-pixel cross erosion. Reduction
- in [0,1] blends toward the eroded star intensity while preserving RGB ratios.
+ Screen display RGB stars with optional reduction in [0,1], which draws
+ each star smaller about its center and keeps its colors; 1 is half size.
  Zero preserves ordinary screen output; all buffers share RGB display [0,1].
  Errors leave nebula unchanged. This does not change scientific linear data.
 
