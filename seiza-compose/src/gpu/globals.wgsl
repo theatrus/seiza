@@ -66,17 +66,19 @@ struct LayeredStep {
 // One step of the Finish stage.
 struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
-    // color mixer, 7 a color grading.
+    // color mixer, 7 a color grading, 8 a tone curve.
     // y: amount; for tone and color, exposure. z: the mask layer that
     // limits the step, or -1 for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
     // z: for a stretch, the first of its three rows of the stretch table.
     // w: for a stretch, 1 when it maps luminance. For tone and color:
-    // contrast, highlights, shadows, whites.
+    // contrast, highlights, shadows, whites. For a tone curve, z: its row
+    // of the stretch table, w: 1 when it maps luminance.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
-    // and color: blacks, texture, clarity, dehaze.
+    // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
+    // value at SDR white, y: the slope it continues with above white.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation, z: the step's layer in
     // the local passes' textures counted from 1, or 0 when it reads none,
@@ -553,6 +555,35 @@ fn color_grading(color: vec3f, step: FinishStep) -> vec3f {
     return oklab_color(vec3f(lab.x * scale, scale * (lab.yz + lab.x * grade.xy)));
 }
 
+// A tone curve at one value, as `ResolvedToneCurve::map` in Rust. Its row
+// of the stretch table holds the curve's difference from the identity up to
+// SDR white; above white the curve continues along a line.
+fn tone_curve_value(x: f32, step: FinishStep) -> f32 {
+    let held = max(x, 0.0);
+    if held >= 1.0 {
+        return step.shift.x + step.shift.y * (held - 1.0);
+    }
+    return held + table_value(held, step.heal.z);
+}
+
+// A tone curve of a pixel's luminance, with its color kept, or of red,
+// green and blue alike, as `ResolvedToneCurve::apply` in Rust.
+fn tone_curve(color: vec3f, step: FinishStep) -> vec3f {
+    if step.heal.w < 0.5 {
+        return vec3f(
+            tone_curve_value(color.r, step),
+            tone_curve_value(color.g, step),
+            tone_curve_value(color.b, step),
+        );
+    }
+    let luminance = dot(color, globals.luma.xyz);
+    let mapped = tone_curve_value(luminance, step);
+    if luminance <= 1.0e-8 {
+        return vec3f(mapped);
+    }
+    return max(color * (mapped / luminance), vec3f(0.0));
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -564,10 +595,13 @@ fn alone(color: vec3f) -> array<vec4f, 2> {
 }
 
 // A step of the Finish stage that maps each pixel alone: a stretch, a
-// curve, a saturation, a color mixer, a color grading, or a Tone step with
-// each pixel's own means. The Finish pass and a step in the stack of layers
+// curve, a saturation, a color mixer, a color grading, a tone curve, or a
+// Tone step with each pixel's own means. The Finish pass and a step in the stack of layers
 // both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    if step.kind.x > 7.5 {
+        return tone_curve(color, step);
+    }
     if step.kind.x > 6.5 {
         return color_grading(color, step);
     }

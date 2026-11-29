@@ -14,8 +14,9 @@
 //! - [`picture::Picture`] describes any color picture as layers, masks and
 //!   finishing steps, and [`render::render`] renders one in tiles: the one
 //!   compositor every composition and every host draws through.
-//! - [`tone::Tone`], [`grade::ColorMixer`] and [`grade::ColorGrading`] are
-//!   finishing steps modeled on Camera Raw's and Lightroom's panels.
+//! - [`tone::Tone`], [`curve::ToneCurve`], [`grade::ColorMixer`] and
+//!   [`grade::ColorGrading`] are finishing steps modeled on Camera Raw's
+//!   and Lightroom's panels.
 //!
 //! The channels are [`seiza_stacking::LinearImage`]s, as stacking makes
 //! them, and calls return [`seiza_stacking::Error`].
@@ -28,6 +29,7 @@
 mod color;
 mod color_calibration;
 mod crop;
+pub mod curve;
 mod fits;
 #[cfg(feature = "gpu")]
 pub mod gpu;

@@ -71,8 +71,8 @@ A `Picture` lists:
   them. The GPU reads each surface from rows of the stretch table, so it
   adds what the CPU adds.
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
-  plans), Tone and color, curves and saturation, a color mixer and a color
-  grading, heals.
+  plans), Tone and color, curves and saturation, a tone curve, a color
+  mixer and a color grading, heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,
   which changes what is beneath it: inside a group, the group's members
   beneath it; at the top, every layer beneath it. Its opacity, masks and
@@ -114,6 +114,44 @@ core, is not taken for one. Each Tone step that reads neighborhoods adds
 its window to a tile's margin, since it reads around a picture an earlier
 one already read around. With none of these controls set, the step is a
 curve of each pixel's luminance, as before.
+
+## Tone curve
+
+`seiza_compose::curve::ToneCurve` is Lightroom's Tone Curve as one step,
+with its regions and its point curve. Like the color steps it maps a pixel
+alone and is a `FinishKind`.
+
+- **Regions.** Shadows, Darks, Lights and Highlights, each from -1 to 1,
+  bend the curve within one part of the range from black to white. Three
+  splits (0.25, 0.5 and 0.75 unless a person moves them) divide the range.
+  A region's bend is the bump `16 t² (1 − t)²` over its part, which is 0
+  with no slope at both ends: the curve meets the diagonal with a slope of
+  1 at every split, and a region changes nothing outside its part. The
+  bump's height is at most 0.3 of the part's width, so the curve's slope
+  stays above 0.07 at any setting.
+- **Point curve.** Up to 16 control points, joined from black to white by
+  a monotone cubic through them (Fritsch and Carlson's, with Butland's
+  slopes), which stays between two points' values between them. A point at
+  an input of 0 or 1 moves that end. `held` puts the points in order and
+  keeps their values from falling.
+- **Order.** `curve(x) = points(regions(x))`: the splits are places in the
+  picture the step receives, where a histogram shows them. `place_of` and
+  `point_at` take a control point to its place on the graph and back, for
+  a host's editor.
+- **Channels.** `Luminance`, the default, maps each pixel's luminance and
+  multiplies its channels by one factor, so the pixel keeps its color;
+  `Rgb` maps red, green and blue alike.
+
+Above SDR white the curve continues along a line from its value at white,
+with its slope there or 1 if that is less, so an HDR picture's highlights
+keep their order and none is clipped.
+
+The GPU reads the curve from a row of the stretch table, indexed by the
+square root of the value as a stretch's row is. The row holds the curve's
+difference from the identity: the table is half floats, whose 11 bits then
+go to the change the curve makes and not to values up to 1, and a curve
+that changes nothing is exact. The step's uniforms hold the value at white
+and the slope above it.
 
 ## Color mixer and color grading
 

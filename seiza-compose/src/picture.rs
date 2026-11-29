@@ -660,6 +660,10 @@ pub enum FinishKind {
     Curves(f32),
     /// Saturation; 1 leaves the color as it is.
     Saturation(f32),
+    /// A tone curve: four regions and a point curve, of the luminance or
+    /// of red, green and blue alike. A value above SDR white continues
+    /// along a line and is not clipped.
+    ToneCurve(crate::curve::ToneCurve),
     /// A color mixer: the hue, saturation and luminance of each of eight
     /// ranges of hue. Values above SDR white are changed as those beneath
     /// it and are not clipped.

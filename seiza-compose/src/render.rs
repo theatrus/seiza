@@ -1136,6 +1136,14 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| saturated(*pixel, *amount, space))
             .collect(),
+        FinishKind::ToneCurve(curve) => {
+            let curve = curve.resolved();
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| curve.apply(*pixel, space))
+                .collect()
+        }
         FinishKind::ColorMixer(mixer) => {
             let (mixer, ok) = (mixer.resolved(), crate::grade::Oklab::of(space));
             rgb.as_chunks::<3>()

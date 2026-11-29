@@ -1238,6 +1238,20 @@ impl GpuScene {
                 slot[20..28].copy_from_slice(&self.pack_match(matched.as_deref(), 3));
                 offset = Some(*by);
             }
+            FinishKind::ToneCurve(curve) => {
+                let curve = curve.resolved();
+                slot[0] = 8.0;
+                slot[6] = first_row;
+                slot[7] = match curve.channels {
+                    crate::curve::CurveChannels::Luminance => 1.0,
+                    crate::curve::CurveChannels::Rgb => 0.0,
+                };
+                slot[8] = curve.white;
+                slot[9] = curve.slope;
+                // One row; a stretch's other two stay empty.
+                self.finish_rows
+                    .push([curve.row(STRETCH_TABLE_WIDTH), Vec::new(), Vec::new()]);
+            }
             FinishKind::ColorMixer(mixer) => {
                 slot[0] = 6.0;
                 slot[color].copy_from_slice(&mixer.resolved().packed());

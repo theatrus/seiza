@@ -1948,3 +1948,136 @@ fn a_color_mixer_and_a_color_grading_match_the_cpu() {
         }
     }
 }
+
+/// A tone curve, with its regions, with a point curve and with both, of the
+/// luminance and of red, green and blue, as a step on the picture and in
+/// the stack under opacity and masks, in an SDR picture and in an HDR one,
+/// is drawn on the GPU from its row of the stretch table as the CPU
+/// evaluates it.
+#[test]
+fn a_tone_curve_matches_the_cpu() {
+    use seiza_compose::curve::{CurveChannels, ToneCurve};
+    use seiza_compose::picture::{
+        Adjustment, FinishKind, FinishStep, InputRead, Layer, LayerKind, RangeMask, Transfer,
+        TransferStage,
+    };
+    use seiza_compose::space::WorkingSpace;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let regions = ToneCurve {
+        shadows: 1.0,
+        darks: -0.7,
+        lights: 0.8,
+        highlights: -1.0,
+        splits: [0.15, 0.4, 0.7],
+        ..ToneCurve::default()
+    };
+    let points = ToneCurve {
+        points: vec![[0.0, 0.03], [0.12, 0.3], [0.45, 0.5], [0.8, 0.95]],
+        channels: CurveChannels::Rgb,
+        ..ToneCurve::default()
+    };
+    let composed = ToneCurve {
+        points: vec![[0.2, 0.35], [0.6, 0.7]],
+        ..regions.clone()
+    };
+    let step = |curve: &ToneCurve| FinishStep {
+        kind: FinishKind::ToneCurve(curve.clone()),
+        opacity: 1.0,
+        mask: None,
+        range: None,
+    };
+    let range = Some(RangeMask {
+        low: 0.2,
+        high: 2.0,
+        feather: 0.1,
+    });
+    for (name, space, headroom, stops) in [
+        ("sdr", WorkingSpace::Srgb, 0.0, 0.0),
+        ("hdr", WorkingSpace::Rec2020, 2.0, 1.2),
+    ] {
+        let shell = Picture {
+            layers: vec![
+                Layer::added(read(0), [1.0, 0.25, 0.1]),
+                Layer::added(read(1), [0.1, 0.8, 0.9]),
+                Layer::added(read(2), [0.3, 0.1, 0.9]),
+                Layer::new(LayerKind::Adjustment(Adjustment::Exposure(stops))),
+            ],
+            masks: vec![common::layered_stroke([120.0, 90.0], [400.0, 300.0], 70.0)],
+            space,
+            headroom,
+            ..Picture::default()
+        };
+        let Some((plain, _)) = both(&shell, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let above = plain.iter().filter(|value| **value > 1.0).count();
+        let whole = |curve: &ToneCurve| Picture {
+            finish: vec![step(curve)],
+            ..shell.clone()
+        };
+        // Two curves as steps, each with its own row, one under a painted
+        // mask at part opacity and one under a range mask.
+        let limited = Picture {
+            finish: vec![
+                FinishStep {
+                    opacity: 0.6,
+                    mask: Some(0),
+                    ..step(&regions)
+                },
+                FinishStep {
+                    range,
+                    ..step(&points)
+                },
+            ],
+            ..shell.clone()
+        };
+        // In the stack: one inside a group, one over every layer.
+        let mut stacked = shell.clone();
+        stacked.layers.push(Layer {
+            opacity: 0.8,
+            mask: Some(0),
+            ..Layer::new(LayerKind::Step(FinishKind::ToneCurve(composed.clone())))
+        });
+        stacked.layers.insert(0, Layer::new(LayerKind::GroupBegin));
+        stacked.layers.insert(
+            2,
+            Layer::new(LayerKind::Step(FinishKind::ToneCurve(points.clone()))),
+        );
+        stacked.layers.insert(3, Layer::new(LayerKind::GroupEnd));
+        for (kind, picture) in [
+            ("regions", whole(&regions)),
+            ("points", whole(&points)),
+            ("composed", whole(&composed)),
+            ("limited", limited),
+            ("stacked", stacked),
+        ] {
+            let (cpu, gpu) = both(&picture, &images).unwrap();
+            let changed = cpu
+                .iter()
+                .zip(&plain)
+                .filter(|(a, b)| (*a - *b).abs() > 0.02)
+                .count();
+            assert!(changed > 10_000, "{name} {kind}: {changed} values changed");
+            let kept = cpu.iter().filter(|value| **value > 1.0).count();
+            eprintln!("{name} {kind}: {kept} values above white, {above} before");
+            if headroom > 0.0 {
+                assert!(kept > 1000, "{name} {kind}: {kept} above white");
+            }
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            eprintln!("{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+            assert!(
+                mean < 2e-3 && p99 < 1e-2,
+                "{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+        }
+    }
+}
