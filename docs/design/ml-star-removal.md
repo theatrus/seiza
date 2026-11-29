@@ -776,7 +776,7 @@ The noise map is now read through asinh (`--compressed-noise`), and that
 tile reads at most 10. The same replay with it passes both steps, and at
 step 5,000 it is 5% under the fit's loss on validation, as X19 was there.
 
-### Tenth runs (planned)
+### Tenth runs (2026-11-28)
 
 X24 (`fit`) and X25 (`image`) are X21 and X22 with three changes:
 
@@ -791,8 +791,70 @@ X24 (`fit`) and X25 (`image`) are X21 and X22 with three changes:
   IC 4277 and its kind. A disc thin across its minor axis is sampled finer;
   sampled at the pixels' centres alone it is a quarter to a half off.
 
-They train 40,000 steps on the version 6 banks and are measured beside
-X19, X20 and X22 on the version 6 validation bank and on whole images.
+They trained 40,000 steps on the version 6 banks (8,024 train windows,
+560 validation) and are measured beside X19, X20 and X22 on the version 6
+validation bank and on whole images. Neither collapsed: X24's training
+loss stays under the fit's alone from the start, its validation loss ends
+28% under it (0.130, the fit 0.182), and its galaxy layer starts to learn
+near step 4,500. Medians over 128 windows of the version 6 validation
+bank:
+
+| | stars, rms | sky, rms | cores | made galaxies kept | halos found | spikes found | galaxy layer found |
+|---|---|---|---|---|---|---|---|
+| the fit alone | 0.605 | 0.059 | 0.146 | 0.95 | | | |
+| X19, fit-first | 0.415 | 0.061 | 0.035 | 0.85 | 0.84 | 0.73 | |
+| X24, fit-first | 0.425 | 0.067 | 0.020 | 0.98 | 0.80 | 0.72 | 0.76 |
+| X20, image only | 0.492 | 0.128 | 0.060 | 0.02 | 0.80 | 0.88 | |
+| X22, image only | 0.470 | 0.069 | 0.062 | 0.91 | 0.84 | 0.78 | 0.00 |
+| X25, image only | 0.500 | 0.079 | 0.047 | 0.92 | 0.59 | 0.78 | 0.52 |
+
+On whole images, galaxies' light kept, and the light taken out where no
+star is listed:
+
+| | NGC 4889 | NGC 4738, 37 × 5 px | IC 4277, 62 × 7 px | Coma, unlisted | M51, unlisted | C925's nebula, unlisted |
+|---|---|---|---|---|---|---|
+| X19 | 0.97 | 0.28 | 1.00 | 1.2% | 1.5% | 0.30% |
+| X22 | 0.97 | 0.92 | 0.39 | 1.5% | 1.7% | 0.90% |
+| X24 | 0.97 | 0.90 | 1.00 | 0.8% | 9.4% | 0.76% |
+| X25 | 0.90 | 0.99 | 0.97 | 1.2% | 13.7% | 0.57% |
+
+- X24 is the best run on the composites. It leaves half X19's light at the
+  stars (0.0006 of it, X19 0.0012), less at their cores (0.020 noise, X19
+  0.035), and keeps 0.98 of the made galaxies' light, thin ones too.
+- The galaxy layer works in it: it holds 0.76 of the made galaxies' light
+  (0.84 under pupil PSFs), and little else (0.011 noise elsewhere). The
+  setting that moves galaxies to their own output can be used.
+- On whole images it keeps the Coma Cluster's galaxies (0.90 to 1.00 of
+  each one's light) and the thin edge-on ones the earlier runs lost.
+- Its halos and spikes are a little weaker than X19's: it finds 0.80 of
+  the halos' light (X19 0.84), and its spikes' error is 18% higher.
+- It carves M51's bulge. X24 and X25 take a ring out of it: within 120 px
+  of the nucleus, X24 puts about a tenth of its light each in the stars
+  layer, the halos and the galaxy layer, and X25 a fifth in the stars
+  layer, where X19 and X22 take nothing. No
+  catalogue source lies there, and a flat noise map changes nothing: the
+  networks read a galaxy's bright bulge, 250 px across, as a bright star
+  and its halo. The made galaxies are 2 to 60 px across.
+- It takes out more of bright nebulae's sharp edges than X19. Over the
+  composites' structured sky away from stars and galaxies, its error is
+  0.11 noise (X19 0.08, X22 0.035, X25 0.044); it errs more than X19 by
+  0.1 noise or more in 8 of the 24 windows that have such sky, and the
+  edges show in its stars and galaxy layers.
+  On C925's nebula it is 1 to 2 noise along the ridge. Emptying the
+  stars' places changes nothing.
+- X25 learns the galaxy layer as well (0.52), but finds fewer halos (0.59)
+  and errs more on the stars than X24.
+
+Next, before longer runs:
+
+1. **Large made galaxies.** Made galaxies up to a few hundred pixels
+   across, some with bulges as bright as bright stars, so that a large
+   bulge is known as a galaxy's (bank version 7).
+2. **Nebula weighed.** The starless image's penalty weighs the sky's
+   sharp structure as it weighs stars and galaxies, so that an edge is
+   not cheap to lose.
+3. **What the galaxy share costs.** X24's recipe without the share of
+   galaxy windows, to see whether drawing them takes from the nebulae.
 
 ### Galaxies
 
