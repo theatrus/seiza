@@ -2998,6 +2998,30 @@ mod tests {
     }
 
     #[test]
+    fn a_bayer_pattern_written_without_quotes_is_read() {
+        // N.I.N.A. writes a keyword's word without the quotes a FITS string
+        // has, and its frames carry no ColorFilterArray of another size.
+        let raw = [0_u8; 8];
+        let xml = image_element(
+            0,
+            "2:2:1",
+            "UInt16",
+            raw.len(),
+            "colorSpace=\"Gray\"",
+            "<FITSKeyword name=\"BAYERPAT\" value=\"GBRG\" comment=\"Sensor Bayer pattern\"/>\
+             <FITSKeyword name=\"ROWORDER\" value=\"TOP-DOWN\" comment=\"\"/>",
+        );
+        let image = from_bytes(&monolithic(xml, &[&raw])).unwrap();
+        assert_eq!(
+            image.header("BAYERPAT"),
+            Some(&HeaderValue::Raw("GBRG".into()))
+        );
+        assert_eq!(image.bayer_pattern(), Some(seiza_fits::BayerPattern::Gbrg));
+        assert_eq!(image.row_order(), Some(seiza_fits::RowOrder::TopDown));
+        assert!(image.debayer().is_some());
+    }
+
+    #[test]
     fn verifies_sha1_before_decoding() {
         let raw = [1_u8, 2, 3, 4];
         let digest = lowercase_hex(<Sha1 as sha1::Digest>::digest(raw).as_ref());
