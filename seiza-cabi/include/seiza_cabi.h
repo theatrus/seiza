@@ -3511,6 +3511,54 @@ bool seiza_reproject(const float *samples,
                      char **error_out);
 
 /*
+ Resample an image onto an `output_width` × `output_height` grid through
+ an affine transform, as `seiza_stacking::resample_affine` does: a turn,
+ a flip, a shift, a scale or any mix of them. It suits a picture that has
+ been stretched, in 0 to 1 or with highlights above 1, as well as linear
+ data: it measures no noise and compares no sample with zero.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels). `transform_json` is `{"matrix": [[a, b], [c, d]],
+ "translationX": tx, "translationY": ty}`, as
+ [`seiza_wcs_transform_json`] takes it: a source pixel `(x, y)` lands at
+ `(a x + b y + tx, c x + d y + ty)` on the output, pixels counting from 0
+ with their centres on whole numbers.
+
+ `options_json`, when non-null, is `{"interpolation": "lanczos3" |
+ "bilinear", "fill": number}`. Lanczos-3, the default, reads the 6 × 6
+ nearest samples and limits the result to their range, so it leaves no
+ dark ring beside a bright star; where one of them is not finite it reads
+ the four nearest bilinearly. An output pixel whose centre lands on a
+ source pixel's centre takes that sample unchanged, so a quarter turn or
+ a flip keeps every sample. `fill` is the value of an output pixel whose
+ centre lies outside the source, NaN when it is absent or null. A sample
+ whose source samples are not finite is NaN whatever `fill` is.
+
+ `image_out` receives `output_width * output_height * channels` floats.
+ It runs on the CPU. Returns false with `error_out` set on invalid input,
+ such as a transform that cannot be inverted; free that string with
+ [`seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats, and `image_out` to
+ `image_length` writable ones. `transform_json`, and a non-null
+ `options_json`, must be valid NUL-terminated UTF-8 strings. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_resample_affine(const float *samples,
+                           size_t length,
+                           size_t width,
+                           size_t height,
+                           size_t channels,
+                           const char *transform_json,
+                           size_t output_width,
+                           size_t output_height,
+                           const char *options_json,
+                           float *image_out,
+                           size_t image_length,
+                           char **error_out);
+
+/*
  A WCS as FITS header cards. `wcs_json` is a WCS as
  [`seiza_solve_image_json`] returns it: `crval`, `crpix`, `cd`, an
  optional `sip` and an optional `pixelOrigin` (0, the default, when

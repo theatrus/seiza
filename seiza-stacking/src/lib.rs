@@ -41,6 +41,7 @@
 //! That program picks its own threads.
 
 mod acquisition;
+mod affine_resample;
 mod batch;
 mod binning;
 mod calibration;
@@ -95,6 +96,7 @@ mod stack;
 mod tasks;
 
 pub use acquisition::Acquisition;
+pub use affine_resample::{AffineResampling, resample_affine};
 pub use batch::{
     BatchFrameDiagnostics, BatchStackOptions, BatchStackPass, BatchStackResult,
     integrate_registered_frames, integrate_registered_frames_banded,

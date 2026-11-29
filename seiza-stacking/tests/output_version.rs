@@ -499,6 +499,24 @@ const FLAT_MASTER: &[f64] = &[
 const LANCZOS_FAINT_SKY: &[f64] = &[8.4685927e1, 3.2274635e2, 4.9984761e3, 3.3304951e1, 3.0932281e1, 3.5184048e1, 5.9957439e1, 2.7124117e1, 3.0464989e1, 3.4795944e1, 3.2388519e1, 2.8068480e1, 1.3059415e1, 2.1547636e1, 3.8839535e1, 3.4230831e1, 2.7425949e1, 2.4102293e1, 3.6724426e1, 2.5792660e1, 2.5640434e1, 3.0832544e1, 2.8127781e1, 3.3777927e1, 1.2685236e2, 2.6635796e1, 2.6544565e1, 4.7433800e1];
 
 #[rustfmt::skip]
+const AFFINE_PICTURE_TURN: &[f64] = &[
+    1.0669281e-1, 1.1753756e-1, 1.6638417e0, 1.0658413e-1, 1.1742865e-1, 1.6473383e0,
+    1.0663032e-1, 1.1739160e-1, 1.6708460e0, 7.9387903e-2, 1.2469840e-1, 1.4431113e-1,
+    1.0352906e-1, 5.8048442e-2, 5.0183203e-2, 9.3428887e-2, 1.3189806e-1, 1.3447787e-1,
+    8.4333435e-2, 5.7701375e-2, 6.2326737e-2, 9.9504538e-2, 1.1294979e-1, 1.0617656e-1,
+    1.2195657e-1, 9.2411712e-2, 8.8880800e-2, 1.2643628e-1, 1.4147381e-1, 1.3993628e-1,
+    1.2601529e-1, 1.2433796e-1, 1.2500343e-1, 1.2292023e-1, 1.1556477e-1, 1.2180161e-1,
+    1.5298671e-1, 1.6316076e-1, 1.4565592e-1, 1.0689178e-1, 9.5012993e-2, 9.8594643e-2,
+    1.2339729e-1, 1.4097178e-1, 1.2867332e-1, 1.6638417e0, 1.6473383e0, 1.6708460e0,
+    1.4135695e-1, 1.5128052e-1, 1.1765402e-1, 5.9970059e-2, 5.9050225e-2, 9.8070979e-2,
+    1.3353065e-1, 1.5430766e-1, 1.2938201e-1, 7.2412282e-2, 6.0513813e-2, 9.1796108e-2,
+    1.4548112e-1, 1.4828062e-1, 1.1683086e-1, 8.8169113e-2, 9.1312967e-2, 1.1580082e-1,
+    1.2962399e-1, 1.2610015e-1, 1.1469796e-1, 1.0613766e-1, 1.0301665e-1, 1.2225404e-1,
+    1.3304092e-1, 1.3246162e-1, 1.2431262e-1, 1.3540144e-1, 1.3351312e-1, 1.2630133e-1,
+    9.5993750e-2, 1.0611773e-1, 1.2954190e-1, 1.5752660e-1, 1.3571103e-1, 9.9097133e-2,
+];
+
+#[rustfmt::skip]
 const NO_REJECTION: &[f64] = &[
     1.4835552e2, 2.8592203e2, 3.9204758e3, 9.7156273e1, 9.9581932e1, 1.0100323e2,
     1.1871532e2, 1.0544968e2, 9.7902931e1, 1.0035307e2, 1.0213988e2, 1.0341476e2,
@@ -1282,6 +1300,67 @@ fn lanczos_on_a_faint_rotated_sky_keeps_its_output() {
         "LANCZOS_FAINT_SKY",
         &summary(&snapshot.image),
         LANCZOS_FAINT_SKY,
+    );
+}
+
+/// A finished color picture, stretched onto 0 to 1 with highlights above
+/// it, turned 7.5 degrees by [`seiza_stacking::resample_affine`] with
+/// Lanczos-3: its kernel, its range limit beside the stars, and its fill.
+#[test]
+fn an_affine_turn_of_a_picture_keeps_its_output() {
+    let (width, height) = (96_usize, 80_usize);
+    let mut data = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            for channel in 0..3 {
+                let (x, y) = (x as f32, y as f32);
+                let sky = 0.12
+                    + 0.05 * (x * 0.21 + channel as f32).sin() * (y * 0.17).cos()
+                    + 0.02
+                        * if (x as usize + 2 * y as usize).is_multiple_of(3) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                // One-pixel and two-pixel stars, one of them above 1.
+                let star = [
+                    (20.0, 22.0, 0.8),
+                    (48.0, 40.0, 1.6),
+                    (71.0, 30.0, 0.5),
+                    (48.0, 64.0, 0.9),
+                ]
+                .iter()
+                .map(|&(star_x, star_y, peak): &(f32, f32, f32)| {
+                    let distance = (x - star_x).powi(2) + (y - star_y).powi(2);
+                    peak * (-distance / 0.8).exp()
+                })
+                .sum::<f32>();
+                data.push(sky + star);
+            }
+        }
+    }
+    let picture = LinearImage::new(width, height, 3, data).unwrap();
+    let (sine, cosine) = 7.5_f64.to_radians().sin_cos();
+    let middle = ((width - 1) as f64 / 2.0, (height - 1) as f64 / 2.0);
+    let turned = seiza_stacking::resample_affine(
+        &picture,
+        width,
+        height,
+        seiza_stacking::AffineTransform {
+            matrix: [[cosine, -sine], [sine, cosine]],
+            translation_x: middle.0 - (cosine * middle.0 - sine * middle.1),
+            translation_y: middle.1 - (sine * middle.0 + cosine * middle.1),
+        },
+        &seiza_stacking::AffineResampling {
+            interpolation: Interpolation::Lanczos3,
+            fill: 0.0,
+        },
+    )
+    .unwrap();
+    check(
+        "AFFINE_PICTURE_TURN",
+        &summary(&turned),
+        AFFINE_PICTURE_TURN,
     );
 }
 

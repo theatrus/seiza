@@ -585,6 +585,37 @@ When the output is coarser than the source, `antialias=True` (the default)
 averages `ceil(output scale / source scale)` samples a side per pixel, up to
 16, rather than aliasing. It runs on the CPU.
 
+## Turn, flip or scale a picture
+
+`seiza.resample_affine` resamples an image through an affine transform: a
+turn, a flip, a shift, a scale or any mix of them. It suits a finished
+picture, stretched onto 0 to 1 or with highlights above 1, as well as linear
+data, because it measures no noise and compares no sample with zero.
+
+```python
+import math
+
+angle = math.radians(7.5)
+cosine, sine = math.cos(angle), math.sin(angle)
+height, width = picture.shape[:2]
+middle_x, middle_y = (width - 1) / 2, (height - 1) / 2
+turned = seiza.resample_affine(
+    picture, ((cosine, -sine), (sine, cosine)), width, height,
+    translation_x=middle_x - (cosine * middle_x - sine * middle_y),
+    translation_y=middle_y - (sine * middle_x + cosine * middle_y),
+    fill=0.0,
+)
+```
+
+A source pixel `(x, y)` lands at `(a x + b y + translation_x, c x + d y +
+translation_y)`, with `matrix` `((a, b), (c, d))`, as `Wcs.transformed` takes
+it. `interpolation="lanczos3"`, the default, reads the 6 x 6 nearest samples
+and limits the result to their range, so a bright star gets no dark ring;
+`"bilinear"` reads the four nearest. A quarter turn, a flip or a whole-pixel
+shift keeps every sample exactly. `fill` is the value outside the source, NaN
+by default. The kernel does not widen for a transform that shrinks the
+picture, so a large reduction aliases. It runs on the CPU.
+
 ## Objects in a solved field
 
 `field_objects` lists the catalogued objects in a solved image: deep-sky

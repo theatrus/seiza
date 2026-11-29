@@ -2507,6 +2507,17 @@ def reproject(
     interpolation: Literal["bilinear", "lanczos3"] = "bilinear",
     antialias: bool = True,
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]: ...
+def resample_affine(
+    image: npt.NDArray[np.float32],
+    matrix: tuple[tuple[float, float], tuple[float, float]],
+    width: int,
+    height: int,
+    *,
+    translation_x: float = 0.0,
+    translation_y: float = 0.0,
+    interpolation: Literal["bilinear", "lanczos3"] = "lanczos3",
+    fill: float = ...,
+) -> npt.NDArray[np.float32]: ...
 def probe_frame(path: str | Path) -> FrameProbe: ...
 def plan_calibration(
     kind: str,
