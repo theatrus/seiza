@@ -27,6 +27,8 @@ fn stretch_config(
     symmetry_point: f64,
     protect_shadows: f64,
     protect_highlights: f64,
+    headroom_start: Option<f64>,
+    headroom_strength: f64,
     target_median: Option<f64>,
     shadows_clip: f64,
     black_point_sigma: Option<f64>,
@@ -74,6 +76,8 @@ fn stretch_config(
             protect_highlights,
             black,
             white,
+            headroom_start,
+            headroom_strength,
         }),
         "auto-mtf" => StretchModel::AutoMtf(StretchParams {
             target_median: target_median.unwrap_or(StretchParams::default().target_median),
@@ -133,7 +137,7 @@ fn stretch_config(
 /// The input array is read in place while the GIL is released; do not mutate
 /// it from another thread until the call returns.
 #[pyfunction]
-#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
+#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
 #[allow(clippy::too_many_arguments)]
 fn stretch<'py>(
     py: Python<'py>,
@@ -154,6 +158,8 @@ fn stretch<'py>(
     symmetry_point: f64,
     protect_shadows: f64,
     protect_highlights: f64,
+    headroom_start: Option<f64>,
+    headroom_strength: f64,
     target_median: Option<f64>,
     shadows_clip: f64,
     black_point_sigma: Option<f64>,
@@ -187,6 +193,8 @@ fn stretch<'py>(
         symmetry_point,
         protect_shadows,
         protect_highlights,
+        headroom_start,
+        headroom_strength,
         target_median,
         shadows_clip,
         black_point_sigma,
@@ -276,7 +284,7 @@ impl PyResolvedStretch {
 /// otherwise take their curve from each image, which hides the differences
 /// between them. The keywords are :func:`stretch`'s.
 #[pyfunction]
-#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
+#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
 #[allow(clippy::too_many_arguments)]
 fn resolve_stretch<'py>(
     py: Python<'py>,
@@ -297,6 +305,8 @@ fn resolve_stretch<'py>(
     symmetry_point: f64,
     protect_shadows: f64,
     protect_highlights: f64,
+    headroom_start: Option<f64>,
+    headroom_strength: f64,
     target_median: Option<f64>,
     shadows_clip: f64,
     black_point_sigma: Option<f64>,
@@ -330,6 +340,8 @@ fn resolve_stretch<'py>(
         symmetry_point,
         protect_shadows,
         protect_highlights,
+        headroom_start,
+        headroom_strength,
         target_median,
         shadows_clip,
         black_point_sigma,

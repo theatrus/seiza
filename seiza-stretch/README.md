@@ -21,7 +21,12 @@ The crate consolidates Seiza's existing behavior:
   the clipping points shift the samples and do not rescale them;
 - the same as PixInsight's HistogramTransformation applies it (`Ht`), which
   clips and rescales the samples first, and reads the curve from a 24-bit table;
-- manual Generalized Hyperbolic Stretch with symmetry and protection controls;
+- manual Generalized Hyperbolic Stretch with symmetry and protection controls,
+  and two settings for an HDR picture: `headroom_start`, the input where the
+  curve leaves its SDR shape for the headroom, and `headroom_strength`, the
+  share of the headroom the brightest sample reaches. `HdrTail::resolve`
+  reads them in place of the knee and headroom a host passes; a `StretchPlan`
+  is the same with or without them;
 - the existing median/MAD Auto-MTF model;
 - a median anchor stretch that places the background median exactly on a target
   with one closed-form curve, from a black point a number of robust sigmas

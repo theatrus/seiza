@@ -210,6 +210,16 @@ enum StretchModelArgs {
         /// Explicit input white point
         #[arg(long, default_value_t = 1.0, allow_negative_numbers = true)]
         white: f64,
+        /// Input between black (0) and white (1) where the curve leaves
+        /// its SDR shape for an HDR picture's headroom. This command
+        /// writes an SDR image, which is the same with or without it
+        #[arg(long)]
+        headroom_start: Option<f64>,
+        /// Share of an HDR picture's headroom the brightest sample
+        /// reaches, from 0 through 1. This command writes an SDR image,
+        /// which is the same with or without it
+        #[arg(long, default_value_t = 1.0)]
+        headroom_strength: f64,
     },
     /// Resolve the existing median/MAD Auto-MTF model
     AutoMtf {
@@ -327,6 +337,8 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                headroom_start,
+                headroom_strength,
             } => StretchModel::Ghs(GhsParams {
                 stretch_factor,
                 local_intensity,
@@ -335,6 +347,8 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                headroom_start,
+                headroom_strength,
             }),
             Self::AutoMtf {
                 target_median,
@@ -419,6 +433,7 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                ..
             } => format!(
                 "generalized hyperbolic stretch factor {stretch_factor}, local intensity {local_intensity}, symmetry {symmetry_point}, shadow protection {protect_shadows}, highlight protection {protect_highlights}, black {black}, white {white}"
             ),

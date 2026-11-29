@@ -335,6 +335,56 @@ pub struct GhsParams {
     pub black: f64,
     /// Explicit input white point.
     pub white: f64,
+    /// Where the curve leaves its SDR shape for an HDR picture's headroom:
+    /// an input between black and white, in `[0, 1]` like the symmetry
+    /// point, so 1 is the white point. Up to that input the curve is the
+    /// one the settings above describe; above it, the curve continues with
+    /// the same value and slope into the headroom, as [`HdrTail`] describes.
+    /// A start where the curve's output is below 0.01 is moved up to the
+    /// input that gives 0.01.
+    ///
+    /// `None` (the default) leaves the choice to the host:
+    /// [`HdrTail::resolve`] then starts the tail at
+    /// [`HdrTailParams::knee`], the picture's own knee. A value here takes
+    /// that knee's place; the two never both apply.
+    ///
+    /// It acts only where a host draws the curve into a headroom, through
+    /// [`HdrTail::resolve`]. A [`StretchPlan`] gives values from 0 to 1 and
+    /// is the same with or without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom_start: Option<f64>,
+    /// How far into the picture's headroom the brightest sample
+    /// ([`HdrTailParams::white`]) goes, in `[0, 1]`: the share of
+    /// [`HdrTailParams::headroom`], in stops, that it reaches. At 1 (the
+    /// default) the brightest sample reaches the picture's peak; at 0 it
+    /// ends at SDR white and nothing is brighter than white; at 0.5 in a
+    /// picture with 2 stops of headroom it ends 1 stop above white. The
+    /// range between the start and the brightest sample is spread as
+    /// [`HdrTail`] spreads it: with the curve's slope at the start, turning
+    /// toward a constant slope in stops per stop of input.
+    ///
+    /// Like `headroom_start` it acts only through [`HdrTail::resolve`].
+    #[serde(
+        default = "full_headroom_strength",
+        skip_serializing_if = "is_full_headroom_strength"
+    )]
+    pub headroom_strength: f64,
+}
+
+fn full_headroom_strength() -> f64 {
+    1.0
+}
+
+fn is_full_headroom_strength(strength: &f64) -> bool {
+    *strength == 1.0
+}
+
+impl GhsParams {
+    /// Whether the stretch has HDR settings of its own, which
+    /// [`HdrTail::resolve`] reads in place of the picture's.
+    pub fn has_headroom_settings(&self) -> bool {
+        self.headroom_start.is_some() || self.headroom_strength != 1.0
+    }
 }
 
 /// Parameters for the median anchor stretch: a closed-form midtones-family curve
@@ -1348,6 +1398,19 @@ impl ResolvedGhs {
         let normalization_min = low_slope * -params.protect_shadows + low_value;
         let normalization_max = high_slope * (1.0 - params.protect_highlights) + high_value;
         let normalization_span = normalization_max - normalization_min;
+        if d == 0.0 {
+            // No stretch: the curve is the input range, mapped linearly.
+            return Ok(Self {
+                params,
+                d,
+                low_value: 0.0,
+                low_slope: 1.0,
+                high_value: 0.0,
+                high_slope: 1.0,
+                normalization_min: 0.0,
+                normalization_span: 1.0,
+            });
+        }
         if !normalization_span.is_finite() || normalization_span <= 0.0 {
             return Err(StretchError::Invalid(
                 "GHS parameters do not produce a finite increasing curve".into(),
@@ -1374,6 +1437,15 @@ impl ResolvedGhs {
     fn map(&self, value: f64) -> f64 {
         let x =
             ((value - self.params.black) / (self.params.white - self.params.black)).clamp(0.0, 1.0);
+        self.map_unit(x)
+    }
+
+    /// The curve's output for `x`, an input between black (0) and white (1).
+    #[inline(always)]
+    fn map_unit(&self, x: f64) -> f64 {
+        if self.d == 0.0 {
+            return x;
+        }
         let raw = if x < self.params.protect_shadows {
             self.low_slope * (x - self.params.protect_shadows) + self.low_value
         } else if x < self.params.symmetry_point {
@@ -1393,7 +1465,84 @@ impl ResolvedGhs {
         };
         (raw - self.normalization_min) / self.normalization_span
     }
+
+    /// The curve's slope at `x`, an input between black (0) and white (1):
+    /// output per unit of that input. The curve's pieces meet with one
+    /// slope, so this is the slope from either side.
+    fn slope_unit(&self, x: f64) -> f64 {
+        if self.d == 0.0 {
+            return 1.0;
+        }
+        let raw = if x < self.params.protect_shadows {
+            self.low_slope
+        } else if x < self.params.symmetry_point {
+            ghs_derivative(
+                self.d,
+                self.params.local_intensity,
+                self.params.symmetry_point - x,
+            )
+        } else if x < self.params.protect_highlights {
+            ghs_derivative(
+                self.d,
+                self.params.local_intensity,
+                x - self.params.symmetry_point,
+            )
+        } else {
+            self.high_slope
+        };
+        raw / self.normalization_span
+    }
+
+    /// The input between black (0) and white (1) where the curve's output
+    /// reaches `output`, a value in `[0, 1]`: the inverse of the curve.
+    /// [`GhsParams::headroom_start`] is such an input, so this gives the
+    /// start that matches a knee given as an output.
+    pub fn input_at(self, output: f64) -> f64 {
+        let output = output.clamp(0.0, 1.0);
+        let (mut low, mut high) = (0.0_f64, 1.0_f64);
+        for _ in 0..60 {
+            let middle = 0.5 * (low + high);
+            if self.map_unit(middle) >= output {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    }
+
+    /// The tail that takes this curve into `headroom` stops above SDR white
+    /// from `start`, an input between black (0) and white (1), so that
+    /// `white`, in the samples' own units, reaches the top of the headroom.
+    /// `None` when `white` is not above the start.
+    pub(crate) fn tail_from(
+        &self,
+        start: f64,
+        headroom: f64,
+        white: f64,
+        relax: f64,
+    ) -> Option<HdrTail> {
+        // The tail works in the log of the output's light, so it starts
+        // where the curve gives some.
+        let start = start.clamp(self.input_at(GHS_TAIL_LEAST_OUTPUT), 1.0);
+        let (light, light_slope) = hdr_tail::light_and_slope(self.map_unit(start));
+        HdrTail::from_join(
+            hdr_tail::Join {
+                black: self.params.black,
+                input: start * (self.params.white - self.params.black),
+                log_light: light.ln(),
+                // The curve's slope at the start, in log light per log input.
+                slope: light_slope * self.slope_unit(start) * start / light,
+            },
+            headroom,
+            white,
+            relax,
+        )
+    }
 }
+
+/// The least output a GHS curve's own HDR tail starts from.
+const GHS_TAIL_LEAST_OUTPUT: f64 = 0.01;
 
 impl ResolvedCurve {
     pub fn map(self, value: f32) -> f32 {
@@ -1910,7 +2059,9 @@ impl StretchModel {
                 }
             }
             Self::Ghs(params) => {
-                if params.stretch_factor == 0.0 {
+                // Without a stretch the curve is the linear one, unless it
+                // has HDR settings, which only a GHS curve keeps.
+                if params.stretch_factor == 0.0 && !params.has_headroom_settings() {
                     validate_ghs(params)?;
                     ResolvedCurve::Linear {
                         black: params.black,
@@ -1950,6 +2101,15 @@ fn validate_ghs(params: GhsParams) -> Result<()> {
         return Err(StretchError::Invalid(
             "GHS parameters must satisfy S in [0, 20], b in [-5, 15], and 0 <= LP <= SP <= HP <= 1"
                 .into(),
+        ));
+    }
+    if params
+        .headroom_start
+        .is_some_and(|start| !(0.0..=1.0).contains(&start))
+        || !(0.0..=1.0).contains(&params.headroom_strength)
+    {
+        return Err(StretchError::Invalid(
+            "GHS headroom start and headroom strength must be between zero and one".into(),
         ));
     }
     Ok(())
@@ -2835,6 +2995,8 @@ mod tests {
                 protect_highlights: 0.9,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             })
             .resolve_explicit()
             .unwrap(),
@@ -2846,6 +3008,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             })
             .resolve_explicit()
             .unwrap(),
@@ -3003,6 +3167,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: data.len(),
@@ -3033,6 +3199,8 @@ mod tests {
                 protect_highlights: 0.8,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: data.len(),
@@ -3064,6 +3232,8 @@ mod tests {
                     protect_highlights: 0.9,
                     black: 0.0,
                     white: 1.0,
+                    headroom_start: None,
+                    headroom_strength: 1.0,
                 }),
                 color_strategy: ColorStrategy::Linked,
                 max_analysis_samples: data.len(),
@@ -3296,6 +3466,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.25,
                 white: 0.75,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: 3,
@@ -3337,6 +3509,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: 3,
@@ -3359,6 +3533,8 @@ mod tests {
                 protect_highlights: 0.85,
                 black: 0.01,
                 white: 0.95,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::LuminancePreserving,
             max_analysis_samples: 123_456,
@@ -4555,6 +4731,8 @@ mod tests {
                 protect_highlights: 0.9,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             StretchModel::AutoMtf(StretchParams::default()),
             StretchModel::MedianAnchor(MedianAnchorParams {

@@ -1668,7 +1668,13 @@ preview = seiza.stretch(linear_rgb, model="layered", target_background=0.15,
 
 Available models are `identity`, `linear`, `asinh`, `percentile-asinh`, `mtf`,
 `ht`, manual `ghs`, `auto-mtf`, `median-anchor`, and `layered`; color strategies are `linked`,
-`unlinked`, and `luminance-preserving`. `mtf` and `ht` both take `shadows`,
+`unlinked`, and `luminance-preserving`. `ghs` also takes `headroom_start`
+(`None` by default) and `headroom_strength` (1 by default), its HDR settings:
+the input between black and white where the curve leaves its SDR shape for
+an HDR picture's headroom, and the share of that headroom the brightest
+sample reaches. A resolved stretch's `to_dict()` holds them for a host that
+draws the curve into a headroom; the arrays `stretch` returns are 0 to 1 and
+the same with or without them. `mtf` and `ht` both take `shadows`,
 `midtone` and `highlights`. `mtf` shifts samples as N.I.N.A. does, the MTF of
 `value - shadows + 1 - highlights`, so shadows 0.2 with highlights 0.8 gives
 the same output as 0 with 1. `ht` clips and rescales as PixInsight's

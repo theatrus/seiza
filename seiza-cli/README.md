@@ -1659,7 +1659,10 @@ shifts samples by its clipping points as N.I.N.A. does, so `--shadows 0.2
 rescales, as PixInsight's HistogramTransformation does, and
 reads the curve from a 24-bit table. The `ghs`
 subcommand exposes the deterministic GHS parameters; informed automatic
-selection can be layered over it later. RGB may use `linked`, `unlinked`, or
+selection can be layered over it later. Its `--headroom-start` and
+`--headroom-strength` are the stretch's HDR settings, which shape the curve
+above SDR white where a host draws it into an HDR picture; this command
+writes an SDR image, which is the same with or without them. RGB may use `linked`, `unlinked`, or
 `luminance-preserving` analysis/application.
 Stretching is never applied to linear stack output unless this command or a
 library caller explicitly requests it. See the

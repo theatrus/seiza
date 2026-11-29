@@ -92,6 +92,8 @@ fn every_model_keeps_its_output() {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
         ),
         ("AUTO_MTF", StretchModel::AutoMtf(StretchParams::default())),
