@@ -549,13 +549,14 @@ fn layer_cover(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
 }
 
 // The layers of one stage blended. `globals.outputs.x` says what the pass
-// writes: 0 the picture so far, 1 to 4 what is beneath the group at that
-// depth, 5 the cover of the step that ends the stage.
+// writes: 0 the picture so far, 1 to 5 what is beneath the group at that
+// depth, 6 the cover of the step that ends the stage. Groups nest five
+// deep, `MAX_GROUP_DEPTH`.
 @fragment
 fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
     let pixel = vec2i(in.position.xy);
     let output = i32(globals.outputs.x);
-    if output == 5 {
+    if output == 6 {
         return vec4f(layer_cover(i32(globals.stage.y), in.uv, pixel), 0.0, 0.0, 1.0);
     }
     // The layers blended so far: from black, or from what a step in the
@@ -563,7 +564,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
     var color = vec3f(0.0);
     // The picture beneath each group the layers are in, outermost first,
     // kept while the group's members blend on their own.
-    var beneath = array<vec3f, 4>(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0));
+    var beneath = array<vec3f, 5>(vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0), vec3f(0.0));
     var depth = 0;
     // Groups nested past the deepest kept, whose members blend into the
     // group around them.
@@ -660,7 +661,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         }
         if kind > 9.5 {
             // The start of a group: its members blend from nothing.
-            if depth == 4 {
+            if depth == 5 {
                 flattened += 1;
             } else {
                 beneath[depth] = color;
@@ -693,7 +694,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         color = flush(color, own, own_cover, own_mode, own_band, own_tint, own_value);
     }
     if output > 0 {
-        return vec4f(beneath[min(output - 1, 3)], 1.0);
+        return vec4f(beneath[min(output - 1, 4)], 1.0);
     }
     return vec4f(color, 1.0);
 }

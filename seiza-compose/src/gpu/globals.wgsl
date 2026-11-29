@@ -169,7 +169,7 @@ struct Globals {
     // layers beneath; 0 when it starts from black.
     stage: vec4f,
     // What one layers pass writes and where its stage starts: x: 0 the
-    // picture so far, 1 to 4 what is beneath the group at that depth, 5 the
+    // picture so far, 1 to 5 what is beneath the group at that depth, 6 the
     // cover of the step that ends the stage. y: how many groups the stage
     // starts inside. z: how many groups past the deepest kept are open
     // there.

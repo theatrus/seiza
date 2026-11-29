@@ -424,7 +424,10 @@ pub enum LayerKind {
 }
 
 /// How deep groups nest. A group inside this many others is flattened.
-pub const MAX_GROUP_DEPTH: usize = 4;
+///
+/// A host whose documents nest one level less can draw a group of its own
+/// around any layer, such as a tool's result over the layer it ran on.
+pub const MAX_GROUP_DEPTH: usize = 5;
 
 /// One layer of a picture.
 #[derive(Clone, Debug, PartialEq)]

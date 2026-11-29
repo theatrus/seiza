@@ -904,6 +904,79 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
     );
 }
 
+/// Groups as deep as they nest, each ended with its own blend and opacity,
+/// with a step that reads neighbors inside the deepest: the GPU keeps what
+/// is beneath every one of them, as the CPU does. One group more is
+/// flattened by both.
+#[test]
+fn groups_as_deep_as_they_nest_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{
+        Blend, FinishKind, InputRead, Layer, LayerKind, MAX_GROUP_DEPTH, Transfer, TransferStage,
+    };
+    use seiza_compose::tone::Tone;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let blends = [Blend::Screen, Blend::Normal, Blend::Add];
+    for depth in [MAX_GROUP_DEPTH, MAX_GROUP_DEPTH + 1] {
+        let mut layers = vec![Layer::added(read(0), [0.5, 0.3, 0.2])];
+        // A layer at each depth, so each group has something beneath it.
+        for level in 0..depth {
+            layers.push(Layer::new(LayerKind::GroupBegin));
+            layers.push(Layer {
+                opacity: 0.6,
+                ..Layer::added(
+                    read(level % 3),
+                    [0.1 + 0.1 * level as f32, 0.25, 0.4 - 0.05 * level as f32],
+                )
+            });
+        }
+        // A step that reads neighbors in the deepest group, which is drawn
+        // in a stage of its own with every open group's picture kept.
+        layers.push(Layer {
+            opacity: 0.7,
+            ..Layer::new(LayerKind::Step(FinishKind::Tone(Tone {
+                clarity: 0.5,
+                exposure: 0.3,
+                ..Tone::default()
+            })))
+        });
+        for level in (0..depth).rev() {
+            layers.push(Layer {
+                blend: blends[level % blends.len()],
+                opacity: 0.9 - 0.1 * level as f32,
+                ..Layer::new(LayerKind::GroupEnd)
+            });
+        }
+        let picture = Picture {
+            layers,
+            ..Picture::default()
+        };
+        let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new()
+        );
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("groups {depth} deep: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{depth} deep: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}
+
 /// Range masks by brightness, on an input layer (its value), an adjustment
 /// and a step in the stack (the picture beneath), a group (what its members
 /// made), a step that reads neighbors, and a Finish step: the GPU weighs

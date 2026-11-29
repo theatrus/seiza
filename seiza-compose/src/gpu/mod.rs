@@ -2716,7 +2716,11 @@ impl GpuCompositor {
             for level in 0..stage.depth {
                 layers_pass(encoder, level + 1, &targets.combined_beneath_layers[level]);
             }
-            layers_pass(encoder, 5, &targets.step_cover);
+            layers_pass(
+                encoder,
+                crate::picture::MAX_GROUP_DEPTH + 1,
+                &targets.step_cover,
+            );
             if stage.depth > 0 {
                 encoder.copy_texture_to_texture(
                     targets.combined_beneath.as_image_copy(),
