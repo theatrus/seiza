@@ -953,6 +953,32 @@ of them, means where they say so; errors in the noise):
 - So the structure weight stays, and the galaxy share goes, or is made
   smaller, unless the version 7 banks (X27, X28) say otherwise.
 
+### Bright stars' halos cut short
+
+On the Coma Cluster (Ultracat, 2.1 px stars, 254 frames) every run leaves
+its brightest stars (G 4 to 6) as a dark disc in a bright ring about 45 px
+out. Their light over the sky, in noise units, in rings out from the star:
+
+| | 8 px | 20 px | 36 px | 48 px | 60 px | 76 px |
+|---|---|---|---|---|---|---|
+| input | 178 | 45 | 10 | 5.3 | 3.4 | 2.4 |
+| the fit alone | 114 | 45 | 10 | 5.2 | 3.4 | 2.4 |
+| X24 | -0.3 | 1.2 | 3.5 | 4.8 | 2.8 | 2.0 |
+| X30 | -0.8 | 0.9 | 3.3 | 5.1 | 2.5 | 2.1 |
+
+- The fit takes out the core and leaves the halo, which falls as r^-2 to
+  r^-2.5 from 8 px on and still stands two to three times the noise at
+  80 px. The networks take it out to about 40 px, and leave the rest.
+- The clean skies mask real stars' glow, so the only halos the runs learn
+  are the made ones, and those ended at 6 × 8 star widths: 48 px on 2 px
+  stars, faded from 36 px. The runs take out just as far as they saw.
+- On stacks of 10 px stars (C925) and on shallower 2 px ones, the same
+  runs leave no ring: there the made halos reached far enough.
+
+**Bank version 8.** A made halo is drawn as far as its light stays over a
+twentieth of the noise, up to 511 px, past the window's edge if it runs
+on, and its tail is as shallow as the real ones (β 1.1 to 2, from 1.2).
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
