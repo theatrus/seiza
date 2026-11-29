@@ -97,8 +97,9 @@ pub struct Multiscale {
     /// whatever this is.
     pub into_headroom: f32,
     /// The brightest value of the picture the step works on: 1 for an SDR
-    /// picture. Not a control; a picture with headroom sets it when it
-    /// renders the step.
+    /// picture. Not a control; a picture sets it when it renders the step,
+    /// to the peak the steps before leave, which is above 1 in a picture
+    /// with headroom and after an HDR Tone step.
     pub peak: f32,
 }
 

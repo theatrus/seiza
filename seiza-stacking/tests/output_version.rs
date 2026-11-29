@@ -1193,6 +1193,30 @@ fn a_debayered_stack_keeps_its_output() {
     check("BAYER_DEFAULT", &summary(&snapshot.image), BAYER_DEFAULT);
 }
 
+/// A mosaic whose `BAYERPAT` is a word without quotes, as N.I.N.A. writes it
+/// in an XISF keyword, is debayered as one whose pattern is a quoted string:
+/// the same three planes, not one plane of the raw mosaic.
+#[test]
+fn a_mosaic_with_an_unquoted_pattern_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let unquoted = HeaderValue::Raw("RGGB".into());
+    // The file holds the word without quotes.
+    let path = directory.path().join("light.fits");
+    let headers = [("BAYERPAT".to_string(), unquoted.clone())];
+    write_processed_image_fits_f32(&path, &bayer_field(0.0, 0.0, 0), &headers, &[]).unwrap();
+    let frame = FitsFrame::open(&path).unwrap();
+    let stored = frame.headers.iter().find(|(key, _)| key == "BAYERPAT");
+    assert_eq!(stored.map(|(_, value)| value), Some(&unquoted));
+
+    let snapshot = bayer_stack_with_pattern(unquoted, StackOptions::default());
+    assert_eq!(snapshot.image.channels, 3);
+    check(
+        "BAYER_DEFAULT, unquoted",
+        &summary(&snapshot.image),
+        BAYER_DEFAULT,
+    );
+}
+
 #[test]
 fn a_dark_master_keeps_its_output() {
     let directory = tempfile::tempdir().unwrap();
@@ -3742,8 +3766,13 @@ fn fits_stack(paths: &[PathBuf], options: StackOptions) -> StackSnapshot {
 }
 
 fn bayer_stack(options: StackOptions) -> StackSnapshot {
+    bayer_stack_with_pattern(HeaderValue::String("RGGB".into()), options)
+}
+
+/// The Bayer lights stacked, with their `BAYERPAT` written as `pattern`.
+fn bayer_stack_with_pattern(pattern: HeaderValue, options: StackOptions) -> StackSnapshot {
     let directory = tempfile::tempdir().unwrap();
-    let bayer = [("BAYERPAT".to_string(), HeaderValue::String("RGGB".into()))];
+    let bayer = [("BAYERPAT".to_string(), pattern)];
     let paths = SHIFTS[..6]
         .iter()
         .enumerate()

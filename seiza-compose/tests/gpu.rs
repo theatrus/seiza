@@ -1103,6 +1103,251 @@ fn multiscale_steps_match_the_cpu() {
     }
 }
 
+/// Heals of an input whose largest sample is not 1, which the GPU holds
+/// divided by that sample: a heal before the transfer, one after it and one
+/// of the finished picture, each with a matched surface and each with a
+/// shift alone, add on the GPU what they add on the CPU.
+#[test]
+fn heals_of_an_input_below_full_scale_match_the_cpu() {
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerHeal, Transfer, TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let mut image = plane(520, 390, 2, false);
+    image.data.iter_mut().for_each(|sample| *sample *= 0.6);
+    let largest = image.data.iter().copied().fold(0.0_f32, f32::max);
+    assert!((0.5..0.65).contains(&largest), "{largest}");
+    let images = [&image];
+    let read = InputRead::new(
+        0,
+        Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+            shadows: 0.0,
+            midtone: 0.3,
+            highlights: 1.0,
+        })]),
+    );
+    let strokes: Vec<([f32; 2], [f32; 2])> = (0..6)
+        .map(|at| {
+            let (x, y) = (
+                70.0 + 150.0 * (at % 3) as f32,
+                90.0 + 180.0 * (at / 3) as f32,
+            );
+            ([x, y], [x + 70.0, y + 25.0])
+        })
+        .collect();
+    let radius = 22.0;
+    let surface = |stroke: usize| {
+        let (from, to) = strokes[stroke];
+        Some(common::matched(from, to, radius, 0.04))
+    };
+    let layer_heal = |before_transfer, mask: usize, matched: bool| LayerHeal {
+        layer: 0,
+        before_transfer,
+        offset: [19, -13],
+        shift: if matched { 0.0 } else { 0.05 },
+        matched: if matched { surface(mask) } else { None },
+        mask,
+    };
+    let finish_heal = |mask: usize, matched: bool| FinishStep {
+        kind: FinishKind::Heal {
+            offset: [-17, 12],
+            shift: if matched {
+                [0.0; 3]
+            } else {
+                [0.05, -0.03, 0.04]
+            },
+            matched: if matched { surface(mask) } else { None },
+        },
+        opacity: 1.0,
+        mask: Some(mask),
+        range: None,
+    };
+    let shell = Picture {
+        layers: vec![Layer::added(read, [1.0, 0.8, 0.6])],
+        masks: strokes
+            .iter()
+            .map(|(from, to)| common::stroke(*from, *to, radius))
+            .collect(),
+        ..Picture::default()
+    };
+    let cases = [
+        (
+            "before the transfer, matched",
+            vec![layer_heal(true, 0, true)],
+            vec![],
+        ),
+        (
+            "before the transfer, shifted",
+            vec![layer_heal(true, 1, false)],
+            vec![],
+        ),
+        (
+            "after the transfer, matched",
+            vec![layer_heal(false, 2, true)],
+            vec![],
+        ),
+        (
+            "after the transfer, shifted",
+            vec![layer_heal(false, 3, false)],
+            vec![],
+        ),
+        (
+            "finished picture, matched",
+            vec![],
+            vec![finish_heal(4, true)],
+        ),
+        (
+            "finished picture, shifted",
+            vec![],
+            vec![finish_heal(5, false)],
+        ),
+    ];
+    let Some((plain, _)) = both(&shell, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    for (name, heals, finish) in cases {
+        let picture = Picture {
+            heals,
+            finish,
+            ..shell.clone()
+        };
+        let (cpu, gpu) = both(&picture, &images).unwrap();
+        // Only the pixels the heal changed, so the stroke is not averaged
+        // away by the rest of the picture.
+        let (healed_cpu, healed_gpu): (Vec<f32>, Vec<f32>) = cpu
+            .iter()
+            .zip(&gpu)
+            .zip(&plain)
+            .filter(|((cpu, _), plain)| (*cpu - *plain).abs() > 1e-3)
+            .map(|((cpu, gpu), _)| (*cpu, *gpu))
+            .unzip();
+        assert!(healed_cpu.len() > 3000, "{name}: {}", healed_cpu.len());
+        let (mean, p99, largest) = gap(&healed_cpu, &healed_gpu);
+        eprintln!("heal, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}
+
+/// HDR to SDR after an HDR Tone step, in a picture with no headroom of its
+/// own, works on the range the Tone step leaves: what the Tone step lifted
+/// above SDR white comes under it in order, on the CPU and on the GPU, as
+/// Finish steps and as steps in the stack.
+#[test]
+fn hdr_to_sdr_after_an_hdr_tone_step_keeps_what_was_above_white() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::multiscale::Multiscale;
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_compose::tone::Tone;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs[1..2].iter().collect();
+    let read = InputRead::new(
+        0,
+        Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+            shadows: 0.0,
+            midtone: 0.2,
+            highlights: 1.0,
+        })]),
+    );
+    let layers = vec![Layer::added(read, [1.0, 1.0, 1.0])];
+    let tone = FinishKind::Tone(Tone {
+        hdr: true,
+        headroom: 2.0,
+        exposure: 1.5,
+        ..Tone::default()
+    });
+    let to_sdr = FinishKind::Multiscale(Multiscale {
+        starts_at: 0.6,
+        scale: 16.0,
+        ..Multiscale::to_sdr()
+    });
+    let finish = |kind: &FinishKind| FinishStep {
+        kind: kind.clone(),
+        opacity: 1.0,
+        mask: None,
+        range: None,
+    };
+    let lifted = Picture {
+        layers: layers.clone(),
+        finish: vec![finish(&tone)],
+        ..Picture::default()
+    };
+    assert!(lifted.peak() > 1.5);
+    let cases = [
+        (
+            "Finish steps",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![finish(&tone), finish(&to_sdr)],
+                ..Picture::default()
+            },
+        ),
+        (
+            "steps in the stack",
+            Picture {
+                layers: vec![
+                    layers[0].clone(),
+                    Layer::new(LayerKind::Step(tone.clone())),
+                    Layer::new(LayerKind::Step(to_sdr.clone())),
+                ],
+                ..Picture::default()
+            },
+        ),
+    ];
+    let source = ImageSource::new(images.clone()).unwrap();
+    let region = whole(images[0]);
+    let options = RenderOptions::default();
+    let before = render_image(&lifted, &source, region, &options)
+        .unwrap()
+        .data;
+    let places = [GpuInput {
+        layer: 0,
+        scale: 1.0,
+    }];
+    for (name, picture) in &cases {
+        assert_eq!(picture.peak(), 1.0, "{name}");
+        let after = render_image(picture, &source, region, &options)
+            .unwrap()
+            .data;
+        // The pixels the Tone step put well above white.
+        let above: Vec<f32> = before
+            .iter()
+            .zip(&after)
+            .filter(|(before, _)| **before > 1.1)
+            .map(|(_, after)| *after)
+            .collect();
+        assert!(above.len() > 1000, "{name}: {} above white", above.len());
+        assert!(above.iter().all(|value| *value <= 1.0), "{name}");
+        // With the step's peak left at 1 all of them are at white.
+        let at_white = above.iter().filter(|value| **value > 0.995).count();
+        assert!(
+            at_white * 2 < above.len(),
+            "{name}: {at_white} of {} are clipped at white",
+            above.len()
+        );
+        assert_eq!(
+            GpuScene::new(picture, &places).left_out,
+            Vec::<String>::new()
+        );
+        let Some((cpu, gpu)) = both(picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            continue;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("tone, then to SDR, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}
+
 /// Groups as deep as they nest, each ended with its own blend and opacity,
 /// with a step that reads neighbors inside the deepest: the GPU keeps what
 /// is beneath every one of them, as the CPU does. One group more is
@@ -2083,6 +2328,74 @@ fn a_color_mixer_and_a_color_grading_match_the_cpu() {
             assert!(
                 mean < 2e-3 && p99 < 1e-2,
                 "{name} {kind}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+        }
+    }
+}
+
+/// A tone curve at its defaults leaves the picture as it is, a channel
+/// below 0 included, on the GPU as on the CPU, as a Finish step and as a
+/// step in the stack.
+#[test]
+fn a_tone_curve_at_its_defaults_leaves_a_negative_channel_as_it_is() {
+    use seiza_compose::curve::{CurveChannels, ToneCurve};
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs[1..2].iter().collect();
+    let read = InputRead::new(
+        0,
+        Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+            shadows: 0.0,
+            midtone: 0.3,
+            highlights: 1.0,
+        })]),
+    );
+    // A color with a negative part gives the picture a channel below 0.
+    let layers = vec![Layer::added(read, [1.0, -0.4, 0.5])];
+    let plain = Picture {
+        layers: layers.clone(),
+        ..Picture::default()
+    };
+    for channels in [CurveChannels::Luminance, CurveChannels::Rgb] {
+        let curve = ToneCurve {
+            channels,
+            ..ToneCurve::default()
+        };
+        assert!(curve.is_identity());
+        let kind = FinishKind::ToneCurve(curve);
+        let finished = Picture {
+            finish: vec![FinishStep {
+                kind: kind.clone(),
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            ..plain.clone()
+        };
+        let mut stacked = plain.clone();
+        stacked.layers.push(Layer::new(LayerKind::Step(kind)));
+        let Some((without, _)) = both(&plain, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let negative = without.iter().filter(|value| **value < -0.01).count();
+        assert!(negative > 10_000, "{negative} values below 0");
+        for (name, picture) in [("Finish", finished), ("stack", stacked)] {
+            let (cpu, gpu) = both(&picture, &images).unwrap();
+            assert!(cpu == without, "{channels:?}, {name}: the CPU changed it");
+            let kept = gpu.iter().filter(|value| **value < -0.01).count();
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            eprintln!(
+                "identity curve, {channels:?}, {name}: {kept} of {negative} below 0, \
+                 mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+            assert_eq!(kept, negative, "{channels:?}, {name}");
+            assert!(
+                mean < 1e-3 && largest < 5e-3,
+                "{channels:?}, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
             );
         }
     }

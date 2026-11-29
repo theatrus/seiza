@@ -699,6 +699,17 @@ pub struct FinishStep {
     pub range: Option<RangeMask>,
 }
 
+/// The brightest value a picture can hold before each of its steps, as the
+/// steps before leave it: 1 for an SDR picture, more after an HDR Tone step
+/// or in a picture with headroom. A multiscale step works up to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StepPeaks {
+    /// Before each of the picture's layers, in the group the layer is in.
+    pub layers: Vec<f32>,
+    /// Before each Finish step.
+    pub finish: Vec<f32>,
+}
+
 /// A color picture: what [`crate::render`] renders.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
@@ -731,58 +742,83 @@ impl Picture {
     /// outside it as they were. A host presents and saves values only up to
     /// it.
     pub fn peak(&self) -> f32 {
+        self.peaks().2
+    }
+
+    /// The brightest value the picture can hold before each of its steps:
+    /// see [`StepPeaks`].
+    pub(crate) fn step_peaks(&self) -> StepPeaks {
+        let (layers, finish, _) = self.peaks();
+        StepPeaks { layers, finish }
+    }
+
+    /// The brightest value the picture can hold before each layer, before
+    /// each Finish step, and after the last step.
+    fn peaks(&self) -> (Vec<f32>, Vec<f32>, f32) {
         if self.headroom > 0.0 {
             let stops = self.headroom.min(crate::tone::MAX_HEADROOM);
-            return crate::tone::extended_srgb_encode(stops.exp2());
+            let peak = crate::tone::extended_srgb_encode(stops.exp2());
+            return (
+                vec![peak; self.layers.len()],
+                vec![peak; self.finish.len()],
+                peak,
+            );
         }
-        let mut peak = 1.0_f32;
-        // The steps in the stack at the top level, then the Finish steps;
-        // one in a group changes only the group.
-        let mut depth = 0_usize;
-        let mut stacked = Vec::new();
-        for layer in &self.layers {
-            match &layer.kind {
-                LayerKind::GroupBegin => depth += 1,
-                LayerKind::GroupEnd => depth = depth.saturating_sub(1),
-                LayerKind::Step(kind) if depth == 0 => stacked.push(FinishStep {
-                    kind: kind.clone(),
-                    opacity: layer.opacity,
-                    mask: layer
-                        .mask
-                        .or(layer.clip)
-                        .or(layer.computed.map(|_| usize::MAX)),
-                    range: layer.range,
-                }),
-                _ => {}
+        // What a step leaves when the picture before it reaches `peak`.
+        let after = |peak: f32, kind: &FinishKind, whole: bool| match kind {
+            FinishKind::Tone(tone) if whole => tone.peak(),
+            FinishKind::Tone(tone) => peak.max(tone.peak()),
+            FinishKind::Curves(_) | FinishKind::Stretch(_) if whole => 1.0,
+            FinishKind::Multiscale(step)
+                if whole && step.mode == crate::multiscale::MultiscaleMode::ToSdr =>
+            {
+                1.0
             }
-        }
-        for step in stacked.iter().chain(&self.finish) {
-            let whole = step.mask.is_none() && step.range.is_none() && step.opacity >= 1.0;
-            match &step.kind {
-                FinishKind::Tone(tone) if whole => peak = tone.peak(),
-                FinishKind::Tone(tone) => peak = peak.max(tone.peak()),
-                FinishKind::Curves(_) | FinishKind::Stretch(_) if whole => peak = 1.0,
-                FinishKind::Multiscale(step)
-                    if whole && step.mode == crate::multiscale::MultiscaleMode::ToSdr =>
-                {
-                    peak = 1.0
+            _ => peak,
+        };
+        // The steps in the stack, then the Finish steps. A step in a group
+        // changes only the group, which starts from its own layers: the
+        // last entry is the peak inside the innermost open group, and the
+        // first is the picture's.
+        let mut open = vec![1.0_f32];
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            let inside = open.len() - 1;
+            layers.push(open[inside]);
+            match &layer.kind {
+                LayerKind::GroupBegin => open.push(1.0),
+                LayerKind::GroupEnd if inside > 0 => {
+                    open.pop();
+                }
+                LayerKind::Step(kind) => {
+                    let whole = layer.mask.is_none()
+                        && layer.clip.is_none()
+                        && layer.computed.is_none()
+                        && layer.range.is_none()
+                        && layer.opacity >= 1.0;
+                    open[inside] = after(open[inside], kind, whole);
                 }
                 _ => {}
             }
         }
-        peak
+        let mut peak = open[0];
+        let mut finish = Vec::with_capacity(self.finish.len());
+        for step in &self.finish {
+            finish.push(peak);
+            let whole = step.mask.is_none() && step.range.is_none() && step.opacity >= 1.0;
+            peak = after(peak, &step.kind, whole);
+        }
+        (layers, finish, peak)
     }
 
-    /// A step as the picture renders it: with headroom, a Tone step is an
-    /// HDR one with the picture's headroom, and a multiscale step works up
-    /// to the picture's peak.
-    pub(crate) fn rendered_kind(&self, kind: &FinishKind) -> FinishKind {
+    /// A step as the picture renders it. A multiscale step works up to
+    /// `peak`, the brightest value of the picture as the steps before it
+    /// leave it, from [`Self::step_peaks`]. With headroom, a Tone step is
+    /// an HDR one with the picture's headroom.
+    pub(crate) fn rendered_kind(&self, kind: &FinishKind, peak: f32) -> FinishKind {
         match kind {
-            FinishKind::Multiscale(step) if self.headroom > 0.0 => {
-                FinishKind::Multiscale(crate::multiscale::Multiscale {
-                    peak: self.peak(),
-                    ..*step
-                })
+            FinishKind::Multiscale(step) => {
+                FinishKind::Multiscale(crate::multiscale::Multiscale { peak, ..*step })
             }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
@@ -794,16 +830,22 @@ impl Picture {
     }
 
     /// The Finish steps as the picture renders them: each as
-    /// [`Self::rendered_kind`] gives it.
-    pub(crate) fn finish_steps(&self) -> std::borrow::Cow<'_, [FinishStep]> {
-        if self.headroom <= 0.0 {
+    /// [`Self::rendered_kind`] gives it, with its peak of `peaks`.
+    pub(crate) fn finish_steps(&self, peaks: &StepPeaks) -> std::borrow::Cow<'_, [FinishStep]> {
+        let changed = |kind: &FinishKind| match kind {
+            FinishKind::Multiscale(_) => true,
+            FinishKind::Tone(_) => self.headroom > 0.0,
+            _ => false,
+        };
+        if !self.finish.iter().any(|step| changed(&step.kind)) {
             return std::borrow::Cow::Borrowed(&self.finish);
         }
         std::borrow::Cow::Owned(
             self.finish
                 .iter()
-                .map(|step| FinishStep {
-                    kind: self.rendered_kind(&step.kind),
+                .zip(&peaks.finish)
+                .map(|(step, peak)| FinishStep {
+                    kind: self.rendered_kind(&step.kind, *peak),
                     ..step.clone()
                 })
                 .collect(),
@@ -921,5 +963,65 @@ mod tests {
             .finish
             .push(step(FinishKind::Curves(0.3), 1.0, None));
         assert_eq!(picture.peak(), lifted);
+    }
+
+    #[test]
+    fn each_step_has_the_peak_the_steps_before_it_leave() {
+        let hdr = FinishKind::Tone(Tone {
+            hdr: true,
+            headroom: 2.0,
+            ..Tone::default()
+        });
+        let lifted = extended_srgb_encode(4.0);
+        let to_sdr = FinishKind::Multiscale(crate::multiscale::Multiscale::to_sdr());
+        let picture = Picture {
+            layers: vec![
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+                Layer::new(LayerKind::GroupBegin),
+                // A group starts from its own layers, at SDR white.
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::GroupEnd),
+                // After the group, the picture is as the step before it
+                // left it.
+                Layer::new(LayerKind::Step(to_sdr.clone())),
+                Layer::new(LayerKind::Step(hdr.clone())),
+            ],
+            finish: vec![
+                step(to_sdr.clone(), 1.0, None),
+                step(hdr, 1.0, None),
+                step(to_sdr.clone(), 1.0, Some(0)),
+                step(to_sdr.clone(), 1.0, None),
+                step(to_sdr.clone(), 1.0, None),
+            ],
+            ..Picture::default()
+        };
+        let peaks = picture.step_peaks();
+        assert_eq!(
+            peaks.layers,
+            [1.0, 1.0, lifted, 1.0, 1.0, lifted, 1.0, lifted, 1.0]
+        );
+        assert_eq!(peaks.finish, [lifted, 1.0, lifted, lifted, 1.0]);
+        assert_eq!(picture.peak(), 1.0);
+        // The step is rendered with its peak.
+        let FinishKind::Multiscale(rendered) = picture.finish_steps(&peaks)[3].kind.clone() else {
+            panic!("a multiscale step stays one");
+        };
+        assert_eq!(rendered.peak, lifted);
+        // With headroom of its own, a picture reaches its peak throughout.
+        let own = Picture {
+            headroom: 2.0,
+            ..picture
+        };
+        let peaks = own.step_peaks();
+        assert!(
+            peaks
+                .layers
+                .iter()
+                .chain(&peaks.finish)
+                .all(|peak| *peak == lifted)
+        );
     }
 }

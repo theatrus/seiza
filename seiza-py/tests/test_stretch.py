@@ -81,7 +81,7 @@ def test_ghs_headroom_settings_are_kept_and_leave_sdr_output_alone() -> None:
         ),
         seiza.stretch(image, model="ghs", stretch_factor=4.0),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(seiza.EngineError, match="headroom"):
         seiza.stretch(image, model="ghs", headroom_strength=1.5)
 
 

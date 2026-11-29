@@ -426,6 +426,7 @@ impl Plan {
         // The layers blend up to each step in the stack, which then works on
         // what they made over the whole padded area, and on from there.
         let mut state = vec![Blended::default(); padded.pixels()];
+        let peaks = picture.step_peaks();
         let mut start = 0;
         let ends = picture
             .layers
@@ -460,7 +461,7 @@ impl Plan {
                     })
                     .collect();
                 apply_step(
-                    &picture.rendered_kind(kind),
+                    &picture.rendered_kind(kind, peaks.layers[end]),
                     &cover,
                     &mut rgb,
                     &padded,
@@ -1040,7 +1041,7 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
     }
     let mut out = combined.clone();
     let mut plain = combined;
-    for step in picture.finish_steps().iter() {
+    for step in picture.finish_steps(&picture.step_peaks()).iter() {
         // A range mask reads the picture as the steps before left it.
         let ranged: Option<Vec<f32>> = step.range.map(|range| {
             out.as_chunks::<3>()

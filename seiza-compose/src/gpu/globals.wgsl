@@ -67,8 +67,9 @@ struct LayeredStep {
 struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step.
-    // y: amount; for tone and color, exposure. z: the mask layer that
-    // limits the step, or -1 for everywhere. w: the step's opacity.
+    // y: amount; for tone and color, exposure; for a tone curve, 1 when
+    // it changes nothing. z: the mask layer that limits the step, or -1
+    // for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
     // z: for a stretch, the first of its three rows of the stretch table.
@@ -208,6 +209,9 @@ struct Globals {
     // responses, a row in each xyz, and back, as `grade::Oklab` in Rust.
     to_lms: array<vec4f, 3>,
     from_lms: array<vec4f, 3>,
+    // The viewport the passes draw in, in surface pixels: x, y, width and
+    // height. `view` maps the picture to clip space within it.
+    viewport: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -260,10 +264,8 @@ fn table_value(value: f32, row: f32) -> f32 {
 
 // The picture's pixels at the center of a surface pixel.
 fn doc_of(pixel: vec2i) -> vec2f {
-    let clip = vec2f(
-        (f32(pixel.x) + 0.5) / globals.screen.x * 2.0 - 1.0,
-        1.0 - (f32(pixel.y) + 0.5) / globals.screen.y * 2.0,
-    );
+    let place = (vec2f(pixel) + 0.5 - globals.viewport.xy) / globals.viewport.zw;
+    let clip = vec2f(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0);
     return (clip - globals.view.zw) / globals.view.xy;
 }
 
@@ -692,6 +694,10 @@ fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
         return multiscale(color, luminance, means, means, step);
     }
     if step.kind.x > 7.5 {
+        // A tone curve at its defaults leaves the pixel as it is.
+        if step.kind.y > 0.5 {
+            return color;
+        }
         return tone_curve(color, step);
     }
     if step.kind.x > 6.5 {

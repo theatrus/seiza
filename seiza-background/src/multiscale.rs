@@ -543,8 +543,9 @@ fn smooth(values: &[f64], columns: usize, rows: usize, amount: f64) -> Vec<f64> 
         .collect()
 }
 
-/// The model of `values` as a fit: two passes, the second without the cells
-/// the first found to be objects.
+/// The model of `values` as a fit, made in one pass from every usable cell.
+/// No cell is rejected: at each scale the model moves a cell that stands
+/// apart from its surroundings toward them (see [`without_objects`]).
 fn fit_cells(
     values: &[Vec<f64>],
     cells: &Cells,
@@ -679,8 +680,9 @@ pub(crate) fn fit(
 /// `config.model` must be. An object both images show leaves nothing in the
 /// difference, so `scale` can be much smaller here than in a fit of the
 /// image alone; the scale is the size above which the reference is trusted.
-/// Where the two disagree, as on a star only one resolves, the protection
-/// threshold leaves the cell out as it does an object.
+/// Where the two disagree, as on a star only one resolves, the cell stays
+/// in the fit, and the model's protection moves it toward what the cells
+/// around it give, as it does a cell that holds an object.
 ///
 /// When the reference shows no structure of its own to compare, the factor
 /// is zero and the fit is that of the image alone;

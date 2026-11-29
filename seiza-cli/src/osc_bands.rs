@@ -103,6 +103,22 @@ pub(crate) fn run(args: BandsArgs) -> Result<()> {
         roles.push(("report".into(), report.as_path()));
     }
     validate_path_roles(roles)?;
+    // Checked before any work, so a refused command writes no report.
+    let wanted = if args.lines.is_empty() {
+        3
+    } else {
+        args.lines.len()
+    };
+    if args.output.len() != wanted {
+        bail!(
+            "Supply {wanted} outputs: one per {}",
+            if args.lines.is_empty() {
+                "plane"
+            } else {
+                "line"
+            }
+        );
+    }
     let frame = crate::common::open_frame(&args.input, "one-shot-color stack")?;
     if is_display(&frame) {
         bail!("Channel stacks are taken from a linear stack, before any display stretch");
@@ -151,17 +167,6 @@ pub(crate) fn run(args: BandsArgs) -> Result<()> {
             unmix.lines,
         )
     };
-    if args.output.len() != images.len() {
-        bail!(
-            "Supply {} outputs: one per {}",
-            images.len(),
-            if args.lines.is_empty() {
-                "plane"
-            } else {
-                "line"
-            }
-        );
-    }
     // A channel stack is not a mosaic of color photosites, whatever the
     // stack's frames were.
     let headers: Vec<_> = frame

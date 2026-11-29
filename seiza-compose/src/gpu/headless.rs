@@ -68,6 +68,21 @@ pub fn render_gpu(
     context: &GpuContext,
     options: &RenderOptions<'_>,
 ) -> Result<()> {
+    render_gpu_inset(picture, source, region, sink, context, options, 0)
+}
+
+/// [`render_gpu`], with each tile drawn in a viewport `inset` pixels inside
+/// targets that much larger on every side, as a canvas draws a picture in
+/// part of its window.
+fn render_gpu_inset(
+    picture: &Picture,
+    source: &dyn Source,
+    region: ReferenceRegion,
+    sink: &dyn Sink,
+    context: &GpuContext,
+    options: &RenderOptions<'_>,
+    inset: usize,
+) -> Result<()> {
     let (width, height) = source.size();
     if region.width == 0
         || region.height == 0
@@ -156,6 +171,7 @@ pub fn render_gpu(
             region,
             *tile,
             context,
+            inset,
         )?;
         sink.put(*tile, &pixels)?;
         if let Some(progress) = options.progress {
@@ -175,6 +191,7 @@ fn draw_tile(
     region: ReferenceRegion,
     tile: ReferenceRegion,
     context: &GpuContext,
+    inset: usize,
 ) -> Result<Vec<f32>> {
     let PaddedPlanes {
         planes,
@@ -238,10 +255,11 @@ fn draw_tile(
                 resource: wgpu::BindingResource::TextureView(&view),
             }],
         });
-    let targets = compositor.targets(width as u32, height as u32);
+    let across = width + 2 * inset;
+    let targets = compositor.targets(across as u32, (height + 2 * inset) as u32);
     let left = origin[0] as f32;
     let top = origin[1] as f32;
-    let whole = [0, 0, width as u32, height as u32];
+    let whole = [inset as u32, inset as u32, width as u32, height as u32];
     compositor.draw(
         scene,
         Some(0),
@@ -266,10 +284,10 @@ fn draw_tile(
         0.0,
         true,
     );
-    let row_bytes = (width as u32 * 16).next_multiple_of(256);
+    let row_bytes = (across as u32 * 16).next_multiple_of(256);
     let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("compose readback"),
-        size: u64::from(row_bytes) * height as u64,
+        size: u64::from(row_bytes) * (height + 2 * inset) as u64,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -301,14 +319,12 @@ fn draw_tile(
     let margin = plan.margin;
     let mut out = Vec::with_capacity(tile.width * tile.height * 3);
     for row in 0..tile.height {
-        let line: &[f32] = bytemuck::cast_slice(
-            &mapped[(row + margin) * row_bytes as usize
-                ..(row + margin) * row_bytes as usize + width * 16],
-        );
+        let start = (row + margin + inset) * row_bytes as usize;
+        let line: &[f32] = bytemuck::cast_slice(&mapped[start..start + across * 16]);
         for column in 0..tile.width {
             let at = (row + margin) * width + column + margin;
             if covered[at] {
-                let texel = &line[(column + margin) * 4..(column + margin) * 4 + 3];
+                let texel = &line[(column + margin + inset) * 4..(column + margin + inset) * 4 + 3];
                 out.extend_from_slice(texel);
             } else {
                 out.extend_from_slice(&[f32::NAN; 3]);
@@ -316,4 +332,154 @@ fn draw_tile(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GpuContext, render_gpu_inset};
+    use crate::heal::{HealMatch, KNOTS};
+    use crate::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerHeal, Picture, Segment, Transfer,
+        TransferStage,
+    };
+    use crate::render::{ImageSink, ImageSource, RenderOptions, render_image};
+    use crate::{LinearImage, ReferenceRegion};
+    use std::sync::Arc;
+
+    /// What a heal of a stroke from `from` to `to` with `radius` adds: a
+    /// surface that waves by `size` along the stroke and differs between
+    /// its sides and its channels.
+    fn matched(from: [f32; 2], to: [f32; 2], radius: f32, size: f32) -> Arc<HealMatch> {
+        let delta = [to[0] - from[0], to[1] - from[1]];
+        let span = delta[0].hypot(delta[1]);
+        let axis = [delta[0] / span, delta[1] / span];
+        let mut surface = HealMatch::level([0.0; 3]);
+        surface.origin = [from[0] - axis[0] * radius, from[1] - axis[1] * radius];
+        surface.axis = axis;
+        surface.length = span + 2.0 * radius;
+        surface.half_width = radius;
+        for (side, values) in surface.sides.iter_mut().enumerate() {
+            for (knot, value) in values.iter_mut().enumerate() {
+                let along = knot as f32 / (KNOTS - 1) as f32;
+                *value = std::array::from_fn(|channel| {
+                    size * ((along * 9.0 + channel as f32).sin() + 0.5 * side as f32 - 0.2)
+                });
+            }
+        }
+        Arc::new(surface)
+    }
+
+    /// A matched heal adds its surface at the picture's pixel, wherever the
+    /// viewport is in the targets: a heal of the finished picture, one of a
+    /// layer's samples and one of a layer's stretched values, drawn in a
+    /// viewport inside larger targets, match the CPU render.
+    #[test]
+    fn matched_heals_in_an_inset_viewport_match_the_cpu() {
+        let Some(context) = GpuContext::new() else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (width, height) = (240, 180);
+        let mut data: Vec<f32> = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as f32, (index / width) as f32);
+                0.1 + 0.3 * (x * 0.03).sin().abs() + 0.2 * (y * 0.05).cos().abs()
+            })
+            .collect();
+        data[0] = 1.0;
+        let image = LinearImage::new(width, height, 1, data).unwrap();
+        let strokes = [
+            ([60.0, 50.0], [110.0, 60.0]),
+            ([150.0, 40.0], [190.0, 70.0]),
+            ([80.0, 120.0], [160.0, 130.0]),
+        ];
+        let radius = 14.0;
+        let surface = |stroke: usize| {
+            let (from, to) = strokes[stroke];
+            Some(matched(from, to, radius, 0.05))
+        };
+        let read = InputRead::new(
+            0,
+            Transfer::of([TransferStage::Curve(seiza_stretch::ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.3,
+                highlights: 1.0,
+            })]),
+        );
+        let picture = Picture {
+            layers: vec![Layer::added(read, [1.0, 0.8, 0.6])],
+            computed: Vec::new(),
+            masks: strokes
+                .iter()
+                .map(|(from, to)| {
+                    vec![Segment {
+                        from: *from,
+                        to: *to,
+                        radius,
+                        hardness: 0.4,
+                        value: 1.0,
+                        ..Segment::default()
+                    }]
+                })
+                .collect(),
+            heals: vec![
+                LayerHeal {
+                    layer: 0,
+                    before_transfer: true,
+                    offset: [9, 6],
+                    shift: 0.0,
+                    matched: surface(0),
+                    mask: 0,
+                },
+                LayerHeal {
+                    layer: 0,
+                    before_transfer: false,
+                    offset: [-8, 7],
+                    shift: 0.0,
+                    matched: surface(1),
+                    mask: 1,
+                },
+            ],
+            finish: vec![FinishStep {
+                kind: FinishKind::Heal {
+                    offset: [7, -9],
+                    shift: [0.0; 3],
+                    matched: surface(2),
+                },
+                opacity: 1.0,
+                mask: Some(2),
+                range: None,
+            }],
+            space: crate::space::WorkingSpace::default(),
+            headroom: 0.0,
+        };
+        let source = ImageSource::new(vec![&image]).unwrap();
+        let region = ReferenceRegion {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let options = RenderOptions {
+            tile: 256,
+            ..RenderOptions::default()
+        };
+        let cpu = render_image(&picture, &source, region, &options)
+            .unwrap()
+            .data;
+        for inset in [0, 37] {
+            let sink = ImageSink::new(region);
+            render_gpu_inset(&picture, &source, region, &sink, &context, &options, inset).unwrap();
+            let gpu = sink.into_image().unwrap().data;
+            let mut gaps: Vec<f32> = cpu.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).collect();
+            gaps.sort_by(f32::total_cmp);
+            let mean = gaps.iter().sum::<f32>() / gaps.len() as f32;
+            let p99 = gaps[(gaps.len() - 1) * 99 / 100];
+            eprintln!("matched heals, inset {inset}: mean {mean:e}, p99 {p99:e}");
+            assert!(
+                mean < 1e-3 && p99 < 5e-3,
+                "inset {inset}: mean {mean:e}, p99 {p99:e}"
+            );
+        }
+    }
 }

@@ -664,7 +664,8 @@ impl GpuScene {
     /// cannot draw at all (a computed mask of more than two inputs, say) is
     /// left out and named there too.
     pub fn new(picture: &Picture, inputs: &[GpuInput]) -> Self {
-        let whole = Self::pack(picture, inputs, (0, 0), Naming::WHOLE);
+        let peaks = picture.step_peaks();
+        let whole = Self::pack(picture, inputs, (0, 0), Naming::WHOLE, &peaks);
         if !whole.overflow {
             return whole;
         }
@@ -684,6 +685,7 @@ impl GpuScene {
                 inputs,
                 (0, 0),
                 Naming::WHOLE,
+                &peaks,
             )
             .overflow;
         let stacked = if keep_finish || picture.finish.is_empty() {
@@ -692,6 +694,9 @@ impl GpuScene {
             Some(stack_finish(picture))
         };
         let layered = stacked.as_ref().unwrap_or(picture);
+        // Each step's peak comes from the whole picture: a batch holds only
+        // some of the steps before it.
+        let peaks = layered.step_peaks();
         let finish_from = stacked.as_ref().map(|_| ends);
         let count = layered.layers.len();
         let mut batches: Vec<GpuScene> = Vec::new();
@@ -710,6 +715,7 @@ impl GpuScene {
                     inputs,
                     open,
                     naming,
+                    &peaks,
                 )
             };
             let (low, finish) = if from == count {
@@ -788,8 +794,16 @@ impl GpuScene {
     }
 
     /// One draw's packing of `picture`, whose first layer starts inside
-    /// `start` groups, kept and flattened.
-    fn pack(picture: &Picture, inputs: &[GpuInput], start: (usize, usize), naming: Naming) -> Self {
+    /// `start` groups, kept and flattened. `peaks` are the step peaks of
+    /// the whole picture `picture` is a batch of, whose layer
+    /// `naming.first` is this one's first.
+    fn pack(
+        picture: &Picture,
+        inputs: &[GpuInput],
+        start: (usize, usize),
+        naming: Naming,
+        peaks: &crate::picture::StepPeaks,
+    ) -> Self {
         let mut scene = Self {
             luma: picture.space.luma_weights(),
             space: picture.space,
@@ -1068,17 +1082,26 @@ impl GpuScene {
                 healed_layers.len() - 1
             });
             scene.layers[heal.layer][5] = place as f32;
+            // A heal before the transfer adds to the input's sample, which
+            // the GPU holds divided by the input's scale, so what it adds
+            // is divided by the scale too. After the transfer the value is
+            // the picture's own.
+            let unit = if heal.before_transfer {
+                input(read).map_or(1.0, |input| input.scale.max(f32::MIN_POSITIVE))
+            } else {
+                1.0
+            };
             let mut packed = [0.0_f32; HEAL_FLOATS];
             packed[..4].copy_from_slice(&[
                 heal.layer as f32,
                 if heal.before_transfer { 0.0 } else { 1.0 },
                 heal.mask as f32,
-                heal.shift,
+                heal.shift / unit,
             ]);
-            packed[8..].copy_from_slice(&scene.pack_match(heal.matched.as_deref(), 1));
+            packed[8..].copy_from_slice(&scene.pack_match(heal.matched.as_deref(), 1, unit));
             scene.heals.push((packed, heal.offset));
         }
-        for (index, step) in picture.finish_steps().iter().enumerate() {
+        for (index, step) in picture.finish_steps(peaks).iter().enumerate() {
             if scene.finish.len() == MAX_FINISH_STEPS {
                 scene.left_out.push(format!(
                     "finishing step {index}, past the GPU's {MAX_FINISH_STEPS}"
@@ -1131,7 +1154,9 @@ impl GpuScene {
                     depth = depth.saturating_sub(1);
                     continue;
                 }
-                LayerKind::Step(kind) => picture.rendered_kind(kind),
+                LayerKind::Step(kind) => {
+                    picture.rendered_kind(kind, peaks.layers[naming.first + at])
+                }
                 _ => continue,
             };
             if scene.finish.len() == MAX_FINISH_STEPS {
@@ -1178,11 +1203,13 @@ impl GpuScene {
     /// surface's axis starts and its direction, then its length, how far
     /// each side is from it, and the first of its rows of the stretch
     /// table, -1 for a heal with none. The rows are the left side's
-    /// `channels` channels, then the right side's.
+    /// `channels` channels, then the right side's, each value divided by
+    /// `unit`: 1 for a heal of the picture's own values.
     fn pack_match(
         &mut self,
         matched: Option<&crate::heal::HealMatch>,
         channels: usize,
+        unit: f32,
     ) -> [f32; 8] {
         let Some(matched) = matched else {
             return [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, -1.0, 0.0];
@@ -1190,8 +1217,11 @@ impl GpuScene {
         let first = HEAL_ROWS_FROM + self.heal_rows.len();
         for side in 0..2 {
             for channel in 0..channels {
-                self.heal_rows
-                    .push(matched.table_row(side, channel, STRETCH_TABLE_WIDTH));
+                let mut row = matched.table_row(side, channel, STRETCH_TABLE_WIDTH);
+                if unit != 1.0 {
+                    row.iter_mut().for_each(|value| *value /= unit);
+                }
+                self.heal_rows.push(row);
             }
         }
         [
@@ -1245,8 +1275,15 @@ impl GpuScene {
             } => {
                 slot[0] = 3.0;
                 slot[8..11].copy_from_slice(shift);
-                slot[20..28].copy_from_slice(&self.pack_match(matched.as_deref(), 3));
+                slot[20..28].copy_from_slice(&self.pack_match(matched.as_deref(), 3, 1.0));
                 offset = Some(*by);
+            }
+            // A curve that changes nothing is drawn as no step at all: the
+            // CPU leaves such a pixel as it is, where the shader's curve
+            // would hold a channel below 0 at 0.
+            FinishKind::ToneCurve(curve) if curve.is_identity() => {
+                slot[0] = 8.0;
+                slot[1] = 1.0;
             }
             FinishKind::ToneCurve(curve) => {
                 let curve = curve.resolved();
@@ -1389,6 +1426,7 @@ struct Globals {
     outputs: [f32; 4],
     to_lms: [[f32; 4]; 3],
     from_lms: [[f32; 4]; 3],
+    viewport: [f32; 4],
 }
 
 /// Where the picture sits in the area drawn.
@@ -2399,6 +2437,7 @@ impl GpuCompositor {
             },
             to_lms: oklab.to_lms.map(|[l, m, s]| [l, m, s, 0.0]),
             from_lms: oklab.from_lms.map(|[l, m, s]| [l, m, s, 0.0]),
+            viewport: rect.map(|value| value as f32),
         };
         for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
             *slot = *constants;
