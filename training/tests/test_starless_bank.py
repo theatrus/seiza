@@ -249,6 +249,7 @@ def test_a_bank_holds_windows_whose_truth_adds_back_and_whose_mask_is_the_clean_
 
     monkeypatch.setattr(bank, "PUPIL_SHARE", 1.0)
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
+    monkeypatch.setattr(bank, "LARGE_SHARE", 0.0)
     rng = np.random.default_rng(11)
     sky, table, summary, noise = clean_sky_case(rng, size=(500, 500), count=260, faintest=17.0)
     mask = np.zeros(sky.shape, bool)
@@ -415,6 +416,51 @@ def test_a_composite_keeps_its_galaxies_in_the_starless_truth(monkeypatch):
     plane = bank.points_plane(bank.catalogued(made), sky.shape)
     x, y = made["listed"][0, :2]
     assert plane[int(round(y)), int(round(x))] > 0
+
+
+def test_a_large_galaxy_s_parts_are_of_unit_light_centred_and_its_arms_wind_about_it():
+    for arms in (0.0, 0.6):
+        disc, bulge = stars.large_galaxy_parts(301, 40.0, 4.0, 0.7, 0.9, 20.0, arms=arms, pitch_deg=15.0)
+        for stamp in (disc, bulge):
+            assert stamp.sum() == pytest.approx(1.0) and stamp.min() >= 0.0
+        assert np.unravel_index(int(np.argmax(bulge)), bulge.shape) == (150, 150)
+        assert (bulge > 0).sum() < (disc > 0).sum()
+    # Round a circle of the disc's radius in its plane: smooth, a smooth
+    # disc's light; wound, it rises and falls twice.
+    face = [stars.large_galaxy_parts(301, 40.0, 4.0, 1.0, 1.0, 0.0, arms=a, pitch_deg=15.0)[0] for a in (0.0, 0.6)]
+    angles = np.linspace(0, 2 * np.pi, 360, endpoint=False)
+    ring = [stamp[(150 + 40 * np.sin(angles)).round().astype(int), (150 + 40 * np.cos(angles)).round().astype(int)]
+            for stamp in face]
+    assert ring[0].std() / ring[0].mean() < 0.02 and ring[1].std() / ring[1].mean() > 0.2
+    power = np.abs(np.fft.rfft(ring[1] - ring[1].mean()))
+    assert power[2] > 5.0 * max(power[1], power[3], power[4])
+
+
+def test_large_galaxies_go_in_a_share_of_the_windows_bright_to_their_peak(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
+    rng = np.random.default_rng(22)
+    sky, table, summary, noise = clean_sky_case(rng, size=(600, 600), count=150)
+    finite = np.isfinite(sky)
+    corners = [(top, left) for top in (0, 300) for left in (0, 300)] * 50
+    places = bank.large_places(corners, 300, finite, rng)
+    assert 0.1 * len(corners) < len(places) < 0.3 * len(corners)
+    margin = 300 * (1 - bank.LARGE_MIDDLE) / 2
+    for (x, y) in places:
+        assert margin <= x % 300 <= 300 - margin and margin <= y % 300 <= 300 - margin
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    made = bank.composite(sky, table, summary, telescope, rng, noise, [(300.0, 280.0)])
+    galaxies = made["galaxies"].astype(np.float64)
+    peak = np.unravel_index(int(np.argmax(galaxies)), galaxies.shape)
+    assert abs(peak[0] - 280) <= 1 and abs(peak[1] - 300) <= 1
+    floor = float(np.median(noise))
+    low, high = bank.LARGE_LIGHT[0], bank.LARGE_LIGHT[1] * bank.LARGE_BULGE_PEAK[1]
+    assert low * floor <= galaxies.max() <= 1.1 * high * floor
+    # Many pixels across, kept in the starless truth, and its middle listed.
+    assert (galaxies > floor).sum() > 400
+    np.testing.assert_allclose(made["starless"] + made["stars"], made["input"], atol=1e-3)
+    assert len(made["listed"]) == 1 and made["listed"][0, :2].tolist() == [300.0, 280.0]
+    assert 0.0 < made["listed"][0, 3] < galaxies.sum()
 
 
 def test_a_galaxy_s_sources_are_left_and_a_star_before_it_is_not():
