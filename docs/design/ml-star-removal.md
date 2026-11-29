@@ -856,6 +856,55 @@ Next, before longer runs:
 3. **What the galaxy share costs.** X24's recipe without the share of
    galaxy windows, to see whether drawing them takes from the nebulae.
 
+### Made stars brighter than their stacks
+
+X26, X24's recipe without the galaxy share, collapsed near step 1,700 as
+X21 and X23 had (its loss the fit's alone from then on), though it read
+the noise map through asinh. It was stopped at step 14,000.
+
+Replayed step by step, one train window stands out: it is in 20 of the 39
+steps whose loss tops 1.5 times the fit's or whose gradient tops 20 times
+its median. At step 1,500 it and another throw the gradient to 256 times
+its median and the network's output to 52 (a bright core reads about 10).
+Both hold stars of 10^7 to 10^9 times the noise, and the fit's hole under
+them is millions of times the noise deep over a third of the tile.
+
+No stack is that bright: the stacks these windows came from peak at 3,000
+to 13,000 times their noise. They do not clip, so no clip level was known,
+and their clean-sky star tables list stars of magnitude -5 to -7 against a
+median of 17, measured from the wings of saturated stars. A made star drawn
+from those magnitudes went in as it was. Every bank so far holds such
+windows; X24 met them at better times.
+
+From bank version 7, a made star's peak is at most the stack's own
+brightest pixel where the stack does not clip, and 100 times the clip
+level where it does (a saturated star's core runs past it). It is listed
+at the light it was put with. Cut so, the worst of those stacks' windows
+peak at 13,500 times the noise, not 10^8.
+
+### Eleventh runs (planned)
+
+- **Bank version 7.** A fifth of the windows hold one large made galaxy,
+  centred in the window's middle three quarters. Its disc has a half-light
+  radius of 15 to 150 px, and three in five are wound into two arms. Its
+  bulge is 1 to 12 star widths across. The disc's middle is 2 to 300 times
+  the noise, and the bulge's blurred peak 1 to 100 times the disc's: up to
+  a bright star's, and past where the stack clips. Three in ten carry a
+  catalogue source at their middle. And no made star is brighter than its
+  stack allows (above).
+- **Nebula weighed** (`--structure-weight`). The loss weighs the sky's
+  sharp structure away from stars and galaxies as it weighs stars: ten
+  times. Sharp structure is where the truth's 5 px mean is off its 65 px
+  mean by over twice the noise, within 2 px of such a place, and with the
+  65 px box all valid. It covers 0.3% of the version 6 train bank's pixels,
+  so the stars' share of the loss moves only from 0.383 to 0.376. The
+  evaluation now reports the error over it, away from stars (4 px) and
+  galaxies (15 px), as `structure_rms`.
+- **X27**: X24's recipe on the version 7 banks with the structure weighed.
+  **X28**: the same without the galaxy share, the question X26 was to
+  answer. Both 40,000 steps, measured beside X24, X19 and X22 on the
+  version 7 validation bank, and on whole images.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
