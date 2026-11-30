@@ -2687,11 +2687,27 @@ def remove_structures(
 ) -> npt.NDArray[np.float64]: ...
 
 SOLAR_BP_RP: float
+SPECTRAL_CURVE_NAMES: list[str]
+
+def spectral_star_temperature(bp_rp: float) -> float: ...
+
+class SpectralPassband(TypedDict):
+    # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
+    filter: str | Sequence[tuple[float, float]]
+    sensor: str | Sequence[tuple[float, float]]
+    line_nm: NotRequired[float]
+
+class SpectralModel(TypedDict):
+    # One passband per channel, in the image's channel order.
+    passbands: Sequence[SpectralPassband]
+    # "star" (the default) or "equal_line_flux".
+    white: NotRequired[Literal["star", "equal_line_flux"]]
 
 class ColorCalibration:
     gains: tuple[float, float, float]
     offsets: tuple[float, float, float]
     background: tuple[float, float, float]
+    model: str
     red_fit: dict[str, float]
     blue_fit: dict[str, float]
     white_bp_rp: float
@@ -2728,6 +2744,7 @@ def calibrate_color(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> ColorCalibration: ...
 
 class ColorCalibrationOutcome:
@@ -2756,6 +2773,7 @@ def calibrate_color_image(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> tuple[npt.NDArray[np.float32], ColorCalibrationOutcome]: ...
 def calibrate_and_stretch(
     image: npt.NDArray[np.float32],
@@ -2773,6 +2791,7 @@ def calibrate_and_stretch(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> CalibratedStretch: ...
 def neutralize_clipped(
     image: npt.NDArray[np.float32], clipped: npt.NDArray[np.float32]

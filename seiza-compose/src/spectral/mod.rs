@@ -1,0 +1,506 @@
+//! What a camera records of a star, from its filters' and sensor's curves.
+//!
+//! Spectrophotometric colour calibration predicts, for each Gaia star, the
+//! signal each channel collects: the star's spectrum times the channel's
+//! filter transmission times the sensor's quantum efficiency, summed over
+//! wavelength. A star's spectrum here is a black body at the temperature its
+//! BP − RP colour gives (a dwarf of that colour, after Pecaut & Mamajek
+//! 2013, in Mamajek's 2022 table). The predicted colours follow the
+//! camera's real response across hot and cool stars, so the stars need
+//! only fix each channel's overall scale: one number per channel, not a
+//! line.
+//!
+//! A black body misses absorption lines and molecular bands. Across
+//! broadband filters that shifts every star's predicted colour by a smooth
+//! amount, which the per-channel scale absorbs, except for M dwarfs, whose
+//! bands are deep: the default fit range stops short of them.
+
+mod data;
+
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+
+/// A curve over wavelength: a filter's transmission or a sensor's quantum
+/// efficiency, from 0 to 1, linear between its points and 0 outside them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Curve {
+    /// Wavelength in nanometres, increasing, and the value there.
+    points: Vec<(f32, f32)>,
+}
+
+/// The names [`Curve::named`] knows.
+pub const CURVE_NAMES: [&str; 34] = [
+    "sony-imx571",
+    "sony-imx455",
+    "sony-imx585",
+    "chroma-27040-lum",
+    "chroma-27041-red",
+    "chroma-27042-green",
+    "chroma-27043-blue",
+    "chroma-27001-ha-3nm",
+    "chroma-27006-oiii-3nm",
+    "chroma-27009-sii-3nm",
+    "antlia-lrgb-v-pro-lum",
+    "antlia-lrgb-v-pro-red",
+    "antlia-lrgb-v-pro-green",
+    "antlia-lrgb-v-pro-blue",
+    "astronomik-deep-sky-red",
+    "astronomik-deep-sky-green",
+    "astronomik-deep-sky-blue",
+    "baader-lrgb-cmos-red",
+    "baader-lrgb-cmos-green",
+    "baader-lrgb-cmos-blue",
+    "chroma-27055-sloan-u",
+    "chroma-27056-sloan-g",
+    "chroma-27057-sloan-r",
+    "chroma-27058-sloan-i",
+    "chroma-27059-sloan-z",
+    "antlia-3nm-pro-ha",
+    "antlia-3nm-pro-oiii",
+    "antlia-3nm-pro-sii",
+    "baader-ultra-3.5nm-ha",
+    "baader-ultra-3.5nm-oiii",
+    "baader-ultra-3.5nm-sii",
+    "astronomik-maxfr-6nm-ha",
+    "astronomik-maxfr-6nm-oiii",
+    "astronomik-maxfr-6nm-sii",
+];
+
+impl Curve {
+    /// A curve through `points`, wavelength in nanometres first. Fails
+    /// unless there are at least two points, every value is finite and
+    /// not negative, and the wavelengths increase.
+    pub fn new(points: Vec<(f32, f32)>) -> Result<Self> {
+        if points.len() < 2 {
+            return Err(Error::Color("a curve needs at least two points".into()));
+        }
+        if points
+            .iter()
+            .any(|(nm, value)| !nm.is_finite() || !value.is_finite() || *value < 0.0)
+        {
+            return Err(Error::Color(
+                "a curve's wavelengths and values are finite, and its values not negative".into(),
+            ));
+        }
+        if points.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
+            return Err(Error::Color("a curve's wavelengths must increase".into()));
+        }
+        Ok(Self { points })
+    }
+
+    /// A curve Seiza ships, by one of [`CURVE_NAMES`].
+    pub fn named(name: &str) -> Option<Self> {
+        let points = match name {
+            "sony-imx571" | "sony-imx455" => data::SONY_IMX571_IMX455,
+            "chroma-27040-lum" => data::CHROMA_27040_LUM,
+            "chroma-27041-red" => data::CHROMA_27041_RED,
+            "chroma-27042-green" => data::CHROMA_27042_GREEN,
+            "chroma-27043-blue" => data::CHROMA_27043_BLUE,
+            "chroma-27001-ha-3nm" => data::CHROMA_27001_HA_3NM,
+            "chroma-27006-oiii-3nm" => data::CHROMA_27006_OIII_3NM,
+            "chroma-27009-sii-3nm" => data::CHROMA_27009_SII_3NM,
+            "sony-imx585" => data::SONY_IMX585,
+            "antlia-lrgb-v-pro-lum" => data::ANTLIA_LRGB_V_PRO_LUM,
+            "antlia-lrgb-v-pro-red" => data::ANTLIA_LRGB_V_PRO_RED,
+            "antlia-lrgb-v-pro-green" => data::ANTLIA_LRGB_V_PRO_GREEN,
+            "antlia-lrgb-v-pro-blue" => data::ANTLIA_LRGB_V_PRO_BLUE,
+            "astronomik-deep-sky-red" => data::ASTRONOMIK_DEEP_SKY_RED,
+            "astronomik-deep-sky-green" => data::ASTRONOMIK_DEEP_SKY_GREEN,
+            "astronomik-deep-sky-blue" => data::ASTRONOMIK_DEEP_SKY_BLUE,
+            "baader-lrgb-cmos-red" => data::BAADER_LRGB_CMOS_RED,
+            "baader-lrgb-cmos-green" => data::BAADER_LRGB_CMOS_GREEN,
+            "baader-lrgb-cmos-blue" => data::BAADER_LRGB_CMOS_BLUE,
+            "chroma-27055-sloan-u" => data::CHROMA_27055_SLOAN_U,
+            "chroma-27056-sloan-g" => data::CHROMA_27056_SLOAN_G,
+            "chroma-27057-sloan-r" => data::CHROMA_27057_SLOAN_R,
+            "chroma-27058-sloan-i" => data::CHROMA_27058_SLOAN_I,
+            "chroma-27059-sloan-z" => data::CHROMA_27059_SLOAN_Z,
+            "antlia-3nm-pro-ha" => data::ANTLIA_3NM_PRO_HA,
+            "antlia-3nm-pro-oiii" => data::ANTLIA_3NM_PRO_OIII,
+            "antlia-3nm-pro-sii" => data::ANTLIA_3NM_PRO_SII,
+            "baader-ultra-3.5nm-ha" => data::BAADER_ULTRA_3_5NM_HA,
+            "baader-ultra-3.5nm-oiii" => data::BAADER_ULTRA_3_5NM_OIII,
+            "baader-ultra-3.5nm-sii" => data::BAADER_ULTRA_3_5NM_SII,
+            "astronomik-maxfr-6nm-ha" => data::ASTRONOMIK_MAXFR_6NM_HA,
+            "astronomik-maxfr-6nm-oiii" => data::ASTRONOMIK_MAXFR_6NM_OIII,
+            "astronomik-maxfr-6nm-sii" => data::ASTRONOMIK_MAXFR_6NM_SII,
+            _ => return None,
+        };
+        Some(Self {
+            points: points.to_vec(),
+        })
+    }
+
+    /// The curve's points, wavelength in nanometres first.
+    pub fn points(&self) -> &[(f32, f32)] {
+        &self.points
+    }
+
+    /// The value at `nm` nanometres: 0 outside the curve.
+    pub fn at(&self, nm: f64) -> f64 {
+        let nm = nm as f32;
+        let (first, last) = (self.points[0], self.points[self.points.len() - 1]);
+        if !(first.0..=last.0).contains(&nm) {
+            return 0.0;
+        }
+        let above = self.points.partition_point(|(x, _)| *x <= nm);
+        if above == 0 || above >= self.points.len() {
+            return f64::from(last.1);
+        }
+        let (x0, y0) = self.points[above - 1];
+        let (x1, y1) = self.points[above];
+        let t = (nm - x0) / (x1 - x0);
+        f64::from(y0 + t * (y1 - y0))
+    }
+}
+
+/// One channel's response: its filter, the sensor behind it, and, for a
+/// narrowband filter, the emission line it is meant for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Passband {
+    pub filter: Curve,
+    pub sensor: Curve,
+    /// The line's wavelength in nanometres, such as 656.28 for H-alpha:
+    /// what [`SpectralWhite::EqualLineFlux`] renders equal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_nm: Option<f64>,
+}
+
+/// The wavelengths the sums run over, in nanometres: what silicon sees.
+const SPAN_NM: (f64, f64) = (300.0, 1100.0);
+/// The step of the sums: fine enough for a 3 nm bandpass.
+const STEP_NM: f64 = 0.25;
+/// The second radiation constant, h c / k, in nanometre kelvins.
+const C2_NM_K: f64 = 1.438_776_877e7;
+
+impl Passband {
+    /// The fraction of photons at `nm` nanometres the channel records.
+    pub fn response(&self, nm: f64) -> f64 {
+        self.filter.at(nm) * self.sensor.at(nm)
+    }
+
+    /// Photons a black body at `kelvin` gives this channel, in arbitrary
+    /// units that are the same for every passband.
+    pub fn black_body_photons(&self, kelvin: f64) -> f64 {
+        let steps = ((SPAN_NM.1 - SPAN_NM.0) / STEP_NM) as usize;
+        (0..=steps)
+            .map(|step| SPAN_NM.0 + step as f64 * STEP_NM)
+            .map(|nm| {
+                let response = self.response(nm);
+                if response == 0.0 {
+                    return 0.0;
+                }
+                // Photon spectral radiance: B_λ λ / (h c) ∝ λ⁻⁴ / (e^(c₂/λT) − 1),
+                // with λ in micrometres so the numbers stay near 1.
+                let microns = nm / 1000.0;
+                response / (microns.powi(4) * ((C2_NM_K / (nm * kelvin)).exp_m1()))
+            })
+            .sum::<f64>()
+            * STEP_NM
+    }
+
+    /// Photons an emission line gives this channel, per unit of the line's
+    /// energy flux, in the units of [`Passband::black_body_photons`] up to
+    /// one shared factor. `None` without a line.
+    fn line_photons(&self) -> Option<f64> {
+        self.line_nm.map(|nm| self.response(nm) * nm)
+    }
+}
+
+/// What a spectral calibration renders white.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectralWhite {
+    /// A star of the white reference's BP − RP colour, the Sun's by default.
+    #[default]
+    Star,
+    /// Emission lines of equal energy flux, one in each channel at its
+    /// passband's [`Passband::line_nm`]: so that line ratios in a
+    /// narrowband image are physical, with filters of different width and
+    /// a sensor of different efficiency at each line accounted for.
+    EqualLineFlux,
+}
+
+/// The channels' responses, for a spectrophotometric colour calibration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpectralModel {
+    /// The three channels' passbands, in the image's channel order. The
+    /// middle channel is the reference whose gain is 1.
+    pub passbands: [Passband; 3],
+    #[serde(default)]
+    pub white: SpectralWhite,
+}
+
+impl SpectralModel {
+    /// Sony IMX571 or IMX455 behind Chroma's red, green and blue filters.
+    pub fn chroma_rgb_imx571() -> Self {
+        let band = |filter: &str| Passband {
+            filter: Curve::named(filter).expect("a shipped curve"),
+            sensor: Curve::named("sony-imx571").expect("a shipped curve"),
+            line_nm: None,
+        };
+        Self {
+            passbands: [
+                band("chroma-27041-red"),
+                band("chroma-27042-green"),
+                band("chroma-27043-blue"),
+            ],
+            white: SpectralWhite::Star,
+        }
+    }
+
+    /// Checks that every passband passes some light, and that
+    /// [`SpectralWhite::EqualLineFlux`] has a line in every passband.
+    pub fn validate(&self) -> Result<()> {
+        for (channel, passband) in self.passbands.iter().enumerate() {
+            let photons = passband.black_body_photons(5772.0);
+            if !photons.is_finite() || photons <= 0.0 {
+                return Err(Error::Color(format!(
+                    "channel {channel}'s filter and sensor pass no light between 300 and 1100 nm"
+                )));
+            }
+            if self.white == SpectralWhite::EqualLineFlux {
+                match passband.line_photons() {
+                    Some(photons) if photons > 0.0 => {}
+                    Some(_) => {
+                        return Err(Error::Color(format!(
+                            "channel {channel}'s filter passes nothing at its line"
+                        )));
+                    }
+                    None => {
+                        return Err(Error::Color(format!(
+                            "rendering equal line fluxes needs channel {channel}'s line wavelength"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The colours, `−2.5 log10(first / middle)` and `−2.5 log10(last /
+    /// middle)`, that the channels record of a star of colour `bp_rp`
+    /// through a camera of unit gain in every channel.
+    pub fn star_colors(&self, bp_rp: f64) -> [f64; 2] {
+        let kelvin = star_temperature(bp_rp);
+        colors(
+            self.passbands
+                .each_ref()
+                .map(|band| band.black_body_photons(kelvin)),
+        )
+    }
+
+    /// The colours, as [`SpectralModel::star_colors`] gives them, of what
+    /// the calibration renders white: a star of `white_bp_rp`, or equal
+    /// line fluxes.
+    pub fn white_colors(&self, white_bp_rp: f64) -> Result<[f64; 2]> {
+        match self.white {
+            SpectralWhite::Star => Ok(self.star_colors(white_bp_rp)),
+            SpectralWhite::EqualLineFlux => {
+                let photons = self.passbands.each_ref().map(Passband::line_photons);
+                let [Some(a), Some(b), Some(c)] = photons else {
+                    return Err(Error::Color(
+                        "rendering equal line fluxes needs each channel's line wavelength".into(),
+                    ));
+                };
+                Ok(colors([a, b, c]))
+            }
+        }
+    }
+}
+
+fn colors(photons: [f64; 3]) -> [f64; 2] {
+    [
+        -2.5 * (photons[0] / photons[1]).log10(),
+        -2.5 * (photons[2] / photons[1]).log10(),
+    ]
+}
+
+/// Gaia BP − RP colour and effective temperature in kelvins of main
+/// sequence stars from B9 to M5: E. Mamajek, "A Modern Mean Dwarf Stellar
+/// Color and Effective Temperature Sequence", version 2022.04.16, after
+/// Pecaut & Mamajek (2013, ApJS 208, 9).
+const DWARF_SEQUENCE: [(f64, f64); 54] = [
+    (-0.120, 10700.0),
+    (-0.087, 10400.0),
+    (-0.037, 9700.0),
+    (0.005, 9300.0),
+    (0.068, 8800.0),
+    (0.110, 8600.0),
+    (0.166, 8250.0),
+    (0.194, 8100.0),
+    (0.222, 7910.0),
+    (0.263, 7760.0),
+    (0.320, 7590.0),
+    (0.327, 7400.0),
+    (0.377, 7220.0),
+    (0.434, 7020.0),
+    (0.490, 6820.0),
+    (0.518, 6750.0),
+    (0.546, 6670.0),
+    (0.587, 6550.0),
+    (0.640, 6350.0),
+    (0.670, 6280.0),
+    (0.694, 6180.0),
+    (0.719, 6050.0),
+    (0.767, 5990.0),
+    (0.784, 5930.0),
+    (0.803, 5860.0),
+    (0.823, 5770.0),
+    (0.832, 5720.0),
+    (0.841, 5680.0),
+    (0.850, 5660.0),
+    (0.869, 5600.0),
+    (0.880, 5550.0),
+    (0.900, 5480.0),
+    (0.950, 5380.0),
+    (0.983, 5270.0),
+    (1.010, 5170.0),
+    (1.100, 5100.0),
+    (1.210, 4830.0),
+    (1.340, 4600.0),
+    (1.430, 4440.0),
+    (1.530, 4300.0),
+    (1.700, 4100.0),
+    (1.730, 3990.0),
+    (1.790, 3930.0),
+    (1.840, 3850.0),
+    (1.970, 3770.0),
+    (2.090, 3660.0),
+    (2.130, 3620.0),
+    (2.230, 3560.0),
+    (2.390, 3470.0),
+    (2.500, 3430.0),
+    (2.780, 3270.0),
+    (2.940, 3210.0),
+    (3.160, 3110.0),
+    (3.350, 3060.0),
+];
+
+/// The effective temperature in kelvins of a main sequence star of Gaia
+/// colour `bp_rp`, interpolated along the dwarf sequence and held at its
+/// ends (10 700 K and 3 060 K).
+pub fn star_temperature(bp_rp: f64) -> f64 {
+    let (first, last) = (DWARF_SEQUENCE[0], DWARF_SEQUENCE[DWARF_SEQUENCE.len() - 1]);
+    if !bp_rp.is_finite() || bp_rp <= first.0 {
+        return first.1;
+    }
+    if bp_rp >= last.0 {
+        return last.1;
+    }
+    let above = DWARF_SEQUENCE.partition_point(|(colour, _)| *colour <= bp_rp);
+    let (c0, t0) = DWARF_SEQUENCE[above - 1];
+    let (c1, t1) = DWARF_SEQUENCE[above];
+    t0 + (bp_rp - c0) / (c1 - c0) * (t1 - t0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn band(filter: &str) -> Passband {
+        Passband {
+            filter: Curve::named(filter).unwrap(),
+            sensor: Curve::named("sony-imx571").unwrap(),
+            line_nm: None,
+        }
+    }
+
+    #[test]
+    fn every_named_curve_loads_and_passes_light() {
+        for name in CURVE_NAMES {
+            let curve = Curve::named(name).unwrap();
+            assert!(Curve::new(curve.points().to_vec()).is_ok(), "{name}");
+            assert!(
+                curve.points().iter().any(|(_, value)| *value > 0.5),
+                "{name}"
+            );
+        }
+        assert!(Curve::named("no-such-filter").is_none());
+    }
+
+    #[test]
+    fn a_curve_is_linear_between_points_and_zero_outside() {
+        let curve = Curve::new(vec![(500.0, 0.0), (510.0, 1.0), (520.0, 0.5)]).unwrap();
+        assert_eq!(curve.at(499.0), 0.0);
+        assert!((curve.at(505.0) - 0.5).abs() < 1e-6);
+        assert!((curve.at(515.0) - 0.75).abs() < 1e-6);
+        assert_eq!(curve.at(520.5), 0.0);
+        assert!(Curve::new(vec![(500.0, 1.0)]).is_err());
+        assert!(Curve::new(vec![(500.0, 1.0), (500.0, 1.0)]).is_err());
+        assert!(Curve::new(vec![(500.0, -1.0), (510.0, 1.0)]).is_err());
+    }
+
+    #[test]
+    fn the_dwarf_sequence_gives_the_suns_temperature_at_its_colour() {
+        assert!((star_temperature(0.823) - 5770.0).abs() < 1.0);
+        assert_eq!(star_temperature(-1.0), 10700.0);
+        assert_eq!(star_temperature(9.0), 3060.0);
+        assert!(
+            DWARF_SEQUENCE
+                .windows(2)
+                .all(|pair| pair[1].0 > pair[0].0 && pair[1].1 <= pair[0].1)
+        );
+    }
+
+    #[test]
+    fn redder_stars_are_predicted_redder_through_rgb_filters() {
+        let model = SpectralModel::chroma_rgb_imx571();
+        model.validate().unwrap();
+        let hot = model.star_colors(0.0);
+        let sun = model.star_colors(0.823);
+        let cool = model.star_colors(1.6);
+        // −2.5 log(R/G) falls as stars redden; −2.5 log(B/G) rises.
+        assert!(
+            hot[0] > sun[0] && sun[0] > cool[0],
+            "{hot:?} {sun:?} {cool:?}"
+        );
+        assert!(
+            hot[1] < sun[1] && sun[1] < cool[1],
+            "{hot:?} {sun:?} {cool:?}"
+        );
+        // Through these filters a Sun-like star is nearly white: the
+        // camera's colours are within half a magnitude of neutral.
+        assert!(sun[0].abs() < 0.5 && sun[1].abs() < 0.5, "{sun:?}");
+    }
+
+    #[test]
+    fn a_black_body_matches_planck_through_a_narrow_box() {
+        // A 1 nm box at 600 nm: the sum is the photon radiance there.
+        let filter = Curve::new(vec![(599.5, 1.0), (600.5, 1.0)]).unwrap();
+        let flat = Curve::new(vec![(300.0, 1.0), (1100.0, 1.0)]).unwrap();
+        let band = Passband {
+            filter,
+            sensor: flat,
+            line_nm: None,
+        };
+        let kelvin = 5772.0;
+        let microns: f64 = 0.6;
+        let planck = 1.0 / (microns.powi(4) * (C2_NM_K / (600.0 * kelvin)).exp_m1());
+        let summed = band.black_body_photons(kelvin);
+        assert!((summed / planck - 1.0).abs() < 0.3, "{summed} {planck}");
+    }
+
+    #[test]
+    fn equal_line_fluxes_need_each_line_and_weigh_each_filter_at_it() {
+        let mut model = SpectralModel {
+            passbands: [
+                band("chroma-27009-sii-3nm"),
+                band("chroma-27001-ha-3nm"),
+                band("chroma-27006-oiii-3nm"),
+            ],
+            white: SpectralWhite::EqualLineFlux,
+        };
+        assert!(model.validate().is_err());
+        for (passband, line) in model.passbands.iter_mut().zip([671.6, 656.28, 500.7]) {
+            passband.line_nm = Some(line);
+        }
+        model.validate().unwrap();
+        let white = model.white_colors(0.823).unwrap();
+        // The sensor is more efficient at OIII than at H-alpha, and a line
+        // of equal energy has fewer photons at 500 nm: the two nearly
+        // cancel, within a third of a magnitude.
+        assert!(white[1].abs() < 0.35, "{white:?}");
+        assert!(white[0].abs() < 0.35, "{white:?}");
+    }
+}

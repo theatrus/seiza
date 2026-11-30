@@ -374,6 +374,25 @@ filter-curve method and Seiza's BP−RP fit agree within 0.7% when given the sam
 fluxes. The fluxes differ instead. For 60 isolated stars SPCC's PSF photometry
 reports R/G 0.712, while apertures from 4 to 36 px all give 0.667–0.697.
 
+Given the channels' filter and sensor curves, the calibration is
+spectrophotometric: each star's colours are predicted through the curves, and
+the stars fix only each channel's scale. Name the curves Seiza ships:
+
+```
+seiza color-calibrate stack.fits --output stack-cc.fits --sensor sony-imx571 \
+  --filters chroma-27041-red,chroma-27042-green,chroma-27043-blue
+```
+
+For a narrowband image, `--lines` gives each channel's emission line in
+nanometres; the gains then render lines of equal flux equal instead of a
+star:
+
+```
+seiza color-calibrate sho.fits --output sho-cc.fits --sensor sony-imx571 \
+  --filters chroma-27009-sii-3nm,chroma-27001-ha-3nm,chroma-27006-oiii-3nm \
+  --lines 671.6,656.28,500.7
+```
+
 To see the result, add a display image. The calibrated colours are
 stretched with a linked Auto-MTF unless `--stretch` gives another stretch, as
 JSON or a file of it (one stage, or an array of stages applied in order):

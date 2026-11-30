@@ -212,3 +212,30 @@ def test_neutralize_clipped_renders_a_stacks_clipped_pixels_neutral():
         field, wcs, stretch=AUTO_STRETCH, gaia=gaia, clipped=unclipped
     )
     np.testing.assert_array_equal(same.image, plain.image)
+
+
+RGB_ON_IMX571 = {
+    "passbands": [
+        {"filter": "chroma-27041-red", "sensor": "sony-imx571"},
+        {"filter": "chroma-27042-green", "sensor": "sony-imx571"},
+        {"filter": "chroma-27043-blue", "sensor": "sony-imx571"},
+    ]
+}
+
+
+def test_a_spectral_calibration_fits_one_scale_per_channel():
+    image, wcs, gaia = synthetic_field()
+    calibration = seiza.calibrate_color(image, wcs, gaia, spectral=RGB_ON_IMX571)
+    assert calibration.model == "spectral"
+    assert calibration.red_fit["slope"] == 0.0
+    assert calibration.gains[1] == 1.0
+    assert seiza.calibrate_color(image, wcs, gaia).model == "photometric"
+
+
+def test_a_spectral_model_names_known_curves_and_a_star_temperature():
+    assert "sony-imx571" in seiza.SPECTRAL_CURVE_NAMES
+    assert abs(seiza.spectral_star_temperature(0.823) - 5770.0) < 1.0
+    image, wcs, gaia = synthetic_field()
+    unknown = {"passbands": [{"filter": "no-such-filter", "sensor": "sony-imx571"}] * 3}
+    with pytest.raises(ValueError, match="no-such-filter"):
+        seiza.calibrate_color(image, wcs, gaia, spectral=unknown)

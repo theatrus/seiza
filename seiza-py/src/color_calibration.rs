@@ -136,6 +136,17 @@ impl PyColorCalibration {
         (r, g, b)
     }
 
+    /// ``"photometric"`` or ``"spectral"``: how the gains were found. In a
+    /// spectral calibration the fits hold the measured colours less the
+    /// predicted ones, with slope 0.
+    #[getter]
+    fn model(&self) -> &'static str {
+        match self.inner.model {
+            seiza_compose::ColorCalibrationModel::Photometric => "photometric",
+            seiza_compose::ColorCalibrationModel::Spectral => "spectral",
+        }
+    }
+
     /// The line of `-2.5 log10(R / G)` against Gaia BP - RP.
     #[getter]
     fn red_fit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -379,6 +390,75 @@ impl GaiaInput {
     }
 }
 
+/// A curve by name or as `[nanometres, value]` points.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CurveSpec {
+    Named(String),
+    Points(Vec<[f32; 2]>),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PassbandSpec {
+    filter: CurveSpec,
+    sensor: CurveSpec,
+    #[serde(default)]
+    line_nm: Option<f64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpectralSpec {
+    passbands: [PassbandSpec; 3],
+    #[serde(default)]
+    white: seiza_compose::spectral::SpectralWhite,
+}
+
+/// The `spectral=` dict as Seiza's model.
+fn spectral_model(
+    value: Option<Bound<'_, PyAny>>,
+) -> PyResult<Option<seiza_compose::spectral::SpectralModel>> {
+    use seiza_compose::spectral::{Curve, Passband, SpectralModel};
+    let Some(value) = value.filter(|value| !value.is_none()) else {
+        return Ok(None);
+    };
+    let spec: SpectralSpec = crate::convert::from_python(&value, "spectral")?;
+    let curve = |spec: &CurveSpec| -> PyResult<Curve> {
+        match spec {
+            CurveSpec::Named(name) => Curve::named(name)
+                .ok_or_else(|| PyValueError::new_err(format!("no curve is named {name:?}"))),
+            CurveSpec::Points(points) => {
+                Curve::new(points.iter().map(|[nm, value]| (*nm, *value)).collect())
+                    .map_err(|error| PyValueError::new_err(error.to_string()))
+            }
+        }
+    };
+    let band = |spec: &PassbandSpec| -> PyResult<Passband> {
+        Ok(Passband {
+            filter: curve(&spec.filter)?,
+            sensor: curve(&spec.sensor)?,
+            line_nm: spec.line_nm,
+        })
+    };
+    Ok(Some(SpectralModel {
+        passbands: [
+            band(&spec.passbands[0])?,
+            band(&spec.passbands[1])?,
+            band(&spec.passbands[2])?,
+        ],
+        white: spec.white,
+    }))
+}
+
+/// The effective temperature in kelvins of a main sequence star of Gaia
+/// colour `bp_rp`: what a spectral colour calibration models a star's
+/// spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+#[pyfunction]
+fn spectral_star_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::star_temperature(bp_rp)
+}
+
 /// Fit photometric colour calibration for a linear `(height, width, 3)`
 /// image against Gaia DR3 star colours.
 ///
@@ -394,6 +474,15 @@ impl GaiaInput {
 /// fewer than `minimum_stars` left. `calibrator_max_g` is the faintest G
 /// magnitude a calibrator may have; by default, two magnitudes brighter than
 /// the faintest source given.
+///
+/// `spectral` makes the calibration spectrophotometric: a dict with
+/// `passbands`, one dict per channel in the image's order with `filter` and
+/// `sensor` (a curve name from :data:`SPECTRAL_CURVE_NAMES`, or a list of
+/// `[nanometres, value]` points) and an optional `line_nm`, and `white`,
+/// ``"star"`` (the default: a star of `white_bp_rp`) or
+/// ``"equal_line_flux"`` (lines of equal flux at each `line_nm`, for
+/// narrowband channels). Each star's colours are then predicted through the
+/// curves, and the fits find only each channel's scale.
 #[pyfunction]
 #[pyo3(signature = (
     image,
@@ -407,7 +496,8 @@ impl GaiaInput {
     rejection_sigma=3.0,
     minimum_stars=20,
     neutralize_background=true,
-    calibrator_max_g=None
+    calibrator_max_g=None,
+    spectral=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn calibrate_color(
@@ -423,6 +513,7 @@ fn calibrate_color(
     minimum_stars: usize,
     neutralize_background: bool,
     calibrator_max_g: Option<f32>,
+    spectral: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyColorCalibration> {
     let image = linear_image(image)?;
     let sources = gaia_sources(&gaia)?;
@@ -435,6 +526,7 @@ fn calibrate_color(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
+        spectral: spectral_model(spectral)?,
     };
     let inner = py
         .detach(|| {
@@ -471,7 +563,8 @@ fn calibrate_color(
     rejection_sigma=3.0,
     minimum_stars=20,
     neutralize_background=true,
-    calibrator_max_g=None
+    calibrator_max_g=None,
+    spectral=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn calibrate_color_image<'py>(
@@ -488,6 +581,7 @@ fn calibrate_color_image<'py>(
     minimum_stars: usize,
     neutralize_background: bool,
     calibrator_max_g: Option<f32>,
+    spectral: Option<Bound<'_, PyAny>>,
 ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, PyColorCalibrationOutcome)> {
     let mut image = linear_image(image)?;
     let input = GaiaInput {
@@ -504,6 +598,7 @@ fn calibrate_color_image<'py>(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
+        spectral: spectral_model(spectral)?,
     };
     let inner = py
         .detach(|| rust_calibrate_color_image(&mut image, wcs.as_ref(), input.colors(), &options));
@@ -544,7 +639,8 @@ fn calibrate_color_image<'py>(
     rejection_sigma=3.0,
     minimum_stars=20,
     neutralize_background=true,
-    calibrator_max_g=None
+    calibrator_max_g=None,
+    spectral=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn calibrate_and_stretch(
@@ -563,6 +659,7 @@ fn calibrate_and_stretch(
     minimum_stars: usize,
     neutralize_background: bool,
     calibrator_max_g: Option<f32>,
+    spectral: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyCalibratedStretch> {
     let image = linear_image(image)?;
     let clipped = clipped.map(linear_image).transpose()?;
@@ -590,6 +687,7 @@ fn calibrate_and_stretch(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
+        spectral: spectral_model(spectral)?,
     };
     let result = py
         .detach(|| {
@@ -648,6 +746,11 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(calibrate_color_image, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_and_stretch, module)?)?;
     module.add_function(wrap_pyfunction!(neutralize_clipped, module)?)?;
+    module.add_function(wrap_pyfunction!(spectral_star_temperature, module)?)?;
     module.add("SOLAR_BP_RP", SOLAR_BP_RP)?;
+    module.add(
+        "SPECTRAL_CURVE_NAMES",
+        seiza_compose::spectral::CURVE_NAMES.to_vec(),
+    )?;
     Ok(())
 }
