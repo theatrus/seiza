@@ -14,8 +14,8 @@
 //! non-finite sample) is not covered in the output, and is `NaN` there.
 
 use crate::picture::{
-    Adjustment, Blend, ComputedMask, FinishKind, InputRead, LayerKind, LuminanceTarget, Picture,
-    RangeMask, Segment,
+    Adjustment, Blend, ComputedMask, FinishKind, InputRead, LayerKind, LuminanceTarget, MaskPart,
+    Picture, RangeMask, Segment,
 };
 use crate::space::WorkingSpace;
 use crate::{Error, LinearImage, ReferenceRegion, Result};
@@ -126,19 +126,27 @@ pub fn render_image(
 }
 
 /// A painted mask over `region`, row after row, from 0 to 1: its strokes
-/// drawn as the compositor draws them, each segment in order. A host uses
-/// it to know where a step applies, such as a histogram of a masked step's
-/// area.
-pub fn paint_mask(segments: &[Segment], region: ReferenceRegion) -> Vec<f32> {
+/// and gradients drawn as the compositor draws them, each part in order. A
+/// host uses it to know where a step applies, such as a histogram of a
+/// masked step's area.
+pub fn paint_mask(parts: &[MaskPart], region: ReferenceRegion) -> Vec<f32> {
     let padded = Padded {
         x: region.x as i64,
         y: region.y as i64,
         width: region.width,
         height: region.height,
     };
+    painted_mask(parts, &padded)
+}
+
+/// A painted mask over the padded area: its parts drawn in order.
+fn painted_mask(parts: &[MaskPart], padded: &Padded) -> Vec<f32> {
     let mut mask = vec![0.0_f32; padded.pixels()];
-    for segment in segments {
-        draw_segment(&mut mask, &padded, segment);
+    for part in parts {
+        match part {
+            MaskPart::Stroke(segment) => draw_segment(&mut mask, padded, segment),
+            gradient => draw_gradient(&mut mask, padded, gradient),
+        }
     }
     mask
 }
@@ -342,7 +350,8 @@ impl Plan {
             + stacked_heals;
         // A Tone step that reads neighborhoods reads that far around, in
         // a picture an earlier such step already read around; a multiscale
-        // step reads its wide window.
+        // step reads its wide window, and an unsharp mask its Gaussian and
+        // its window.
         let local = steps()
             .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
             .count()
@@ -350,6 +359,12 @@ impl Plan {
             + steps()
                 .filter_map(|kind| match kind {
                     FinishKind::Multiscale(step) if step.is_local() => Some(step.windows()[0]),
+                    _ => None,
+                })
+                .sum::<usize>()
+            + steps()
+                .filter_map(|kind| match kind {
+                    FinishKind::Unsharp(step) if step.is_local() => Some(step.reach()),
                     _ => None,
                 })
                 .sum::<usize>();
@@ -384,13 +399,7 @@ impl Plan {
         let masks: Vec<Vec<f32>> = picture
             .masks
             .iter()
-            .map(|segments| {
-                let mut mask = vec![0.0_f32; padded.pixels()];
-                for segment in segments {
-                    draw_segment(&mut mask, &padded, segment);
-                }
-                mask
-            })
+            .map(|parts| painted_mask(parts, &padded))
             .collect();
         let read = |read: &InputRead| -> Vec<f32> {
             let mut samples: Vec<f32> = match read.blended {
@@ -989,6 +998,19 @@ fn apply_step(
                     *pixel = cover_mix(*pixel, mapped, cover[at]);
                 });
         }
+        FinishKind::Unsharp(step) if step.is_local() => {
+            let measured = crate::multiscale::luminances(rgb, space);
+            let around = crate::sharpen::surroundings(&measured, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let sharpened = step.apply_around(*pixel, measured[at], &around[at], space);
+                    *pixel = cover_mix(*pixel, sharpened, cover[at]);
+                });
+        }
         kind => {
             let adjusted = adjust_finish(kind, rgb, space);
             for (at, (pixel, new)) in rgb
@@ -1143,6 +1165,26 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                         });
                 }
             }
+            FinishKind::Unsharp(step) if step.is_local() => {
+                // The surroundings are of the picture as the steps before
+                // left it, heals left out, as a local Tone step's are.
+                let measured = crate::multiscale::luminances(&plain, picture.space);
+                let around =
+                    crate::sharpen::surroundings(&measured, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let sharpened =
+                                step.apply_around(*pixel, measured[at], &around[at], picture.space);
+                            *pixel = cover_mix(*pixel, sharpened, cover(at));
+                        });
+                }
+            }
             kind => {
                 for buffer in [&mut out, &mut plain] {
                     let adjusted = adjust_finish(kind, buffer, picture.space);
@@ -1222,7 +1264,18 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
                 .flat_map(|pixel| step.apply(*pixel, space))
                 .collect()
         }
-        FinishKind::Heal { .. } => rgb.to_vec(),
+        FinishKind::WhiteBalance(balance) if balance.is_identity() => rgb.to_vec(),
+        FinishKind::WhiteBalance(balance) => {
+            let gains = balance.gains(space);
+            rgb.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|pixel| crate::white_balance::apply_gains(*pixel, gains))
+                .collect()
+        }
+        // An unsharp mask that changes the picture reads each pixel's
+        // surroundings, and is applied where they are measured.
+        FinishKind::Unsharp(_) | FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }
 
@@ -1319,12 +1372,6 @@ fn draw_segment(mask: &mut [f32], padded: &Padded, segment: &Segment) {
         clip(top, padded.y, padded.height),
         clip(bottom.ceil() + 1.0, padded.y, padded.height),
     );
-    let delta = [
-        segment.to[0] - segment.from[0],
-        segment.to[1] - segment.from[1],
-    ];
-    let length_squared = (delta[0] * delta[0] + delta[1] * delta[1]).max(0.0001);
-    let inner = radius * segment.hardness.clamp(0.0, 1.0);
     for y in y0..y1 {
         for x in x0..x1 {
             // The pixel's center in the picture's coordinates.
@@ -1332,22 +1379,7 @@ fn draw_segment(mask: &mut [f32], padded: &Padded, segment: &Segment) {
                 (padded.x + x as i64) as f32 + 0.5,
                 (padded.y + y as i64) as f32 + 0.5,
             ];
-            let along = (((doc[0] - segment.from[0]) * delta[0]
-                + (doc[1] - segment.from[1]) * delta[1])
-                / length_squared)
-                .clamp(0.0, 1.0);
-            let nearest = [
-                segment.from[0] + delta[0] * along,
-                segment.from[1] + delta[1] * along,
-            ];
-            let distance = ((doc[0] - nearest[0]).powi(2) + (doc[1] - nearest[1]).powi(2)).sqrt();
-            let coverage = if distance >= radius {
-                0.0
-            } else if distance <= inner {
-                1.0
-            } else {
-                1.0 - smoothstep(inner, radius, distance)
-            };
+            let coverage = segment.coverage(doc);
             if coverage <= 0.0 {
                 continue;
             }
@@ -1355,6 +1387,24 @@ fn draw_segment(mask: &mut [f32], padded: &Padded, segment: &Segment) {
             mask[at] = segment.painted(mask[at], coverage);
         }
     }
+}
+
+/// A gradient over a mask: its coverage at each pixel's center, blended
+/// over what the mask holds. A gradient covers the whole picture, so every
+/// pixel of the area is drawn.
+fn draw_gradient(mask: &mut [f32], padded: &Padded, gradient: &MaskPart) {
+    use rayon::prelude::*;
+    mask.par_chunks_mut(padded.width)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, value) in row.iter_mut().enumerate() {
+                let doc = [
+                    (padded.x + x as i64) as f32 + 0.5,
+                    (padded.y + y as i64) as f32 + 0.5,
+                ];
+                *value = gradient.painted(*value, gradient.coverage(doc));
+            }
+        });
 }
 
 /// `color` and `layer` mixed by `cover`: `layer` itself where it covers in
@@ -1377,11 +1427,6 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::screen;
@@ -1389,8 +1434,11 @@ mod tests {
     #[test]
     fn a_stroke_at_part_strength_is_that_strength_along_its_whole_length() {
         use crate::ReferenceRegion;
-        use crate::picture::{Segment, SegmentBlend};
-        use crate::render::paint_mask;
+        use crate::picture::{MaskPart, Segment, SegmentBlend};
+        let paint_mask = |segments: &[Segment], region| {
+            let parts: Vec<MaskPart> = segments.iter().copied().map(MaskPart::from).collect();
+            crate::render::paint_mask(&parts, region)
+        };
         let region = ReferenceRegion {
             x: 0,
             y: 0,

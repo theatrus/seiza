@@ -4,7 +4,7 @@
 
 use seiza_compose::picture::{
     Adjustment, Blend, ComputedMask, FinishKind, FinishStep, InputRead, Layer, LayerHeal,
-    LayerKind, LuminanceTarget, Picture, Segment, Transfer, TransferStage,
+    LayerKind, LuminanceTarget, MaskPart, Picture, Segment, Transfer, TransferStage,
 };
 use seiza_compose::tone::Tone;
 use seiza_stacking::{LinearImage, ReferenceRegion};
@@ -74,32 +74,34 @@ pub fn whole(image: &LinearImage) -> ReferenceRegion {
     }
 }
 
-pub fn stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<Segment> {
-    vec![Segment {
+pub fn stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<MaskPart> {
+    vec![MaskPart::Stroke(Segment {
         from,
         to,
         radius,
         hardness: 0.4,
         value: 1.0,
         ..Segment::default()
-    }]
+    })]
 }
 
 /// A stroke painted at part strength in two overlapping segments, which
 /// raise the mask to `value` once, then an eraser across it that lowers
 /// the mask to `floor`, then a segment that moves the mask toward 1 again:
 /// the three blends in an order that matters.
-pub fn layered_stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<Segment> {
+pub fn layered_stroke(from: [f32; 2], to: [f32; 2], radius: f32) -> Vec<MaskPart> {
     use seiza_compose::picture::SegmentBlend;
     let middle = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
     let across = [to[1] - from[1], from[0] - to[0]];
-    let segment = |from, to, value, blend| Segment {
-        from,
-        to,
-        radius,
-        hardness: 0.4,
-        value,
-        blend,
+    let segment = |from, to, value, blend| {
+        MaskPart::Stroke(Segment {
+            from,
+            to,
+            radius,
+            hardness: 0.4,
+            value,
+            blend,
+        })
     };
     vec![
         segment(from, middle, 0.6, SegmentBlend::Raise),

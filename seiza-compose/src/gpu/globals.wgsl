@@ -66,9 +66,10 @@ struct LayeredStep {
 // One step of the Finish stage.
 struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
-    // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step.
-    // y: amount; for tone and color, exposure; for a tone curve, 1 when
-    // it changes nothing. z: the mask layer that limits the step, or -1
+    // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
+    // 10 a white balance, 11 an unsharp mask.
+    // y: amount; for tone and color, exposure; for a tone curve or a white
+    // balance, 1 when it changes nothing. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
@@ -77,15 +78,18 @@ struct FinishStep {
     // contrast, highlights, shadows, whites. For a tone curve, z: its row
     // of the stretch table, w: 1 when it maps luminance. For a multiscale
     // step: where it starts, its detail gain, the share of its change that
-    // is a lift into the headroom, and 1 for HDR to SDR.
+    // is a lift into the headroom, and 1 for HDR to SDR. For an unsharp
+    // mask, x: its threshold, y: the variance its masking gives half the
+    // step.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
     // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
     // value at SDR white, y: the slope it continues with above white. For
-    // a multiscale step, x: the peak of the picture it works on.
+    // a multiscale step, x: the peak of the picture it works on. For a
+    // white balance, rgb: the gains of the light of red, green and blue.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation. z: for tone and color
-    // and for a multiscale step, the step's layer in
+    // and for a multiscale step or an unsharp mask, the step's layer in
     // the local passes' textures counted from 1, or 0 when it reads none,
     // w: the variance of
     // fine detail Texture treats as half noise.
@@ -184,7 +188,8 @@ struct Globals {
     computed: array<ComputedMask, 8>,
     // x: the Finish step whose neighborhoods the local passes are
     // measuring, or -1. y: the half-width of the local window, z: of the detail window,
-    // both in surface pixels.
+    // both in surface pixels. w: for an unsharp mask, the standard
+    // deviation of its Gaussian in surface pixels, whose half-width is y.
     local: vec4f,
     // The part of the targets this draw fills: x, y, width and height. A
     // window reads only pixels inside it.
@@ -673,6 +678,44 @@ fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: Finis
     return clamp(color * scale, vec3f(0.0), vec3f(limit));
 }
 
+// A white balance, as `white_balance::apply_gains` in Rust: the light of
+// each channel times its gain. A negative value is mapped as its positive
+// twin and keeps its sign, and nothing is clipped.
+fn white_balance(color: vec3f, step: FinishStep) -> vec3f {
+    let size = abs(color);
+    let light = vec3f(curve_light(size.r), curve_light(size.g), curve_light(size.b))
+        * step.shift.rgb;
+    return sign(color) * vec3f(curve_value(light.r), curve_value(light.g), curve_value(light.b));
+}
+
+// An unsharp mask with a pixel's surroundings, as
+// `ResolvedUnsharp::apply_around` in Rust. `measured` is the luminance the
+// surroundings were measured with at this pixel, `blurred` its Gaussian
+// blur there, and `around` the window's mean, mean square, least and
+// greatest luminance.
+fn unsharp(color: vec3f, measured: f32, blurred: f32, around: vec4f, step: FinishStep) -> vec3f {
+    let detail = measured - blurred;
+    let cored = sign(detail) * max(abs(detail) - step.heal.x, 0.0);
+    var weight = 1.0;
+    if step.heal.y > 0.0 {
+        let variance = max(around.y - around.x * around.x, 0.0);
+        weight = variance / (variance + step.heal.y);
+    }
+    let change = step.kind.y * weight * cored;
+    if change == 0.0 {
+        return color;
+    }
+    let own = dot(color, globals.luma.xyz);
+    let sharpened = min(max(own + change, min(around.z, own)), max(around.w, own));
+    if sharpened == own {
+        return color;
+    }
+    if own > 1.0e-8 {
+        return color * (max(sharpened, 0.0) / own);
+    }
+    return color + vec3f(sharpened - own);
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -688,6 +731,17 @@ fn alone(color: vec3f) -> array<vec4f, 2> {
 // Tone step or a multiscale step with each pixel's own means. The Finish pass and a step in the stack of layers
 // both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    if step.kind.x > 10.5 {
+        // An unsharp mask of a pixel alone changes nothing.
+        return color;
+    }
+    if step.kind.x > 9.5 {
+        // A white balance at 0 and 0 leaves the pixel as it is.
+        if step.kind.y > 0.5 {
+            return color;
+        }
+        return white_balance(color, step);
+    }
     if step.kind.x > 8.5 {
         let luminance = dot(color, globals.luma.xyz);
         let means = vec2f(luminance, luminance * luminance);

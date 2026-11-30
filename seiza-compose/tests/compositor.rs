@@ -4,7 +4,7 @@
 mod common;
 
 use common::{everything, plane, whole};
-use seiza_compose::picture::{InputRead, Layer, LayerKind, Picture, Segment, Transfer};
+use seiza_compose::picture::{InputRead, Layer, LayerKind, MaskPart, Picture, Segment, Transfer};
 use seiza_compose::render::{ImageSource, RenderOptions, render_image};
 use seiza_stacking::{LinearImage, ReferenceRegion};
 
@@ -164,14 +164,17 @@ fn a_painted_mask_limits_its_layer() {
                 })
             },
         ],
-        masks: vec![vec![Segment {
-            from: [50.0, 50.0],
-            to: [50.0, 50.0],
-            radius: 10.0,
-            hardness: 1.0,
-            value: 1.0,
-            ..Segment::default()
-        }]],
+        masks: vec![vec![
+            Segment {
+                from: [50.0, 50.0],
+                to: [50.0, 50.0],
+                radius: 10.0,
+                hardness: 1.0,
+                value: 1.0,
+                ..Segment::default()
+            }
+            .into(),
+        ]],
         ..Picture::default()
     };
     let out = render(&picture, &[&inputs[0], &inputs[1]], whole(&inputs[0]), 512);
@@ -225,14 +228,14 @@ fn a_region_past_the_inputs_is_refused() {
 #[test]
 fn a_painted_mask_on_its_own_is_the_layer_s_mask() {
     use seiza_compose::render::paint_mask;
-    let stroke = [Segment {
+    let stroke = [MaskPart::Stroke(Segment {
         from: [30.0, 40.0],
         to: [70.0, 40.0],
         radius: 8.0,
         hardness: 1.0,
         value: 1.0,
         ..Segment::default()
-    }];
+    })];
     let region = ReferenceRegion {
         x: 20,
         y: 30,

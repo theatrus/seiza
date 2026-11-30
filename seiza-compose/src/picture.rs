@@ -6,11 +6,19 @@
 //! from elsewhere, and [`FinishStep`]s change the combined picture. The
 //! `combine_*` functions build pictures of this kind; a host with a document
 //! of its own, such as PSF Studio, builds its own.
+//!
+//! A painted mask is a list of [`MaskPart`]s drawn in order: brush strokes
+//! ([`Segment`]), [`LinearGradient`]s and [`RadialGradient`]s. Each part
+//! changes the mask by its [`SegmentBlend`], so a gradient adds to, takes
+//! away from or intersects what the parts before it painted.
 
 use seiza_stretch::{
     HdrTail, LayeredMaps, ResolvedCore, ResolvedCurve, ResolvedLayered, ResolvedSampleDomain,
     StretchPlan,
 };
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 /// One stage of a [`Transfer`].
@@ -556,8 +564,9 @@ impl ComputedMask {
     }
 }
 
-/// How a segment changes the mask it is painted on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How a segment or a gradient changes the mask it is painted on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SegmentBlend {
     /// The mask moves toward `value` by the segment's coverage. Segments
     /// that overlap each move it again, so the segments of one stroke at
@@ -575,7 +584,8 @@ pub enum SegmentBlend {
 }
 
 /// One segment of a brush stroke, in the picture's pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Segment {
     pub from: [f32; 2],
     pub to: [f32; 2],
@@ -588,14 +598,607 @@ pub struct Segment {
     pub blend: SegmentBlend,
 }
 
+impl fmt::Display for SegmentBlend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Toward => "toward",
+            Self::Raise => "raise",
+            Self::Lower => "lower",
+        })
+    }
+}
+
+/// A word that is not one of [`SegmentBlend`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownSegmentBlend(pub String);
+
+impl fmt::Display for UnknownSegmentBlend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:?} is not toward, raise or lower, the ways a part changes a mask",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownSegmentBlend {}
+
+impl FromStr for SegmentBlend {
+    type Err = UnknownSegmentBlend;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        match word {
+            "toward" => Ok(Self::Toward),
+            "raise" => Ok(Self::Raise),
+            "lower" => Ok(Self::Lower),
+            other => Err(UnknownSegmentBlend(other.to_string())),
+        }
+    }
+}
+
+impl SegmentBlend {
+    /// The mask's value after a part of this blend and `value`, where the
+    /// part covers `coverage` of a pixel that held `mask`.
+    pub fn painted(self, mask: f32, value: f32, coverage: f32) -> f32 {
+        match self {
+            SegmentBlend::Toward => mask * (1.0 - coverage) + value * coverage,
+            SegmentBlend::Raise => mask.max(value * coverage),
+            SegmentBlend::Lower => mask.min(1.0 - (1.0 - value) * coverage),
+        }
+    }
+}
+
 impl Segment {
     /// The mask's value after the segment, where it covers `coverage` of a
     /// pixel that held `mask`.
     pub fn painted(&self, mask: f32, coverage: f32) -> f32 {
-        match self.blend {
-            SegmentBlend::Toward => mask * (1.0 - coverage) + self.value * coverage,
-            SegmentBlend::Raise => mask.max(self.value * coverage),
-            SegmentBlend::Lower => mask.min(1.0 - (1.0 - self.value) * coverage),
+        self.blend.painted(mask, self.value, coverage)
+    }
+
+    /// How much of the point `at` the segment covers, from 0 to 1: 1 within
+    /// `radius * hardness` of the segment, falling to 0 at `radius`. A
+    /// point is in the picture's pixels, with the pixel (x, y) centered on
+    /// (x + 0.5, y + 0.5).
+    pub fn coverage(&self, at: [f32; 2]) -> f32 {
+        let radius = self.radius.max(0.0);
+        if radius <= 0.0 {
+            return 0.0;
+        }
+        let delta = [self.to[0] - self.from[0], self.to[1] - self.from[1]];
+        let length_squared = (delta[0] * delta[0] + delta[1] * delta[1]).max(0.0001);
+        let inner = radius * self.hardness.clamp(0.0, 1.0);
+        let along = (((at[0] - self.from[0]) * delta[0] + (at[1] - self.from[1]) * delta[1])
+            / length_squared)
+            .clamp(0.0, 1.0);
+        let nearest = [
+            self.from[0] + delta[0] * along,
+            self.from[1] + delta[1] * along,
+        ];
+        let distance = ((at[0] - nearest[0]).powi(2) + (at[1] - nearest[1]).powi(2)).sqrt();
+        if distance >= radius {
+            0.0
+        } else if distance <= inner {
+            1.0
+        } else {
+            1.0 - smoothstep(inner, radius, distance)
+        }
+    }
+}
+
+/// 0 at `edge0`, 1 at `edge1`, and a smooth S between them.
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How a gradient's coverage rises from 0 to 1 between its edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientEasing {
+    /// In proportion to the distance.
+    #[default]
+    Linear,
+    /// Slowly at both edges and fastest halfway, `t² (3 − 2t)`: the shape
+    /// of a brush stroke's soft edge.
+    Smooth,
+}
+
+impl GradientEasing {
+    /// The coverage at the share `along` of the way between the edges. A
+    /// share outside 0 to 1 is held to it.
+    pub fn ease(self, along: f32) -> f32 {
+        let along = along.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => along,
+            Self::Smooth => along * along * (3.0 - 2.0 * along),
+        }
+    }
+}
+
+impl fmt::Display for GradientEasing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Linear => "linear",
+            Self::Smooth => "smooth",
+        })
+    }
+}
+
+/// A word that is not one of [`GradientEasing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownGradientEasing(pub String);
+
+impl fmt::Display for UnknownGradientEasing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{:?} is neither linear nor smooth, the ways a gradient rises",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownGradientEasing {}
+
+impl FromStr for GradientEasing {
+    type Err = UnknownGradientEasing;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        match word {
+            "linear" => Ok(Self::Linear),
+            "smooth" => Ok(Self::Smooth),
+            other => Err(UnknownGradientEasing(other.to_string())),
+        }
+    }
+}
+
+/// A setting that a step or a mask part cannot be drawn with as given: it
+/// is not a finite number, or it is outside its range. A render does not
+/// fail on one: it holds the setting to its range, as `held` gives it. A
+/// host checks settings a person or a file gives it with `checked`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingOutOfRange {
+    /// The setting, as its control table or its field names it.
+    pub setting: &'static str,
+    pub value: f32,
+    pub low: f32,
+    pub high: f32,
+}
+
+impl SettingOutOfRange {
+    /// `Ok` when `value` is a finite number from `low` to `high`.
+    pub fn check(setting: &'static str, value: f32, low: f32, high: f32) -> Result<(), Self> {
+        if value.is_finite() && value >= low && value <= high {
+            Ok(())
+        } else {
+            Err(Self {
+                setting,
+                value,
+                low,
+                high,
+            })
+        }
+    }
+}
+
+impl fmt::Display for SettingOutOfRange {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            setting,
+            value,
+            low,
+            high,
+        } = self;
+        if !value.is_finite() {
+            write!(
+                formatter,
+                "{setting} is {value}, which is not a finite number"
+            )
+        } else if low.is_finite() && high.is_finite() {
+            write!(formatter, "{setting} is {value}, outside {low} to {high}")
+        } else if low.is_finite() {
+            write!(formatter, "{setting} is {value}, below {low}")
+        } else {
+            write!(formatter, "{setting} is {value}, above {high}")
+        }
+    }
+}
+
+impl std::error::Error for SettingOutOfRange {}
+
+/// The shortest a gradient's length or radius is drawn, in pixels, so a
+/// gradient whose points coincide is a hard edge and not a division by 0.
+pub const SHORTEST_GRADIENT: f32 = 1.0e-3;
+
+/// A linear gradient as a part of a painted mask: its coverage is 0 on the
+/// line through `start`, 1 on the line through `end`, both at right angles
+/// to the segment from `start` to `end`, and rises between them by
+/// `easing`. Before the start line it is 0, and past the end line 1.
+///
+/// The points are in the picture's pixels, as a stroke's are, with the
+/// pixel (x, y) centered on (x + 0.5, y + 0.5): a crop or a view of the
+/// picture does not move them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinearGradient {
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    pub easing: GradientEasing,
+    /// The level the mask moves to where the gradient covers, as a
+    /// segment's `value`.
+    pub value: f32,
+    pub blend: SegmentBlend,
+}
+
+impl Default for LinearGradient {
+    /// A gradient that adds to the mask, with both points at the origin.
+    fn default() -> Self {
+        Self {
+            start: [0.0; 2],
+            end: [0.0; 2],
+            easing: GradientEasing::Linear,
+            value: 1.0,
+            blend: SegmentBlend::Toward,
+        }
+    }
+}
+
+impl LinearGradient {
+    /// A gradient from `start` to `end` that adds to the mask.
+    pub fn new(start: [f32; 2], end: [f32; 2]) -> Self {
+        Self {
+            start,
+            end,
+            ..Self::default()
+        }
+    }
+
+    /// Where `at` is between the start line and the end line: 0 on the
+    /// start line, 1 on the end line, less before the first and more past
+    /// the second. A host finds which line a pointer is near with it.
+    pub fn along(&self, at: [f32; 2]) -> f32 {
+        let delta = [self.end[0] - self.start[0], self.end[1] - self.start[1]];
+        let length_squared =
+            (delta[0] * delta[0] + delta[1] * delta[1]).max(SHORTEST_GRADIENT * SHORTEST_GRADIENT);
+        ((at[0] - self.start[0]) * delta[0] + (at[1] - self.start[1]) * delta[1]) / length_squared
+    }
+
+    /// How much of the point `at` the gradient covers, from 0 to 1.
+    pub fn coverage(&self, at: [f32; 2]) -> f32 {
+        self.easing.ease(self.along(at))
+    }
+
+    /// The gradient that covers what this one does not: its points
+    /// exchanged. Its coverage is 1 minus this one's.
+    pub fn inverted(self) -> Self {
+        Self {
+            start: self.end,
+            end: self.start,
+            ..self
+        }
+    }
+
+    /// The gradient's length in pixels.
+    pub fn length(&self) -> f32 {
+        (self.end[0] - self.start[0]).hypot(self.end[1] - self.start[1])
+    }
+
+    /// The two ends of the start line and of the end line, each `reach`
+    /// pixels either side of its point: what a host draws as the
+    /// gradient's guides. With points that coincide, the lines run along
+    /// the x axis.
+    pub fn lines(&self, reach: f32) -> [[[f32; 2]; 2]; 2] {
+        let length = self.length();
+        let across = if length > SHORTEST_GRADIENT {
+            [
+                -(self.end[1] - self.start[1]) / length,
+                (self.end[0] - self.start[0]) / length,
+            ]
+        } else {
+            [1.0, 0.0]
+        };
+        [self.start, self.end].map(|point| {
+            [
+                [point[0] - across[0] * reach, point[1] - across[1] * reach],
+                [point[0] + across[0] * reach, point[1] + across[1] * reach],
+            ]
+        })
+    }
+
+    /// The part that adds the gradient to a mask `m`: with the gradient's
+    /// coverage `c`, the mask becomes `1 − (1 − m)(1 − c)`.
+    pub fn added(self) -> MaskPart {
+        MaskPart::from(self).with(1.0, SegmentBlend::Toward)
+    }
+
+    /// The part that takes the gradient away from a mask: `m (1 − c)`.
+    pub fn subtracted(self) -> MaskPart {
+        MaskPart::from(self).with(0.0, SegmentBlend::Toward)
+    }
+
+    /// The part that intersects a mask with the gradient: `m c`. It is the
+    /// gradient's inverse, taken away.
+    pub fn intersected(self) -> MaskPart {
+        self.inverted().subtracted()
+    }
+
+    /// `Ok` when the gradient's points are finite and its value is from 0
+    /// to 1.
+    pub fn checked(&self) -> Result<(), SettingOutOfRange> {
+        let any = f32::INFINITY;
+        SettingOutOfRange::check("start x", self.start[0], -any, any)?;
+        SettingOutOfRange::check("start y", self.start[1], -any, any)?;
+        SettingOutOfRange::check("end x", self.end[0], -any, any)?;
+        SettingOutOfRange::check("end y", self.end[1], -any, any)?;
+        SettingOutOfRange::check("value", self.value, 0.0, 1.0)
+    }
+}
+
+/// A radial gradient as a part of a painted mask: an ellipse whose
+/// coverage is 1 inside its inner edge and 0 outside its outer edge, and
+/// falls between them by `easing`. With `inverted`, the coverage is 1
+/// minus that: 0 inside and 1 outside.
+///
+/// The outer edge is the ellipse of `radii` around `center`, turned by
+/// `rotation`. The inner edge is the same ellipse scaled by
+/// `1 - feather` about the center. The points are in the picture's pixels,
+/// as a [`LinearGradient`]'s are.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RadialGradient {
+    pub center: [f32; 2],
+    /// The ellipse's half-widths along its first and its second axis, in
+    /// pixels.
+    pub radii: [f32; 2],
+    /// The angle of the first axis from the picture's x axis, in radians,
+    /// turning from x toward y: clockwise as a picture is shown, with y
+    /// down.
+    pub rotation: f32,
+    /// The share of each radius the coverage falls over, from 0 (a hard
+    /// edge) to 1 (falling all the way from the center).
+    pub feather: f32,
+    /// Whether the gradient covers outside the ellipse, not inside it.
+    pub inverted: bool,
+    pub easing: GradientEasing,
+    /// The level the mask moves to where the gradient covers, as a
+    /// segment's `value`.
+    pub value: f32,
+    pub blend: SegmentBlend,
+}
+
+impl Default for RadialGradient {
+    /// A gradient that adds to the mask inside a circle of one pixel at
+    /// the origin, falling over half its radius as a brush stroke's edge
+    /// falls.
+    fn default() -> Self {
+        Self {
+            center: [0.0; 2],
+            radii: [1.0; 2],
+            rotation: 0.0,
+            feather: 0.5,
+            inverted: false,
+            easing: GradientEasing::Smooth,
+            value: 1.0,
+            blend: SegmentBlend::Toward,
+        }
+    }
+}
+
+impl RadialGradient {
+    /// A gradient that adds to the mask inside the ellipse of `radii`
+    /// around `center`.
+    pub fn new(center: [f32; 2], radii: [f32; 2]) -> Self {
+        Self {
+            center,
+            radii,
+            ..Self::default()
+        }
+    }
+
+    /// The directions of the ellipse's first and second axes, each of
+    /// length 1.
+    pub fn axes(&self) -> [[f32; 2]; 2] {
+        let (sine, cosine) = self.rotation.sin_cos();
+        [[cosine, sine], [-sine, cosine]]
+    }
+
+    /// How far `at` is from the center, as a share of the way to the
+    /// outer edge in its direction: 0 at the center, `1 - feather` on the
+    /// inner edge, 1 on the outer edge. A host finds which edge a pointer
+    /// is near with it.
+    pub fn distance(&self, at: [f32; 2]) -> f32 {
+        let [first, second] = self.axes();
+        let offset = [at[0] - self.center[0], at[1] - self.center[1]];
+        let u = (offset[0] * first[0] + offset[1] * first[1])
+            / self.radii[0].abs().max(SHORTEST_GRADIENT);
+        let v = (offset[0] * second[0] + offset[1] * second[1])
+            / self.radii[1].abs().max(SHORTEST_GRADIENT);
+        (u * u + v * v).sqrt()
+    }
+
+    /// How much of the point `at` the gradient covers, from 0 to 1.
+    pub fn coverage(&self, at: [f32; 2]) -> f32 {
+        let inner = 1.0 - self.feather.clamp(0.0, 1.0);
+        let along = (self.distance(at) - inner) / (1.0 - inner).max(1.0e-6);
+        let outside = self.easing.ease(along);
+        if self.inverted {
+            outside
+        } else {
+            1.0 - outside
+        }
+    }
+
+    /// The gradient that covers what this one does not. Its coverage is 1
+    /// minus this one's.
+    pub fn inverted(self) -> Self {
+        Self {
+            inverted: !self.inverted,
+            ..self
+        }
+    }
+
+    /// The four points where the axes meet the outer edge: the first
+    /// axis's two ends, then the second's. A host draws its handles there.
+    pub fn handles(&self) -> [[f32; 2]; 4] {
+        self.edge_points(1.0)
+    }
+
+    /// The same four points on the inner edge, where the coverage starts
+    /// to fall.
+    pub fn inner_handles(&self) -> [[f32; 2]; 4] {
+        self.edge_points(1.0 - self.feather.clamp(0.0, 1.0))
+    }
+
+    fn edge_points(&self, share: f32) -> [[f32; 2]; 4] {
+        let [first, second] = self.axes();
+        let reach = [self.radii[0].abs() * share, self.radii[1].abs() * share];
+        let point = |axis: [f32; 2], by: f32| {
+            [self.center[0] + axis[0] * by, self.center[1] + axis[1] * by]
+        };
+        [
+            point(first, reach[0]),
+            point(first, -reach[0]),
+            point(second, reach[1]),
+            point(second, -reach[1]),
+        ]
+    }
+
+    /// The point on the outer edge at `angle` radians around the ellipse
+    /// from its first axis: what a host draws the ellipse's outline from.
+    /// `share` scales the ellipse about its center; `1 - feather` gives
+    /// the inner edge.
+    pub fn edge_point(&self, angle: f32, share: f32) -> [f32; 2] {
+        let [first, second] = self.axes();
+        let u = self.radii[0].abs() * share * angle.cos();
+        let v = self.radii[1].abs() * share * angle.sin();
+        [
+            self.center[0] + first[0] * u + second[0] * v,
+            self.center[1] + first[1] * u + second[1] * v,
+        ]
+    }
+
+    /// The part that adds the gradient to a mask `m`: with the gradient's
+    /// coverage `c`, the mask becomes `1 − (1 − m)(1 − c)`.
+    pub fn added(self) -> MaskPart {
+        MaskPart::from(self).with(1.0, SegmentBlend::Toward)
+    }
+
+    /// The part that takes the gradient away from a mask: `m (1 − c)`.
+    pub fn subtracted(self) -> MaskPart {
+        MaskPart::from(self).with(0.0, SegmentBlend::Toward)
+    }
+
+    /// The part that intersects a mask with the gradient: `m c`. It is the
+    /// gradient's inverse, taken away.
+    pub fn intersected(self) -> MaskPart {
+        self.inverted().subtracted()
+    }
+
+    /// `Ok` when the gradient's center and rotation are finite, its radii
+    /// are above 0, and its feather and value are from 0 to 1.
+    pub fn checked(&self) -> Result<(), SettingOutOfRange> {
+        let any = f32::INFINITY;
+        SettingOutOfRange::check("center x", self.center[0], -any, any)?;
+        SettingOutOfRange::check("center y", self.center[1], -any, any)?;
+        SettingOutOfRange::check("first radius", self.radii[0], SHORTEST_GRADIENT, any)?;
+        SettingOutOfRange::check("second radius", self.radii[1], SHORTEST_GRADIENT, any)?;
+        SettingOutOfRange::check("rotation", self.rotation, -any, any)?;
+        SettingOutOfRange::check("feather", self.feather, 0.0, 1.0)?;
+        SettingOutOfRange::check("value", self.value, 0.0, 1.0)
+    }
+}
+
+/// One part of a painted mask: a brush segment or a gradient. A mask's
+/// parts are drawn in order, each changing what the parts before it left
+/// by its [`SegmentBlend`] and value.
+///
+/// With `m` the mask so far and `c` a part's coverage,
+/// [`SegmentBlend::Toward`] with a value of 1 adds the part,
+/// `1 − (1 − m)(1 − c)`, and with a value of 0 takes it away, `m (1 − c)`.
+/// Taking away a gradient's inverse intersects the mask with the gradient,
+/// `m c`. [`LinearGradient::added`], [`LinearGradient::subtracted`] and
+/// [`LinearGradient::intersected`] build those parts, as
+/// [`RadialGradient`]'s methods of the same names do.
+/// [`SegmentBlend::Raise`] and [`SegmentBlend::Lower`] give the larger and
+/// the smaller in place of the products, as they do for a stroke.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaskPart {
+    Stroke(Segment),
+    Linear(LinearGradient),
+    Radial(RadialGradient),
+}
+
+impl From<Segment> for MaskPart {
+    fn from(segment: Segment) -> Self {
+        Self::Stroke(segment)
+    }
+}
+
+impl From<LinearGradient> for MaskPart {
+    fn from(gradient: LinearGradient) -> Self {
+        Self::Linear(gradient)
+    }
+}
+
+impl From<RadialGradient> for MaskPart {
+    fn from(gradient: RadialGradient) -> Self {
+        Self::Radial(gradient)
+    }
+}
+
+impl MaskPart {
+    /// How much of the point `at` the part covers, from 0 to 1.
+    pub fn coverage(&self, at: [f32; 2]) -> f32 {
+        match self {
+            Self::Stroke(segment) => segment.coverage(at),
+            Self::Linear(gradient) => gradient.coverage(at),
+            Self::Radial(gradient) => gradient.coverage(at),
+        }
+    }
+
+    /// The level the mask moves to where the part covers.
+    pub fn value(&self) -> f32 {
+        match self {
+            Self::Stroke(segment) => segment.value,
+            Self::Linear(gradient) => gradient.value,
+            Self::Radial(gradient) => gradient.value,
+        }
+    }
+
+    /// How the part changes the mask.
+    pub fn blend(&self) -> SegmentBlend {
+        match self {
+            Self::Stroke(segment) => segment.blend,
+            Self::Linear(gradient) => gradient.blend,
+            Self::Radial(gradient) => gradient.blend,
+        }
+    }
+
+    /// The mask's value after the part, where it covers `coverage` of a
+    /// pixel that held `mask`.
+    pub fn painted(&self, mask: f32, coverage: f32) -> f32 {
+        self.blend().painted(mask, self.value(), coverage)
+    }
+
+    /// The part with this value and blend.
+    pub fn with(self, value: f32, blend: SegmentBlend) -> Self {
+        match self {
+            Self::Stroke(segment) => Self::Stroke(Segment {
+                value,
+                blend,
+                ..segment
+            }),
+            Self::Linear(gradient) => Self::Linear(LinearGradient {
+                value,
+                blend,
+                ..gradient
+            }),
+            Self::Radial(gradient) => Self::Radial(RadialGradient {
+                value,
+                blend,
+                ..gradient
+            }),
         }
     }
 }
@@ -677,6 +1280,13 @@ pub enum FinishKind {
     /// white or lifts it into the headroom, or HDR to SDR, which leaves
     /// nothing above SDR white. It reads each pixel's surroundings.
     Multiscale(crate::multiscale::Multiscale),
+    /// A white balance: Temperature and Tint, as gains of the light of red,
+    /// green and blue. Values above SDR white and below 0 are scaled as
+    /// those between and are not clipped.
+    WhiteBalance(crate::white_balance::WhiteBalance),
+    /// An unsharp mask of the luminance, with each pixel's color kept. It
+    /// reads each pixel's surroundings.
+    Unsharp(crate::sharpen::UnsharpMask),
     /// Where the step's mask is painted, the picture from `offset` pixels
     /// away, with `shift` added, and with `matched`, an amount that varies
     /// over the stroke so the copy meets the place healed all along it.
@@ -716,8 +1326,9 @@ pub struct Picture {
     /// The layers, bottom first.
     pub layers: Vec<Layer>,
     pub computed: Vec<ComputedMask>,
-    /// Painted masks: each a stroke's segments, in the order painted.
-    pub masks: Vec<Vec<Segment>>,
+    /// Painted masks: each a list of brush segments and gradients, drawn in
+    /// that order.
+    pub masks: Vec<Vec<MaskPart>>,
     pub heals: Vec<LayerHeal>,
     pub finish: Vec<FinishStep>,
     /// The primaries of the picture's colors: its layers' colors, the

@@ -412,14 +412,17 @@ mod tests {
             masks: strokes
                 .iter()
                 .map(|(from, to)| {
-                    vec![Segment {
-                        from: *from,
-                        to: *to,
-                        radius,
-                        hardness: 0.4,
-                        value: 1.0,
-                        ..Segment::default()
-                    }]
+                    vec![
+                        Segment {
+                            from: *from,
+                            to: *to,
+                            radius,
+                            hardness: 0.4,
+                            value: 1.0,
+                            ..Segment::default()
+                        }
+                        .into(),
+                    ]
                 })
                 .collect(),
             heals: vec![

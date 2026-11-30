@@ -112,12 +112,12 @@ pub fn within_gamut(light: [f32; 3], weights: [f32; 3]) -> [f32; 3] {
 }
 
 /// The extended sRGB decode, mirrored for negative values.
-fn signed_decode(value: f32) -> f32 {
+pub(crate) fn signed_decode(value: f32) -> f32 {
     extended_srgb_decode(value.abs()).copysign(value)
 }
 
 /// The extended sRGB encode, mirrored for negative light.
-fn signed_encode(light: f32) -> f32 {
+pub(crate) fn signed_encode(light: f32) -> f32 {
     extended_srgb_encode(light.abs()).copysign(light)
 }
 
