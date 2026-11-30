@@ -116,6 +116,7 @@ fn spectral_model(
         } else {
             SpectralWhite::Star
         },
+        stars: Default::default(),
     };
     model.validate()?;
     Ok(Some(model))
@@ -337,6 +338,7 @@ fn gaia_input(
                 g: star.g,
                 bp_rp: star.bp_rp(),
                 ruwe: star.ruwe,
+                source_id: None,
             })
             .collect(),
         epoch,

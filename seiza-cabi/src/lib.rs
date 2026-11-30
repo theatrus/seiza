@@ -3065,6 +3065,26 @@ struct GaiaSourceJson {
     /// [`seiza_gaia_photometry_catalog_cone_json`] gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bp_rp: Option<f32>,
+    /// Gaia DR3 `source_id`, which finds the star's XP spectrum among the
+    /// options' `xpSpectra`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_id: Option<i64>,
+}
+
+/// A star's Gaia DR3 XP spectrum: its fluxes per nanometre at
+/// `wavelengths`, in nanometres.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct XpSpectrumJson {
+    source_id: i64,
+    /// The star's J2016.0 position, which finds a source given without a
+    /// `sourceId`, such as the offline catalog's.
+    #[serde(default)]
+    ra: Option<f64>,
+    #[serde(default)]
+    dec: Option<f64>,
+    wavelengths: Vec<f32>,
+    flux: Vec<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -3086,6 +3106,9 @@ struct ColorCalibrationOptionsJson {
     /// The channels' filter and sensor curves, for a spectrophotometric
     /// calibration.
     spectral: Option<SpectralModelJson>,
+    /// Gaia XP spectra of some of the stars, for a spectral calibration:
+    /// those stars are predicted from them rather than from black bodies.
+    xp_spectra: Option<Vec<XpSpectrumJson>>,
 }
 
 /// A curve by the name Seiza ships it under (`seiza-compose`'s
@@ -3127,6 +3150,10 @@ struct SpectralModelJson {
     /// `star` (the default) or `equal_line_flux`.
     #[serde(default)]
     white: seiza_compose::spectral::SpectralWhite,
+    /// The spectrum of a star without an XP spectrum: `gaia_black_body`
+    /// (the default) or `dwarf_sequence`.
+    #[serde(default)]
+    stars: seiza_compose::spectral::StarSpectra,
 }
 
 impl SpectralModelJson {
@@ -3145,6 +3172,7 @@ impl SpectralModelJson {
                 band(&self.passbands[2])?,
             ],
             white: self.white,
+            stars: self.stars,
         })
     }
 }
@@ -3170,6 +3198,8 @@ struct ColorStarMeasurementJson {
     flux: [f64; 3],
     /// Whether the red and the blue fit kept the star.
     used: [bool; 2],
+    /// Whether the star's XP spectrum predicted its colours.
+    xp_spectrum: bool,
 }
 
 #[derive(Serialize)]
@@ -3188,6 +3218,7 @@ struct ColorCalibrationJson {
     aperture_correction: [f64; 3],
     stars_offered: usize,
     stars_measured: usize,
+    stars_with_spectra: usize,
     measurements: Vec<ColorStarMeasurementJson>,
 }
 
@@ -3203,6 +3234,7 @@ impl GaiaSourceJson {
                 .bp_rp
                 .or_else(|| self.bp.zip(self.rp).map(|(bp, rp)| bp - rp)),
             ruwe: self.ruwe,
+            source_id: self.source_id,
         }
     }
 }
@@ -3220,7 +3252,23 @@ impl ColorCalibrationOptionsJson {
                 .model()
                 .map_err(|error| format!("invalid colour calibration options: {error}"))?;
         }
+        options
+            .star_spectra()
+            .map_err(|error| format!("invalid colour calibration options: {error}"))?;
         Ok(options)
+    }
+
+    /// The XP spectra.
+    fn star_spectra(&self) -> Result<seiza_compose::GaiaSpectra, String> {
+        self.xp_spectra
+            .iter()
+            .flatten()
+            .map(|spectrum| {
+                seiza_compose::spectral::SampledSpectrum::new(&spectrum.wavelengths, &spectrum.flux)
+                    .map(|sampled| (spectrum.source_id, spectrum.ra.zip(spectrum.dec), sampled))
+                    .map_err(|error| format!("source {}: {error}", spectrum.source_id))
+            })
+            .collect()
     }
 
     fn calibration_options(&self) -> seiza_compose::ColorCalibrationOptions {
@@ -3244,6 +3292,7 @@ impl ColorCalibrationOptionsJson {
                 .spectral
                 .as_ref()
                 .and_then(|spectral| spectral.model().ok()),
+            star_spectra: std::sync::Arc::new(self.star_spectra().unwrap_or_default()),
         }
     }
 }
@@ -3269,6 +3318,7 @@ impl ColorCalibrationJson {
             aperture_correction: calibration.aperture_correction,
             stars_offered: calibration.stars_offered,
             stars_measured: calibration.stars_measured,
+            stars_with_spectra: calibration.stars_with_spectra,
             measurements: calibration
                 .measurements
                 .iter()
@@ -3279,6 +3329,7 @@ impl ColorCalibrationJson {
                     bp_rp: star.bp_rp,
                     flux: star.flux,
                     used: star.used,
+                    xp_spectrum: star.xp_spectrum,
                 })
                 .collect(),
         }
@@ -3453,6 +3504,7 @@ pub unsafe extern "C" fn seiza_gaia_photometry_cone_json(
                     rp: star.rp,
                     ruwe: star.ruwe,
                     bp_rp: None,
+                    source_id: None,
                 })
                 .collect::<Vec<_>>(),
         )
@@ -3507,6 +3559,7 @@ pub unsafe extern "C" fn seiza_gaia_photometry_catalog_cone_json(
                     rp: None,
                     ruwe: None,
                     bp_rp: star.calibration_bp_rp(),
+                    source_id: None,
                 })
                 .collect::<Vec<_>>(),
         )

@@ -264,6 +264,10 @@ fn gaia_sources(gaia: &[Bound<'_, PyDict>]) -> PyResult<Vec<GaiaColorSource>> {
                 g: required("g")? as f32,
                 bp_rp: bp_rp.map(|value| value as f32),
                 ruwe: number(row, "ruwe")?.map(|ruwe| ruwe as f32),
+                source_id: match row.get_item("source_id")? {
+                    Some(value) if !value.is_none() => Some(value.extract::<i64>()?),
+                    _ => None,
+                },
             })
         })
         .collect()
@@ -413,15 +417,35 @@ struct SpectralSpec {
     passbands: [PassbandSpec; 3],
     #[serde(default)]
     white: seiza_compose::spectral::SpectralWhite,
+    #[serde(default)]
+    stars: seiza_compose::spectral::StarSpectra,
+    #[serde(default)]
+    xp_spectra: Vec<XpSpectrumSpec>,
 }
 
-/// The `spectral=` dict as Seiza's model.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct XpSpectrumSpec {
+    source_id: i64,
+    #[serde(default)]
+    ra: Option<f64>,
+    #[serde(default)]
+    dec: Option<f64>,
+    wavelengths: Vec<f32>,
+    flux: Vec<f32>,
+}
+
+/// XP spectra by Gaia `source_id`, and by position.
+type StarSpectra = std::sync::Arc<seiza_compose::GaiaSpectra>;
+
+/// The `spectral=` dict as Seiza's model, with its XP spectra by Gaia
+/// `source_id`.
 fn spectral_model(
     value: Option<Bound<'_, PyAny>>,
-) -> PyResult<Option<seiza_compose::spectral::SpectralModel>> {
-    use seiza_compose::spectral::{Curve, Passband, SpectralModel};
+) -> PyResult<(Option<seiza_compose::spectral::SpectralModel>, StarSpectra)> {
+    use seiza_compose::spectral::{Curve, Passband, SampledSpectrum, SpectralModel};
     let Some(value) = value.filter(|value| !value.is_none()) else {
-        return Ok(None);
+        return Ok((None, StarSpectra::default()));
     };
     let spec: SpectralSpec = crate::convert::from_python(&value, "spectral")?;
     let curve = |spec: &CurveSpec| -> PyResult<Curve> {
@@ -441,14 +465,29 @@ fn spectral_model(
             line_nm: spec.line_nm,
         })
     };
-    Ok(Some(SpectralModel {
-        passbands: [
-            band(&spec.passbands[0])?,
-            band(&spec.passbands[1])?,
-            band(&spec.passbands[2])?,
-        ],
-        white: spec.white,
-    }))
+    let spectra = spec
+        .xp_spectra
+        .iter()
+        .map(|spectrum| {
+            SampledSpectrum::new(&spectrum.wavelengths, &spectrum.flux)
+                .map(|sampled| (spectrum.source_id, spectrum.ra.zip(spectrum.dec), sampled))
+                .map_err(|error| {
+                    PyValueError::new_err(format!("source {}: {error}", spectrum.source_id))
+                })
+        })
+        .collect::<PyResult<seiza_compose::GaiaSpectra>>()?;
+    Ok((
+        Some(SpectralModel {
+            passbands: [
+                band(&spec.passbands[0])?,
+                band(&spec.passbands[1])?,
+                band(&spec.passbands[2])?,
+            ],
+            white: spec.white,
+            stars: spec.stars,
+        }),
+        std::sync::Arc::new(spectra),
+    ))
 }
 
 /// The effective temperature in kelvins of a main sequence star of Gaia
@@ -518,6 +557,7 @@ fn calibrate_color(
     let image = linear_image(image)?;
     let sources = gaia_sources(&gaia)?;
     let wcs = wcs.wcs.clone();
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -526,7 +566,8 @@ fn calibrate_color(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let inner = py
         .detach(|| {
@@ -590,6 +631,7 @@ fn calibrate_color_image<'py>(
         epoch,
     };
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -598,7 +640,8 @@ fn calibrate_color_image<'py>(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let inner = py
         .detach(|| rust_calibrate_color_image(&mut image, wcs.as_ref(), input.colors(), &options));
@@ -679,6 +722,7 @@ fn calibrate_and_stretch(
         epoch,
     };
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -687,7 +731,8 @@ fn calibrate_and_stretch(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let result = py
         .detach(|| {
