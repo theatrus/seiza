@@ -14,6 +14,8 @@ struct Measured {
     height: usize,
 }
 fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    // Long Windows paths in a form tempfile's persist accepts.
+    let path = &*seiza_fits::long_path(path);
     use std::io::Write;
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(error)?;
     file.write_all(bytes).map_err(error)?;
