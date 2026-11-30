@@ -1144,11 +1144,41 @@ noise units:
   stars end at straight edges in places, the tiles the whole image is run
   in. The halos reach past a tile's margin.
 
-### Fourteenth run (proposed)
+### Fourteenth run: the sharp sky weighed twice as much (2026-11-30)
 
-- **X34**: X33 with the sharp sky weighed twenty times rather than ten, to
-  win back X31's nebula while keeping X33's stars. Measured as X33, and on
-  the bright ridges of the Ultracat stack X33 carved.
+X34 is X33 with the sharp sky weighed twenty times rather than ten. It ran
+its 80,000 steps without collapse, but its halo loss ended where it began.
+
+| | plain: structure | plain: halos / spikes / galaxies found | plain: galaxies stray | sharpened: structure | sharpened: cores, mean |
+|---|---|---|---|---|---|
+| X31 | 0.082 | 0.76 / 0.55 / 0.60 | 0.014 | 0.089 | 1.86 |
+| X33 | 0.156 | 0.71 / 0.63 / 0.62 | 0.015 | 0.226 | 1.01 |
+| X34 | 0.111 | 0.47 / 0.35 / 0.16 | 0.060 | 0.163 | 1.13 |
+
+Share of the light of two bright ridges on the Ultracat stack X33 carved,
+taken out (raw, then the two sharpenings):
+
+| | first ridge | second ridge |
+|---|---|---|
+| X31 | 0.008, 0.008, 0.015 | 0.053, 0.089, 0.108 |
+| X33 | 0.160, 0.201, 0.208 | 0.152, 0.328, 0.371 |
+| X34 | 0.042, 0.046, 0.071 | 0.084, 0.096, 0.106 |
+
+- **The ridges come back**, to about X31's share.
+- **The halos and galaxies go.** On the raw stacks the middle of a bright
+  star is left at up to 420 times the noise (X33: 7). The two brightest in
+  Coma keep their halos whole from 28 px out raw and 20 px sharpened, as
+  X32 did, where X33 takes them to within 2 of the sky; sharpened, they
+  leave rims of 19 to 60 from 8 to 16 px out. NGC 4738 keeps 0.63 of its
+  light.
+- The weight takes from the layers what it gives the sky. Weighing it
+  harder is not the way to keep X33's stars and X31's nebula.
+
+### Fifteenth run (proposed)
+
+- **X35**: X33 for 160,000 steps. With both banks a run has twice the
+  windows, so at 80,000 steps X33 saw each half as often as X31 saw its
+  own; longer has helped more than wider.
 
 ### Galaxies
 
