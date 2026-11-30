@@ -120,6 +120,18 @@ seiza build-data gaia --input raw/gaia --output stars-deep.bin --max-mag 17
 seiza build-blind-index --data stars-deep.bin --output blind-gaia16.idx --index-mag-limit 16
 ```
 
+Spectral colour calibration predicts a star from its own Gaia XP spectrum
+when the optional `stars-gaia-spectra.bin` is installed beside the other
+catalogs. It holds the spectra of the about 6 million stars to G 13, sampled
+every 10 nm from 400 to 800 nm (about 650 MB), with positions at the
+photometry catalog's epoch so its stars find their spectra. Build it from
+GAVO's copy of Gaia DR3 (resumable, about an hour and a half):
+
+```sh
+seiza download-data gaia-spectra --output raw/gaia-xp
+seiza build-data gaia-spectra --input raw/gaia-xp --output stars-gaia-spectra.bin
+```
+
 See the [dataset CLI reference](../seiza-cli/README.md#datasets),
 [bundle design](design/catalog-bundles.md), and
 [star identifiers](design/star-identifiers.md).

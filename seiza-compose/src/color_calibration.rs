@@ -1827,6 +1827,44 @@ mod tests {
     }
 
     #[test]
+    fn a_spectra_catalog_gives_the_spectra_of_the_stars_on_an_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stars-gaia-spectra.bin");
+        let mut builder = seiza::catalog::GaiaSpectraCatalogBuilder::new(
+            90,
+            2026.0,
+            vec![400.0, 600.0, 800.0],
+            "test",
+        );
+        let wcs = seiza::Wcs {
+            crval: (83.8, -5.4),
+            crpix: (500.0, 400.0),
+            cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
+            sip: None,
+        };
+        let on_image = wcs.pixel_to_world(100.0, 100.0);
+        let off_image = (83.8, -3.0);
+        for (source_id, (ra, dec)) in [(1, on_image), (2, off_image)] {
+            builder
+                .add(&seiza::catalog::SpectrumStar {
+                    ra,
+                    dec,
+                    g: 10.0,
+                    source_id,
+                    flux: vec![1.0, 2.0, 1.5],
+                })
+                .unwrap();
+        }
+        builder.write_to(&path).unwrap();
+        let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path).unwrap();
+        let spectra = spectra_from_catalog(&catalog, &wcs, 1000, 800);
+        assert_eq!(spectra.len(), 1);
+        assert_eq!(spectra.identify(on_image.0, on_image.1), Some(1));
+        let spectrum = spectra.get(1).unwrap();
+        assert!((spectrum.at(600.0).unwrap() - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_source_without_an_id_finds_its_spectrum_by_position() {
         let spectrum = banded_spectrum(0.8);
         let spectra: GaiaSpectra = [
