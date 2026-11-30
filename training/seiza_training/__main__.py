@@ -229,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
                                                         "the image alone")
     trains.add_argument("--name", required=True, help="the run, under STORE/models/starless/")
     trains.add_argument("--bank", type=Path, required=True, help="the train bank's directory")
+    trains.add_argument("--more-bank", type=Path, action="append", dest="more_banks", default=[],
+                        help="another train bank whose windows are drawn as the first's (a sharpened one, "
+                        "say); repeatable")
     trains.add_argument("--validation-bank", type=Path, help="a validation bank's directory")
     trains.add_argument("--way", choices=("fit", "image"), default="fit")
     trains.add_argument("--tile", type=int, default=256)
@@ -998,7 +1001,8 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       learning_rate=arguments.learning_rate, seed=arguments.seed,
                                       init_from=arguments.init_from, spike_share=arguments.spike_share,
                                       spikeless_share=arguments.spikeless_share,
-                                      galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak)
+                                      galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak,
+                                      more_banks=tuple(arguments.more_banks))
         return {"name": arguments.name, "last": record["history"][-1] if record["history"] else None}
 
     if arguments.command == "evaluate-starless":
