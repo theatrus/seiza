@@ -193,6 +193,27 @@ def test_a_short_run_beats_its_baseline(small_bank, tmp_path):
     assert (evaluation / f"{directory.name}.json").exists() and (evaluation / f"{directory.name}.png").exists()
 
 
+def test_banks_are_drawn_as_one(small_bank, tmp_path):
+    store, directory = small_bank
+    one = sm.Bank(directory)
+    both = sm.Banks([directory, directory])
+    assert both.count == 2 * one.count and len(both.records) == 2 * one.count
+    assert both.planes["input"].shape == (2 * one.count, *one.planes["input"].shape[1:])
+    np.testing.assert_array_equal(both.planes["input"][one.count + 1], one.planes["input"][1])
+    np.testing.assert_array_equal(both.planes["halos"][(one.count, slice(3, 9), slice(0, 5))],
+                                  one.planes["halos"][0, 3:9, 0:5])
+    assert both.records[one.count + 2] == one.records[2]
+    with pytest.raises(IndexError):
+        both.planes["input"][2 * one.count]
+    assert len(sm.spiky_windows(both)) == 2 * len(sm.spiky_windows(one))
+    record = sm.train(store, name="joined", bank=directory, more_banks=(directory,), validation_bank=None,
+                      settings=sm.Settings(way="fit", tile=64, width=8, levels=3, layers=True), steps=4,
+                      batch=4, log_every=2, checkpoint_every=4, where=torch.device("cpu"), spike_share=0.25)
+    assert record["history"]
+    config = json.loads((sm.run_directory(store, "joined") / "config.json").read_text())
+    assert config["windows"] == 2 * one.count and config["more_banks"] == [str(directory)]
+
+
 def with_a_halo(planes):
     """A window's planes with a halo of 20 times the noise at its middle
     added to its input and its halos."""

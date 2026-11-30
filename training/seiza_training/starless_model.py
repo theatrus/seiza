@@ -214,6 +214,46 @@ class Bank:
         self.records = json.loads((self.directory / "sources.json").read_text())
 
 
+class Joined:
+    """One plane of several banks read as one: window `index` of the whole
+    is that of the bank it falls in, counted on from the banks before."""
+
+    def __init__(self, parts: list[np.ndarray]) -> None:
+        self.parts = parts
+        self.starts = np.cumsum([0] + [len(part) for part in parts])
+        self.shape = (int(self.starts[-1]), *parts[0].shape[1:])
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __getitem__(self, key: int | tuple) -> np.ndarray:
+        index, rest = (key[0], key[1:]) if isinstance(key, tuple) else (key, ())
+        index = int(index)
+        if not 0 <= index < self.shape[0]:
+            raise IndexError(f"window {index} of {self.shape[0]}")
+        part = int(np.searchsorted(self.starts, index, side="right")) - 1
+        return self.parts[part][(index - int(self.starts[part]), *rest)]
+
+
+class Banks:
+    """Several starless banks' windows drawn as one bank's: a plain bank
+    and a sharpened one, say, so a share of the composites a run meets is
+    sharpened. Their planes and window sides must be the same."""
+
+    def __init__(self, directories: list[Path]) -> None:
+        banks = [Bank(directory) for directory in directories]
+        first = banks[0]
+        for other in banks[1:]:
+            if set(other.planes) != set(first.planes) \
+                    or other.planes["input"].shape[1:] != first.planes["input"].shape[1:]:
+                raise ValueError(f"{other.directory} holds other planes or windows than {first.directory}")
+        self.directory = first.directory
+        self.directories = [bank.directory for bank in banks]
+        self.count = sum(bank.count for bank in banks)
+        self.planes = {name: Joined([bank.planes[name][:bank.count] for bank in banks]) for name in first.planes}
+        self.records = [record for bank in banks for record in bank.records[:bank.count]]
+
+
 def compressed(plane: np.ndarray, level: float, scale: float) -> np.ndarray:
     return np.arcsinh((plane - level) / (scale * ASINH)).astype(np.float32)
 
@@ -440,10 +480,12 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
           steps: int = 10_000, batch: int = 8, learning_rate: float = 3e-4, seed: int = 0, log_every: int = 250,
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
           init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
-          galaxy_share: float = 0.0, skip_peak: float = 0.0) -> dict[str, Any]:
+          galaxy_share: float = 0.0, skip_peak: float = 0.0, more_banks: tuple[Path, ...] = ()
+          ) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
+    `more_banks`, their windows are drawn as the bank's own (`Banks`). With
     `spike_share`, that share of every batch is drawn from the windows that
     show spikes (`spiky_windows`); with `spikeless_share`, that share from
     those with bright stars and no spikes (`spikeless_windows`); with
@@ -458,7 +500,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
         raise ValueError(f"shares of {spike_share}, {spikeless_share} and {galaxy_share} take more than a batch")
     where = where or device()
     torch.manual_seed(seed)
-    train_bank = Bank(bank)
+    train_bank = Banks([bank, *more_banks]) if more_banks else Bank(bank)
     none = np.zeros(0, dtype=np.int64)
     spiky = spiky_windows(train_bank) if spike_share else none
     spikeless = spikeless_windows(train_bank) if spikeless_share else none
@@ -484,6 +526,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=learning_rate, total_steps=steps,
                                                    pct_start=0.05)
     config = {"name": name, "settings": asdict(settings), "bank": str(bank),
+              "more_banks": [str(more) for more in more_banks],
               "validation_bank": str(validation_bank) if validation_bank else None, "steps": steps, "batch": batch,
               "learning_rate": learning_rate, "seed": seed, "init_from": init_from, "reads": settings.reads,
               "asinh": ASINH, "star_weight": STAR_WEIGHT, "windows": train_bank.count,

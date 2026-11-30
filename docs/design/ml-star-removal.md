@@ -1057,8 +1057,52 @@ large made galaxy; medians, means where they say so; errors in the noise):
   halos shrunk by up to half or grown a fifth), one in three by `deconvolve`.
   Of the validation bank's 556 windows, 304 are sharpened.
 - Both measured with X30 and X28 on the plain and the sharpened version 8
-  validation banks, and on the test stacks raw and sharpened, beside the
-  competitor model.
+  validation banks, and on the test stacks raw and sharpened.
+
+### Twelfth runs: long halos and sharpened composites (2026-11-29)
+
+Both ran their 80,000 steps without collapse. On the version 8 validation
+banks (128 windows each; medians, means where they say so):
+
+| | plain: structure | plain: stars | plain: sky | plain: halos found | plain: galaxies found | sharpened: structure | sharpened: cores, mean | sharpened: halos found |
+|---|---|---|---|---|---|---|---|---|
+| X30 | 0.086 | 0.424 | 0.064 | 0.81 | 0.46 | 0.100 | 1.35 | 0.52 |
+| X31 | 0.082 | 0.406 | 0.052 | 0.76 | 0.60 | 0.089 | 1.86 | 0.55 |
+| X32 | 0.237 | 0.435 | 0.072 | 0.52 | 0.32 | 0.247 | 1.08 | 0.34 |
+| X28 | 0.128 | 0.425 | 0.064 | 0.60 | 0.39 | 0.149 | 1.36 | 0.32 |
+
+On the sharpened bank no run finds the spikes: of its 128 windows 25 have
+spike light over the noise, 17 of them sharpened, where the spikes,
+narrowed, cover a few tens of pixels.
+
+The test stacks tell the two apart more plainly. Light left at the middle
+of each stack's two brightest stars, in noise units (the input's there is
+900 to 9,000):
+
+| | X30 | X31 | X32 |
+|---|---|---|---|
+| raw, C925 (two stacks) | -3 to 1 | -1 to 0.3 | -1.5 to 4 |
+| raw, Ultracat (four stacks) | -6 to 15 | -0.1 to 1.8 | 0 to 152 |
+| sharpened, C925 | -4 to 1.5 | -2.6 to -0.3 | -2.1 to 0.2 |
+| sharpened, Ultracat | 2 to 58,000 | 13 to 9,800 | -1 to 10 |
+
+- **X31 fixes the Coma ring.** Around the brightest star X30 left 3 to 5.5
+  times the noise from 32 to 52 px out; X31 leaves at most 1.9 anywhere to
+  80 px. The halos drawn as far as their light reaches did what they were
+  for. On raw stacks X31 is the best run yet.
+- **X32 takes the stars out of sharpened images.** Every bright star on the
+  sharpened Ultracat stacks comes out, the worst to 10 times the noise
+  where X30 left up to 58,000 and X31 up to 9,800.
+- **But X32 forgets the raw halos.** On the raw Coma stack it leaves the
+  brightest star's halo whole from 16 px out, and 150 times the noise at
+  its middle, where the fit, failing, took out far too much. On the plain
+  validation bank it finds two thirds of the halos X31 does, and its error
+  over sharp structure is three times X31's.
+
+**Several banks at once** (`train-starless --more-bank`, repeatable):
+windows are drawn from all the banks given as from one, so the version 8
+bank and the version 8 sharpened one together give a run a quarter of its
+composites sharpened, and twice the raw windows of either.
 
 ### Galaxies
 
