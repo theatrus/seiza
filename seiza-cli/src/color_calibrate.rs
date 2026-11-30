@@ -70,6 +70,55 @@ pub(crate) struct ColorCalibrateArgs {
     /// omitted, and the ESA archive is queried when none is found
     #[arg(long)]
     gaia_catalog: Option<PathBuf>,
+    /// Calibrate spectrophotometrically through these three filters, in
+    /// the image's channel order: curve names Seiza ships, such as
+    /// chroma-27041-red,chroma-27042-green,chroma-27043-blue
+    #[arg(long, value_delimiter = ',', num_args = 3, requires = "sensor")]
+    filters: Option<Vec<String>>,
+    /// The sensor behind --filters: a curve name Seiza ships, such as
+    /// sony-imx571
+    #[arg(long, requires = "filters")]
+    sensor: Option<String>,
+    /// Emission-line wavelengths in nanometres, one per --filters channel:
+    /// render lines of equal flux equal rather than a star of
+    /// --white-bp-rp, for narrowband channels
+    #[arg(long, value_delimiter = ',', num_args = 3, requires = "filters")]
+    lines: Option<Vec<f64>>,
+}
+
+/// The spectral model --filters, --sensor and --lines ask for.
+fn spectral_model(
+    args: &ColorCalibrateArgs,
+) -> Result<Option<seiza_compose::spectral::SpectralModel>> {
+    use seiza_compose::spectral::{CURVE_NAMES, Curve, Passband, SpectralModel, SpectralWhite};
+    let (Some(filters), Some(sensor)) = (&args.filters, &args.sensor) else {
+        return Ok(None);
+    };
+    let curve = |name: &str| {
+        Curve::named(name).with_context(|| {
+            format!(
+                "no curve is named {name:?}; Seiza ships {}",
+                CURVE_NAMES.join(", ")
+            )
+        })
+    };
+    let band = |index: usize| -> Result<Passband> {
+        Ok(Passband {
+            filter: curve(&filters[index])?,
+            sensor: curve(sensor)?,
+            line_nm: args.lines.as_ref().map(|lines| lines[index]),
+        })
+    };
+    let model = SpectralModel {
+        passbands: [band(0)?, band(1)?, band(2)?],
+        white: if args.lines.is_some() {
+            SpectralWhite::EqualLineFlux
+        } else {
+            SpectralWhite::Star
+        },
+    };
+    model.validate()?;
+    Ok(Some(model))
 }
 
 pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
@@ -126,6 +175,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
         white_bp_rp: args.white_bp_rp,
         aperture_radius: args.aperture,
         neutralize_background: !args.no_background_neutralization,
+        spectral: spectral_model(&args)?,
         ..ColorCalibrationOptions::default()
     };
 

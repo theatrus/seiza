@@ -54,6 +54,33 @@ nests and camelCases it, with a version: `{"schemaVersion": 1, "status":
 form's keys as attributes of `ColorCalibrationOutcome` (`status`, `reason`,
 `detail`, `calibration`).
 
+## Spectral model
+
+`ColorCalibrationOptions::spectral` replaces the two lines with predictions.
+For each star, `seiza_compose::spectral` takes the temperature its BP−RP has
+on the dwarf sequence (Mamajek 2022), sums a black body's photons through each
+channel's filter times the sensor's quantum efficiency from 300 to 1100 nm in
+0.25 nm steps, and gives the predicted `−2.5 log10(R/G)` and
+`−2.5 log10(B/G)`. Each fit is then the median of measured minus predicted
+colour, with the same sigma rejection; its intercept is the channel's scale in
+magnitudes and its slope is 0. The gain renders the white reference neutral:
+the predicted colour of a star of `white_bp_rp`, or with
+`SpectralWhite::EqualLineFlux`, lines of equal energy flux at each passband's
+`line_nm`.
+
+Why a black body: Gaia gives one colour per star in the offline catalog, not
+a spectrum. A black body misses lines and molecular bands, which shifts every
+star's prediction by an amount that changes slowly with colour. The
+per-channel scale absorbs the mean shift; what remains at the white reference
+is the difference between the shift there and its mean over the stars used.
+The default fit range (BP−RP 0 to 1.8) keeps M dwarfs, whose bands are deepest,
+out.
+
+The sensor curve for the IMX571 and IMX455 is a model built from published
+values, not a measurement: Sony publishes only relative curves, as graphs. An
+error of a few per cent in the ratio of its QE between two channels' bands
+becomes the same error in their gain ratio.
+
 ## Where the Gaia colours come from
 
 `GaiaColors` takes the offline catalog (`stars-gaia-photometry.bin`, G ≤ 15)

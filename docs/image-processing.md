@@ -229,6 +229,33 @@ and neutralizes the background. Input needs FITS WCS or XISF astrometric
 metadata. Use the [optional offline photometry catalog](catalogs.md#install),
 a supplied CSV, or a cached ESA/GAVO field query.
 
+### Spectrophotometric calibration
+
+With the channels' filter and sensor curves, the calibration predicts each
+star's colours instead of fitting a line through them. Each star's spectrum
+is a black body at the temperature its BP−RP gives on the dwarf sequence
+(Pecaut & Mamajek 2013, Mamajek 2022), summed through each channel's filter
+transmission times the sensor's quantum efficiency. The stars then fix only
+each channel's scale, so a field of similar stars still calibrates, and a
+lopsided spread of colours does not tilt the result.
+
+Seiza ships these curves (`seiza_compose::spectral::CURVE_NAMES`):
+
+| Name | Curve |
+|---|---|
+| `sony-imx571`, `sony-imx455` | Relative QE of Sony's back-illuminated APS-C and full-frame sensors, modelled from published values |
+| `chroma-27040-lum`, `chroma-27041-red`, `chroma-27042-green`, `chroma-27043-blue` | Chroma LRGB, measured transmission |
+| `chroma-27001-ha-3nm`, `chroma-27006-oiii-3nm`, `chroma-27009-sii-3nm` | Chroma 3 nm narrowband, measured transmission |
+
+A host can also give its own curves as `[nanometres, value]` points.
+
+For narrowband channels, set the white reference to equal line flux and give
+each passband its line's wavelength (656.28 nm for H-alpha, 500.7 nm for
+OIII, 671.6 nm for SII). The gains then make lines of equal flux record
+equally, accounting for each filter's width and the sensor's efficiency at
+each line, so line ratios are physical. Stars are faint through 3 nm filters,
+so this needs a field with many bright stars.
+
 `--display` adds a stretched image; inspect diagnostics because this mode can
 write uncalibrated outputs when calibration cannot run. See the
 [CLI reference](../seiza-cli/README.md#photometric-colour-calibration) and

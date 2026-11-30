@@ -3083,6 +3083,70 @@ struct ColorCalibrationOptionsJson {
     calibrator_max_g: Option<f32>,
     /// Julian year of the observation, for proper motion.
     observation_epoch: Option<f64>,
+    /// The channels' filter and sensor curves, for a spectrophotometric
+    /// calibration.
+    spectral: Option<SpectralModelJson>,
+}
+
+/// A curve by the name Seiza ships it under (`seiza-compose`'s
+/// `spectral::CURVE_NAMES`), or as `[nanometres, value]` points.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CurveJson {
+    Named(String),
+    Points(Vec<[f32; 2]>),
+}
+
+impl CurveJson {
+    fn curve(&self) -> Result<seiza_compose::spectral::Curve, String> {
+        match self {
+            Self::Named(name) => seiza_compose::spectral::Curve::named(name)
+                .ok_or_else(|| format!("no curve is named {name:?}")),
+            Self::Points(points) => seiza_compose::spectral::Curve::new(
+                points.iter().map(|[nm, value]| (*nm, *value)).collect(),
+            )
+            .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PassbandJson {
+    filter: CurveJson,
+    sensor: CurveJson,
+    #[serde(default)]
+    line_nm: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpectralModelJson {
+    /// The three channels' passbands, in the image's channel order.
+    passbands: [PassbandJson; 3],
+    /// `star` (the default) or `equal_line_flux`.
+    #[serde(default)]
+    white: seiza_compose::spectral::SpectralWhite,
+}
+
+impl SpectralModelJson {
+    fn model(&self) -> Result<seiza_compose::spectral::SpectralModel, String> {
+        let band = |passband: &PassbandJson| {
+            Ok::<_, String>(seiza_compose::spectral::Passband {
+                filter: passband.filter.curve()?,
+                sensor: passband.sensor.curve()?,
+                line_nm: passband.line_nm,
+            })
+        };
+        Ok(seiza_compose::spectral::SpectralModel {
+            passbands: [
+                band(&self.passbands[0])?,
+                band(&self.passbands[1])?,
+                band(&self.passbands[2])?,
+            ],
+            white: self.white,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -3115,6 +3179,8 @@ struct ColorCalibrationJson {
     gains: [f32; 3],
     offsets: [f32; 3],
     background: [f32; 3],
+    /// `photometric` or `spectral`: what the fits hold.
+    model: seiza_compose::ColorCalibrationModel,
     red_fit: ColorFitJson,
     blue_fit: ColorFitJson,
     white_bp_rp: f32,
@@ -3147,8 +3213,14 @@ impl ColorCalibrationOptionsJson {
         if options_json.is_null() {
             return Ok(Self::default());
         }
-        serde_json::from_str(&required_str(options_json, "options")?)
-            .map_err(|error| format!("invalid colour calibration options: {error}"))
+        let options: Self = serde_json::from_str(&required_str(options_json, "options")?)
+            .map_err(|error| format!("invalid colour calibration options: {error}"))?;
+        if let Some(spectral) = &options.spectral {
+            spectral
+                .model()
+                .map_err(|error| format!("invalid colour calibration options: {error}"))?;
+        }
+        Ok(options)
     }
 
     fn calibration_options(&self) -> seiza_compose::ColorCalibrationOptions {
@@ -3167,6 +3239,11 @@ impl ColorCalibrationOptionsJson {
                 .neutralize_background
                 .unwrap_or(defaults.neutralize_background),
             calibrator_max_g: self.calibrator_max_g,
+            // Checked when the options were parsed.
+            spectral: self
+                .spectral
+                .as_ref()
+                .and_then(|spectral| spectral.model().ok()),
         }
     }
 }
@@ -3184,6 +3261,7 @@ impl ColorCalibrationJson {
             gains: calibration.gains,
             offsets: calibration.offsets,
             background: calibration.background,
+            model: calibration.model,
             red_fit: fit(&calibration.red_fit),
             blue_fit: fit(&calibration.blue_fit),
             white_bp_rp: calibration.white_bp_rp,
@@ -3542,6 +3620,14 @@ pub unsafe extern "C" fn seiza_color_calibration_apply(
         seiza_compose::apply_color_gains(data, gains, offsets).map_err(|error| error.to_string())
     })
     .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// The effective temperature in kelvins of a main sequence star of Gaia
+/// colour `bp_rp`: what a spectrophotometric colour calibration models a
+/// star's spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+pub extern "C" fn seiza_spectral_star_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::star_temperature(bp_rp)
 }
 
 #[unsafe(no_mangle)]
@@ -11328,6 +11414,38 @@ fn set_error(error_out: *mut *mut c_char, error: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_calibration_options_take_a_spectral_model_by_curve_names_or_points() {
+        let json = CString::new(
+            r#"{"spectral":{"passbands":[
+                {"filter":"chroma-27041-red","sensor":"sony-imx571"},
+                {"filter":"chroma-27042-green","sensor":"sony-imx571"},
+                {"filter":[[400,1],[500,1]],"sensor":"sony-imx455"}
+            ]}}"#,
+        )
+        .unwrap();
+        let options = ColorCalibrationOptionsJson::parse(json.as_ptr())
+            .unwrap()
+            .calibration_options();
+        let model = options.spectral.unwrap();
+        assert_eq!(model.white, seiza_compose::spectral::SpectralWhite::Star);
+        assert_eq!(model.passbands[2].filter.points().len(), 2);
+
+        let unknown = CString::new(
+            r#"{"spectral":{"passbands":[
+                {"filter":"no-such-filter","sensor":"sony-imx571"},
+                {"filter":"chroma-27042-green","sensor":"sony-imx571"},
+                {"filter":"chroma-27043-blue","sensor":"sony-imx571"}
+            ]}}"#,
+        )
+        .unwrap();
+        let error = ColorCalibrationOptionsJson::parse(unknown.as_ptr())
+            .err()
+            .unwrap();
+        assert!(error.contains("no-such-filter"), "{error}");
+        assert!((seiza_spectral_star_temperature(0.823) - 5770.0).abs() < 1.0);
+    }
 
     #[test]
     fn output_versions_are_the_crates_own() {

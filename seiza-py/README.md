@@ -979,6 +979,26 @@ magnitudes brighter than the faintest row given). `calibration.measurements`
 lists every star measured, with its position, `g`, `bp_rp`, R, G, B `flux`,
 and `used`, whether the red and the blue fit kept it.
 
+`spectral=` makes the calibration spectrophotometric: each star's colours are
+predicted through the channels' filter and sensor curves, and the fits find
+only each channel's scale (`calibration.model` is then `"spectral"`, and each
+fit's slope is 0). Name a curve from `seiza.SPECTRAL_CURVE_NAMES` or give
+`[nanometres, value]` points:
+
+```python
+spectral = {"passbands": [
+    {"filter": "chroma-27041-red", "sensor": "sony-imx571"},
+    {"filter": "chroma-27042-green", "sensor": "sony-imx571"},
+    {"filter": "chroma-27043-blue", "sensor": "sony-imx571"},
+]}
+calibration = seiza.calibrate_color(rgb, wcs, gaia, spectral=spectral)
+```
+
+For narrowband channels, give each passband a `line_nm` and set
+`"white": "equal_line_flux"`, so lines of equal flux record equally.
+`seiza.spectral_star_temperature(bp_rp)` gives the temperature a star of that
+colour is modelled at.
+
 `calibrate_color_image` and `calibrate_and_stretch` place the Gaia stars
 themselves, from rows or the offline catalog, and never fail because
 calibration cannot run: the outcome says why (`no_solution`, `no_catalog`,

@@ -11,6 +11,15 @@
 //! This needs no filter or sensor curves: the stars themselves measure the
 //! camera's response. Background neutralization then offsets each channel so
 //! the sky's median is the same grey in all three.
+//!
+//! With the channels' filter and sensor curves
+//! ([`ColorCalibrationOptions::spectral`]) the calibration is
+//! spectrophotometric instead: each star's colours are predicted from its
+//! spectrum through the curves ([`crate::spectral`]), and the fits find
+//! only each channel's scale, the median offset of the measured colours
+//! from the predicted ones. A narrow or lopsided spread of star colours
+//! then still calibrates, and the white reference may be emission lines
+//! rather than a star.
 
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
@@ -145,6 +154,9 @@ pub struct ColorCalibrationOptions {
     /// neighbour bright enough to disturb a calibrator's photometry is in
     /// the catalogue and can disqualify it.
     pub calibrator_max_g: Option<f32>,
+    /// The channels' filter and sensor curves, for a spectrophotometric
+    /// calibration; `None` fits lines against BP − RP with no curves.
+    pub spectral: Option<crate::spectral::SpectralModel>,
 }
 
 impl Default for ColorCalibrationOptions {
@@ -157,8 +169,20 @@ impl Default for ColorCalibrationOptions {
             minimum_stars: 20,
             neutralize_background: true,
             calibrator_max_g: None,
+            spectral: None,
         }
     }
+}
+
+/// How a calibration found its gains.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorCalibrationModel {
+    /// Lines of instrumental colour against BP − RP, with no curves.
+    #[default]
+    Photometric,
+    /// Offsets from the colours the filter and sensor curves predict.
+    Spectral,
 }
 
 /// A straight-line fit of an instrumental colour against BP − RP.
@@ -205,9 +229,14 @@ pub struct ColorCalibration {
     pub offsets: [f32; 3],
     /// Each channel's sky median before calibration.
     pub background: [f32; 3],
-    /// `−2.5 log10(R / G)` against BP − RP.
+    /// How the gains were found, which says what the fits hold.
+    #[serde(default)]
+    pub model: ColorCalibrationModel,
+    /// `−2.5 log10(R / G)` against BP − RP. In a spectral calibration, the
+    /// measured colour less the predicted one: its intercept is the
+    /// channel's scale in magnitudes and its slope is 0.
     pub red_fit: ColorFit,
-    /// `−2.5 log10(B / G)` against BP − RP.
+    /// `−2.5 log10(B / G)`, as `red_fit` is.
     pub blue_fit: ColorFit,
     /// The white reference's BP − RP.
     pub white_bp_rp: f32,
@@ -453,6 +482,23 @@ fn fit_color(
             "invalid colour calibration options",
         ));
     }
+    let white = f64::from(options.white_bp_rp);
+    // The spectral model's prediction for the white reference, found
+    // before any star is measured so a model that cannot run says so.
+    let spectral_white = match &options.spectral {
+        Some(model) => Some(
+            model
+                .validate()
+                .and_then(|()| model.white_colors(white))
+                .map_err(|error| {
+                    ColorCalibrationSkip::new(
+                        ColorCalibrationSkipReason::InvalidOptions,
+                        error.to_string(),
+                    )
+                })?,
+        ),
+        None => None,
+    };
     let ceilings = channel_ceilings(image);
     let fwhm = measure_fwhm(image, stars, &ceilings);
     let aperture_radius = match options.aperture_radius {
@@ -508,6 +554,15 @@ fn fit_color(
     }
     let in_range =
         |bp_rp: f32| (options.fit_bp_rp_range.0..=options.fit_bp_rp_range.1).contains(&bp_rp);
+    // Each star's predicted colours, for a spectral calibration: the fits
+    // then take what the measurement adds to them.
+    let predicted: Vec<[f64; 2]> = match &options.spectral {
+        Some(model) => measurements
+            .par_iter()
+            .map(|star| model.star_colors(f64::from(star.bp_rp)))
+            .collect(),
+        None => vec![[0.0; 2]; measurements.len()],
+    };
     let mut fit_channel = |channel: usize, slot: usize| {
         let points = measurements
             .iter()
@@ -517,11 +572,16 @@ fn fit_color(
                 (
                     index,
                     f64::from(star.bp_rp),
-                    -2.5 * (star.flux[channel] / star.flux[1]).log10(),
+                    -2.5 * (star.flux[channel] / star.flux[1]).log10() - predicted[index][slot],
                 )
             })
             .collect::<Vec<_>>();
-        let (fit, kept) = robust_line(&points, options.rejection_sigma).ok_or_else(|| {
+        let fitted = if options.spectral.is_some() {
+            robust_offset(&points, options.rejection_sigma)
+        } else {
+            robust_line(&points, options.rejection_sigma)
+        };
+        let (fit, kept) = fitted.ok_or_else(|| {
             ColorCalibrationSkip::new(
                 ColorCalibrationSkipReason::TooFewStars,
                 format!(
@@ -548,12 +608,20 @@ fn fit_color(
     };
     let red_fit = fit_channel(0, 0)?;
     let blue_fit = fit_channel(2, 1)?;
-    let white = f64::from(options.white_bp_rp);
     // A white-reference star records R/G = 10^(−0.4 r): the gain undoes it.
+    // Spectrally, r is the channel's offset plus the white's predicted
+    // colour.
+    let white_colors = match spectral_white {
+        Some(colors) => [
+            red_fit.intercept + colors[0],
+            blue_fit.intercept + colors[1],
+        ],
+        None => [red_fit.at(white), blue_fit.at(white)],
+    };
     let gains = [
-        10f64.powf(0.4 * red_fit.at(white)) as f32,
+        10f64.powf(0.4 * white_colors[0]) as f32,
         1.0,
-        10f64.powf(0.4 * blue_fit.at(white)) as f32,
+        10f64.powf(0.4 * white_colors[1]) as f32,
     ];
     if gains.iter().any(|gain| !(gain.is_finite() && *gain > 0.0)) {
         return Err(ColorCalibrationSkip::new(
@@ -576,6 +644,11 @@ fn fit_color(
         gains,
         offsets,
         background,
+        model: if options.spectral.is_some() {
+            ColorCalibrationModel::Spectral
+        } else {
+            ColorCalibrationModel::Photometric
+        },
         red_fit,
         blue_fit,
         white_bp_rp: options.white_bp_rp,
@@ -1282,6 +1355,41 @@ fn sky_medians(image: &LinearImage) -> [f32; 3] {
     channels.map(|mut values| median_in_place(&mut values).unwrap_or(0.0))
 }
 
+/// The robust level of `(index, x, y)` points' `y`, a line of slope 0: the
+/// median, taken again after rejecting points more than `sigma` robust
+/// deviations from it until none are. Returns the fit and the indices it
+/// kept.
+fn robust_offset(points: &[(usize, f64, f64)], sigma: f64) -> Option<(ColorFit, Vec<usize>)> {
+    let mut kept = points
+        .iter()
+        .filter(|(_, x, y)| x.is_finite() && y.is_finite())
+        .copied()
+        .collect::<Vec<_>>();
+    let mut last = None;
+    for _ in 0..10 {
+        if kept.len() < 3 {
+            return last;
+        }
+        let mut values = kept.iter().map(|(_, _, y)| *y as f32).collect::<Vec<_>>();
+        let level = f64::from(median_in_place(&mut values.clone())?);
+        let scatter = f64::from(robust_sigma_in_place(&mut values, level as f32)?);
+        let fit = ColorFit {
+            intercept: level,
+            slope: 0.0,
+            scatter,
+            stars: kept.len(),
+        };
+        let before = kept.len();
+        let fitted = kept.iter().map(|(index, _, _)| *index).collect::<Vec<_>>();
+        kept.retain(|(_, _, y)| (y - level).abs() <= sigma * scatter.max(1e-4));
+        last = Some((fit, fitted));
+        if kept.len() == before {
+            break;
+        }
+    }
+    last
+}
+
 /// A least-squares line through `(index, x, y)` points, refitted after
 /// rejecting points more than `sigma` robust deviations off it until none
 /// are. Returns the fit and the indices it kept.
@@ -1342,6 +1450,25 @@ mod tests {
     /// stars brighter in red: instrumental R/G falls by 0.5 magnitudes per
     /// magnitude of BP − RP, B/G rises by 0.8.
     fn field() -> (LinearImage, Vec<ColorReferenceStar>) {
+        field_with(0.1, 1.6, |bp_rp| {
+            let delta = f64::from(bp_rp - SOLAR_BP_RP);
+            // R/G = 0.6 × 10^(0.4 × 0.5 × delta); B/G = 1.4 × 10^(−0.4 × 0.8 × delta).
+            [
+                0.6 * 10f64.powf(0.4 * 0.5 * delta),
+                1.0,
+                1.4 * 10f64.powf(-0.4 * 0.8 * delta),
+            ]
+        })
+    }
+
+    /// A synthetic star field of stars with BP − RP from `bluest` to
+    /// `bluest + span`, each recording `ratios(bp_rp)` of its flux in R, G
+    /// and B.
+    fn field_with(
+        bluest: f32,
+        span: f32,
+        ratios: impl Fn(f32) -> [f64; 3],
+    ) -> (LinearImage, Vec<ColorReferenceStar>) {
         let (width, height) = (1200, 1000);
         let sky = [120.0_f32, 100.0, 90.0];
         let mut data = vec![0.0_f32; width * height * 3];
@@ -1353,16 +1480,10 @@ mod tests {
         for index in 0..140 {
             let x = 30.0 + ((index * 7919) % 1140) as f64 + ((index % 7) as f64) * 0.13;
             let y = 30.0 + ((index * 6271) % 940) as f64 + ((index % 5) as f64) * 0.17;
-            let bp_rp = 0.1 + ((index * 37) % 160) as f32 / 100.0;
+            let bp_rp = bluest + span * ((index * 37) % 160) as f32 / 160.0;
             let g = 9.0 + ((index * 13) % 40) as f32 / 10.0;
             let flux = 2.0e5 * 10f64.powf(-0.4 * f64::from(g - 9.0));
-            let delta = f64::from(bp_rp - SOLAR_BP_RP);
-            // R/G = 0.6 × 10^(0.4 × 0.5 × delta); B/G = 1.4 × 10^(−0.4 × 0.8 × delta).
-            let ratios = [
-                0.6 * 10f64.powf(0.4 * 0.5 * delta),
-                1.0,
-                1.4 * 10f64.powf(-0.4 * 0.8 * delta),
-            ];
+            let ratios = ratios(bp_rp);
             let sigma = 1.5_f64;
             for py in (y as usize).saturating_sub(10)..(y as usize + 11).min(height) {
                 for px in (x as usize).saturating_sub(10)..(x as usize + 11).min(width) {
@@ -1431,6 +1552,69 @@ mod tests {
             .unwrap();
         assert!((solar[0] / solar[1] - 1.0).abs() < 0.03, "{solar:?}");
         assert!((solar[2] / solar[1] - 1.0).abs() < 0.03, "{solar:?}");
+    }
+
+    /// Stars whose colours follow the Chroma RGB filters on an IMX571, seen
+    /// through a camera that scales red by `scale[0]` and blue by
+    /// `scale[2]`.
+    fn spectral_field(
+        bluest: f32,
+        span: f32,
+        scale: [f64; 3],
+    ) -> (LinearImage, Vec<ColorReferenceStar>) {
+        let model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        field_with(bluest, span, move |bp_rp| {
+            let colors = model.star_colors(f64::from(bp_rp));
+            [
+                scale[0] * 10f64.powf(-0.4 * colors[0]),
+                scale[1],
+                scale[2] * 10f64.powf(-0.4 * colors[1]),
+            ]
+        })
+    }
+
+    #[test]
+    fn a_spectral_calibration_renders_the_white_star_neutral_from_a_narrow_spread_of_colours() {
+        // Only G and K stars: a line through them reaches the white
+        // reference, but the spectral fit needs no line at all.
+        let scale = [0.55, 1.0, 1.7];
+        let (mut image, stars) = spectral_field(0.75, 0.45, scale);
+        let model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        let options = ColorCalibrationOptions {
+            spectral: Some(model.clone()),
+            ..ColorCalibrationOptions::default()
+        };
+        let calibration = calibrate_color(&image, &stars, &options).unwrap();
+        assert_eq!(calibration.model, ColorCalibrationModel::Spectral);
+        assert_eq!(calibration.red_fit.slope, 0.0);
+        // The red offset is the camera's red scale in magnitudes.
+        assert!(
+            (calibration.red_fit.intercept + 2.5 * scale[0].log10()).abs() < 0.02,
+            "{:?}",
+            calibration.red_fit
+        );
+        // After calibration a star of the white reference's colour records
+        // equal red, green and blue.
+        let white = model.white_colors(f64::from(SOLAR_BP_RP)).unwrap();
+        let red = f64::from(calibration.gains[0]) * scale[0] * 10f64.powf(-0.4 * white[0]);
+        let blue = f64::from(calibration.gains[2]) * scale[2] * 10f64.powf(-0.4 * white[1]);
+        assert!((red - 1.0).abs() < 0.02, "{red} {:?}", calibration.gains);
+        assert!((blue - 1.0).abs() < 0.02, "{blue} {:?}", calibration.gains);
+        calibration.apply(&mut image).unwrap();
+    }
+
+    #[test]
+    fn a_spectral_model_that_cannot_run_is_refused_before_measuring() {
+        let (image, stars) = field();
+        let mut model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        model.white = crate::spectral::SpectralWhite::EqualLineFlux;
+        let options = ColorCalibrationOptions {
+            spectral: Some(model),
+            ..ColorCalibrationOptions::default()
+        };
+        let skip = fit_color(&image, &stars, &options).unwrap_err();
+        assert_eq!(skip.reason, ColorCalibrationSkipReason::InvalidOptions);
+        assert!(skip.detail.contains("line wavelength"), "{}", skip.detail);
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub mod picture;
 pub mod render;
 pub mod sharpen;
 pub mod space;
+pub mod spectral;
 mod star_reduction;
 mod star_stretch;
 pub mod tone;
@@ -75,11 +76,11 @@ pub use color::{
     combine_super_rgb,
 };
 pub use color_calibration::{
-    CalibratedStretch, ColorCalibration, ColorCalibrationOptions, ColorCalibrationOutcome,
-    ColorCalibrationSkip, ColorCalibrationSkipReason, ColorFit, ColorReferenceStar,
-    ColorStarMeasurement, GaiaColorSource, GaiaColors, SOLAR_BP_RP, apply_color_gains,
-    calibrate_and_stretch, calibrate_color, calibrate_color_image, neutralize_clipped,
-    place_gaia_sources, transform_wcs,
+    CalibratedStretch, ColorCalibration, ColorCalibrationModel, ColorCalibrationOptions,
+    ColorCalibrationOutcome, ColorCalibrationSkip, ColorCalibrationSkipReason, ColorFit,
+    ColorReferenceStar, ColorStarMeasurement, GaiaColorSource, GaiaColors, SOLAR_BP_RP,
+    apply_color_gains, calibrate_and_stretch, calibrate_color, calibrate_color_image,
+    neutralize_clipped, place_gaia_sources, transform_wcs,
 };
 pub use crop::{
     ChannelCoverage, ChannelSamples, ColorCrop, CropReport, covered_region, crop_report,

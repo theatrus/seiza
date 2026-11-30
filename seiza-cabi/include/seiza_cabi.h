@@ -1295,6 +1295,13 @@ bool seiza_color_calibration_apply(float *data,
                                    char **error_out);
 
 /*
+ The effective temperature in kelvins of a main sequence star of Gaia
+ colour `bp_rp`: what a spectrophotometric colour calibration models a
+ star's spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+ */
+double seiza_spectral_star_temperature(double bp_rp);
+
+/*
  Render neutral, in place, the pixels of an interleaved linear RGB image
  a stack's clipped raw samples reached: each pixel's channels rise toward
  its brightest channel by a smooth step of its clipped fraction, the map
