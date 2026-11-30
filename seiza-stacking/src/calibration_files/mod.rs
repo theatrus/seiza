@@ -193,6 +193,8 @@ fn verify(sources: &[Source]) -> Result<()> {
     Ok(())
 }
 fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    // Long Windows paths in a form tempfile's persist accepts.
+    let path = &*seiza_fits::long_path(path);
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing cache directory")?)
         .map_err(error)?;
     serde_json::to_writer(file.as_file_mut(), value).map_err(error)?;
@@ -204,6 +206,7 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
 /// atomically and sync it, which Windows refuses while a handle holds it
 /// open, so only the path is kept until it is renamed into place.
 fn temporary_beside(path: &Path) -> Result<tempfile::TempPath> {
+    let path = &*seiza_fits::long_path(path);
     let directory = path.parent().ok_or("Missing cache directory")?;
     Ok(tempfile::Builder::new()
         .suffix(".fits")
@@ -212,6 +215,8 @@ fn temporary_beside(path: &Path) -> Result<tempfile::TempPath> {
         .into_temp_path())
 }
 fn publish_frame(path: &Path, frame: &FitsFrame) -> Result<()> {
+    // Long Windows paths in a form tempfile's persist accepts.
+    let path = &*seiza_fits::long_path(path);
     let temp = temporary_beside(path)?;
     let mut cards: Vec<_> = frame
         .headers
@@ -978,7 +983,8 @@ fn build_set(
                 .flat_map(|r| [r.source.clone(), r.processed_source.clone()])
                 .collect::<Vec<_>>(),
         )?;
-        temp.persist(&path).map_err(error)?;
+        temp.persist(&*seiza_fits::long_path(&path))
+            .map_err(error)?;
         let built = Built {
             source: stamp(&path)?,
             used,

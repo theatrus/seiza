@@ -1132,6 +1132,8 @@ fn write_raster_atomic(
     encode: impl FnOnce(&mut BufWriter<&mut std::fs::File>) -> image::ImageResult<()>,
 ) -> Result<(), Error> {
     let write = || -> image::ImageResult<()> {
+        // Long Windows paths in a form tempfile's persist accepts.
+        let path = &*seiza_fits::long_path(path);
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
