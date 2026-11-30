@@ -5453,6 +5453,70 @@ char *seiza_dust_match_features_json(const char *earlier_json,
                                      char **error_out);
 
 /*
+ Write `width` by `height` pixels of red, green and blue interleaved, on
+ their display curve from 0 to 1, as an 8-bit JPEG at `path`. `quality`
+ is from 1 (smallest file) to 100. `profile`, `profile_length` bytes of
+ an ICC profile of the samples' space, is embedded; pass null for none,
+ and a reader takes the file to be sRGB. A sample outside 0 to 1 is held
+ to it. The file is written atomically.
+
+ # Safety
+ `path` must be a NUL-terminated UTF-8 string, and `rgb` must point to
+ `width * height * 3` readable floats. When non-null, `profile` must
+ point to `profile_length` readable bytes, and `error_out` to writable
+ storage for one pointer.
+ */
+bool seiza_save_jpeg(const char *path,
+                     size_t width,
+                     size_t height,
+                     const float *rgb,
+                     uint8_t quality,
+                     const uint8_t *profile_bytes,
+                     size_t profile_length,
+                     char **error_out);
+
+/*
+ Write an HDR picture as a JPEG with a gain map at `path`: `width` by
+ `height` pixels of linear red, green and blue interleaved, where 1 is
+ SDR white. The file holds an SDR rendition, which every reader shows,
+ and a gray gain map, with which an HDR reader shows the picture's
+ highlights above SDR white. `quality` and `map_quality`, each from 1 to
+ 100, encode the rendition and the map. `profile` is the ICC profile of
+ the samples' primaries on the sRGB curve, or null for sRGB. On success
+ `headroom_stops_out`, when non-null, receives the headroom in stops a
+ display needs to show the picture in full. The file is written
+ atomically.
+
+ # Safety
+ `path` must be a NUL-terminated UTF-8 string, and `hdr` must point to
+ `width * height * 3` readable floats. When non-null, `profile` must
+ point to `profile_length` readable bytes, `headroom_stops_out` to one
+ writable float, and `error_out` to writable storage for one pointer.
+ */
+bool seiza_save_gain_map_jpeg(const char *path,
+                              size_t width,
+                              size_t height,
+                              const float *hdr,
+                              uint8_t quality,
+                              uint8_t map_quality,
+                              const uint8_t *profile_bytes,
+                              size_t profile_length,
+                              float *headroom_stops_out,
+                              char **error_out);
+
+/*
+ The sRGB curve's signal for linear light. Light outside 0 to 1 is held
+ to it.
+ */
+float seiza_srgb_encode(float linear);
+
+/*
+ The linear light of an sRGB signal. A signal outside 0 to 1 is held to
+ it.
+ */
+float seiza_srgb_decode(float signal);
+
+/*
  Measure cached master/source images without file I/O, using the same core
  algorithm as seiza_master_flat_stability_json. Nullable options_json is
  camelCase FlatStabilityImageOptions: inputs (aligned exposureSeconds, bayer,

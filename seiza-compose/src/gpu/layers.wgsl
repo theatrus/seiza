@@ -706,16 +706,28 @@ struct StrokeVertex {
     @location(0) doc: vec2f,
     @location(1) @interpolate(flat) ends: vec4f,
     @location(2) @interpolate(flat) brush: vec4f,
+    @location(3) @interpolate(flat) shape: vec4f,
 }
 
-// One brush segment, drawn as a quad around a capsule.
+// One part of a painted mask. A brush segment is drawn as a quad around a
+// capsule; a gradient (shape.x of 1 or 2) covers the whole area drawn.
 @vertex
 fn stroke_vertex(
     @builtin(vertex_index) index: u32,
     @location(0) ends: vec4f,
     @location(1) brush: vec4f,
+    @location(2) shape: vec4f,
 ) -> StrokeVertex {
     let corner = vec2f(f32(index & 1u), f32((index >> 1u) & 1u)) * 2.0 - 1.0;
+    var out: StrokeVertex;
+    out.ends = ends;
+    out.brush = brush;
+    out.shape = shape;
+    if shape.x > 0.5 {
+        out.position = vec4f(corner, 0.0, 1.0);
+        out.doc = (corner - globals.view.zw) / globals.view.xy;
+        return out;
+    }
     let delta = ends.zw - ends.xy;
     let length = length(delta);
     var along = vec2f(1.0, 0.0);
@@ -727,31 +739,47 @@ fn stroke_vertex(
     let doc = mix(ends.xy, ends.zw, corner.x * 0.5 + 0.5)
         + along * corner.x * radius
         + across * corner.y * radius;
-    var out: StrokeVertex;
     out.position = vec4f(doc * globals.view.xy + globals.view.zw, 0.0, 1.0);
     out.doc = doc;
-    out.ends = ends;
-    out.brush = brush;
     return out;
 }
 
-@fragment
-fn stroke_fragment(in: StrokeVertex) -> @location(0) vec4f {
-    let delta = in.ends.zw - in.ends.xy;
-    let along = clamp(
-        dot(in.doc - in.ends.xy, delta) / max(dot(delta, delta), 0.0001),
-        0.0,
-        1.0,
-    );
-    let distance = distance(in.doc, in.ends.xy + delta * along);
-    let radius = in.brush.x;
-    let coverage = 1.0 - smoothstep(radius * in.brush.y, radius, distance);
-    // brush.z is 1 to add to the mask and 0 to subtract from it.
-    return vec4f(in.brush.z, 0.0, 0.0, coverage);
+// A gradient's coverage at the share `along` of the way between its edges:
+// in proportion, or with easing 1 the S of a stroke's soft edge. As
+// `GradientEasing::ease` in Rust.
+fn gradient_ease(along: f32, easing: f32) -> f32 {
+    let held = clamp(along, 0.0, 1.0);
+    if easing > 0.5 {
+        return held * held * (3.0 - 2.0 * held);
+    }
+    return held;
 }
 
-// How much of a pixel a brush segment covers.
+// How much of a pixel a part of a mask covers: a brush segment, a linear
+// gradient or a radial one, as `MaskPart::coverage` in Rust.
 fn stroke_coverage(in: StrokeVertex) -> f32 {
+    if in.shape.x > 1.5 {
+        // A radial gradient: ends.xy its center, ends.zw its radii, brush.x
+        // its rotation, brush.y where its inner edge is.
+        let offset = in.doc - in.ends.xy;
+        let first = vec2f(cos(in.brush.x), sin(in.brush.x));
+        let place = vec2f(
+            dot(offset, first) / max(in.ends.z, 1.0e-3),
+            dot(offset, vec2f(-first.y, first.x)) / max(in.ends.w, 1.0e-3),
+        );
+        let inner = in.brush.y;
+        let outside = gradient_ease((length(place) - inner) / max(1.0 - inner, 1.0e-6), in.shape.y);
+        if in.shape.z > 0.5 {
+            return outside;
+        }
+        return 1.0 - outside;
+    }
+    if in.shape.x > 0.5 {
+        // A linear gradient from ends.xy to ends.zw.
+        let delta = in.ends.zw - in.ends.xy;
+        let along = dot(in.doc - in.ends.xy, delta) / max(dot(delta, delta), 1.0e-6);
+        return gradient_ease(along, in.shape.y);
+    }
     let delta = in.ends.zw - in.ends.xy;
     let along = clamp(
         dot(in.doc - in.ends.xy, delta) / max(dot(delta, delta), 0.0001),
@@ -761,6 +789,13 @@ fn stroke_coverage(in: StrokeVertex) -> f32 {
     let distance = distance(in.doc, in.ends.xy + delta * along);
     let radius = in.brush.x;
     return 1.0 - smoothstep(radius * in.brush.y, radius, distance);
+}
+
+// A part that moves the mask toward its value by its coverage.
+@fragment
+fn stroke_fragment(in: StrokeVertex) -> @location(0) vec4f {
+    // brush.z is 1 to add to the mask and 0 to subtract from it.
+    return vec4f(in.brush.z, 0.0, 0.0, stroke_coverage(in));
 }
 
 // A segment that raises the mask to its value: the target keeps the larger.

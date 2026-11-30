@@ -238,7 +238,7 @@ fn row_means(plane: &[f32], width: usize, radius: usize) -> Vec<f32> {
 }
 
 /// `plane`, of `width` by `height`, with its rows as columns.
-fn transposed(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
+pub(crate) fn transposed(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
     use rayon::prelude::*;
     let mut out = vec![0.0_f32; plane.len()];
     out.par_chunks_mut(height)
@@ -254,7 +254,7 @@ fn transposed(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
 /// The mean of `plane` over the square of `2 × radius + 1` pixels around
 /// each pixel, the square cut at the plane's edges: a mean across, then a
 /// mean down.
-fn box_mean(plane: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+pub(crate) fn box_mean(plane: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
     if plane.is_empty() || width == 0 || height == 0 {
         return Vec::new();
     }

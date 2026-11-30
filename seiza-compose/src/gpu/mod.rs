@@ -23,8 +23,8 @@ pub use display::{DISPLAY_SHADER, DisplayMapping};
 pub use headless::{GpuContext, render_gpu};
 
 use crate::picture::{
-    Adjustment, Blend, FinishKind, InputRead, Layer, LayerKind, LayeredStage, LuminanceTarget,
-    Picture, Segment, Transfer, TransferStage,
+    Adjustment, Blend, FinishKind, GradientEasing, InputRead, Layer, LayerKind, LayeredStage,
+    LuminanceTarget, MaskPart, Picture, Segment, SegmentBlend, Transfer, TransferStage,
 };
 use bytemuck::{Pod, Zeroable};
 use seiza_stretch::LayeredMaps;
@@ -112,17 +112,45 @@ pub struct GpuInput {
     pub scale: f32,
 }
 
-/// One brush segment, as the GPU draws it.
+/// One part of a painted mask, as the GPU draws it: a brush segment, or a
+/// gradient, which is drawn over the whole area.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct GpuSegment {
+    /// A segment's ends; a linear gradient's start and end; a radial
+    /// gradient's center.
     from: [f32; 2],
+    /// A radial gradient's radii.
     to: [f32; 2],
+    /// A segment's radius; a radial gradient's rotation.
     radius: f32,
+    /// A segment's hardness; for a radial gradient, 1 less its feather.
     hardness: f32,
     value: f32,
     /// 0 moves the mask toward the value, 1 raises it, 2 lowers it.
     blend: f32,
+    /// 0 a brush segment, 1 a linear gradient, 2 a radial gradient.
+    shape: f32,
+    /// A gradient's easing: 0 linear, 1 smooth.
+    easing: f32,
+    /// 1 for a radial gradient that covers outside its ellipse.
+    inverted: f32,
+    unused: f32,
+}
+
+fn blend_slot(blend: SegmentBlend) -> f32 {
+    match blend {
+        SegmentBlend::Toward => 0.0,
+        SegmentBlend::Raise => 1.0,
+        SegmentBlend::Lower => 2.0,
+    }
+}
+
+fn easing_slot(easing: GradientEasing) -> f32 {
+    match easing {
+        GradientEasing::Linear => 0.0,
+        GradientEasing::Smooth => 1.0,
+    }
 }
 
 impl From<&Segment> for GpuSegment {
@@ -133,10 +161,36 @@ impl From<&Segment> for GpuSegment {
             radius: segment.radius,
             hardness: segment.hardness,
             value: segment.value,
-            blend: match segment.blend {
-                crate::picture::SegmentBlend::Toward => 0.0,
-                crate::picture::SegmentBlend::Raise => 1.0,
-                crate::picture::SegmentBlend::Lower => 2.0,
+            blend: blend_slot(segment.blend),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&MaskPart> for GpuSegment {
+    fn from(part: &MaskPart) -> Self {
+        match part {
+            MaskPart::Stroke(segment) => Self::from(segment),
+            MaskPart::Linear(gradient) => Self {
+                from: gradient.start,
+                to: gradient.end,
+                value: gradient.value,
+                blend: blend_slot(gradient.blend),
+                shape: 1.0,
+                easing: easing_slot(gradient.easing),
+                ..Self::default()
+            },
+            MaskPart::Radial(gradient) => Self {
+                from: gradient.center,
+                to: gradient.radii.map(f32::abs),
+                radius: gradient.rotation,
+                hardness: 1.0 - gradient.feather.clamp(0.0, 1.0),
+                value: gradient.value,
+                blend: blend_slot(gradient.blend),
+                shape: 2.0,
+                easing: easing_slot(gradient.easing),
+                inverted: f32::from(gradient.inverted),
+                unused: 0.0,
             },
         }
     }
@@ -181,10 +235,8 @@ pub struct GpuScene {
     /// The Finish steps whose neighborhoods the local passes measure, in
     /// order: each one's layer in the local textures is its place here.
     local: Vec<usize>,
-    /// The half-widths of each such step's two windows, in picture pixels:
-    /// Tone's local and detail windows, or a multiscale step's wide and
-    /// fine ones.
-    local_windows: Vec<[usize; 2]>,
+    /// Each such step's two windows.
+    local_windows: Vec<LocalWindows>,
     /// The steps in the stack that read neighbors, in order: the layers
     /// are drawn in stages that end at each.
     stages: Vec<StackStage>,
@@ -223,8 +275,19 @@ pub struct GpuScene {
     more: Vec<GpuScene>,
 }
 
-/// A step in the stack that reads neighbors: a heal, or a Tone step that
-/// reads neighborhoods. The layers beneath it are drawn first, then the
+/// The two windows a step's local passes measure, in picture pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LocalWindows {
+    /// The half-widths of two square windows whose means are taken: Tone's
+    /// local and detail windows, or a multiscale step's wide and fine ones.
+    Boxes([usize; 2]),
+    /// An unsharp mask's: a Gaussian of `sigma`, and a square window of
+    /// half-width `window` whose means and range are taken.
+    Unsharp { sigma: f32, window: usize },
+}
+
+/// A step in the stack that reads neighbors: a heal, a Tone step that
+/// reads neighborhoods, a multiscale step or an unsharp mask. The layers beneath it are drawn first, then the
 /// step on them, and the layers above it start from what it made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StackStage {
@@ -764,6 +827,7 @@ impl GpuScene {
             FinishKind::Heal { .. } => true,
             FinishKind::Tone(tone) => tone.is_local(),
             FinishKind::Multiscale(step) => step.is_local(),
+            FinishKind::Unsharp(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -1172,6 +1236,7 @@ impl GpuScene {
             let local = match &kind {
                 FinishKind::Tone(tone) => tone.is_local(),
                 FinishKind::Multiscale(step) => step.is_local(),
+                FinishKind::Unsharp(step) => step.is_local(),
                 _ => false,
             };
             if heal || local {
@@ -1195,7 +1260,7 @@ impl GpuScene {
             .masks
             .iter()
             .take(MAX_MASKS)
-            .map(|segments| segments.iter().map(GpuSegment::from).collect())
+            .map(|parts| parts.iter().map(GpuSegment::from).collect())
             .collect();
         scene
     }
@@ -1336,7 +1401,40 @@ impl GpuScene {
                 if step.is_local() {
                     if self.local.len() < MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
-                        self.local_windows.push(step.windows());
+                        self.local_windows.push(LocalWindows::Boxes(step.windows()));
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            // A white balance that changes nothing is drawn as no step at
+            // all, as the CPU leaves such a pixel as it is: decoding and
+            // encoding a value again would move its last bits.
+            FinishKind::WhiteBalance(balance) => {
+                slot[0] = 10.0;
+                slot[1] = f32::from(balance.is_identity());
+                slot[8..11].copy_from_slice(&balance.gains(self.space));
+            }
+            FinishKind::Unsharp(step) => {
+                slot[0] = 11.0;
+                let [amount, threshold, edge] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = threshold;
+                slot[5] = edge;
+                // A layer of the local textures, as a Tone step that reads
+                // neighborhoods takes; without one, the step leaves each
+                // pixel as it is.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(LocalWindows::Unsharp {
+                            sigma: step.held().radius,
+                            window: step.window(),
+                        });
                         slot[14] = self.local.len() as f32;
                     } else {
                         self.left_out.push(format!(
@@ -1376,8 +1474,10 @@ impl GpuScene {
                 } else if tone.is_local() {
                     if self.local.len() < MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
-                        self.local_windows
-                            .push([crate::tone::LOCAL_RADIUS, crate::tone::DETAIL_RADIUS]);
+                        self.local_windows.push(LocalWindows::Boxes([
+                            crate::tone::LOCAL_RADIUS,
+                            crate::tone::DETAIL_RADIUS,
+                        ]));
                         slot[14] = self.local.len() as f32;
                     } else {
                         // Drawn with each pixel alone, where a veil is the
@@ -1454,6 +1554,17 @@ pub struct TileDraw<'a> {
 pub struct DrawArea {
     pub viewport: [u32; 4],
     pub scissor: [u32; 4],
+}
+
+/// What a pipeline draws an instance of.
+#[derive(Clone, Copy)]
+enum Instanced {
+    /// Nothing: one triangle over the whole area.
+    No,
+    /// Input tiles.
+    Tiles,
+    /// The parts of painted masks.
+    Parts,
 }
 
 #[repr(C)]
@@ -1584,8 +1695,9 @@ pub struct GpuCompositor {
     no_local: wgpu::BindGroup,
     local_measure_pipeline: wgpu::RenderPipeline,
     /// The local window across and down, then the detail window across
-    /// and down.
-    window_pipelines: [wgpu::RenderPipeline; 4],
+    /// and down; then an unsharp mask's Gaussian across and down, and its
+    /// window's means and range across and down.
+    window_pipelines: [wgpu::RenderPipeline; 8],
     tile_pipeline: wgpu::RenderPipeline,
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
@@ -1763,12 +1875,14 @@ impl GpuCompositor {
         });
         const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
             wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        const PART_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+            wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let pipeline = |label: &str,
                         shader: &wgpu::ShaderModule,
                         second: Option<&wgpu::BindGroupLayout>,
                         third: Option<&wgpu::BindGroupLayout>,
                         entries: (&str, &str),
-                        instanced: bool,
+                        instanced: Instanced,
                         targets: &[Option<wgpu::ColorTargetState>]| {
             let groups = [Some(&common_layout), second, third];
             let count = if third.is_some() {
@@ -1788,13 +1902,22 @@ impl GpuCompositor {
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &INSTANCE_ATTRIBUTES,
             })];
+            let parts = [Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<GpuSegment>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &PART_ATTRIBUTES,
+            })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some(entries.0),
-                    buffers: if instanced { &instances } else { &[] },
+                    buffers: match instanced {
+                        Instanced::Tiles => &instances,
+                        Instanced::Parts => &parts,
+                        Instanced::No => &[],
+                    },
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -1819,7 +1942,7 @@ impl GpuCompositor {
             Some(&tile_layout),
             Some(&masks_layout),
             ("tile_vertex", "tile_fragment"),
-            true,
+            Instanced::Tiles,
             &[Some(COMBINED_FORMAT.into())],
         );
         let healed_pipeline = pipeline(
@@ -1828,7 +1951,7 @@ impl GpuCompositor {
             Some(&tile_layout),
             None,
             ("tile_vertex", "healed_fragment"),
-            true,
+            Instanced::Tiles,
             &std::array::from_fn::<_, MAX_HEALED_LAYERS, _>(|_| Some(HEALED_FORMAT.into())),
         );
         let smoothed_targets =
@@ -1839,7 +1962,7 @@ impl GpuCompositor {
             Some(&tile_layout),
             None,
             ("tile_vertex", "computed_fragment"),
-            true,
+            Instanced::Tiles,
             &smoothed_targets,
         );
         // A blur reads the masks through the tile binding: both are arrays of
@@ -1851,7 +1974,7 @@ impl GpuCompositor {
                 Some(&tile_layout),
                 None,
                 ("whole_vertex", fragment),
-                false,
+                Instanced::No,
                 &smoothed_targets,
             )
         });
@@ -1886,7 +2009,7 @@ impl GpuCompositor {
                 None,
                 None,
                 ("stroke_vertex", fragment),
-                true,
+                Instanced::Parts,
                 &[Some(wgpu::ColorTargetState {
                     format: MASK_FORMAT,
                     blend: Some(blend),
@@ -1900,7 +2023,7 @@ impl GpuCompositor {
             Some(&finish_layout),
             Some(&local_layout),
             ("finish_vertex", "finish_fragment"),
-            false,
+            Instanced::No,
             &[Some(finished_format.into())],
         );
         // A step in the stack that reads neighbors, into the staged picture.
@@ -1910,7 +2033,7 @@ impl GpuCompositor {
             Some(&finish_layout),
             Some(&local_layout),
             ("finish_vertex", "step_fragment"),
-            false,
+            Instanced::No,
             &[Some(COMBINED_FORMAT.into())],
         );
         // The measurements run the Finish steps before the local one, whose
@@ -1921,7 +2044,7 @@ impl GpuCompositor {
             Some(&finish_layout),
             Some(&local_layout),
             ("finish_vertex", "local_measure_fragment"),
-            false,
+            Instanced::No,
             &[Some(LOCAL_FORMAT.into())],
         );
         let window_pipelines = [
@@ -1929,6 +2052,10 @@ impl GpuCompositor {
             "local_down_fragment",
             "detail_across_fragment",
             "detail_down_fragment",
+            "gauss_across_fragment",
+            "gauss_down_fragment",
+            "range_across_fragment",
+            "range_down_fragment",
         ]
         .map(|fragment| {
             pipeline(
@@ -1937,7 +2064,7 @@ impl GpuCompositor {
                 None,
                 Some(&window_layout),
                 ("finish_vertex", fragment),
-                false,
+                Instanced::No,
                 &[Some(LOCAL_FORMAT.into())],
             )
         });
@@ -2471,6 +2598,13 @@ impl GpuCompositor {
             if slot[0] == 5.0 && view.zoom < 1.0 {
                 slot[15] *= (view.zoom * view.zoom) as f32;
             }
+            // An unsharp mask's Threshold and Masking tell detail from
+            // noise the same way, so they follow the zoom as well: the
+            // noise's size by the zoom, and its variance by the square.
+            if slot[0] == 11.0 && view.zoom < 1.0 {
+                slot[4] *= view.zoom as f32;
+                slot[5] *= (view.zoom * view.zoom) as f32;
+            }
             if let Some(offset) = offset {
                 slot[4..6].copy_from_slice(&pixels(*offset));
             }
@@ -2621,7 +2755,7 @@ impl GpuCompositor {
         targets: &GpuTargets,
         local: &LocalTargets,
         (layer, step): (usize, usize),
-        windows: [usize; 2],
+        windows: LocalWindows,
         (rect, scissor): ([u32; 4], [u32; 4]),
     ) {
         // The measure pass reads which step it measures before from the
@@ -2636,11 +2770,26 @@ impl GpuCompositor {
         self.queue.write_buffer(
             &self.globals,
             std::mem::offset_of!(Globals, local) as u64,
-            bytemuck::bytes_of(&[
-                step as f32,
-                drawn_window(windows[0], self.zoom),
-                drawn_window(windows[1], self.zoom),
-            ]),
+            bytemuck::bytes_of(&match windows {
+                LocalWindows::Boxes(windows) => [
+                    step as f32,
+                    drawn_window(windows[0], self.zoom),
+                    drawn_window(windows[1], self.zoom),
+                    0.0,
+                ],
+                // The Gaussian in drawn pixels, with the kernel's half-width
+                // the CPU gives it, and a window of one drawn pixel either
+                // side at the least, so its range is of more than the pixel.
+                LocalWindows::Unsharp { sigma, window } => {
+                    let sigma = f64::from(sigma) * self.zoom;
+                    [
+                        step as f32,
+                        (crate::sharpen::kernel_radius(sigma) as f64).min(MAX_WINDOW_RADIUS) as f32,
+                        drawn_window(window, self.zoom).max(1.0),
+                        sigma as f32,
+                    ]
+                }
+            }),
         );
         let pass_into = |encoder: &mut wgpu::CommandEncoder,
                          label: &str,
@@ -2685,11 +2834,27 @@ impl GpuCompositor {
             &self.local_measure_pipeline,
             &[(1, &targets.finish_inputs), (2, &local.finish_inputs)],
         );
-        let [local_across, local_down, detail_across, detail_down] = &self.window_pipelines;
-        for (across, down, array) in [
-            (local_across, local_down, &local.local_means),
-            (detail_across, detail_down, &local.detail_means),
-        ] {
+        let [
+            local_across,
+            local_down,
+            detail_across,
+            detail_down,
+            gauss_across,
+            gauss_down,
+            range_across,
+            range_down,
+        ] = &self.window_pipelines;
+        let pairs = match windows {
+            LocalWindows::Boxes(_) => [
+                (local_across, local_down, &local.local_means),
+                (detail_across, detail_down, &local.detail_means),
+            ],
+            LocalWindows::Unsharp { .. } => [
+                (gauss_across, gauss_down, &local.local_means),
+                (range_across, range_down, &local.detail_means),
+            ],
+        };
+        for (across, down, array) in pairs {
             pass_into(
                 encoder,
                 "compose local window",

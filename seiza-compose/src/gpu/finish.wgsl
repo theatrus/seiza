@@ -62,7 +62,17 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
             );
         }
     }
-    if step.kind.x > 8.5 && step.local.z > 0.5 {
+    if step.kind.x > 10.5 && step.local.z > 0.5 {
+        let layer = i32(step.local.z) - 1;
+        return unsharp(
+            color,
+            textureLoad(local_measured, pixel, layer, 0).x,
+            textureLoad(local_means, pixel, layer, 0).x,
+            textureLoad(detail_means, pixel, layer, 0),
+            step,
+        );
+    }
+    if step.kind.x > 8.5 && step.kind.x < 9.5 && step.local.z > 0.5 {
         let layer = i32(step.local.z) - 1;
         return multiscale(
             color,
@@ -135,6 +145,96 @@ fn detail_across_fragment(@builtin(position) position: vec4f) -> @location(0) ve
 @fragment
 fn detail_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     return window_mean(vec2i(position.xy), false, i32(globals.local.z));
+}
+
+// An unsharp mask's Gaussian of `local_source` around `pixel`, across or
+// down: `local.w` its standard deviation and `local.y` its half-width, in
+// surface pixels. The kernel is cut at the edge of the picture drawn, and
+// its weights there made to sum to 1 again.
+fn window_gauss(pixel: vec2i, across: bool) -> vec4f {
+    let low = vec2i(globals.area.xy);
+    let high = low + vec2i(globals.area.zw) - vec2i(1);
+    let radius = i32(globals.local.y);
+    let sigma = max(globals.local.w, 1.0e-3);
+    let scale = -0.5 / (sigma * sigma);
+    var sum = vec4f(0.0);
+    var total = 0.0;
+    for (var step = -radius; step <= radius; step++) {
+        var at = pixel + vec2i(0, step);
+        if across {
+            at = pixel + vec2i(step, 0);
+        }
+        if all(at >= low) && all(at <= high) {
+            let weight = exp(scale * f32(step * step));
+            sum += weight * textureLoad(local_source, at, 0);
+            total += weight;
+        }
+    }
+    if total <= 0.0 {
+        return textureLoad(local_source, pixel, 0);
+    }
+    return sum / total;
+}
+
+@fragment
+fn gauss_across_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return window_gauss(vec2i(position.xy), true);
+}
+
+@fragment
+fn gauss_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return window_gauss(vec2i(position.xy), false);
+}
+
+// An unsharp mask's window around `pixel`, across or down, `local.z`
+// pixels either side: the means of the luminance and of its square, then
+// the least and the greatest luminance. The pass across reads the
+// measurements, whose x is the luminance; the pass down reads what the
+// pass across gave.
+fn window_range(pixel: vec2i, across: bool) -> vec4f {
+    let low = vec2i(globals.area.xy);
+    let high = low + vec2i(globals.area.zw) - vec2i(1);
+    let radius = i32(globals.local.z);
+    var sum = vec2f(0.0);
+    var count = 0.0;
+    var least = 3.0e38;
+    var greatest = -3.0e38;
+    for (var step = -radius; step <= radius; step++) {
+        var at = pixel + vec2i(0, step);
+        if across {
+            at = pixel + vec2i(step, 0);
+        }
+        if all(at >= low) && all(at <= high) {
+            let texel = textureLoad(local_source, at, 0);
+            sum += texel.xy;
+            count += 1.0;
+            if across {
+                least = min(least, texel.x);
+                greatest = max(greatest, texel.x);
+            } else {
+                least = min(least, texel.z);
+                greatest = max(greatest, texel.w);
+            }
+        }
+    }
+    if count < 0.5 {
+        let texel = textureLoad(local_source, pixel, 0);
+        if across {
+            return vec4f(texel.xy, texel.x, texel.x);
+        }
+        return texel;
+    }
+    return vec4f(sum / count, least, greatest);
+}
+
+@fragment
+fn range_across_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return window_range(vec2i(position.xy), true);
+}
+
+@fragment
+fn range_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return window_range(vec2i(position.xy), false);
 }
 
 // The combined color at a pixel after the steps from `counts.w` up to

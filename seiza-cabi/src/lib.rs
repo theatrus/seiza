@@ -10,6 +10,7 @@ mod calibration_files;
 mod constellations;
 mod flat_groups;
 mod flat_response;
+mod jpeg;
 mod library;
 mod model;
 mod parallax;

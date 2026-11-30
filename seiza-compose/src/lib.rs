@@ -23,6 +23,11 @@
 //! - [`multiscale::Multiscale`] is a finishing step that moves a picture's
 //!   large-scale brightness and keeps its detail: Multiscale HDR, and HDR
 //!   to SDR.
+//! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
+//!   finishing steps too: Temperature and Tint, and a sharpening of the
+//!   luminance.
+//! - [`picture::LinearGradient`] and [`picture::RadialGradient`] are parts
+//!   of a painted mask, beside brush strokes.
 //!
 //! The channels are [`seiza_stacking::LinearImage`]s, as stacking makes
 //! them, and calls return [`seiza_stacking::Error`].
@@ -46,10 +51,12 @@ mod narrowband_balance;
 mod osc;
 pub mod picture;
 pub mod render;
+pub mod sharpen;
 pub mod space;
 mod star_reduction;
 mod star_stretch;
 pub mod tone;
+pub mod white_balance;
 
 pub(crate) use seiza_stacking::{AffineTransform, Result};
 /// The types this crate's functions take and give, so a caller needs no

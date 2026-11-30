@@ -28,11 +28,15 @@
 
 #[cfg(feature = "avif")]
 mod hdr_avif;
+pub mod jpeg;
 mod master;
 pub mod raster;
 
 #[cfg(feature = "avif")]
 pub use hdr_avif::{HdrAvifOptions, SDR_WHITE_NITS, pq_encode, save_hdr_avif};
+pub use jpeg::{
+    GainMapJpegOptions, GainMapWritten, JpegOptions, SdrRendition, save_gain_map_jpeg, save_jpeg,
+};
 
 pub use master::{MasterInfo, Recorded, master_info, read_master_info};
 

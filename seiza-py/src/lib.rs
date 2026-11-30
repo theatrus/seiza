@@ -17,6 +17,7 @@ mod field_deconvolution;
 mod field_objects;
 mod flat_response;
 mod imgproc;
+mod jpeg;
 mod library;
 mod model;
 mod parallax;
@@ -1615,6 +1616,7 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     photometry::register(m)?;
     emission::register(m)?;
     color_calibration::register(m)?;
+    jpeg::register(m)?;
     deconvolution::register(m)?;
     field_objects::register(m)?;
     imgproc::register(m)?;

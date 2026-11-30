@@ -4,7 +4,7 @@
 mod common;
 
 use common::{everything, plane, whole};
-use seiza_compose::picture::{InputRead, Layer, LayerKind, Picture, Segment, Transfer};
+use seiza_compose::picture::{InputRead, Layer, LayerKind, MaskPart, Picture, Segment, Transfer};
 use seiza_compose::render::{ImageSource, RenderOptions, render_image};
 use seiza_stacking::{LinearImage, ReferenceRegion};
 
@@ -164,14 +164,17 @@ fn a_painted_mask_limits_its_layer() {
                 })
             },
         ],
-        masks: vec![vec![Segment {
-            from: [50.0, 50.0],
-            to: [50.0, 50.0],
-            radius: 10.0,
-            hardness: 1.0,
-            value: 1.0,
-            ..Segment::default()
-        }]],
+        masks: vec![vec![
+            Segment {
+                from: [50.0, 50.0],
+                to: [50.0, 50.0],
+                radius: 10.0,
+                hardness: 1.0,
+                value: 1.0,
+                ..Segment::default()
+            }
+            .into(),
+        ]],
         ..Picture::default()
     };
     let out = render(&picture, &[&inputs[0], &inputs[1]], whole(&inputs[0]), 512);
@@ -225,14 +228,14 @@ fn a_region_past_the_inputs_is_refused() {
 #[test]
 fn a_painted_mask_on_its_own_is_the_layer_s_mask() {
     use seiza_compose::render::paint_mask;
-    let stroke = [Segment {
+    let stroke = [MaskPart::Stroke(Segment {
         from: [30.0, 40.0],
         to: [70.0, 40.0],
         radius: 8.0,
         hardness: 1.0,
         value: 1.0,
         ..Segment::default()
-    }];
+    })];
     let region = ReferenceRegion {
         x: 20,
         y: 30,
@@ -805,4 +808,296 @@ fn the_balance_stage_matches_the_narrowband_balance() {
     {
         assert!((transfer.map(pixel[1]) - after[1]).abs() < 1e-5);
     }
+}
+
+/// Whether two renders are the same to the bit, with an uncovered pixel
+/// uncovered in both.
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+}
+
+/// A picture with a white balance, unsharp masks and masks of gradients,
+/// in the stack and as Finish steps.
+fn balanced_and_sharpened() -> ([LinearImage; 3], Picture) {
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, LinearGradient, MaskPart, RadialGradient, RangeMask,
+    };
+    use seiza_compose::sharpen::UnsharpMask;
+    use seiza_compose::white_balance::WhiteBalance;
+    let (inputs, read) = stacked_inputs();
+    let sharpen = |amount: f32, radius: f32, masking: f32| {
+        FinishKind::Unsharp(UnsharpMask {
+            amount,
+            radius,
+            threshold: 0.002,
+            masking,
+        })
+    };
+    let mut gradients: Vec<MaskPart> =
+        vec![LinearGradient::new([40.0, 30.0], [180.0, 120.0]).into()];
+    gradients.push(
+        RadialGradient {
+            rotation: 0.5,
+            ..RadialGradient::new([120.0, 90.0], [80.0, 40.0])
+        }
+        .intersected(),
+    );
+    gradients.extend(common::stroke([20.0, 140.0], [220.0, 20.0], 12.0));
+    let picture = Picture {
+        layers: vec![
+            Layer::added(read(0), [1.0, 0.25, 0.1]),
+            Layer::added(read(1), [0.1, 0.8, 0.3]),
+            Layer {
+                mask: Some(0),
+                ..step(sharpen(2.5, 1.2, 0.0))
+            },
+            Layer::added(read(2), [0.2, 0.15, 0.9]),
+            Layer {
+                opacity: 0.8,
+                ..step(FinishKind::WhiteBalance(WhiteBalance {
+                    temperature: 0.4,
+                    tint: -0.2,
+                }))
+            },
+        ],
+        masks: vec![gradients],
+        finish: vec![
+            FinishStep {
+                kind: sharpen(3.0, 3.3, 0.2),
+                opacity: 1.0,
+                mask: None,
+                range: Some(RangeMask {
+                    low: 0.1,
+                    high: 2.0,
+                    feather: 0.05,
+                }),
+            },
+            FinishStep {
+                kind: FinishKind::WhiteBalance(WhiteBalance {
+                    temperature: -0.3,
+                    tint: 0.5,
+                }),
+                opacity: 1.0,
+                mask: Some(0),
+                range: None,
+            },
+        ],
+        ..Picture::default()
+    };
+    (inputs, picture)
+}
+
+/// A white balance, unsharp masks and gradients give the same pixels to
+/// the bit in any tiling and on any number of threads: a tile reads each
+/// unsharp mask's reach around it, and every window is summed in one
+/// order.
+#[test]
+fn white_balance_unsharp_masks_and_gradients_do_not_depend_on_tiling_or_threads() {
+    let (inputs, picture) = balanced_and_sharpened();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let region = whole(&inputs[0]);
+    let one = render(&picture, &images, region, 4096);
+    for tile in [32, 90, 128] {
+        let tiled = render(&picture, &images, region, tile);
+        assert!(
+            same_bits(&one, &tiled),
+            "tiles of {tile} differ from one tile"
+        );
+    }
+    for threads in [1, 2, 7] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let threaded = pool.install(|| render(&picture, &images, region, 64));
+        assert!(same_bits(&one, &threaded), "{threads} threads differ");
+    }
+    // A region inside the inputs reflects at its own edge, in any tiling.
+    let inner = ReferenceRegion {
+        x: 23,
+        y: 11,
+        width: 150,
+        height: 100,
+    };
+    assert!(same_bits(
+        &render(&picture, &images, inner, 4096),
+        &render(&picture, &images, inner, 48)
+    ));
+    // The steps do change the picture.
+    let mut plain = picture.clone();
+    plain.finish.clear();
+    plain
+        .layers
+        .retain(|layer| !matches!(layer.kind, LayerKind::Step(_)));
+    assert!(!close(&one, &render(&plain, &images, region, 4096), 1e-3));
+}
+
+/// A white balance or an unsharp mask on top of the stack is the Finish
+/// step, and at their defaults they leave the picture as it is, to the
+/// bit.
+#[test]
+fn white_balance_and_unsharp_mask_in_the_stack_are_the_finish_steps() {
+    use seiza_compose::picture::{FinishKind, FinishStep};
+    use seiza_compose::sharpen::UnsharpMask;
+    use seiza_compose::white_balance::WhiteBalance;
+    let (inputs, read) = stacked_inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let region = whole(&inputs[0]);
+    let layers = vec![
+        Layer::added(read(0), [1.0, 0.25, 0.1]),
+        Layer::added(read(1), [0.1, 0.8, 0.3]),
+    ];
+    let plain = Picture {
+        layers: layers.clone(),
+        ..Picture::default()
+    };
+    let without = render(&plain, &images, region, 128);
+    for (kind, changes) in [
+        (
+            FinishKind::WhiteBalance(WhiteBalance {
+                temperature: 0.5,
+                tint: 0.2,
+            }),
+            true,
+        ),
+        (
+            FinishKind::Unsharp(UnsharpMask {
+                amount: 2.0,
+                radius: 1.5,
+                ..UnsharpMask::default()
+            }),
+            true,
+        ),
+        (FinishKind::WhiteBalance(WhiteBalance::default()), false),
+        (FinishKind::Unsharp(UnsharpMask::default()), false),
+    ] {
+        let finished = Picture {
+            finish: vec![FinishStep {
+                kind: kind.clone(),
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            ..plain.clone()
+        };
+        let mut stacked = plain.clone();
+        stacked.layers.push(step(kind.clone()));
+        let as_finish = render(&finished, &images, region, 128);
+        let in_stack = render(&stacked, &images, region, 128);
+        assert!(same_bits(&as_finish, &in_stack), "{kind:?}");
+        assert_eq!(same_bits(&as_finish, &without), !changes, "{kind:?}");
+    }
+}
+
+/// A white balance in a picture renders with the gains of the picture's
+/// working space, and a neutral patch a host samples from the render is
+/// neutral after the step `WhiteBalance::neutralizing` answers with.
+#[test]
+fn the_neutralizing_white_balance_makes_a_rendered_patch_neutral() {
+    use seiza_compose::picture::{FinishKind, FinishStep};
+    use seiza_compose::space::WorkingSpace;
+    use seiza_compose::white_balance::WhiteBalance;
+    let input = LinearImage::new(40, 30, 1, vec![0.5; 40 * 30]).unwrap();
+    for space in [WorkingSpace::Srgb, WorkingSpace::Rec2020] {
+        // A gray sky with a cast.
+        let cast = Picture {
+            layers: vec![Layer::added(
+                InputRead::new(0, Transfer::identity()),
+                [0.62, 0.8, 0.7],
+            )],
+            space,
+            ..Picture::default()
+        };
+        let rendered = render(&cast, &[&input], whole(&input), 64);
+        let sampled = [rendered[0], rendered[1], rendered[2]];
+        let balance = WhiteBalance::neutralizing(sampled).unwrap();
+        let balanced = Picture {
+            finish: vec![FinishStep {
+                kind: FinishKind::WhiteBalance(balance),
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            ..cast
+        };
+        let out = render(&balanced, &[&input], whole(&input), 64);
+        for pixel in out.chunks(3) {
+            assert!(
+                (pixel[0] - pixel[1]).abs() < 1e-5 && (pixel[2] - pixel[1]).abs() < 1e-5,
+                "{space:?}: {pixel:?}"
+            );
+        }
+        // The gray's luminance is where it was, by the step's convention:
+        // within a few percent of the light.
+        let before = space.luma(sampled);
+        let after = space.luma([out[0], out[1], out[2]]);
+        assert!((after / before - 1.0).abs() < 0.03, "{before} to {after}");
+    }
+}
+
+/// A gradient is placed in the picture's pixels: a render of a region
+/// inside the picture holds the same mask values as the same pixels of a
+/// render of the whole, and `paint_mask` gives the values the compositor
+/// draws with.
+#[test]
+fn gradients_stay_where_they_are_when_the_picture_is_cropped() {
+    use seiza_compose::picture::{GradientEasing, LinearGradient, RadialGradient};
+    use seiza_compose::render::paint_mask;
+    let input = plane(160, 120, 1, false);
+    let parts: Vec<MaskPart> = vec![
+        LinearGradient {
+            easing: GradientEasing::Smooth,
+            ..LinearGradient::new([30.0, 20.0], [130.0, 90.0])
+        }
+        .into(),
+        RadialGradient {
+            rotation: 1.1,
+            feather: 0.6,
+            ..RadialGradient::new([90.0, 50.0], [50.0, 25.0])
+        }
+        .subtracted(),
+    ];
+    let picture = Picture {
+        layers: vec![Layer {
+            mask: Some(0),
+            ..Layer::new(LayerKind::Solid { color: [1.0; 3] })
+        }],
+        masks: vec![parts.clone()],
+        ..Picture::default()
+    };
+    let all = render(&picture, &[&input], whole(&input), 4096);
+    let inner = ReferenceRegion {
+        x: 37,
+        y: 22,
+        width: 110,
+        height: 90,
+    };
+    let cropped = render(&picture, &[&input], inner, 32);
+    let mask = paint_mask(&parts, inner);
+    let mut covered = [0usize; 3];
+    for y in 0..inner.height {
+        for x in 0..inner.width {
+            let whole_at = ((y + inner.y) * 160 + x + inner.x) * 3;
+            let at = y * inner.width + x;
+            assert_eq!(cropped[at * 3], all[whole_at], "{x},{y}");
+            assert_eq!(cropped[at * 3], mask[at], "{x},{y}");
+            // The mask is the gradients' own coverage at the pixel's
+            // center: the linear one, less the radial one.
+            let center = [(x + inner.x) as f32 + 0.5, (y + inner.y) as f32 + 0.5];
+            let expected = parts[0].coverage(center) * (1.0 - parts[1].coverage(center));
+            assert!((mask[at] - expected).abs() < 1e-6, "{x},{y}");
+            covered[if mask[at] <= 0.0 {
+                0
+            } else if mask[at] >= 1.0 {
+                2
+            } else {
+                1
+            }] += 1;
+        }
+    }
+    // Uncovered, partly covered and fully covered pixels are all there.
+    assert!(covered.iter().all(|count| *count > 50), "{covered:?}");
 }
