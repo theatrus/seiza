@@ -80,7 +80,8 @@ pub use color_calibration::{
     ColorCalibrationOutcome, ColorCalibrationSkip, ColorCalibrationSkipReason, ColorFit,
     ColorReferenceStar, ColorStarMeasurement, GaiaColorSource, GaiaColors, GaiaSpectra,
     SOLAR_BP_RP, SPECTRUM_MATCH_ARCSEC, apply_color_gains, calibrate_and_stretch, calibrate_color,
-    calibrate_color_image, identify_sources, neutralize_clipped, place_gaia_sources, transform_wcs,
+    calibrate_color_image, identify_sources, neutralize_clipped, place_gaia_sources,
+    spectra_from_catalog, transform_wcs,
 };
 pub use crop::{
     ChannelCoverage, ChannelSamples, ColorCrop, CropReport, covered_region, crop_report,

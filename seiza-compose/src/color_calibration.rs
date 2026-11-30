@@ -919,6 +919,29 @@ fn image_field(wcs: &seiza::Wcs, width: usize, height: usize) -> ((f64, f64), f6
     (center, radius * 1.02)
 }
 
+/// The spectra a Gaia XP spectra catalog (`stars-gaia-spectra.bin`) holds
+/// for the stars on a `width` × `height` image solved by `wcs`, for
+/// [`ColorCalibrationOptions::star_spectra`]. Positions are at the
+/// catalog's epoch, which the photometry catalog's stars share when both
+/// were built for the same year, so they find their spectra by position.
+pub fn spectra_from_catalog(
+    catalog: &seiza::catalog::GaiaSpectraCatalog,
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+) -> GaiaSpectra {
+    let ((ra, dec), radius) = image_field(wcs, width, height);
+    let wavelengths = catalog.wavelengths();
+    catalog
+        .cone_search(ra, dec, radius, GAIA_PHOTOMETRY_MAX_G)
+        .into_iter()
+        .filter_map(|star| {
+            let spectrum = crate::spectral::SampledSpectrum::new(wavelengths, &star.flux).ok()?;
+            Some((star.source_id, Some((star.ra, star.dec)), spectrum))
+        })
+        .collect()
+}
+
 /// The catalog's stars over a `width` × `height` image.
 fn catalog_sources(
     catalog: &seiza::catalog::PhotometryCatalog,

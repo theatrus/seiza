@@ -4354,6 +4354,91 @@ pub fn build_gaia_photometry(
     Ok(())
 }
 
+/// Build the Gaia XP spectra catalog (`stars-gaia-spectra.bin`) from the
+/// chunks `download-data gaia-spectra` wrote: positions proper-motion
+/// corrected to `epoch`, which should be the photometry catalog's, so that
+/// its stars find their spectra by position.
+pub fn build_gaia_spectra(
+    input: &Path,
+    output: &Path,
+    epoch: f64,
+    max_mag: f32,
+    bands: u32,
+) -> Result<()> {
+    let mut parts: Vec<_> = std::fs::read_dir(input)
+        .with_context(|| format!("cannot read {}", input.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("gaiaxp-") && name.ends_with(".csv"))
+        })
+        .collect();
+    parts.sort();
+    if parts.is_empty() {
+        bail!(
+            "no gaiaxp-*.csv files in {}; run download-data gaia-spectra first",
+            input.display()
+        );
+    }
+    let years = epoch - 2016.0;
+    let mut builder: Option<seiza::catalog::GaiaSpectraCatalogBuilder> = None;
+    let (mut too_faint, mut left_out) = (0u64, 0u64);
+    for part in &parts {
+        let csv = std::fs::read_to_string(part)
+            .with_context(|| format!("cannot read {}", part.display()))?;
+        let stars = seiza_sources::parse_gaia_xp(&csv)
+            .with_context(|| format!("{} is not a Gaia XP chunk", part.display()))?;
+        for star in stars {
+            if star.g > max_mag {
+                too_faint += 1;
+                continue;
+            }
+            let builder = builder.get_or_insert_with(|| {
+                seiza::catalog::GaiaSpectraCatalogBuilder::new(
+                    bands,
+                    epoch,
+                    star.wavelengths_nm.clone(),
+                    "Gaia DR3 XP sampled spectra (ESA/Gaia/DPAC, CC BY-SA 3.0 IGO), \
+                     from GAVO's gdr3spec",
+                )
+            });
+            let (ra, dec) = seiza::catalog::propagate_proper_motion(
+                star.ra,
+                star.dec,
+                star.pmra.unwrap_or(0.0),
+                star.pmdec.unwrap_or(0.0),
+                years,
+            );
+            let added = builder.add(&seiza::catalog::SpectrumStar {
+                ra,
+                dec,
+                g: star.g,
+                source_id: star.source_id,
+                flux: star.flux,
+            });
+            if added.is_err() {
+                left_out += 1;
+            }
+        }
+    }
+    let Some(builder) = builder else {
+        bail!(
+            "the chunks in {} hold no star to G {max_mag}",
+            input.display()
+        );
+    };
+    let count = builder.star_count();
+    builder.write_to(output)?;
+    println!(
+        "{count} spectra written to {} (epoch {epoch}; {too_faint} fainter than {max_mag}, \
+         {left_out} left out for no flux or another wavelength grid)",
+        output.display()
+    );
+    Ok(())
+}
+
 /// Build star tiles from Gaia DR3 TAP CSV chunks (download-data gaia).
 /// Positions are epoch J2016.0; proper motions are applied to `epoch`.
 /// Build a star tile file from Gaia DR3 TAP chunks, and with `motions` its

@@ -11,6 +11,7 @@
 pub mod distances;
 pub mod motion;
 pub mod photometry;
+pub mod spectra;
 pub mod star_distances;
 pub mod tiles;
 
@@ -22,6 +23,7 @@ pub use motion::{DatedCatalog, EpochCatalog, ProperMotions, julian_year};
 pub use photometry::{
     PhotometricStar, PhotometryCatalog, PhotometryCatalogBuilder, propagate_proper_motion,
 };
+pub use spectra::{GaiaSpectraCatalog, GaiaSpectraCatalogBuilder, SpectrumStar};
 pub use star_distances::{DistanceStar, StarDistanceCatalog, StarDistanceCatalogBuilder};
 pub use tiles::{TileCatalog, TileSetBuilder};
 

@@ -1036,6 +1036,24 @@ enum DownloadSource {
         #[arg(long, default_value_t = 4)]
         concurrency: usize,
     },
+    /// Gaia DR3 XP spectra (400 to 800 nm every 10 nm) with positions and
+    /// proper motions, from GAVO, for an offline catalog that spectral
+    /// colour calibration predicts stars from (resumable)
+    GaiaSpectra {
+        /// Directory to download into
+        #[arg(long)]
+        output: PathBuf,
+        /// Magnitude limit; colour calibration measures stars to G 13
+        #[arg(long, default_value_t = 13.0, allow_negative_numbers = true)]
+        max_mag: f32,
+        /// Sky chunks, by source_id
+        #[arg(
+            long,
+            default_value_t = 768,
+            value_parser = clap::value_parser!(u64).range(1..)
+        )]
+        chunks: u64,
+    },
     /// Gaia DR3 photometry (G, BP, RP, RUWE) via ESA TAP for an offline
     /// colour-calibration catalog (resumable; can take hours)
     GaiaPhotometry {
@@ -1163,6 +1181,26 @@ enum BuildDataSource {
         max_mag: f32,
         /// Declination bands (tile granularity); 180 = 1° tiles
         #[arg(long, default_value_t = 180)]
+        bands: u32,
+    },
+    /// Spectral colour-calibration catalog from Gaia DR3 XP spectra chunks
+    /// (download-data gaia-spectra)
+    GaiaSpectra {
+        /// Directory containing gaiaxp-*.csv
+        #[arg(long)]
+        input: PathBuf,
+        /// Output spectra catalog file (stars-gaia-spectra.bin)
+        #[arg(long)]
+        output: PathBuf,
+        /// Epoch to apply proper motions to, Julian year: the photometry
+        /// catalog's, so its stars find their spectra by position
+        #[arg(long, default_value_t = 2026.0)]
+        epoch: f64,
+        /// Drop stars fainter than this magnitude
+        #[arg(long, default_value_t = 13.0)]
+        max_mag: f32,
+        /// Declination bands (tile granularity); 90 = 2° tiles
+        #[arg(long, default_value_t = 90)]
         bands: u32,
     },
     /// Colour-calibration catalog from Gaia DR3 photometry chunks
@@ -1503,6 +1541,13 @@ fn main() -> Result<()> {
                 max_mag,
                 bands,
             } => build_data::build_gaia(&input, &output, motions.as_deref(), epoch, max_mag, bands),
+            BuildDataSource::GaiaSpectra {
+                input,
+                output,
+                epoch,
+                max_mag,
+                bands,
+            } => build_data::build_gaia_spectra(&input, &output, epoch, max_mag, bands),
             BuildDataSource::GaiaPhotometry {
                 input,
                 output,
@@ -1804,6 +1849,11 @@ async fn download_source(source: DownloadSource) -> Result<()> {
                 .download_gaia_distances(output, max_mag, concurrency)
                 .await
         }
+        DownloadSource::GaiaSpectra {
+            output,
+            max_mag,
+            chunks,
+        } => downloader.download_gaia_xp(output, max_mag, chunks).await,
         DownloadSource::GaiaPhotometry {
             output,
             max_mag,
