@@ -210,6 +210,21 @@ impl GaiaSpectra {
     }
 }
 
+/// Give each source without a `source_id`, such as the offline catalog's,
+/// the id of the spectrum whose star lies at its position: a caller that
+/// places sources itself for [`calibrate_color`] does this first, as
+/// [`calibrate_color_image`] does.
+pub fn identify_sources(sources: &mut [GaiaColorSource], spectra: &GaiaSpectra) {
+    if spectra.is_empty() {
+        return;
+    }
+    for source in sources {
+        if source.source_id.is_none() {
+            source.source_id = spectra.identify(source.ra, source.dec);
+        }
+    }
+}
+
 /// Settings for [`calibrate_color`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorCalibrationOptions {
@@ -989,21 +1004,8 @@ pub fn calibrate_color_image(
         }
         GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
     };
-    // Sources without a source_id, such as the offline catalog's, find
-    // their spectra by position.
-    let sources = if options.star_spectra.is_empty() {
-        sources
-    } else {
-        sources
-            .into_iter()
-            .map(|source| GaiaColorSource {
-                source_id: source
-                    .source_id
-                    .or_else(|| options.star_spectra.identify(source.ra, source.dec)),
-                ..source
-            })
-            .collect()
-    };
+    let mut sources = sources;
+    identify_sources(&mut sources, &options.star_spectra);
     let stars = place_gaia_sources(wcs, width, height, epoch, &sources);
     if !stars.iter().any(|star| star.bp_rp.is_some()) {
         return skip(

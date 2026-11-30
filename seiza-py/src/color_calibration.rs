@@ -555,7 +555,7 @@ fn calibrate_color(
     spectral: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyColorCalibration> {
     let image = linear_image(image)?;
-    let sources = gaia_sources(&gaia)?;
+    let mut sources = gaia_sources(&gaia)?;
     let wcs = wcs.wcs.clone();
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
@@ -571,6 +571,7 @@ fn calibrate_color(
     };
     let inner = py
         .detach(|| {
+            seiza_compose::identify_sources(&mut sources, &options.star_spectra);
             let stars = place_gaia_sources(&wcs, image.width, image.height, epoch, &sources);
             rust_calibrate_color(&image, &stars, &options)
         })

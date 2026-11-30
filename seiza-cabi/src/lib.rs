@@ -3629,7 +3629,9 @@ pub unsafe extern "C" fn seiza_color_calibrate_json(
             serde_json::from_str(&required_str(gaia_json, "Gaia sources")?)
                 .map_err(|error| format!("Gaia sources must be a JSON array: {error}"))?;
         let options = ColorCalibrationOptionsJson::parse(options_json)?;
-        let sources = gaia.iter().map(GaiaSourceJson::source).collect::<Vec<_>>();
+        let calibration_options = options.calibration_options();
+        let mut sources = gaia.iter().map(GaiaSourceJson::source).collect::<Vec<_>>();
+        seiza_compose::identify_sources(&mut sources, &calibration_options.star_spectra);
         let stars = seiza_compose::place_gaia_sources(
             &wcs,
             width,
@@ -3637,9 +3639,8 @@ pub unsafe extern "C" fn seiza_color_calibrate_json(
             options.observation_epoch,
             &sources,
         );
-        let calibration =
-            seiza_compose::calibrate_color(&image, &stars, &options.calibration_options())
-                .map_err(|error| error.to_string())?;
+        let calibration = seiza_compose::calibrate_color(&image, &stars, &calibration_options)
+            .map_err(|error| error.to_string())?;
         owned_json(&ColorCalibrationJson::new(&calibration))
     })
     .unwrap_or(ptr::null_mut())
