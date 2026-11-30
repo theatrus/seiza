@@ -690,6 +690,21 @@ fn split_quoted(line: &str) -> Vec<&str> {
     fields
 }
 
+/// The rows of GAVO's XP CSV: what follows the `# spectral` comment, its
+/// continuation lines and the header.
+fn xp_rows(csv: &str) -> &str {
+    let mut rest = csv;
+    while let Some((line, after)) = rest.split_once('\n') {
+        let comment = line.starts_with('#') || line.starts_with(char::is_whitespace);
+        rest = after;
+        if !comment {
+            // That was the header.
+            return rest;
+        }
+    }
+    ""
+}
+
 /// Parse the CSV [`SourceDownloader::gaia_xp_cone_csv`] returns: GAVO's
 /// table of sampled XP spectra, whose wavelengths come in a `# spectral =`
 /// comment before the header. The proper motion and BP and RP columns are
@@ -1570,33 +1585,9 @@ impl SourceDownloader {
             } else {
                 GAIA_SOURCE_ID_MAX / chunks * (chunk + 1) - 1
             };
-            let query = format!(
-                "SELECT s.source_id, g.ra, g.dec, g.pmra, g.pmdec, g.phot_g_mean_mag, s.flux \
-                 FROM gdr3spec.spectra AS s JOIN gaia.dr3lite AS g ON s.source_id = g.source_id \
-                 WHERE g.phot_g_mean_mag <= {max_mag} AND s.source_id BETWEEN {lo} AND {hi}"
-            );
-            let mut attempts = 0u32;
-            let body = loop {
-                attempts += 1;
-                let fetched = self
-                    .gaia_cone_sync(GaiaArchive::Gavo, &query)
-                    .await
-                    .and_then(|body| parse_gaia_xp(&body).map(|_| body));
-                match fetched {
-                    Ok(body) => break body,
-                    Err(error) if attempts < 4 => {
-                        let delay = Duration::from_secs(5 * attempts as u64);
-                        (self.reporter)(SourceEvent::Retry {
-                            label: format!("Gaia XP chunk {chunk:04}"),
-                            attempt: attempts,
-                            delay,
-                            error: error.to_string(),
-                        });
-                        tokio::time::sleep(delay).await;
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
+            let body = self
+                .fetch_xp_range(max_mag, lo, hi, &format!("Gaia XP chunk {chunk:04}"))
+                .await?;
             let rows = parse_gaia_xp(&body)?.len() as u64;
             let temp = partial_path(&target);
             tokio::fs::write(&temp, body.as_bytes())
@@ -1613,6 +1604,75 @@ impl SourceDownloader {
         }
         self.ready("Gaia XP spectra", output);
         Ok(())
+    }
+
+    /// The XP spectra of one source_id range as GAVO's CSV. A range that
+    /// keeps failing, as a dense one does when the query outlasts GAVO's
+    /// synchronous time limit, is split in halves, down to a 64th, and the
+    /// halves' rows are joined under the first half's header.
+    async fn fetch_xp_range(&self, max_mag: f32, lo: u64, hi: u64, label: &str) -> Result<String> {
+        let mut pending = vec![(lo, hi, 0u32)];
+        let mut bodies: Vec<(u64, String)> = Vec::new();
+        while let Some((lo, hi, depth)) = pending.pop() {
+            let query = format!(
+                "SELECT s.source_id, g.ra, g.dec, g.pmra, g.pmdec, g.phot_g_mean_mag, s.flux \
+                 FROM gdr3spec.spectra AS s JOIN gaia.dr3lite AS g ON s.source_id = g.source_id \
+                 WHERE g.phot_g_mean_mag <= {max_mag} AND s.source_id BETWEEN {lo} AND {hi}"
+            );
+            let mut attempts = 0u32;
+            let fetched = loop {
+                attempts += 1;
+                let fetched = self
+                    .gaia_cone_sync(GaiaArchive::Gavo, &query)
+                    .await
+                    .and_then(|body| parse_gaia_xp(&body).map(|_| body));
+                match fetched {
+                    Ok(body) => break Ok(body),
+                    // A range that can be split gets two tries; the last
+                    // split gets four.
+                    Err(error) if attempts < if depth < 6 { 2 } else { 4 } => {
+                        let delay = Duration::from_secs(5 * attempts as u64);
+                        (self.reporter)(SourceEvent::Retry {
+                            label: label.to_owned(),
+                            attempt: attempts,
+                            delay,
+                            error: error.to_string(),
+                        });
+                        tokio::time::sleep(delay).await;
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            match fetched {
+                Ok(body) => bodies.push((lo, body)),
+                Err(error) if depth < 6 && hi > lo => {
+                    (self.reporter)(SourceEvent::Retry {
+                        label: format!("{label}, split in halves"),
+                        attempt: depth + 1,
+                        delay: Duration::ZERO,
+                        error: error.to_string(),
+                    });
+                    let middle = lo + (hi - lo) / 2;
+                    pending.push((middle + 1, hi, depth + 1));
+                    pending.push((lo, middle, depth + 1));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        bodies.sort_by_key(|(lo, _)| *lo);
+        let mut joined = String::new();
+        for (index, (_, body)) in bodies.iter().enumerate() {
+            if index == 0 {
+                joined.push_str(body);
+            } else {
+                joined.push_str(xp_rows(body));
+            }
+            if !joined.ends_with('\n') {
+                joined.push('\n');
+            }
+        }
+        parse_gaia_xp(&joined)?;
+        Ok(joined)
     }
 
     /// Fetch one source_id range into `target`, retrying, unless an earlier
@@ -2889,6 +2949,26 @@ fn io(action: &'static str, path: impl Into<PathBuf>, source: std::io::Error) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_xp_range_keeps_one_header() {
+        let half = |id: u32| {
+            format!(
+                "# spectral = 400.0\n\t410.0 // points\nsource_id,ra,dec,phot_g_mean_mag,flux\n{id},1.0,2.0,10.0,\"[1.0, 2.0]\"\n"
+            )
+        };
+        let (first, second) = (half(1), half(2));
+        let joined = format!("{first}{}", xp_rows(&second));
+        let spectra = parse_gaia_xp(&joined).unwrap();
+        assert_eq!(
+            spectra
+                .iter()
+                .map(|star| star.source_id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(xp_rows("# only a comment\n"), "");
+    }
 
     #[test]
     fn gavo_xp_spectra_are_read_with_their_wavelengths() {
