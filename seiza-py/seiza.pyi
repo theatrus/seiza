@@ -488,6 +488,7 @@ class FrameSignature:
 
 class MatchTolerances:
     allow_flat_gain_offset_mismatch: bool
+    allow_flat_telescope_mismatch: bool
     exposure_seconds: float
     exposure_fraction: float
     dark_temperature_c: float
@@ -507,6 +508,7 @@ class MatchTolerances:
         flat_session_seconds: int | None = None,
         light_rotation: float | str | None = None,
         allow_flat_gain_offset_mismatch: bool = False,
+        allow_flat_telescope_mismatch: bool = False,
     ) -> None: ...
 
 class FrameCalibrationState:
@@ -3396,6 +3398,7 @@ class CalibrationTolerances(TypedDict):
     focal_length_mm: float
     flat_session_seconds: int
     allow_flat_gain_offset_mismatch: NotRequired[bool]
+    allow_flat_telescope_mismatch: NotRequired[bool]
     light_rotation: NotRequired[CalibrationLightRotation]
 
 class CalibrationMasterRecipe(TypedDict):

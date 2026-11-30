@@ -136,6 +136,7 @@ class CalibrationTolerances(TypedDict):
     focal_length_mm: float
     flat_session_seconds: int
     allow_flat_gain_offset_mismatch: NotRequired[bool]
+    allow_flat_telescope_mismatch: NotRequired[bool]
     light_rotation: NotRequired[CalibrationLightRotation]
 
 class CalibrationMasterRecipe(TypedDict):

@@ -794,6 +794,8 @@ changed:
 | `--reference-image PATH` | none | Use a common FITS/XISF reference for separate channel stacks, including `--reintegrate` and `--drizzle`. Sets only the alignment grid and WCS. `--reference auto\|first` selects a light within this channel for normalization and noise weighting. No external-reference pixels are integrated unless its path is also listed as a light. |
 | `--max-canvas-megasamples` | `256` | Largest canvas `expand` may grow, in millions of samples (pixels times color channels). A run peaks at about 40 bytes per sample, so the default allows about 10 GB. |
 | `--min-overlap` | `0.60`, or `0.05` with `expand` | Expansion requires this fraction of the smaller finite footprint to overlap the growing template. Fixed canvases measure coverage of the reference grid. |
+| `--max-rotation DEGREES` | `10` | Largest rotation, from 0 to 180 degrees, a frame may lie from the reference or its meridian flip. `180` admits lights from a camera turned to any angle between sessions onto the reference grid, keeping its WCS and allowing `--drizzle`; matching, residual and scale checks still guard against a false placement. `expand` always admits any rotation and refuses this flag. |
+| `--min-normalization-gain`, `--max-normalization-gain` | `0.25`, `4.0` | The normalization gain, anywhere in a frame's map, a frame must stay within. A sub with twice the reference's exposure needs a gain near 0.5 before any filter or sky difference, so projects mixing sub lengths or filter generations may need a wider range, such as `0.05` to `20`; inverse-noise weighting still down-weights noisier frames. |
 | `--registration-model similarity\|affine\|quadratic` | `quadratic` | After the similarity match, fit a polynomial to up to 2 000 stars to follow lens distortion. A frame with too few stars keeps its similarity. Under `expand`, each panel's first frame is placed through the lens the panels' overlaps measure (see below). |
 | `--normalization none\|global\|local\|local-background` | `local-background`; `global` with `--reference expand` | `local-background` keeps one gain per channel, measured from star photometry, and matches each tile's background to the reference's, so frames whose sky gradients differ leave no seams where coverage changes. `local` also fits a gain per tile. An expanded canvas defaults to `global`; see [Expanding beyond the reference frame](#expanding-beyond-the-reference-frame). |
 | `--local-tile-size` | `256` | Tile size for `local` and `local-background`. |
@@ -1181,6 +1183,18 @@ Use `--flat master-flat.fits --allow-flat-gain-offset-mismatch` to allow a
 flat shot at a different gain or offset, provided it was calibrated with
 matching flat-darks and records `DARKSUB=T`. The default still rejects these
 mismatches. The flag does not relax bias/dark matching or any other flat checks.
+
+Telescope names (`TELESCOP`) are free text from the capture software's
+equipment profile. They match ignoring case, with each run of spaces,
+underscores, `?` and non-ASCII characters read as one space, so a flat
+recording `William?Optics Pleiades?111` (the profile name's non-ASCII spaces
+as the FITS header wrote them) matches lights recording `William Optics
+Pleiades 111`. When the profile was renamed between the lights and the flats,
+`--allow-flat-telescope-mismatch` accepts a flat with another telescope name;
+use it only when the flat was shot through the same optics. Focal length,
+filter and rotator checks still apply, and the report records it under
+`calibration.allow_flat_telescope_mismatch`. In Python, set
+`MatchTolerances(allow_flat_telescope_mismatch=True)`.
 
 `seiza stack` refuses a master flat whose rotator angle differs from a
 light's by more than 2 degrees. When the flats or the lights recorded a

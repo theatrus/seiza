@@ -1010,6 +1010,9 @@ struct CalibrationPlanRecord {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CalibrationPlanTolerancesRequest {
     allow_flat_gain_offset_mismatch: Option<bool>,
+    /// Allow a flat whose recorded telescope name differs from the light's,
+    /// as `MatchTolerances::allow_flat_telescope_mismatch` does.
+    allow_flat_telescope_mismatch: Option<bool>,
     exposure_seconds: Option<f64>,
     exposure_fraction: Option<f64>,
     dark_temperature_c: Option<f64>,
@@ -1087,6 +1090,9 @@ impl CalibrationPlanTolerancesRequest {
         }
         if let Some(allow) = self.allow_flat_gain_offset_mismatch {
             tolerances.allow_flat_gain_offset_mismatch = allow;
+        }
+        if let Some(allow) = self.allow_flat_telescope_mismatch {
+            tolerances.allow_flat_telescope_mismatch = allow;
         }
         tolerances
     }
@@ -11819,6 +11825,27 @@ mod tests {
         assert_eq!(json.into_core(), core);
     }
 
+    #[test]
+    fn flat_telescope_opt_in_survives_c_and_json_translation() {
+        let core = seiza_calibration::MatchTolerances {
+            allow_flat_telescope_mismatch: true,
+            ..Default::default()
+        };
+        let carried = SeizaMatchTolerances::from(core);
+        assert_ne!(
+            carried.known & SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH,
+            0
+        );
+        assert_eq!(unsafe { match_tolerances(&carried) }, core);
+        assert!(
+            !unsafe { match_tolerances(&SeizaMatchTolerances::default()) }
+                .allow_flat_telescope_mismatch
+        );
+        let json: CalibrationPlanTolerancesRequest =
+            serde_json::from_str(r#"{"allowFlatTelescopeMismatch":true}"#).unwrap();
+        assert_eq!(json.into_core(), core);
+    }
+
     /// A tolerance a caller cannot express is one that falls back, not one
     /// that silently matches nothing.
     #[test]
@@ -20673,6 +20700,11 @@ pub const SEIZA_TOLERANCE_HAS_EXPOSURE_FRACTION: u32 = 1 << 6;
 /// flats. This bit is the value, not a presence flag; clear means strict.
 /// Dark/light and flat/dark-flat comparisons remain strict.
 pub const SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH: u32 = 1 << 7;
+/// Opt in to a flat whose recorded telescope name differs from the light's,
+/// as after an equipment profile was renamed. This bit is the value, not a
+/// presence flag; clear means the names must agree. Focal length, filter and
+/// rotator checks still apply.
+pub const SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH: u32 = 1 << 8;
 
 /// How close two readings have to be to count as the same.
 ///
@@ -20692,7 +20724,8 @@ pub const SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH: u32 = 1 << 7;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeizaMatchTolerances {
     /// Bitwise OR of the `SEIZA_TOLERANCE_HAS_*` flags this struct overrides,
-    /// optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH`.
+    /// optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH` and
+    /// `SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH`.
     pub known: u32,
     /// Dark exposure against light exposure: the floor, in seconds. The
     /// comparison takes whichever of this and `exposure_fraction` is larger.
@@ -20746,6 +20779,11 @@ impl From<seiza_calibration::MatchTolerances> for SeizaMatchTolerances {
                 | SEIZA_TOLERANCE_HAS_FLAT_SESSION
                 | if tolerances.allow_flat_gain_offset_mismatch {
                     SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH
+                } else {
+                    0
+                }
+                | if tolerances.allow_flat_telescope_mismatch {
+                    SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH
                 } else {
                     0
                 },
@@ -20821,6 +20859,8 @@ unsafe fn match_tolerances(
 
     resolved.allow_flat_gain_offset_mismatch =
         overrides.known & SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH != 0;
+    resolved.allow_flat_telescope_mismatch =
+        overrides.known & SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH != 0;
     resolved
 }
 

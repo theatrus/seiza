@@ -83,6 +83,14 @@ pub struct MatchTolerances {
     /// these settings. Dark/light and flat/dark-flat matching remain strict.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_flat_gain_offset_mismatch: bool,
+    /// Allow a flat whose recorded telescope name differs from the light's.
+    /// A telescope name is free text from the capture software's equipment
+    /// profile, so a renamed profile gives the same telescope another
+    /// name. The caller must establish that the flat was shot through the
+    /// same optics. The focal length, filter and rotator checks still
+    /// apply, and so does the comparison of flats with each other.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub allow_flat_telescope_mismatch: bool,
     /// Dark exposure against light exposure: the floor, in seconds.
     ///
     /// The comparison takes whichever of this and
@@ -218,6 +226,7 @@ impl Default for MatchTolerances {
     fn default() -> Self {
         Self {
             allow_flat_gain_offset_mismatch: false,
+            allow_flat_telescope_mismatch: false,
             exposure_seconds: 0.05,
             exposure_fraction: 1.0e-3,
             dark_temperature_c: 3.0,
@@ -376,17 +385,18 @@ pub fn sensor_consistent(left: &FrameSignature, right: &FrameSignature) -> bool 
 /// describing something else.
 ///
 /// `reference` is the light: its angle is read as
-/// [`MatchTolerances::light_rotation`] says.
+/// [`MatchTolerances::light_rotation`] says, and its telescope is not
+/// compared when [`MatchTolerances::allow_flat_telescope_mismatch`] is set.
+/// Telescope names are equal ignoring case, with each run of spaces,
+/// underscores, question marks and characters outside ASCII read as one
+/// space: capture software writes a profile name's non-ASCII spaces as `?`.
 pub fn optics_match(
     reference: &FrameSignature,
     candidate: &FrameSignature,
     tolerances: &MatchTolerances,
 ) -> bool {
     text_equal_if_known(reference.filter.as_deref(), candidate.filter.as_deref())
-        && text_equal_if_known(
-            reference.telescope.as_deref(),
-            candidate.telescope.as_deref(),
-        )
+        && telescope_matches(reference, candidate, tolerances)
         && option_near(
             reference.focal_length_mm,
             candidate.focal_length_mm,
@@ -410,7 +420,10 @@ pub fn optics_consistent(
     tolerances: &MatchTolerances,
 ) -> bool {
     text_equal_if_both_known(left.filter.as_deref(), right.filter.as_deref())
-        && text_equal_if_both_known(left.telescope.as_deref(), right.telescope.as_deref())
+        && match (left.telescope.as_deref(), right.telescope.as_deref()) {
+            (Some(left), Some(right)) => same_telescope(left, right),
+            _ => true,
+        }
         && option_near_if_both_known(
             left.focal_length_mm,
             right.focal_length_mm,
@@ -645,7 +658,7 @@ pub fn describe_optics_mismatch(
             flat.filter.as_deref(),
         ));
     }
-    if !text_equal_if_known(light.telescope.as_deref(), flat.telescope.as_deref()) {
+    if !telescope_matches(light, flat, tolerances) {
         reasons.push(describe_text(
             "telescope",
             light.telescope.as_deref(),
@@ -782,6 +795,36 @@ fn equal_if_both_known<T: PartialEq>(left: Option<T>, right: Option<T>) -> bool 
     }
 }
 
+/// Whether two recorded telescope names name the same telescope: equal
+/// ignoring case, with each run of spaces, underscores, question marks and
+/// characters outside ASCII read as one space. `William Optics Pleiades
+/// 111` and `William?Optics Pleiades?111` are one telescope; `Pleiades 111`
+/// and `William Optics Pleiades 111` are not.
+fn same_telescope(left: &str, right: &str) -> bool {
+    fn words(name: &str) -> impl Iterator<Item = String> + '_ {
+        name.split(|c: char| c.is_whitespace() || c == '_' || c == '?' || !c.is_ascii())
+            .filter(|word| !word.is_empty())
+            .map(str::to_ascii_lowercase)
+    }
+    words(left).eq(words(right))
+}
+
+/// The light-against-flat telescope check of [`optics_match`].
+fn telescope_matches(
+    light: &FrameSignature,
+    flat: &FrameSignature,
+    tolerances: &MatchTolerances,
+) -> bool {
+    if tolerances.allow_flat_telescope_mismatch {
+        return true;
+    }
+    match (light.telescope.as_deref(), flat.telescope.as_deref()) {
+        (Some(light), Some(flat)) => same_telescope(light, flat),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
 fn text_equal_if_known(reference: Option<&str>, candidate: Option<&str>) -> bool {
     match (reference, candidate) {
         (Some(reference), Some(candidate)) => {
@@ -867,6 +910,7 @@ mod tests {
             flat_session_seconds: 0,
             light_rotation: LightRotation::Unknown,
             allow_flat_gain_offset_mismatch: false,
+            allow_flat_telescope_mismatch: false,
         }
         .validate()
         .unwrap();
@@ -1033,6 +1077,65 @@ mod tests {
                 "{candidate:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_renamed_telescope_profile_needs_the_opt_in() {
+        let tolerances = MatchTolerances::default();
+        let named = |name: &str| FrameSignature {
+            telescope: Some(name.into()),
+            ..signature()
+        };
+        // A profile name's non-ASCII spaces, written as `?` or kept, are
+        // spaces; so are underscores and repeated spaces.
+        let light = named("William Optics Pleiades 111");
+        for flat in [
+            "William?Optics Pleiades?111",
+            "william optics\u{a0}pleiades  111",
+            " William_Optics_Pleiades_111 ",
+        ] {
+            assert!(optics_match(&light, &named(flat), &tolerances), "{flat}");
+            assert!(
+                optics_consistent(&light, &named(flat), &tolerances),
+                "{flat}"
+            );
+        }
+        assert!(!optics_match(
+            &light,
+            &named("William Optics Pleiades 11"),
+            &tolerances
+        ));
+
+        // A renamed profile is another name, refused unless the caller says
+        // it is the same telescope; the flat's other optics still decide.
+        let light = named("Pleiades 111");
+        let flat = named("William?Optics Pleiades?111");
+        assert!(!optics_match(&light, &flat, &tolerances));
+        assert!(describe_optics_mismatch(&light, &flat, &tolerances).contains("telescope"));
+        let allowed = MatchTolerances {
+            allow_flat_telescope_mismatch: true,
+            ..tolerances
+        };
+        assert!(optics_match(&light, &flat, &allowed));
+        assert!(!optics_match(
+            &light,
+            &FrameSignature {
+                focal_length_mm: Some(300.0),
+                ..flat.clone()
+            },
+            &allowed
+        ));
+        let other = FrameSignature {
+            filter: Some("OIII".into()),
+            ..flat.clone()
+        };
+        let reason = describe_optics_mismatch(&light, &other, &allowed);
+        assert!(
+            reason.contains("filter") && !reason.contains("telescope"),
+            "{reason}"
+        );
+        // Flats averaged together still agree on their telescope.
+        assert!(!optics_consistent(&light, &flat, &allowed));
     }
 
     #[test]

@@ -161,6 +161,12 @@ pub(crate) struct StackArgs {
     /// calibration headers record DARKSUB=T. Other matching checks still apply
     #[arg(long, requires = "flats")]
     allow_flat_gain_offset_mismatch: bool,
+    /// Allow a master flat whose recorded telescope name (TELESCOP)
+    /// differs from the lights', as after the capture software's equipment
+    /// profile was renamed. Use it only when the flat was shot through the
+    /// same optics. Focal length, filter and rotator checks still apply
+    #[arg(long, requires = "flats")]
+    allow_flat_telescope_mismatch: bool,
     /// The rotator angle each light is compared at; a master flat must lie
     /// within 2 degrees of it. `recorded` (the default) uses the angle each
     /// light recorded. `unknown` skips the angle check, so a flat at any
@@ -271,6 +277,28 @@ pub(crate) struct StackArgs {
     /// Maximum registration residual for additive admission
     #[arg(long, default_value_t = 2.0)]
     max_registration_rms: f64,
+    /// Largest rotation, in degrees from 0 to 180, a frame may lie from the
+    /// reference or its meridian flip and still be admitted. 180 admits a
+    /// camera turned to any angle between sessions; matching, residual and
+    /// scale checks still guard against a false placement. --reference
+    /// expand always admits any rotation [default: 10]
+    #[arg(long, value_name = "DEGREES")]
+    max_rotation: Option<f64>,
+    /// Smallest normalization gain, anywhere in a frame's map, still
+    /// admitted. A frame with twice the reference's exposure, or a wider
+    /// filter, or a brighter sky, needs a gain well below one
+    #[arg(
+        long,
+        default_value_t = FrameAcceptanceCriteria::default().minimum_normalization_gain
+    )]
+    min_normalization_gain: f32,
+    /// Largest normalization gain, anywhere in a frame's map, still
+    /// admitted
+    #[arg(
+        long,
+        default_value_t = FrameAcceptanceCriteria::default().maximum_normalization_gain
+    )]
+    max_normalization_gain: f32,
     /// Pixel floor for maximum frame-to-reference drift
     #[arg(
         long,
@@ -312,6 +340,8 @@ struct CalibrationReport {
     /// are unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     allow_flat_gain_offset_mismatch: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    allow_flat_telescope_mismatch: bool,
     #[serde(skip_serializing_if = "seiza_calibration::LightRotation::is_recorded")]
     light_rotation: seiza_calibration::LightRotation,
 }
@@ -500,6 +530,25 @@ fn stack(options: StackArgs) -> Result<()> {
     if expand && options.reference_image.is_some() {
         anyhow::bail!("--reference expand cannot be combined with --reference-image");
     }
+    if expand && options.max_rotation.is_some() {
+        anyhow::bail!(
+            "--max-rotation does not apply to --reference expand, which admits any rotation"
+        );
+    }
+    if let Some(degrees) = options.max_rotation
+        && !(degrees.is_finite() && (0.0..=180.0).contains(&degrees))
+    {
+        anyhow::bail!("--max-rotation must be between 0 and 180 degrees");
+    }
+    let (min_gain, max_gain) = (
+        options.min_normalization_gain,
+        options.max_normalization_gain,
+    );
+    if !(min_gain.is_finite() && min_gain > 0.0 && max_gain.is_finite() && max_gain >= min_gain) {
+        anyhow::bail!(
+            "--min-normalization-gain must be positive, and --max-normalization-gain finite and no smaller"
+        );
+    }
     if expand && (options.drizzle.is_some() || options.bayer_drizzle) {
         anyhow::bail!("--reference expand cannot be combined with --drizzle or --bayer-drizzle");
     }
@@ -671,6 +720,7 @@ fn stack(options: StackArgs) -> Result<()> {
                 flat: options.flat.as_deref().map(file_identity).transpose()?,
                 dark_exposure_seconds: options.dark_exposure_seconds,
                 allow_flat_gain_offset_mismatch: options.allow_flat_gain_offset_mismatch,
+                allow_flat_telescope_mismatch: options.allow_flat_telescope_mismatch,
                 light_rotation: options.light_rotation.unwrap_or_default(),
             })
         })
@@ -739,6 +789,13 @@ fn stack(options: StackArgs) -> Result<()> {
     stack_options
         .match_tolerances
         .allow_flat_gain_offset_mismatch = options.allow_flat_gain_offset_mismatch;
+    stack_options.match_tolerances.allow_flat_telescope_mismatch =
+        options.allow_flat_telescope_mismatch;
+    if let Some(degrees) = options.max_rotation {
+        stack_options.acceptance.maximum_rotation_degrees = degrees;
+    }
+    stack_options.acceptance.minimum_normalization_gain = options.min_normalization_gain;
+    stack_options.acceptance.maximum_normalization_gain = options.max_normalization_gain;
     stack_options.match_tolerances.light_rotation = options.light_rotation.unwrap_or_default();
     stack_options.acceptance.minimum_overlap_fraction = min_overlap;
     stack_options.registration.maximum_drift_pixels = options.max_registration_drift;
