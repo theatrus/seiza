@@ -2804,13 +2804,13 @@ fn resample_row<F>(
 }
 
 /// The share of the positive lobes' contribution the negative lobes may
-/// reach before a 1-D Lanczos pass drops them, as PixInsight's clamping
-/// threshold does.
+/// reach before a 1-D Lanczos pass limits its result to the range of the
+/// two samples it lies between, as PixInsight's clamping threshold does.
 pub(crate) const LANCZOS_CLAMPING: f32 = 0.3;
 
 /// How many times a frame's photosite noise the taps of a 1-D Lanczos pass
-/// must span, highest to lowest, before [`LANCZOS_CLAMPING`] may drop the
-/// negative lobes.
+/// must span, highest to lowest, before [`LANCZOS_CLAMPING`] may limit the
+/// pass.
 ///
 /// The share test alone compares sample values with zero, so on a faint
 /// calibrated background, a few times its noise above zero, it fires on
@@ -2865,21 +2865,42 @@ pub(crate) fn lanczos_clamp_spans(source: &LinearImage) -> Vec<f32> {
 /// One 1-D Lanczos-3 pass. Where the taps span more than `noise_span` and
 /// the negative lobes would contribute more than [`LANCZOS_CLAMPING`] of
 /// what the positive lobes do, the taps straddle a high-contrast edge such
-/// as a bright star beside the sky, and the negative lobes would ring; then
-/// only the positive lobes are used, renormalized. Elsewhere, including at a
-/// star's peak and on the noise of a faint sky, the full kernel keeps its
-/// sharpness and its mean.
+/// as a bright star beside the sky, and the negative lobes could ring; then
+/// the full kernel's result is limited to the range of the two samples it
+/// lies between, so it cannot undershoot the darker one or overshoot the
+/// brighter. Elsewhere, including at a star's peak and on the noise of a
+/// faint sky, the full kernel stands as it is.
+///
+/// The limit keeps the kernel's sharpness where it does not ring. Dropping
+/// the negative lobes and renormalizing the positive ones, as this did
+/// before, also stopped the ringing, but fired on nearly every star of
+/// about 2 px FWHM and resampled it with a much softer kernel: on WR 134
+/// (#538), stars 7 to 10% wider than PixInsight's StarAlignment gave them,
+/// against 1 to 5% with this limit, and an unclamped kernel's profile.
 fn clamped_lanczos(weights: &[f32; 6], taps: &[f32; 6], noise_span: f32) -> f32 {
     // Between two samples the Lanczos-3 taps at offsets -2..=3 always carry
     // the signs + - + + - +, so the lobes need no per-tap test.
     let positive =
         weights[0] * taps[0] + weights[2] * taps[2] + weights[3] * taps[3] + weights[5] * taps[5];
     let negative = weights[1] * taps[1] + weights[4] * taps[4];
+    let full = positive + negative;
     // The span only once the share test fires, which most passes do not.
     if negative.abs() > LANCZOS_CLAMPING * positive.abs() && tap_span(taps) > noise_span {
-        positive / (weights[0] + weights[2] + weights[3] + weights[5])
+        limit_to_neighbours(full, taps[2], taps[3])
     } else {
-        positive + negative
+        full
+    }
+}
+
+/// `value` limited to the range of the two samples `left` and `right` a
+/// pass lies between. A value that is not finite stays as it is, so the
+/// caller still sees it and falls back to bilinear.
+#[inline(always)]
+fn limit_to_neighbours(value: f32, left: f32, right: f32) -> f32 {
+    if value.is_finite() {
+        value.max(left.min(right)).min(left.max(right))
+    } else {
+        value
     }
 }
 
@@ -2908,7 +2929,6 @@ fn clamped_lanczos_lanes(
     taps: &[[f32; 4]; 6],
     noise_spans: &[f32; 4],
 ) -> [f32; 4] {
-    let denominator = weights[0] + weights[2] + weights[3] + weights[5];
     let mut result = [0.0_f32; 4];
     for (lane, result) in result.iter_mut().enumerate() {
         let positive = weights[0] * taps[0][lane]
@@ -2916,8 +2936,8 @@ fn clamped_lanczos_lanes(
             + weights[3] * taps[3][lane]
             + weights[5] * taps[5][lane];
         let negative = weights[1] * taps[1][lane] + weights[4] * taps[4][lane];
-        let clamped = positive / denominator;
         let full = positive + negative;
+        let clamped = limit_to_neighbours(full, taps[2][lane], taps[3][lane]);
         let span = tap_span(&std::array::from_fn(|tap| taps[tap][lane]));
         *result = if span > noise_spans[lane] && negative.abs() > LANCZOS_CLAMPING * positive.abs()
         {
@@ -4281,14 +4301,76 @@ mod tests {
                 + weights[2] * taps[2]
                 + weights[3] * taps[3]
                 + weights[5] * taps[5];
-            let positive_only = positive / (weights[0] + weights[2] + weights[3] + weights[5]);
-            let full = positive + weights[1] * taps[1] + weights[4] * taps[4];
-            let value = clamped_lanczos(&weights, &taps, span);
+            let negative = weights[1] * taps[1] + weights[4] * taps[4];
+            let full = positive + negative;
+            // The gate opens: the share test fires and the taps clear it.
             assert!(
-                (value - positive_only).abs() < 1.0e-3 && (full - positive_only).abs() > 10.0,
-                "pass from {x0} gave {value}: clamped {positive_only}, full {full}, \
-                 taps {taps:?}, gate {span}"
+                negative.abs() > LANCZOS_CLAMPING * positive.abs() && tap_span(&taps) > span,
+                "pass from {x0}: taps {taps:?}, gate {span}"
             );
+            // And the full kernel is kept within the two samples it lies
+            // between, rather than dropping its negative lobes.
+            let (low, high) = (taps[2].min(taps[3]), taps[2].max(taps[3]));
+            let value = clamped_lanczos(&weights, &taps, span);
+            assert_eq!(value, full.clamp(low, high), "pass from {x0}");
+        }
+    }
+
+    #[test]
+    fn a_clamped_pass_keeps_the_full_kernel_within_its_neighbours() {
+        // A hard edge: a bright run of samples, then a dark one. Just past
+        // the edge the full kernel undershoots the dark side through the
+        // negative lobe on the bright one; the limit holds it at the dark
+        // sample, as the mirrored pass shows from the other side.
+        let weights = lanczos3_weights(0.25);
+        let taps = [1000.0, 1000.0, 0.0, 0.0, 0.0, 0.0];
+        let full: f32 = weights.iter().zip(&taps).map(|(w, t)| w * t).sum();
+        assert!(full < -1.0, "the full kernel undershoots: {full}");
+        assert_eq!(clamped_lanczos(&weights, &taps, 0.0), 0.0);
+        let weights = lanczos3_weights(0.75);
+        let taps = [0.0, 0.0, 0.0, 0.0, 1000.0, 1000.0];
+        let full: f32 = weights.iter().zip(&taps).map(|(w, t)| w * t).sum();
+        assert!(full < -1.0, "the full kernel undershoots: {full}");
+        assert_eq!(clamped_lanczos(&weights, &taps, 0.0), 0.0);
+
+        // Between its neighbours, the full kernel stands even when the gate
+        // opens: that is the sharpness #538 asked to keep. A star's flank
+        // under a negative lobe gives such a pass.
+        let weights = lanczos3_weights(0.5);
+        let taps = [125.3, 281.0, 136.8, 59.4, 46.0, 34.5];
+        let positive = weights[0] * taps[0]
+            + weights[2] * taps[2]
+            + weights[3] * taps[3]
+            + weights[5] * taps[5];
+        let negative = weights[1] * taps[1] + weights[4] * taps[4];
+        assert!(negative.abs() > LANCZOS_CLAMPING * positive.abs());
+        assert_eq!(clamped_lanczos(&weights, &taps, 0.0), positive + negative);
+
+        // A pass that is not finite stays so, for the bilinear fallback.
+        let taps = [1000.0, f32::NAN, 0.0, 0.0, 0.0, 0.0];
+        assert!(clamped_lanczos(&lanczos3_weights(0.25), &taps, 0.0).is_nan());
+
+        // The four-lane pass agrees bit for bit.
+        let lanes: [[f32; 4]; 6] = std::array::from_fn(|tap| {
+            [
+                [1000.0, 1000.0, 0.0, 0.0, 0.0, 0.0][tap],
+                [0.0, 0.0, 0.0, 0.0, 1000.0, 1000.0][tap],
+                [125.3, 281.0, 136.8, 59.4, 46.0, 34.5][tap],
+                [34.0, 35.0, 33.0, 36.0, 34.0, 35.0][tap],
+            ]
+        });
+        for t in [0.25, 0.5, 0.75] {
+            let weights = lanczos3_weights(t);
+            let spans = [0.0, 0.0, 0.0, 0.0];
+            let together = clamped_lanczos_lanes(&weights, &lanes, &spans);
+            for lane in 0..4 {
+                let taps = std::array::from_fn(|tap| lanes[tap][lane]);
+                assert_eq!(
+                    together[lane].to_bits(),
+                    clamped_lanczos(&weights, &taps, 0.0).to_bits(),
+                    "t {t}, lane {lane}"
+                );
+            }
         }
     }
 
