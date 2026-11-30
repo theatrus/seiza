@@ -157,7 +157,7 @@ impl Surroundings {
 /// `height` pixels whose luminances are `luminance`, as
 /// [`crate::multiscale::luminances`] gives them. A window near the
 /// picture's edge holds only the pixels inside it.
-pub fn surroundings(
+pub(crate) fn surroundings(
     luminance: &[f32],
     width: usize,
     height: usize,

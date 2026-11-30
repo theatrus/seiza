@@ -2776,6 +2776,24 @@ def neutralize_clipped(
     image: npt.NDArray[np.float32], clipped: npt.NDArray[np.float32]
 ) -> npt.NDArray[np.float32]: ...
 
+# JPEG files of finished pictures. A picture is a (height, width, 3) float32
+# array; `profile` is the bytes of an ICC profile to embed.
+def save_jpeg(
+    path: str | Path,
+    image: npt.NDArray[np.float32],
+    quality: int = 95,
+    profile: bytes | None = None,
+) -> None: ...
+def save_gain_map_jpeg(
+    path: str | Path,
+    image: npt.NDArray[np.float32],
+    quality: int = 95,
+    map_quality: int = 90,
+    profile: bytes | None = None,
+) -> float: ...
+def srgb_encode(linear: float) -> float: ...
+def srgb_decode(signal: float) -> float: ...
+
 # Flat sessions and their dust. Planes are 2-D float32 arrays; results are
 # dicts of the core's own JSON, as the C ABI's seiza_flat_* and seiza_dust_*
 # calls return it; options are a dict of DustOptions fields.
