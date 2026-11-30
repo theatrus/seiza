@@ -212,7 +212,21 @@ class FlatStabilityImageMetadata(TypedDict, total=False):
     bayer: FlatStabilityBayer | None
     skipped: bool
 
+class SpectralPassband(TypedDict):
+    # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
+    filter: str | Sequence[tuple[float, float]]
+    sensor: str | Sequence[tuple[float, float]]
+    line_nm: NotRequired[float]
+
+class SpectralModel(TypedDict):
+    # One passband per channel, in the image's channel order.
+    passbands: Sequence[SpectralPassband]
+    # "star" (the default) or "equal_line_flux".
+    white: NotRequired[Literal["star", "equal_line_flux"]]
+
 _calibration_exports = [
+    'SpectralPassband',
+    'SpectralModel',
     'CalibrationAssociation',
     'CalibrationKind',
     'CalibrationRecipeAction',
