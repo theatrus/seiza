@@ -2533,3 +2533,589 @@ fn a_tone_curve_matches_the_cpu() {
         }
     }
 }
+
+/// The inputs with every sample multiplied by `factor`, so an input's
+/// largest sample is not 1 and the GPU reads it through its scale.
+fn inputs_times(factor: f32) -> [LinearImage; 3] {
+    inputs().map(|image| {
+        let data = image.data.iter().map(|value| value * factor).collect();
+        LinearImage::new(image.width, image.height, 1, data).unwrap()
+    })
+}
+
+/// A mask of gradients and a stroke: a linear gradient, a radial one added
+/// to it, a stroke taken away, and the whole intersected with a second
+/// radial gradient that covers outside its ellipse.
+fn gradient_mask() -> Vec<seiza_compose::picture::MaskPart> {
+    use seiza_compose::picture::{
+        GradientEasing, LinearGradient, MaskPart, RadialGradient, SegmentBlend,
+    };
+    let mut parts = vec![
+        MaskPart::Linear(LinearGradient::new([80.0, 60.0], [330.0, 250.0])),
+        RadialGradient {
+            rotation: 0.6,
+            feather: 0.7,
+            ..RadialGradient::new([380.0, 120.0], [110.0, 60.0])
+        }
+        .added(),
+    ];
+    parts.extend(
+        common::stroke([120.0, 300.0], [300.0, 180.0], 26.0)
+            .into_iter()
+            .map(|part| part.with(0.0, SegmentBlend::Toward)),
+    );
+    parts.push(
+        RadialGradient {
+            feather: 0.3,
+            inverted: true,
+            easing: GradientEasing::Linear,
+            ..RadialGradient::new([250.0, 200.0], [40.0, 70.0])
+        }
+        .intersected(),
+    );
+    parts
+}
+
+/// Pictures with `kind` wherever a step can go: as a Finish step under a
+/// painted mask and a range mask, as a step in the stack under opacity and
+/// a mask of gradients, as a step on one layer (in a group with it), and
+/// each of the first two again in a picture with HDR headroom. The inputs'
+/// samples are `factor` times the usual ones, and read through a scale
+/// that undoes it.
+fn placements(
+    kind: &seiza_compose::picture::FinishKind,
+    factor: f32,
+) -> Vec<(&'static str, Picture)> {
+    use seiza_compose::picture::{
+        Blend, FinishStep, InputRead, Layer, LayerKind, RangeMask, Transfer, TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([
+                TransferStage::Scale(1.0 / factor),
+                TransferStage::Curve(curve),
+            ]),
+        )
+    };
+    let step = || Layer::new(LayerKind::Step(kind.clone()));
+    let layers = [
+        Layer::added(read(0), [1.0, 0.25, 0.1]),
+        Layer::added(read(1), [0.1, 0.8, 0.3]),
+        Layer::added(read(2), [0.2, 0.15, 0.9]),
+    ];
+    let base = Picture {
+        layers: layers.to_vec(),
+        masks: vec![
+            common::stroke([60.0, 50.0], [400.0, 300.0], 70.0),
+            gradient_mask(),
+        ],
+        ..Picture::default()
+    };
+    let finished = Picture {
+        finish: vec![FinishStep {
+            kind: kind.clone(),
+            opacity: 0.9,
+            mask: Some(0),
+            range: Some(RangeMask {
+                low: 0.08,
+                high: 3.0,
+                feather: 0.1,
+            }),
+        }],
+        ..base.clone()
+    };
+    let stacked = Picture {
+        layers: vec![
+            layers[0].clone(),
+            layers[1].clone(),
+            Layer {
+                opacity: 0.8,
+                mask: Some(1),
+                ..step()
+            },
+            layers[2].clone(),
+        ],
+        ..base.clone()
+    };
+    let on_a_layer = Picture {
+        layers: vec![
+            layers[0].clone(),
+            Layer::new(LayerKind::GroupBegin),
+            layers[1].clone(),
+            step(),
+            Layer {
+                blend: Blend::Add,
+                ..Layer::new(LayerKind::GroupEnd)
+            },
+            layers[2].clone(),
+        ],
+        ..base.clone()
+    };
+    let hdr = |picture: &Picture| Picture {
+        headroom: 2.0,
+        ..picture.clone()
+    };
+    vec![
+        ("HDR, a Finish step", hdr(&finished)),
+        ("HDR, a step in the stack", hdr(&stacked)),
+        ("a Finish step", finished),
+        ("a step in the stack", stacked),
+        ("a step on one layer", on_a_layer),
+    ]
+}
+
+/// Holds the GPU to the CPU for `kind` in every placement, with inputs
+/// whose largest sample is 1, below it and above it. `changes` says
+/// whether the step is expected to change the picture.
+fn check_placements(label: &str, kind: &seiza_compose::picture::FinishKind, changes: bool) {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    for factor in [1.0_f32, 0.6, 3.5] {
+        let inputs = inputs_times(factor);
+        let images: Vec<&LinearImage> = inputs.iter().collect();
+        for (name, picture) in placements(kind, factor) {
+            let places: Vec<GpuInput> =
+                (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+            assert_eq!(
+                GpuScene::new(&picture, &places).left_out,
+                Vec::<String>::new(),
+                "{label}, {name}"
+            );
+            let Some((cpu, gpu)) = both(&picture, &images) else {
+                eprintln!("no GPU: the GPU compositor was not checked");
+                return;
+            };
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            eprintln!(
+                "{label}, {name}, inputs x{factor}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+            assert!(
+                mean < 1e-3 && p99 < 5e-3,
+                "{label}, {name}, inputs x{factor}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+            // The step does something, so the two renders agree on more
+            // than a picture it left alone.
+            let mut without = picture.clone();
+            without.finish.clear();
+            without
+                .layers
+                .retain(|layer| !matches!(layer.kind, seiza_compose::picture::LayerKind::Step(_)));
+            let source = ImageSource::new(images.clone()).unwrap();
+            let plain = render_image(
+                &without,
+                &source,
+                whole(images[0]),
+                &RenderOptions::default(),
+            )
+            .unwrap()
+            .data;
+            let (moved, _, _) = gap(&plain, &cpu);
+            if changes {
+                assert!(moved > 2e-5, "{label}, {name}: the step moved {moved:e}");
+            } else {
+                // To the bit; an uncovered pixel is NaN in both.
+                let bits = |values: &[f32]| -> Vec<u32> {
+                    values.iter().map(|value| value.to_bits()).collect()
+                };
+                assert!(
+                    bits(&plain) == bits(&cpu),
+                    "{label}, {name}: the step changed the picture"
+                );
+            }
+            if picture.headroom > 0.0 {
+                let above = cpu.iter().filter(|value| **value > 1.0).count();
+                assert!(above > 100, "{label}, {name}: {above} values above white");
+            }
+        }
+    }
+}
+
+/// A white balance, as a Finish step, in the stack and on one layer, under
+/// masks, in SDR and HDR pictures and from inputs of any scale: the GPU
+/// multiplies the light of each channel by the gains the CPU does.
+#[test]
+fn a_white_balance_matches_the_cpu() {
+    use seiza_compose::picture::FinishKind;
+    use seiza_compose::white_balance::WhiteBalance;
+    for (temperature, tint) in [(0.6, -0.35), (-0.8, 0.5)] {
+        check_placements(
+            &format!("white balance {temperature} {tint}"),
+            &FinishKind::WhiteBalance(WhiteBalance { temperature, tint }),
+            true,
+        );
+    }
+    check_placements(
+        "white balance at 0",
+        &FinishKind::WhiteBalance(WhiteBalance::default()),
+        false,
+    );
+}
+
+/// An unsharp mask in the same placements: the GPU measures the Gaussian
+/// and the window's means and range in the step's layer of the local
+/// textures, and sharpens as the CPU does.
+#[test]
+fn an_unsharp_mask_matches_the_cpu() {
+    use seiza_compose::picture::FinishKind;
+    use seiza_compose::sharpen::UnsharpMask;
+    for step in [
+        UnsharpMask {
+            amount: 2.0,
+            radius: 1.0,
+            threshold: 0.0,
+            masking: 0.0,
+        },
+        UnsharpMask {
+            amount: 4.0,
+            radius: 2.6,
+            threshold: 0.002,
+            masking: 0.15,
+        },
+    ] {
+        check_placements(
+            &format!("unsharp mask, radius {}", step.radius),
+            &FinishKind::Unsharp(step),
+            true,
+        );
+    }
+    check_placements(
+        "unsharp mask at an amount of 0",
+        &FinishKind::Unsharp(UnsharpMask {
+            radius: 3.0,
+            masking: 0.5,
+            ..UnsharpMask::default()
+        }),
+        false,
+    );
+}
+
+/// A white balance and an unsharp mask of a picture with a channel below
+/// 0. At their defaults both renders leave the picture as it is, to the
+/// bit on the CPU. Set, neither render clips the negative channel: the
+/// white balance scales it with its sign, and the unsharp mask scales it
+/// with the pixel.
+#[test]
+fn white_balance_and_unsharp_mask_keep_a_negative_channel() {
+    use seiza_compose::picture::{
+        FinishKind, FinishStep, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_compose::sharpen::UnsharpMask;
+    use seiza_compose::white_balance::WhiteBalance;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs[1..2].iter().collect();
+    let read = InputRead::new(
+        0,
+        Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+            shadows: 0.0,
+            midtone: 0.3,
+            highlights: 1.0,
+        })]),
+    );
+    let plain = Picture {
+        layers: vec![Layer::added(read, [1.0, -0.4, 0.5])],
+        ..Picture::default()
+    };
+    let Some((without, _)) = both(&plain, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let negative = without.iter().filter(|value| **value < -0.01).count();
+    assert!(negative > 10_000, "{negative} values below 0");
+    let sharpen = UnsharpMask {
+        amount: 2.0,
+        radius: 1.5,
+        ..UnsharpMask::default()
+    };
+    let warm = WhiteBalance {
+        temperature: 0.5,
+        tint: 0.3,
+    };
+    for (label, kind, identity) in [
+        (
+            "white balance at 0",
+            FinishKind::WhiteBalance(WhiteBalance::default()),
+            true,
+        ),
+        (
+            "unsharp mask at 0",
+            FinishKind::Unsharp(UnsharpMask::default()),
+            true,
+        ),
+        ("white balance", FinishKind::WhiteBalance(warm), false),
+        ("unsharp mask", FinishKind::Unsharp(sharpen), false),
+    ] {
+        let finished = Picture {
+            finish: vec![FinishStep {
+                kind: kind.clone(),
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            ..plain.clone()
+        };
+        let mut stacked = plain.clone();
+        stacked.layers.push(Layer::new(LayerKind::Step(kind)));
+        for (name, picture) in [("Finish", finished), ("stack", stacked)] {
+            let (cpu, gpu) = both(&picture, &images).unwrap();
+            if identity {
+                assert!(cpu == without, "{label}, {name}: the CPU changed it");
+            }
+            let on_cpu = cpu.iter().filter(|value| **value < -0.01).count();
+            let on_gpu = gpu.iter().filter(|value| **value < -0.01).count();
+            let (mean, p99, largest) = gap(&cpu, &gpu);
+            eprintln!(
+                "{label}, {name}: {on_cpu} and {on_gpu} of {negative} below 0, \
+                 mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+            // The same pixels are negative before and after, on both.
+            assert!(
+                on_cpu.abs_diff(negative) < negative / 20 && on_gpu.abs_diff(on_cpu) < 50,
+                "{label}, {name}: {on_cpu} on the CPU, {on_gpu} on the GPU, {negative} before"
+            );
+            assert!(
+                mean < 1e-3 && p99 < 5e-3,
+                "{label}, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+            );
+        }
+    }
+}
+
+/// Gradients as parts of painted masks, wherever a mask goes: on a layer,
+/// on a layer clipped to it, on a step in the stack, on a Finish step
+/// beside a range mask, and as a computed mask's touch-ups. Linear and
+/// radial, eased both ways, turned and inverted, added, taken away and
+/// intersected, before and after strokes.
+#[test]
+fn gradient_masks_match_the_cpu() {
+    use seiza_compose::picture::{
+        ComputedMask, FinishKind, FinishStep, GradientEasing, InputRead, Layer, LayerKind,
+        LinearGradient, MaskPart, RadialGradient, RangeMask, SegmentBlend, Transfer, TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let smooth = LinearGradient {
+        easing: GradientEasing::Smooth,
+        ..LinearGradient::new([420.0, 40.0], [150.0, 330.0])
+    };
+    let masks: Vec<Vec<MaskPart>> = vec![
+        // A linear gradient alone.
+        vec![LinearGradient::new([100.0, 0.0], [400.0, 0.0]).into()],
+        // A radial gradient alone, turned, with a wide feather.
+        vec![
+            RadialGradient {
+                rotation: -0.9,
+                feather: 0.8,
+                ..RadialGradient::new([260.0, 190.0], [200.0, 90.0])
+            }
+            .into(),
+        ],
+        // Gradients and a stroke, each of the three ways.
+        gradient_mask(),
+        // A stroke first, then a gradient at part strength that raises
+        // the mask, and one that lowers it.
+        {
+            let mut parts = common::layered_stroke([90.0, 80.0], [420.0, 300.0], 40.0);
+            parts.push(MaskPart::from(smooth).with(0.5, SegmentBlend::Raise));
+            parts.push(
+                MaskPart::from(RadialGradient::new([150.0, 280.0], [90.0, 90.0]))
+                    .with(0.2, SegmentBlend::Lower),
+            );
+            parts
+        },
+        // A hard-edged ellipse, and a gradient whose points coincide,
+        // which covers nothing.
+        vec![
+            RadialGradient {
+                feather: 0.0,
+                ..RadialGradient::new([300.0, 150.0], [120.0, 50.0])
+            }
+            .into(),
+            LinearGradient::new([200.0, 200.0], [200.0, 200.0]).added(),
+        ],
+    ];
+    let picture = Picture {
+        layers: vec![
+            Layer::added(read(0), [1.0, 0.2, 0.1]),
+            Layer {
+                mask: Some(0),
+                ..Layer::added(read(1), [0.1, 0.9, 0.3])
+            },
+            Layer {
+                mask: Some(1),
+                clip: Some(0),
+                computed: Some(0),
+                ..Layer::added(read(2), [0.2, 0.1, 0.8])
+            },
+            Layer {
+                mask: Some(2),
+                ..Layer::new(LayerKind::Step(FinishKind::Curves(0.7)))
+            },
+            Layer {
+                mask: Some(4),
+                opacity: 0.6,
+                ..Layer::new(LayerKind::Solid {
+                    color: [0.9, 0.7, 0.2],
+                })
+            },
+        ],
+        computed: vec![ComputedMask {
+            added: Some(1),
+            removed: Some(3),
+            ..ComputedMask::foraxx(vec![read(0), read(2)], 0.0)
+        }],
+        masks,
+        finish: vec![FinishStep {
+            kind: FinishKind::Saturation(1.9),
+            opacity: 1.0,
+            mask: Some(3),
+            range: Some(RangeMask {
+                low: 0.2,
+                high: 1.5,
+                feather: 0.2,
+            }),
+        }],
+        ..Picture::default()
+    };
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("gradient masks: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(
+        mean < 1e-3 && p99 < 5e-3,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+    // The masks are doing something: without them the picture differs.
+    let mut unmasked = picture.clone();
+    unmasked.masks.clear();
+    let source = ImageSource::new(images.clone()).unwrap();
+    let plain = render_image(
+        &unmasked,
+        &source,
+        whole(images[0]),
+        &RenderOptions::default(),
+    )
+    .unwrap()
+    .data;
+    assert!(gap(&plain, &cpu).0 > 1e-2);
+}
+
+/// More masks of gradients than one draw holds are drawn in batches, and a
+/// mask of many gradients that blend in turn is drawn in order, as the CPU
+/// draws them.
+#[test]
+fn many_gradients_are_batched_and_drawn_in_order() {
+    use seiza_compose::gpu::{GpuInput, GpuScene, MAX_MASKS};
+    use seiza_compose::picture::{
+        InputRead, Layer, LinearGradient, MaskPart, RadialGradient, SegmentBlend, Transfer,
+        TransferStage,
+    };
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let curve = ResolvedCurve::Mtf {
+        shadows: 0.0,
+        midtone: 0.3,
+        highlights: 1.0,
+    };
+    let read = |input: usize| InputRead::new(input, Transfer::of([TransferStage::Curve(curve)]));
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    // One mask of 48 gradients, each blended another way than the last.
+    let blends = [
+        SegmentBlend::Toward,
+        SegmentBlend::Raise,
+        SegmentBlend::Lower,
+    ];
+    let many: Vec<MaskPart> = (0..48)
+        .map(|index| {
+            let turn = index as f32 * 0.7;
+            let center = [260.0 + 180.0 * turn.cos(), 195.0 + 130.0 * turn.sin()];
+            let part: MaskPart = if index % 2 == 0 {
+                RadialGradient {
+                    rotation: turn,
+                    inverted: index % 3 == 0,
+                    ..RadialGradient::new(center, [70.0, 35.0])
+                }
+                .into()
+            } else {
+                LinearGradient::new(center, [260.0, 195.0]).into()
+            };
+            part.with(
+                0.2 + 0.8 * ((index * 5) % 7) as f32 / 6.0,
+                blends[index % 3],
+            )
+        })
+        .collect();
+    let one = Picture {
+        layers: vec![
+            Layer::added(read(0), [1.0, 0.2, 0.1]),
+            Layer {
+                mask: Some(0),
+                ..Layer::added(read(1), [0.1, 0.9, 0.3])
+            },
+        ],
+        masks: vec![many],
+        ..Picture::default()
+    };
+    let scene = GpuScene::new(&one, &places);
+    assert_eq!(scene.batches(), 1);
+    assert_eq!(scene.left_out, Vec::<String>::new());
+    // More masks than a draw holds, each a gradient with a stroke taken
+    // away, on a layer of its own.
+    let count = MAX_MASKS + 9;
+    let masks: Vec<Vec<MaskPart>> = (0..count)
+        .map(|index| {
+            let along = index as f32 / count as f32;
+            let mut parts = vec![MaskPart::Radial(RadialGradient {
+                rotation: along * 3.0,
+                ..RadialGradient::new([60.0 + 400.0 * along, 100.0 + 200.0 * along], [90.0, 50.0])
+            })];
+            parts.extend(
+                common::stroke([0.0, 390.0 * along], [520.0, 390.0 * along], 6.0)
+                    .into_iter()
+                    .map(|part| part.with(0.0, SegmentBlend::Toward)),
+            );
+            parts
+        })
+        .collect();
+    let batched = Picture {
+        layers: (0..count)
+            .map(|index| Layer {
+                mask: Some(index),
+                ..Layer::added(read(index % 3), [0.2, 0.1 + 0.02 * index as f32, 0.15])
+            })
+            .collect(),
+        masks,
+        ..Picture::default()
+    };
+    let scene = GpuScene::new(&batched, &places);
+    assert!(scene.batches() > 1, "{} batches", scene.batches());
+    assert_eq!(scene.left_out, Vec::<String>::new());
+    for (name, picture) in [("one mask", one), ("batched", batched)] {
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("many gradients, {name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}

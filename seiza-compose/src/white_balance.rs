@@ -33,9 +33,9 @@
 //! exact inverse: the gains of `(-T, -t)` are the reciprocals of the gains
 //! of `(T, t)`. Gains scaled so that a gray's linear luminance is exactly
 //! unchanged cannot have that property, since the weighted sum of three
-//! unequal gains and the weighted sum of their reciprocals cannot both be
-//! 1. With this convention a gray's linear luminance rises a little as
-//! the gains spread: by under 1.5% at a third of either control's range,
+//! unequal gains and the weighted sum of their reciprocals cannot both
+//! equal 1. With this convention a gray's linear luminance rises a little
+//! as the gains spread: by under 1.5% at a third of either control's range,
 //! and by 4% (Temperature) to 13% (Tint toward magenta) at a control's
 //! end in sRGB.
 //!
