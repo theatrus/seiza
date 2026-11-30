@@ -821,9 +821,15 @@ through it.
 
 Registration resamples each frame bilinearly by default.
 `StackOptions::interpolation` set to `Interpolation::Lanczos3` (the CLI's
-`--interpolation lanczos3`) uses Lanczos-3 over the 6x6 nearest samples,
-dropping the negative lobes where they would ring at a high-contrast edge, as
-PixInsight's clamping does. Only taps spanning more than five times the noise
+`--interpolation lanczos3`) uses Lanczos-3 over the 6x6 nearest samples.
+Where the negative lobes could ring at a high-contrast edge, by PixInsight's
+clamping test, each 1-D pass keeps the full kernel and limits its result to the
+range of the two samples it lies between, so it cannot undershoot the sky
+beside a star. Until 0.68.0 the clamp dropped the negative lobes there and
+renormalized the positive ones instead. That fired on nearly every star of
+about 2 px FWHM and resampled it with a softer kernel: on a WR 134 stack (#538)
+it left stars 7-10% wider than WBPP's, and the limit brings them within 1-5%,
+with the unclamped kernel's profile and no ringing. Only taps spanning more than five times the noise
 of the frame's photosites can clamp, read from each colour's own photosites so
 a demosaic's smoothing does not lower it. Without that gate, on a sky only a
 few times its noise above zero, the clamp fired on the noise itself and raised
