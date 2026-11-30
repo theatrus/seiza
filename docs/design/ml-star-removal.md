@@ -1104,6 +1104,52 @@ windows are drawn from all the banks given as from one, so the version 8
 bank and the version 8 sharpened one together give a run a quarter of its
 composites sharpened, and twice the raw windows of either.
 
+### Thirteenth run: both version 8 banks (2026-11-30)
+
+X33 is X31's recipe for 80,000 steps on the version 8 bank and the version
+8 sharpened one together. It ran without collapse. On both validation
+banks (128 windows each; medians, means where they say so):
+
+| | plain: structure | plain: cores, mean | plain: halos / spikes / galaxies found | sharpened: structure | sharpened: cores, mean | sharpened: halos / galaxies found |
+|---|---|---|---|---|---|---|
+| X31 | 0.082 | 0.166 | 0.76 / 0.55 / 0.60 | 0.089 | 1.86 | 0.55 / 0.55 |
+| X32 | 0.237 | 0.117 | 0.52 / 0.33 / 0.32 | 0.247 | 1.08 | 0.34 / 0.33 |
+| X33 | 0.156 | 0.098 | 0.71 / 0.63 / 0.62 | 0.226 | 1.01 | 0.58 / 0.70 |
+
+Light left at the middle of each test stack's two brightest stars, in
+noise units:
+
+| | X31 | X32 | X33 |
+|---|---|---|---|
+| raw, C925 | -1.3 to 0.3 | -1.5 to 4.3 | 0.1 to 1.0 |
+| raw, Ultracat | -0.1 to 1.8 | 0.0 to 152 | -0.1 to 7.3 |
+| sharpened, C925 | -2.6 to -0.3 | -2.1 to 0.2 | -1.2 to 3.1 |
+| sharpened, Ultracat | 12.7 to 9,800 | -1.0 to 10.4 | 0.5 to 43 |
+
+- **X33 takes the bright stars out of raw and sharpened images alike.**
+  On the raw Coma stack the brightest star leaves 7 times the noise at its
+  middle and is within 1 of the sky's level by 28 px, where X32 left its
+  halo whole. On the sharpened Coma stacks it leaves 12 to 43 at the
+  middle, more than X32's 3.5 to 10, but X32 leaves a rim of 8 to 28 from
+  12 to 20 px out where X33 leaves 2 to 4. Everywhere else it leaves at
+  most 6.
+- **It keeps the galaxies** (the Coma galaxies 0.97 to 1.01 of their
+  light, NGC 4738 whole where X32 kept 0.82), and its share of taken-out
+  light where no star is, 0.15% to 1.4%, is about X31's.
+- **But it carves bright nebula.** Its error over sharp structure is
+  twice X31's on the plain bank, and on one Ultracat stack it takes 16% of
+  a bright ridge's light, and up to 37% sharpened, where X31 takes 1% to
+  11%. The other stacks show no such carving.
+- On the raw Coma stack the halos X31 and X33 take out of the brightest
+  stars end at straight edges in places, the tiles the whole image is run
+  in. The halos reach past a tile's margin.
+
+### Fourteenth run (proposed)
+
+- **X34**: X33 with the sharp sky weighed twenty times rather than ten, to
+  win back X31's nebula while keeping X33's stars. Measured as X33, and on
+  the bright ridges of the Ultracat stack X33 carved.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
