@@ -187,6 +187,14 @@
 #define SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH (1 << 7)
 
 /*
+ Opt in to a flat whose recorded telescope name differs from the light's,
+ as after an equipment profile was renamed. This bit is the value, not a
+ presence flag; clear means the names must agree. Focal length, filter and
+ rotator checks still apply.
+ */
+#define SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH (1 << 8)
+
+/*
  The light's recorded rotator angle is compared, as for any frame.
  */
 #define SEIZA_LIGHT_ROTATION_RECORDED 0
@@ -432,7 +440,8 @@ typedef struct {
 typedef struct {
   /*
    Bitwise OR of the `SEIZA_TOLERANCE_HAS_*` flags this struct overrides,
-   optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH`.
+   optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH` and
+   `SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH`.
    */
   uint32_t known;
   /*

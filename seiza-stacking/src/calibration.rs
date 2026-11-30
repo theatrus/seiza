@@ -661,14 +661,15 @@ impl CalibrationMasters {
                 // the flat was chosen for the light path its pixels
                 // follow, not for the angle it recorded.
                 MasterKind::Flat => (!optics_consistent(
-                    &tolerances.light_rotation.apply(light),
+                    &flat_light(tolerances.light_rotation, light, signature, tolerances),
                     signature,
                     tolerances,
                 ))
                 .then(|| {
                     // Compared at no angle, the flat passes: its rotator
                     // angle is the only reading that refused it.
-                    let at_no_angle = LightRotation::Unknown.apply(light);
+                    let at_no_angle =
+                        flat_light(LightRotation::Unknown, light, signature, tolerances);
                     let problem = if optics_consistent(&at_no_angle, signature, tolerances) {
                         Problem::Rotation
                     } else {
@@ -891,6 +892,10 @@ pub(crate) fn check_tolerances(tolerances: &MatchTolerances) -> Result<()> {
 pub(crate) struct LightGate {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     allow_flat_gain_offset_mismatch: bool,
+    /// Unwritten when off, so gates saved before it existed keep their
+    /// bytes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    allow_flat_telescope_mismatch: bool,
     exposure_seconds: f64,
     exposure_fraction: f64,
     dark_temperature_c: f64,
@@ -909,6 +914,7 @@ impl LightGate {
         Self {
             exposure_seconds: tolerances.exposure_seconds + 0.0,
             allow_flat_gain_offset_mismatch: tolerances.allow_flat_gain_offset_mismatch,
+            allow_flat_telescope_mismatch: tolerances.allow_flat_telescope_mismatch,
             exposure_fraction: tolerances.exposure_fraction + 0.0,
             dark_temperature_c: tolerances.dark_temperature_c + 0.0,
             rotation_deg: tolerances.rotation_deg + 0.0,
@@ -933,6 +939,7 @@ impl LightGate {
     pub(crate) fn tolerances(self) -> Result<MatchTolerances> {
         let tolerances = MatchTolerances {
             allow_flat_gain_offset_mismatch: self.allow_flat_gain_offset_mismatch,
+            allow_flat_telescope_mismatch: self.allow_flat_telescope_mismatch,
             exposure_seconds: self.exposure_seconds,
             exposure_fraction: self.exposure_fraction,
             dark_temperature_c: self.dark_temperature_c,
@@ -944,6 +951,22 @@ impl LightGate {
         check_tolerances(&tolerances)?;
         Ok(tolerances)
     }
+}
+
+/// `light` as a master flat `flat` is checked against it: its angle read as
+/// `rotation` says, and, when the caller allowed a flat's telescope name to
+/// differ, carrying the flat's name, as an allowed gain and offset do.
+fn flat_light(
+    rotation: LightRotation,
+    light: &FrameSignature,
+    flat: &FrameSignature,
+    tolerances: &MatchTolerances,
+) -> FrameSignature {
+    let mut compared = rotation.apply(light);
+    if tolerances.allow_flat_telescope_mismatch {
+        compared.telescope.clone_from(&flat.telescope);
+    }
+    compared
 }
 
 impl Default for LightGate {
@@ -1242,6 +1265,49 @@ mod tests {
         light.focal_length_mm = Some(530.0);
         light.rotation_deg = Some(3.2);
         light
+    }
+
+    #[test]
+    fn a_renamed_telescope_needs_the_opt_in_and_nothing_else_is_relaxed() {
+        let mut masters = recorded_masters();
+        masters.flat_signature.as_mut().unwrap().telescope =
+            Some("William?Optics Pleiades?111".into());
+        let mut light = matching_light();
+        // The same name, its non-ASCII spaces written as `?`, matches.
+        light.telescope = Some("William Optics Pleiades 111".into());
+        masters.validate_light_signature(&light).unwrap();
+
+        light.telescope = Some("Pleiades 111".into());
+        let error = masters
+            .validate_light_signature(&light)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("telescope"), "{error}");
+        let permissive = MatchTolerances {
+            allow_flat_telescope_mismatch: true,
+            ..Default::default()
+        };
+        masters
+            .validate_light_signature_with(&light, &permissive)
+            .unwrap();
+        light.focal_length_mm = Some(300.0);
+        let error = masters
+            .validate_light_signature_with(&light, &permissive)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("focal length") && !error.contains("telescope"),
+            "{error}"
+        );
+
+        // The opt-in is part of the saved gate, and unwritten when off.
+        let gate = LightGate::of(&permissive);
+        let written = serde_json::to_value(gate).unwrap();
+        assert_eq!(written["allow_flat_telescope_mismatch"], true);
+        let read: LightGate = serde_json::from_value(written).unwrap();
+        assert!(read.tolerances().unwrap().allow_flat_telescope_mismatch);
+        let default = serde_json::to_value(LightGate::default()).unwrap();
+        assert!(default.get("allow_flat_telescope_mismatch").is_none());
     }
 
     #[test]

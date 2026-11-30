@@ -5346,6 +5346,10 @@
           "description": "Allow different gain/offset when selecting flats for lights and when\napplying a master flat that records dark subtraction. The caller must\nestablish that the camera's normalized response is transferable across\nthese settings. Dark/light and flat/dark-flat matching remain strict.",
           "type": "boolean"
         },
+        "allowFlatTelescopeMismatch": {
+          "description": "Allow a flat whose recorded telescope name differs from the light's.\nA telescope name is free text from the capture software's equipment\nprofile, so a renamed profile gives the same telescope another\nname. The caller must establish that the flat was shot through the\nsame optics. The focal length, filter and rotator checks still\napply, and so does the comparison of flats with each other.",
+          "type": "boolean"
+        },
         "darkTemperatureC": {
           "default": 3.0,
           "description": "Dark sensor temperature against light sensor temperature, in Celsius.",

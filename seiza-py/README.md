@@ -1358,6 +1358,16 @@ The option also permits selecting different-gain flats in `plan_calibration`,
 but never mixes different gains within one master or relaxes dark-flat
 selection. Saved contexts and reintegration retain the policy.
 
+Telescope names (`TELESCOP`) are free text from the capture software's
+equipment profile. They match ignoring case, with each run of spaces,
+underscores, `?` and non-ASCII characters read as one space, so
+`William?Optics Pleiades?111` (a profile name's non-ASCII spaces as a FITS
+header writes them) matches `William Optics Pleiades 111`. After a profile
+was renamed, opt in with `MatchTolerances(allow_flat_telescope_mismatch=True)`
+once you know the flat was shot through the same optics. Focal length,
+filter and rotator checks still apply, flats averaged into one master must
+still agree with each other, and saved contexts retain the policy.
+
 `StackOptions(maximum_registration_rms=2.0)` sets an absolute registration
 limit in original sensor pixels. There is no running-median RMS gate.
 Plate-solve RMS measures a different fit and does not establish that a

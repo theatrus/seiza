@@ -229,6 +229,7 @@ impl PyMatchTolerances {
         flat_session_seconds=None,
         light_rotation=None,
         allow_flat_gain_offset_mismatch=false,
+        allow_flat_telescope_mismatch=false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -241,9 +242,11 @@ impl PyMatchTolerances {
         flat_session_seconds: Option<u64>,
         light_rotation: Option<&Bound<'_, PyAny>>,
         allow_flat_gain_offset_mismatch: bool,
+        allow_flat_telescope_mismatch: bool,
     ) -> PyResult<Self> {
         let mut inner = MatchTolerances {
             allow_flat_gain_offset_mismatch,
+            allow_flat_telescope_mismatch,
             ..MatchTolerances::default()
         };
         if let Some(value) = exposure_seconds {
@@ -280,6 +283,12 @@ impl PyMatchTolerances {
     #[getter]
     fn allow_flat_gain_offset_mismatch(&self) -> bool {
         self.inner.allow_flat_gain_offset_mismatch
+    }
+    /// Whether a flat whose recorded telescope name differs from the
+    /// light's is allowed; focal length, filter and rotator still decide.
+    #[getter]
+    fn allow_flat_telescope_mismatch(&self) -> bool {
+        self.inner.allow_flat_telescope_mismatch
     }
     #[getter]
     fn exposure_fraction(&self) -> f64 {
