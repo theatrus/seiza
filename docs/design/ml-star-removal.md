@@ -1141,8 +1141,8 @@ noise units:
   a bright ridge's light, and up to 37% sharpened, where X31 takes 1% to
   11%. The other stacks show no such carving.
 - On the raw Coma stack the halos X31 and X33 take out of the brightest
-  stars end at straight edges in places, the tiles the whole image is run
-  in. The halos reach past a tile's margin.
+  stars end at straight edges (see the fifteenth run: not the tiles, the
+  network's reach).
 
 ### Fourteenth run: the sharp sky weighed twice as much (2026-11-30)
 
@@ -1212,7 +1212,16 @@ brightest stars, in noise units:
   the lowest of the three on most stacks.
 - **What is left:** the brightest Coma star keeps up to 2.4 times the noise
   above the sky from 8 to 28 px out (X31 none), and its taken-out halo
-  still ends at a tile's edge in places.
+  ends in a square about 100 px from the star, where the input's halo is
+  still 0.5 to 1 times the noise.
+
+**The square is the network's reach, not the tiles.** It falls in the same
+place whatever the tile grid, and a pixel's output depends on the input
+only within 100 px of it (five levels: the gradient of one output pixel is
+zero past 101 px). A pixel further than that from a star cannot see it, so
+cannot tell its halo from the sky. Tiling cannot mend this; the network
+has to be told where the bright stars are from further off, or reach
+further itself.
 
 ### Galaxies
 
