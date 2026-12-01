@@ -2,6 +2,7 @@ mod analysis;
 mod continuum;
 mod emission;
 mod field_deconvolution;
+mod osc;
 mod photometry;
 
 use image::DynamicImage;
@@ -9,6 +10,7 @@ mod calibration_files;
 mod constellations;
 mod flat_groups;
 mod flat_response;
+mod jpeg;
 mod library;
 mod model;
 mod parallax;
@@ -24,25 +26,31 @@ use seiza::catalog::StarCatalog;
 use seiza::downloads::{CachePolicy, CatalogManager, CatalogSet, Dataset, DownloadEvent};
 use seiza::field_objects::{FieldObject, FieldObjects, FieldOutline};
 use seiza::prior::SolveSource;
-use seiza_background::{BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_masked};
+use seiza_background::{
+    BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_against_reference,
+    fit_background_masked,
+};
+use seiza_compose::{
+    ChannelCoverage, ChannelSamples, ColorComposition, ColorCrop, ColorNormalization, ColorOptions,
+    CropReport, ForaxxOptions, LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette,
+    RgbLuminance, combine_lrgb, combine_narrowband, combine_narrowband_matrix, combine_rgb,
+    combine_super_lrgb, combine_super_rgb, crop_report, write_color_fits_f32,
+};
 use seiza_deconvolution::{DeconvolutionConfig, deconvolve, deconvolve_masked};
 use seiza_fits::{FitsImage, HeaderValue, RgbImage16, Statistics, StretchParams};
 use seiza_stacking::{
-    CancelSignal, ChannelCoverage, ChannelSamples, ColorComposition, ColorCrop, ColorNormalization,
-    ColorOptions, CropReport, DarkLevelScreening, ExternalParameterKind, ExternalParameterValue,
+    CancelSignal, DarkLevelScreening, ExternalParameterKind, ExternalParameterValue,
     ExternalToolRequest, ExternalToolSchema, FitsFrame, FlatStarMaskingOptions,
-    FlatStarMaskingStatistics, ForaxxOptions, FrameAcceptanceCriteria, FrameDiagnostics,
-    FrameDisposition, FrameInputMode, FrameSourceRole, ImpulseFilterOptions, LinearImage,
-    LiveStacker, LrgbLuminance, MasterBuildOptions, MasterDark, MasterFrame, MasterFrameKind,
-    MasterRejectionOptions, MlDenoiseLocalSupport, MlDenoiseModel, MlDenoiseOptions,
-    MlDenoisePrecision, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette, PixInsight, RcAstroCli,
-    ReferenceRegion, RegisteredFrameMapping, RgbLuminance,
+    FlatStarMaskingStatistics, FrameAcceptanceCriteria, FrameDiagnostics, FrameDisposition,
+    FrameInputMode, FrameSourceRole, ImpulseFilterOptions, LinearImage, LiveStacker,
+    MasterBuildOptions, MasterDark, MasterFrame, MasterFrameKind, MasterRejectionOptions,
+    MlDenoiseLocalSupport, MlDenoiseModel, MlDenoiseOptions, MlDenoisePrecision, PixInsight,
+    RcAstroCli, ReferenceRegion, RegisteredFrameMapping,
     StackExportSnapshot as RustStackExportSnapshot, StackOptions,
     StackSnapshot as RustStackSnapshot, build_master_from_fits,
-    build_master_from_fits_with_scratch, checkpoint_depths as rust_checkpoint_depths, combine_lrgb,
-    combine_narrowband, combine_narrowband_matrix, combine_rgb, combine_super_lrgb,
-    combine_super_rgb, crop_report, path_identity, paths_refer_to_same_file, write_color_fits_f32,
-    write_fits_f32, write_master_fits_f32, write_stack_export_fits_f32,
+    build_master_from_fits_with_scratch, checkpoint_depths as rust_checkpoint_depths,
+    path_identity, paths_refer_to_same_file, write_fits_f32, write_master_fits_f32,
+    write_stack_export_fits_f32,
 };
 use seiza_stretch::{
     ImageShape, ResolvedSampleDomain, SampleDomain, StretchAnalysis, StretchConfig, StretchPlan,
@@ -258,6 +266,7 @@ enum CatalogSetupPreset {
     DeepestBlind = 1,
     All = 2,
     GaiaPhotometry = 3,
+    GaiaSpectra = 4,
 }
 
 impl CatalogSetupPreset {
@@ -267,6 +276,7 @@ impl CatalogSetupPreset {
             1 => Ok(Self::DeepestBlind),
             2 => Ok(Self::All),
             3 => Ok(Self::GaiaPhotometry),
+            4 => Ok(Self::GaiaSpectra),
             _ => Err(format!("unsupported catalog setup preset: {value}")),
         }
     }
@@ -298,10 +308,12 @@ impl CatalogSetupPreset {
                 Dataset::StarsDeepGaia20,
                 Dataset::BlindGaia16,
                 Dataset::GaiaPhotometry,
+                Dataset::GaiaSpectra,
                 Dataset::ObjectDistances,
                 Dataset::StarDistances,
             ],
             Self::GaiaPhotometry => &[Dataset::GaiaPhotometry],
+            Self::GaiaSpectra => &[Dataset::GaiaSpectra],
         }
     }
 
@@ -1003,6 +1015,9 @@ struct CalibrationPlanRecord {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CalibrationPlanTolerancesRequest {
     allow_flat_gain_offset_mismatch: Option<bool>,
+    /// Allow a flat whose recorded telescope name differs from the light's,
+    /// as `MatchTolerances::allow_flat_telescope_mismatch` does.
+    allow_flat_telescope_mismatch: Option<bool>,
     exposure_seconds: Option<f64>,
     exposure_fraction: Option<f64>,
     dark_temperature_c: Option<f64>,
@@ -1080,6 +1095,9 @@ impl CalibrationPlanTolerancesRequest {
         }
         if let Some(allow) = self.allow_flat_gain_offset_mismatch {
             tolerances.allow_flat_gain_offset_mismatch = allow;
+        }
+        if let Some(allow) = self.allow_flat_telescope_mismatch {
+            tolerances.allow_flat_telescope_mismatch = allow;
         }
         tolerances
     }
@@ -1662,6 +1680,17 @@ fn static_c_string(cell: &'static OnceLock<CString>, text: &str) -> *const c_cha
 pub extern "C" fn seiza_stacking_output_version() -> *const c_char {
     static TEXT: OnceLock<CString> = OnceLock::new();
     static_c_string(&TEXT, seiza_stacking::OUTPUT_VERSION)
+}
+
+/// The `seiza-compose` crate version, not the Seiza release, whose color
+/// composition, color calibration, narrowband balance and star layer output
+/// this library reproduces. Key cached color pictures on it as well as on
+/// `seiza_stacking_output_version`; it moves only when that output changes.
+/// The string is static and is never freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn seiza_compose_output_version() -> *const c_char {
+    static TEXT: OnceLock<CString> = OnceLock::new();
+    static_c_string(&TEXT, seiza_compose::OUTPUT_VERSION)
 }
 
 /// The `seiza-stretch` crate version, not the Seiza release, whose stretch
@@ -2396,8 +2425,8 @@ pub unsafe extern "C" fn seiza_color_balance_narrowband_json(
         } else {
             parse_request(options_json, "narrowband balance")?
         };
-        let defaults = seiza_stacking::NarrowbandBalanceOptions::default();
-        let options = seiza_stacking::NarrowbandBalanceOptions {
+        let defaults = seiza_compose::NarrowbandBalanceOptions::default();
+        let options = seiza_compose::NarrowbandBalanceOptions {
             has_sii: options.has_sii.unwrap_or(defaults.has_sii),
             shadow_protection: options
                 .shadow_protection
@@ -2410,8 +2439,8 @@ pub unsafe extern "C" fn seiza_color_balance_narrowband_json(
         let samples = unsafe { required_f32_slice_mut(data, length, "narrowband image")? };
         let mut image = LinearImage::new(width, height, channels, samples.to_vec())
             .map_err(color_request_error)?;
-        let report = seiza_stacking::balance_narrowband(&mut image, &options)
-            .map_err(color_request_error)?;
+        let report =
+            seiza_compose::balance_narrowband(&mut image, &options).map_err(color_request_error)?;
         let result = owned_json(&report)?;
         samples.copy_from_slice(&image.data);
         Ok(result)
@@ -2457,7 +2486,7 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_stars(
         let samples = unsafe { required_f32_slice_mut(nebula, length, "starless nebula")? };
         let mut image =
             LinearImage::new(width, height, 3, samples.to_vec()).map_err(color_request_error)?;
-        seiza_stacking::screen_rgb_stars(&mut image, &original, &starless)
+        seiza_compose::screen_rgb_stars(&mut image, &original, &starless)
             .map_err(color_request_error)?;
         samples.copy_from_slice(&image.data);
         Ok(())
@@ -2465,8 +2494,8 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_stars(
     .is_some()
 }
 
-/// Screen display RGB stars after linked one-pixel cross erosion. Reduction
-/// in [0,1] blends toward the eroded star intensity while preserving RGB ratios.
+/// Screen display RGB stars with optional reduction in [0,1], which draws
+/// each star smaller about its center and keeps its colors; 1 is half size.
 /// Zero preserves ordinary screen output; all buffers share RGB display [0,1].
 /// Errors leave nebula unchanged. This does not change scientific linear data.
 ///
@@ -2502,7 +2531,7 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_stars_reduced(
         let samples = unsafe { required_f32_slice_mut(nebula, length, "starless nebula")? };
         let mut image =
             LinearImage::new(width, height, 3, samples.to_vec()).map_err(color_request_error)?;
-        seiza_stacking::screen_rgb_stars_reduced(&mut image, &original, &starless, reduction)
+        seiza_compose::screen_rgb_stars_reduced(&mut image, &original, &starless, reduction)
             .map_err(color_request_error)?;
         samples.copy_from_slice(&image.data);
         Ok(())
@@ -2546,7 +2575,7 @@ pub unsafe extern "C" fn seiza_color_stretch_rgb_stars(
             unsafe { required_f32_slice(starless, length, "linear starless RGB")? }.to_vec(),
         )
         .map_err(color_request_error)?;
-        let image = seiza_stacking::stretch_rgb_stars(&original, &starless, amount)
+        let image = seiza_compose::stretch_rgb_stars(&original, &starless, amount)
             .map_err(color_request_error)?;
         unsafe { required_f32_slice_mut(output, length, "display stars output")? }
             .copy_from_slice(&image.data);
@@ -2584,7 +2613,7 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_star_layer(
         let samples = unsafe { required_f32_slice_mut(nebula, length, "display nebula")? };
         let mut image =
             LinearImage::new(width, height, 3, samples.to_vec()).map_err(color_request_error)?;
-        seiza_stacking::screen_rgb_star_layer(&mut image, &stars, reduction)
+        seiza_compose::screen_rgb_star_layer(&mut image, &stars, reduction)
             .map_err(color_request_error)?;
         samples.copy_from_slice(&image.data);
         Ok(())
@@ -2661,6 +2690,88 @@ pub unsafe extern "C" fn seiza_background_fit(
         let config = background_config(config_json)?;
         let fit = fit_background_masked(data, width, height, channels, mask.as_deref(), &config)
             .map_err(|error| error.to_string())?;
+        let diagnostics_json =
+            CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
+                .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;
+        Ok(SeizaBackgroundModel {
+            fit,
+            diagnostics_json,
+        })
+    })
+    .map_or(ptr::null_mut(), |model| Box::into_raw(Box::new(model)))
+}
+
+#[unsafe(no_mangle)]
+/// Fits the gradient an image has and a reference image of the same sky
+/// has not.
+///
+/// `reference` is the reference on the image's own pixel grid, with the
+/// same channels and length, and non-finite where it covers nothing. The
+/// configuration's model must be `multiscale`. The returned model is used
+/// and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
+/// holds `diagnostics.reference_scale`, the factor per channel that brings
+/// the reference's brightness to the image's. Returns null on failure.
+///
+/// # Safety
+/// `data` and `reference` must each point to as many readable floats as
+/// their length says. A non-null `mask` must point to `mask_length` readable
+/// bytes containing only zero or one. A non-null `config_json` must be
+/// NUL-terminated. When non-null, `error_out` must point to writable storage
+/// for one pointer.
+pub unsafe extern "C" fn seiza_background_fit_against_reference(
+    data: *const f32,
+    data_length: usize,
+    reference: *const f32,
+    reference_length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    mask: *const u8,
+    mask_length: usize,
+    config_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaBackgroundModel {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if !matches!(channels, 1 | 3) {
+            return Err("background fitting requires one or three channels".into());
+        }
+        let pixels = width
+            .checked_mul(height)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        let expected = pixels
+            .checked_mul(channels)
+            .ok_or_else(|| "background image dimensions overflow".to_string())?;
+        if data_length != expected {
+            return Err(format!(
+                "background input has {data_length} floats; expected {expected}"
+            ));
+        }
+        if reference_length != expected {
+            return Err(format!(
+                "background reference has {reference_length} floats; expected {expected}"
+            ));
+        }
+        if !mask.is_null() && mask_length != pixels {
+            return Err(format!(
+                "background mask has {mask_length} bytes; expected {pixels}"
+            ));
+        }
+        let data = unsafe { required_f32_slice(data, data_length, "background input")? };
+        let reference =
+            unsafe { required_f32_slice(reference, reference_length, "background reference")? };
+        let mask = unsafe { optional_mask(mask, mask_length, "background")? };
+        let config = background_config(config_json)?;
+        let fit = fit_background_against_reference(
+            data,
+            reference,
+            width,
+            height,
+            channels,
+            mask.as_deref(),
+            &config,
+        )
+        .map_err(|error| error.to_string())?;
         let diagnostics_json =
             CString::new(serde_json::to_string(&fit).map_err(|error| error.to_string())?)
                 .map_err(|_| "background diagnostics contain a NUL byte".to_string())?;
@@ -2958,6 +3069,26 @@ struct GaiaSourceJson {
     /// [`seiza_gaia_photometry_catalog_cone_json`] gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bp_rp: Option<f32>,
+    /// Gaia DR3 `source_id`, which finds the star's XP spectrum among the
+    /// options' `xpSpectra`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_id: Option<i64>,
+}
+
+/// A star's Gaia DR3 XP spectrum: its fluxes per nanometre at
+/// `wavelengths`, in nanometres.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct XpSpectrumJson {
+    source_id: i64,
+    /// The star's J2016.0 position, which finds a source given without a
+    /// `sourceId`, such as the offline catalog's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ra: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dec: Option<f64>,
+    wavelengths: Vec<f32>,
+    flux: Vec<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -2976,6 +3107,78 @@ struct ColorCalibrationOptionsJson {
     calibrator_max_g: Option<f32>,
     /// Julian year of the observation, for proper motion.
     observation_epoch: Option<f64>,
+    /// The channels' filter and sensor curves, for a spectrophotometric
+    /// calibration.
+    spectral: Option<SpectralModelJson>,
+    /// Gaia XP spectra of some of the stars, for a spectral calibration:
+    /// those stars are predicted from them rather than from black bodies.
+    xp_spectra: Option<Vec<XpSpectrumJson>>,
+}
+
+/// A curve by the name Seiza ships it under (`seiza-compose`'s
+/// `spectral::CURVE_NAMES`), or as `[nanometres, value]` points.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CurveJson {
+    Named(String),
+    Points(Vec<[f32; 2]>),
+}
+
+impl CurveJson {
+    fn curve(&self) -> Result<seiza_compose::spectral::Curve, String> {
+        match self {
+            Self::Named(name) => seiza_compose::spectral::Curve::named(name)
+                .ok_or_else(|| format!("no curve is named {name:?}")),
+            Self::Points(points) => seiza_compose::spectral::Curve::new(
+                points.iter().map(|[nm, value]| (*nm, *value)).collect(),
+            )
+            .map_err(|error| error.to_string()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PassbandJson {
+    filter: CurveJson,
+    sensor: CurveJson,
+    #[serde(default)]
+    line_nm: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpectralModelJson {
+    /// The three channels' passbands, in the image's channel order.
+    passbands: [PassbandJson; 3],
+    /// `star` (the default) or `equal_line_flux`.
+    #[serde(default)]
+    white: seiza_compose::spectral::SpectralWhite,
+    /// The spectrum of a star without an XP spectrum: `gaia_black_body`
+    /// (the default) or `dwarf_sequence`.
+    #[serde(default)]
+    stars: seiza_compose::spectral::StarSpectra,
+}
+
+impl SpectralModelJson {
+    fn model(&self) -> Result<seiza_compose::spectral::SpectralModel, String> {
+        let band = |passband: &PassbandJson| {
+            Ok::<_, String>(seiza_compose::spectral::Passband {
+                filter: passband.filter.curve()?,
+                sensor: passband.sensor.curve()?,
+                line_nm: passband.line_nm,
+            })
+        };
+        Ok(seiza_compose::spectral::SpectralModel {
+            passbands: [
+                band(&self.passbands[0])?,
+                band(&self.passbands[1])?,
+                band(&self.passbands[2])?,
+            ],
+            white: self.white,
+            stars: self.stars,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -2999,6 +3202,8 @@ struct ColorStarMeasurementJson {
     flux: [f64; 3],
     /// Whether the red and the blue fit kept the star.
     used: [bool; 2],
+    /// Whether the star's XP spectrum predicted its colours.
+    xp_spectrum: bool,
 }
 
 #[derive(Serialize)]
@@ -3008,6 +3213,8 @@ struct ColorCalibrationJson {
     gains: [f32; 3],
     offsets: [f32; 3],
     background: [f32; 3],
+    /// `photometric` or `spectral`: what the fits hold.
+    model: seiza_compose::ColorCalibrationModel,
     red_fit: ColorFitJson,
     blue_fit: ColorFitJson,
     white_bp_rp: f32,
@@ -3015,12 +3222,13 @@ struct ColorCalibrationJson {
     aperture_correction: [f64; 3],
     stars_offered: usize,
     stars_measured: usize,
+    stars_with_spectra: usize,
     measurements: Vec<ColorStarMeasurementJson>,
 }
 
 impl GaiaSourceJson {
-    fn source(&self) -> seiza_stacking::GaiaColorSource {
-        seiza_stacking::GaiaColorSource {
+    fn source(&self) -> seiza_compose::GaiaColorSource {
+        seiza_compose::GaiaColorSource {
             ra: self.ra,
             dec: self.dec,
             pmra: self.pmra,
@@ -3030,6 +3238,7 @@ impl GaiaSourceJson {
                 .bp_rp
                 .or_else(|| self.bp.zip(self.rp).map(|(bp, rp)| bp - rp)),
             ruwe: self.ruwe,
+            source_id: self.source_id,
         }
     }
 }
@@ -3040,13 +3249,35 @@ impl ColorCalibrationOptionsJson {
         if options_json.is_null() {
             return Ok(Self::default());
         }
-        serde_json::from_str(&required_str(options_json, "options")?)
-            .map_err(|error| format!("invalid colour calibration options: {error}"))
+        let options: Self = serde_json::from_str(&required_str(options_json, "options")?)
+            .map_err(|error| format!("invalid colour calibration options: {error}"))?;
+        if let Some(spectral) = &options.spectral {
+            spectral
+                .model()
+                .map_err(|error| format!("invalid colour calibration options: {error}"))?;
+        }
+        options
+            .star_spectra()
+            .map_err(|error| format!("invalid colour calibration options: {error}"))?;
+        Ok(options)
     }
 
-    fn calibration_options(&self) -> seiza_stacking::ColorCalibrationOptions {
-        let defaults = seiza_stacking::ColorCalibrationOptions::default();
-        seiza_stacking::ColorCalibrationOptions {
+    /// The XP spectra.
+    fn star_spectra(&self) -> Result<seiza_compose::GaiaSpectra, String> {
+        self.xp_spectra
+            .iter()
+            .flatten()
+            .map(|spectrum| {
+                seiza_compose::spectral::SampledSpectrum::new(&spectrum.wavelengths, &spectrum.flux)
+                    .map(|sampled| (spectrum.source_id, spectrum.ra.zip(spectrum.dec), sampled))
+                    .map_err(|error| format!("source {}: {error}", spectrum.source_id))
+            })
+            .collect()
+    }
+
+    fn calibration_options(&self) -> seiza_compose::ColorCalibrationOptions {
+        let defaults = seiza_compose::ColorCalibrationOptions::default();
+        seiza_compose::ColorCalibrationOptions {
             white_bp_rp: self.white_bp_rp.unwrap_or(defaults.white_bp_rp),
             fit_bp_rp_range: self
                 .fit_bp_rp_range
@@ -3060,13 +3291,19 @@ impl ColorCalibrationOptionsJson {
                 .neutralize_background
                 .unwrap_or(defaults.neutralize_background),
             calibrator_max_g: self.calibrator_max_g,
+            // Checked when the options were parsed.
+            spectral: self
+                .spectral
+                .as_ref()
+                .and_then(|spectral| spectral.model().ok()),
+            star_spectra: std::sync::Arc::new(self.star_spectra().unwrap_or_default()),
         }
     }
 }
 
 impl ColorCalibrationJson {
-    fn new(calibration: &seiza_stacking::ColorCalibration) -> Self {
-        let fit = |fit: &seiza_stacking::ColorFit| ColorFitJson {
+    fn new(calibration: &seiza_compose::ColorCalibration) -> Self {
+        let fit = |fit: &seiza_compose::ColorFit| ColorFitJson {
             intercept: fit.intercept,
             slope: fit.slope,
             scatter: fit.scatter,
@@ -3077,6 +3314,7 @@ impl ColorCalibrationJson {
             gains: calibration.gains,
             offsets: calibration.offsets,
             background: calibration.background,
+            model: calibration.model,
             red_fit: fit(&calibration.red_fit),
             blue_fit: fit(&calibration.blue_fit),
             white_bp_rp: calibration.white_bp_rp,
@@ -3084,6 +3322,7 @@ impl ColorCalibrationJson {
             aperture_correction: calibration.aperture_correction,
             stars_offered: calibration.stars_offered,
             stars_measured: calibration.stars_measured,
+            stars_with_spectra: calibration.stars_with_spectra,
             measurements: calibration
                 .measurements
                 .iter()
@@ -3094,6 +3333,7 @@ impl ColorCalibrationJson {
                     bp_rp: star.bp_rp,
                     flux: star.flux,
                     used: star.used,
+                    xp_spectrum: star.xp_spectrum,
                 })
                 .collect(),
         }
@@ -3108,7 +3348,7 @@ struct ColorCalibrationOutcomeJson {
     schema_version: u32,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<seiza_stacking::ColorCalibrationSkipReason>,
+    reason: Option<seiza_compose::ColorCalibrationSkipReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3116,16 +3356,16 @@ struct ColorCalibrationOutcomeJson {
 }
 
 impl ColorCalibrationOutcomeJson {
-    fn new(outcome: &seiza_stacking::ColorCalibrationOutcome) -> Self {
+    fn new(outcome: &seiza_compose::ColorCalibrationOutcome) -> Self {
         match outcome {
-            seiza_stacking::ColorCalibrationOutcome::Calibrated(calibration) => Self {
+            seiza_compose::ColorCalibrationOutcome::Calibrated(calibration) => Self {
                 schema_version: 1,
                 status: "calibrated",
                 reason: None,
                 detail: None,
                 calibration: Some(ColorCalibrationJson::new(calibration)),
             },
-            seiza_stacking::ColorCalibrationOutcome::Skipped(skip) => Self {
+            seiza_compose::ColorCalibrationOutcome::Skipped(skip) => Self {
                 schema_version: 1,
                 status: "skipped",
                 reason: Some(skip.reason),
@@ -3166,7 +3406,7 @@ struct AffineTransformJson {
 /// come from.
 struct GaiaColorInputs {
     wcs: Option<seiza::Wcs>,
-    sources: Option<Vec<seiza_stacking::GaiaColorSource>>,
+    sources: Option<Vec<seiza_compose::GaiaColorSource>>,
     catalog_path: Option<PathBuf>,
     options: ColorCalibrationOptionsJson,
 }
@@ -3202,13 +3442,13 @@ impl GaiaColorInputs {
         })
     }
 
-    fn gaia(&self) -> seiza_stacking::GaiaColors<'_> {
+    fn gaia(&self) -> seiza_compose::GaiaColors<'_> {
         match &self.sources {
-            Some(sources) => seiza_stacking::GaiaColors::Sources {
+            Some(sources) => seiza_compose::GaiaColors::Sources {
                 sources,
                 epoch: self.options.observation_epoch,
             },
-            None => seiza_stacking::GaiaColors::CatalogPath(self.catalog_path.as_deref()),
+            None => seiza_compose::GaiaColors::CatalogPath(self.catalog_path.as_deref()),
         }
     }
 }
@@ -3268,6 +3508,7 @@ pub unsafe extern "C" fn seiza_gaia_photometry_cone_json(
                     rp: star.rp,
                     ruwe: star.ruwe,
                     bp_rp: None,
+                    source_id: None,
                 })
                 .collect::<Vec<_>>(),
         )
@@ -3322,11 +3563,93 @@ pub unsafe extern "C" fn seiza_gaia_photometry_catalog_cone_json(
                     rp: None,
                     ruwe: None,
                     bp_rp: star.calibration_bp_rp(),
+                    source_id: None,
                 })
                 .collect::<Vec<_>>(),
         )
     })
     .unwrap_or(ptr::null_mut())
+}
+
+/// A TAN or TAN-SIP solution from a JSON object of FITS WCS keywords, with
+/// numeric or string values.
+fn wcs_from_keyword_json(wcs_json: *const c_char) -> Result<seiza::Wcs, String> {
+    let wcs: serde_json::Map<String, Value> =
+        serde_json::from_str(&required_str(wcs_json, "WCS keywords")?)
+            .map_err(|error| format!("WCS keywords must be a JSON object: {error}"))?;
+    seiza::Wcs::from_fits_values(
+        |key| match wcs.get(key)? {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse().ok(),
+            _ => None,
+        },
+        |key| wcs.get(key)?.as_str().map(str::to_owned),
+    )
+    .ok_or_else(|| "the WCS keywords do not describe a TAN projection".to_string())
+}
+
+#[unsafe(no_mangle)]
+/// Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
+/// from the local spectra catalog (`stars-gaia-spectra.bin`, which
+/// `seiza build-data gaia-spectra` builds). `catalog_path` is the catalog
+/// file or the directory that holds it; null looks in the standard places.
+/// `wcs_json` is a JSON object of the image's FITS WCS keywords, as
+/// [`seiza_color_calibrate_json`] takes them.
+///
+/// Returns an owned JSON array of spectra, each with `sourceId`, `ra` and
+/// `dec` (J2016.0 degrees), `wavelengths` (nanometres) and `flux`: what the
+/// `spectral` options' `xpSpectra` take, so that a spectral calibration
+/// predicts these stars from their spectra. Free the result, or an
+/// `error_out` string, with [`seiza_string_free`].
+///
+/// # Safety
+/// `catalog_path` must be null or a valid NUL-terminated string, and
+/// `wcs_json` a valid NUL-terminated UTF-8 string. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_spectra_catalog_json(
+    catalog_path: *const c_char,
+    wcs_json: *const c_char,
+    width: usize,
+    height: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let catalog_path = optional_path(catalog_path)?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let path = seiza::data_paths::gaia_spectra(catalog_path.as_deref())
+            .map_err(|error| error.to_string())?
+            .ok_or("no Gaia spectra catalog is installed")?;
+        let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path)
+            .map_err(|error| format!("failed to open {}: {error}", path.display()))?;
+        let spectra = seiza_compose::spectra_from_catalog(&catalog, &wcs, width, height);
+        owned_json(
+            &spectra
+                .entries()
+                .into_iter()
+                .map(|(source_id, position, spectrum)| {
+                    let (wavelengths, flux) = spectrum.points().iter().copied().unzip();
+                    XpSpectrumJson {
+                        source_id,
+                        ra: position.map(|(ra, _)| ra),
+                        dec: position.map(|(_, dec)| dec),
+                        wavelengths,
+                        flux,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// The temperature in kelvins of the black body whose Gaia BP − RP colour
+/// is `bp_rp`: what a spectral calibration takes a star without an XP
+/// spectrum to be. Held at the ends of the table, 25 561 K at BP − RP −0.35
+/// and 1 982 K at 3.5.
+pub extern "C" fn seiza_gaia_black_body_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::gaia_black_body_temperature(bp_rp)
 }
 
 #[unsafe(no_mangle)]
@@ -3375,33 +3698,23 @@ pub unsafe extern "C" fn seiza_color_calibrate_json(
     clear_error(error_out);
     ffi_result(error_out, || {
         let image = unsafe { linear_image_from_ffi(data, length, width, height, 3, "image")? };
-        let wcs: serde_json::Map<String, Value> =
-            serde_json::from_str(&required_str(wcs_json, "WCS keywords")?)
-                .map_err(|error| format!("WCS keywords must be a JSON object: {error}"))?;
-        let wcs = seiza::Wcs::from_fits_values(
-            |key| match wcs.get(key)? {
-                Value::Number(number) => number.as_f64(),
-                Value::String(text) => text.trim().parse().ok(),
-                _ => None,
-            },
-            |key| wcs.get(key)?.as_str().map(str::to_owned),
-        )
-        .ok_or("the WCS keywords do not describe a TAN projection")?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
         let gaia: Vec<GaiaSourceJson> =
             serde_json::from_str(&required_str(gaia_json, "Gaia sources")?)
                 .map_err(|error| format!("Gaia sources must be a JSON array: {error}"))?;
         let options = ColorCalibrationOptionsJson::parse(options_json)?;
-        let sources = gaia.iter().map(GaiaSourceJson::source).collect::<Vec<_>>();
-        let stars = seiza_stacking::place_gaia_sources(
+        let calibration_options = options.calibration_options();
+        let mut sources = gaia.iter().map(GaiaSourceJson::source).collect::<Vec<_>>();
+        seiza_compose::identify_sources(&mut sources, &calibration_options.star_spectra);
+        let stars = seiza_compose::place_gaia_sources(
             &wcs,
             width,
             height,
             options.observation_epoch,
             &sources,
         );
-        let calibration =
-            seiza_stacking::calibrate_color(&image, &stars, &options.calibration_options())
-                .map_err(|error| error.to_string())?;
+        let calibration = seiza_compose::calibrate_color(&image, &stars, &calibration_options)
+            .map_err(|error| error.to_string())?;
         owned_json(&ColorCalibrationJson::new(&calibration))
     })
     .unwrap_or(ptr::null_mut())
@@ -3432,9 +3745,20 @@ pub unsafe extern "C" fn seiza_color_calibration_apply(
         let gains = unsafe { gains.cast::<[f32; 3]>().read_unaligned() };
         let offsets = unsafe { offsets.cast::<[f32; 3]>().read_unaligned() };
         let data = unsafe { std::slice::from_raw_parts_mut(data, length) };
-        seiza_stacking::apply_color_gains(data, gains, offsets).map_err(|error| error.to_string())
+        seiza_compose::apply_color_gains(data, gains, offsets).map_err(|error| error.to_string())
     })
     .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// The effective temperature in kelvins of a main sequence star of Gaia
+/// colour `bp_rp`: the black body a spectral colour calibration takes a
+/// star without an XP spectrum to be when the `spectral` options' `stars`
+/// is `dwarf_sequence`. Held at 10 700 K and 3 060 K beyond the sequence.
+/// The default, `gaia_black_body`, uses
+/// [`seiza_gaia_black_body_temperature`].
+pub extern "C" fn seiza_spectral_star_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::star_temperature(bp_rp)
 }
 
 #[unsafe(no_mangle)]
@@ -3468,7 +3792,7 @@ pub unsafe extern "C" fn seiza_color_neutralize_clipped(
         let (samples, mut image) = unsafe { rgb_image_from_ffi(data, length, width, height)? };
         let clipped = unsafe { clipped_map_from_ffi(clipped, clipped_width, clipped_height)? }
             .ok_or("a clipped map is required")?;
-        seiza_stacking::neutralize_clipped(&mut image, &clipped)
+        seiza_compose::neutralize_clipped(&mut image, &clipped)
             .map_err(|error| error.to_string())?;
         samples.copy_from_slice(&image.data);
         Ok(())
@@ -3546,7 +3870,7 @@ pub unsafe extern "C" fn seiza_color_calibrate_image_json(
     ffi_result(error_out, || {
         let (samples, mut image) = unsafe { rgb_image_from_ffi(data, length, width, height)? };
         let inputs = GaiaColorInputs::parse(wcs_json, gaia_json, catalog_path, options_json)?;
-        let outcome = seiza_stacking::calibrate_color_image(
+        let outcome = seiza_compose::calibrate_color_image(
             &mut image,
             inputs.wcs.as_ref(),
             inputs.gaia(),
@@ -3645,7 +3969,7 @@ pub unsafe extern "C" fn seiza_color_calibrate_and_stretch_clipped_json(
         let stretch: StretchConfigRequest =
             serde_json::from_str(&required_str(stretch_json, "stretch")?)
                 .map_err(|error| format!("invalid stretch: {error}"))?;
-        let result = seiza_stacking::calibrate_and_stretch(
+        let result = seiza_compose::calibrate_and_stretch(
             image,
             inputs.wcs.as_ref(),
             inputs.gaia(),
@@ -3699,7 +4023,7 @@ pub unsafe extern "C" fn seiza_wcs_transform_json(
         let transform: AffineTransformJson =
             serde_json::from_str(&required_str(transform_json, "transform")?)
                 .map_err(|error| format!("invalid transform: {error}"))?;
-        let wcs = seiza_stacking::transform_wcs(
+        let wcs = seiza_compose::transform_wcs(
             &request.wcs()?,
             seiza_stacking::AffineTransform {
                 matrix: transform.matrix,
@@ -6977,8 +7301,10 @@ pub unsafe extern "C" fn seiza_catalog_status_json(
 /// Downloads and installs a solver-ready Seiza catalog preset.
 ///
 /// Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
-/// G≤20 package, `2` installs every published catalog, and `3` installs only
-/// the Gaia photometry catalog that colour calibration reads. The call is
+/// G≤20 package, `2` installs every published catalog, `3` installs only
+/// the Gaia photometry catalog that colour calibration reads, and `4` only
+/// the Gaia XP spectra catalog that spectral colour calibration predicts
+/// stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
 /// synchronous and must run off the UI thread. Progress JSON is valid only for
 /// the duration of each callback.
 ///
@@ -8302,6 +8628,110 @@ pub unsafe extern "C" fn seiza_reproject(
             unsafe { required_f32_slice_mut(coverage_out, coverage_length, "coverage_out")? }
                 .copy_from_slice(&result.coverage);
         }
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+/// Optional camelCase settings of [`seiza_resample_affine`].
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct AffineResamplingJson {
+    /// `"lanczos3"` (the default) or `"bilinear"`.
+    interpolation: Option<seiza_stacking::Interpolation>,
+    /// The value outside the source; NaN when absent or null.
+    fill: Option<f32>,
+}
+
+#[unsafe(no_mangle)]
+/// Resample an image onto an `output_width` × `output_height` grid through
+/// an affine transform, as `seiza_stacking::resample_affine` does: a turn,
+/// a flip, a shift, a scale or any mix of them. It suits a picture that has
+/// been stretched, in 0 to 1 or with highlights above 1, as well as linear
+/// data: it measures no noise and compares no sample with zero.
+///
+/// `samples` holds `width * height * channels` interleaved floats (1 or 3
+/// channels). `transform_json` is `{"matrix": [[a, b], [c, d]],
+/// "translationX": tx, "translationY": ty}`, as
+/// [`seiza_wcs_transform_json`] takes it: a source pixel `(x, y)` lands at
+/// `(a x + b y + tx, c x + d y + ty)` on the output, pixels counting from 0
+/// with their centres on whole numbers.
+///
+/// `options_json`, when non-null, is `{"interpolation": "lanczos3" |
+/// "bilinear", "fill": number}`. Lanczos-3, the default, reads the 6 × 6
+/// nearest samples and limits the result to their range, so it leaves no
+/// dark ring beside a bright star; where one of them is not finite it reads
+/// the four nearest bilinearly. An output pixel whose centre lands on a
+/// source pixel's centre takes that sample unchanged, so a quarter turn or
+/// a flip keeps every sample. `fill` is the value of an output pixel whose
+/// centre lies outside the source, NaN when it is absent or null. A sample
+/// whose source samples are not finite is NaN whatever `fill` is.
+///
+/// `image_out` receives `output_width * output_height * channels` floats.
+/// It runs on the CPU. Returns false with `error_out` set on invalid input,
+/// such as a transform that cannot be inverted; free that string with
+/// [`seiza_string_free`].
+///
+/// # Safety
+/// `samples` must point to `length` readable floats, and `image_out` to
+/// `image_length` writable ones. `transform_json`, and a non-null
+/// `options_json`, must be valid NUL-terminated UTF-8 strings. When
+/// non-null, `error_out` must point to writable storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_resample_affine(
+    samples: *const f32,
+    length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    transform_json: *const c_char,
+    output_width: usize,
+    output_height: usize,
+    options_json: *const c_char,
+    image_out: *mut f32,
+    image_length: usize,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let source =
+            unsafe { linear_image_from_ffi(samples, length, width, height, channels, "image")? };
+        let transform: AffineTransformJson =
+            serde_json::from_str(&required_str(transform_json, "transform")?)
+                .map_err(|error| format!("invalid transform: {error}"))?;
+        let request: AffineResamplingJson = if options_json.is_null() {
+            Default::default()
+        } else {
+            parse_request(options_json, "affine resampling")?
+        };
+        let defaults = seiza_stacking::AffineResampling::default();
+        let resampling = seiza_stacking::AffineResampling {
+            interpolation: request.interpolation.unwrap_or(defaults.interpolation),
+            fill: request.fill.unwrap_or(defaults.fill),
+        };
+        let expected = output_width
+            .checked_mul(output_height)
+            .and_then(|pixels| pixels.checked_mul(channels))
+            .ok_or("output dimensions overflow")?;
+        if image_length != expected {
+            return Err(format!(
+                "image_out has {image_length} floats; expected {expected}"
+            ));
+        }
+        let image = seiza_stacking::resample_affine(
+            &source,
+            output_width,
+            output_height,
+            seiza_stacking::AffineTransform {
+                matrix: transform.matrix,
+                translation_x: transform.translation_x,
+                translation_y: transform.translation_y,
+            },
+            &resampling,
+        )
+        .map_err(|error| error.to_string())?;
+        unsafe { required_f32_slice_mut(image_out, image_length, "image_out")? }
+            .copy_from_slice(&image.data);
         Ok(true)
     })
     .unwrap_or(false)
@@ -11119,6 +11549,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colour_calibration_options_take_a_spectral_model_by_curve_names_or_points() {
+        let json = CString::new(
+            r#"{"spectral":{"passbands":[
+                {"filter":"chroma-27041-red","sensor":"sony-imx571"},
+                {"filter":"chroma-27042-green","sensor":"sony-imx571"},
+                {"filter":[[400,1],[500,1]],"sensor":"sony-imx455"}
+            ]}}"#,
+        )
+        .unwrap();
+        let options = ColorCalibrationOptionsJson::parse(json.as_ptr())
+            .unwrap()
+            .calibration_options();
+        let model = options.spectral.unwrap();
+        assert_eq!(model.white, seiza_compose::spectral::SpectralWhite::Star);
+        assert_eq!(model.passbands[2].filter.points().len(), 2);
+
+        let unknown = CString::new(
+            r#"{"spectral":{"passbands":[
+                {"filter":"no-such-filter","sensor":"sony-imx571"},
+                {"filter":"chroma-27042-green","sensor":"sony-imx571"},
+                {"filter":"chroma-27043-blue","sensor":"sony-imx571"}
+            ]}}"#,
+        )
+        .unwrap();
+        let error = ColorCalibrationOptionsJson::parse(unknown.as_ptr())
+            .err()
+            .unwrap();
+        assert!(error.contains("no-such-filter"), "{error}");
+        assert!((seiza_spectral_star_temperature(0.823) - 5770.0).abs() < 1.0);
+    }
+
+    #[test]
     fn output_versions_are_the_crates_own() {
         let read = |pointer: *const c_char| unsafe { CStr::from_ptr(pointer) }.to_str().unwrap();
         assert_eq!(
@@ -11128,6 +11590,10 @@ mod tests {
         assert_eq!(
             read(seiza_stretch_output_version()),
             seiza_stretch::OUTPUT_VERSION
+        );
+        assert_eq!(
+            read(seiza_compose_output_version()),
+            seiza_compose::OUTPUT_VERSION
         );
         assert_eq!(
             seiza_external_exchange_version(),
@@ -11608,6 +12074,27 @@ mod tests {
         assert_eq!(unsafe { match_tolerances(&carried) }, core);
         let json: CalibrationPlanTolerancesRequest =
             serde_json::from_str(r#"{"allowFlatGainOffsetMismatch":true}"#).unwrap();
+        assert_eq!(json.into_core(), core);
+    }
+
+    #[test]
+    fn flat_telescope_opt_in_survives_c_and_json_translation() {
+        let core = seiza_calibration::MatchTolerances {
+            allow_flat_telescope_mismatch: true,
+            ..Default::default()
+        };
+        let carried = SeizaMatchTolerances::from(core);
+        assert_ne!(
+            carried.known & SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH,
+            0
+        );
+        assert_eq!(unsafe { match_tolerances(&carried) }, core);
+        assert!(
+            !unsafe { match_tolerances(&SeizaMatchTolerances::default()) }
+                .allow_flat_telescope_mismatch
+        );
+        let json: CalibrationPlanTolerancesRequest =
+            serde_json::from_str(r#"{"allowFlatTelescopeMismatch":true}"#).unwrap();
         assert_eq!(json.into_core(), core);
     }
 
@@ -19090,10 +19577,19 @@ mod tests {
             CatalogSetupPreset::from_raw(3).unwrap().datasets(),
             [Dataset::GaiaPhotometry]
         );
+        assert_eq!(
+            CatalogSetupPreset::from_raw(4).unwrap().datasets(),
+            [Dataset::GaiaSpectra]
+        );
         assert!(
             CatalogSetupPreset::All
                 .datasets()
                 .contains(&Dataset::GaiaPhotometry)
+        );
+        assert!(
+            CatalogSetupPreset::All
+                .datasets()
+                .contains(&Dataset::GaiaSpectra)
         );
         assert!(
             CatalogSetupPreset::All
@@ -19759,6 +20255,83 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_resampled_through_an_affine_transform() {
+        // 4 × 3, each sample its own number.
+        let samples: Vec<f32> = (0..12).map(|index| index as f32 / 10.0).collect();
+        let call = |transform: &str,
+                    options: Option<&str>,
+                    size: (usize, usize),
+                    image: &mut [f32],
+                    error: &mut *mut c_char| {
+            let transform = CString::new(transform).unwrap();
+            let options = options.map(|options| CString::new(options).unwrap());
+            unsafe {
+                seiza_resample_affine(
+                    samples.as_ptr(),
+                    samples.len(),
+                    4,
+                    3,
+                    1,
+                    transform.as_ptr(),
+                    size.0,
+                    size.1,
+                    options
+                        .as_ref()
+                        .map_or(ptr::null(), |options| options.as_ptr()),
+                    image.as_mut_ptr(),
+                    image.len(),
+                    error,
+                )
+            }
+        };
+        let mut error = ptr::null_mut();
+        // A quarter turn onto 3 × 4 keeps every sample: (x, y) lands at
+        // (2 - y, x).
+        let mut turned = vec![0.0_f32; 12];
+        assert!(call(
+            r#"{"matrix": [[0, -1], [1, 0]], "translationX": 2}"#,
+            None,
+            (3, 4),
+            &mut turned,
+            &mut error
+        ));
+        assert!(error.is_null());
+        for y in 0..3 {
+            for x in 0..4 {
+                assert_eq!(turned[x * 3 + 2 - y], samples[y * 4 + x]);
+            }
+        }
+        // Half a pixel across: the first column is outside the source and
+        // takes the fill, or NaN without one.
+        let mut moved = vec![0.0_f32; 12];
+        let shift = r#"{"matrix": [[1, 0], [0, 1]], "translationX": 0.5}"#;
+        assert!(call(
+            shift,
+            Some(r#"{"interpolation": "bilinear", "fill": -1}"#),
+            (4, 3),
+            &mut moved,
+            &mut error
+        ));
+        assert_eq!(moved[0], -1.0);
+        assert!((moved[1] - 0.05).abs() < 1e-6);
+        assert!(call(shift, None, (4, 3), &mut moved, &mut error));
+        assert!(moved[0].is_nan());
+        assert!((0.0..=0.1).contains(&moved[1]));
+        // An unknown option, a flat transform and a short output are refused.
+        for (transform, options, length) in [
+            (shift, Some(r#"{"kernel": "cubic"}"#), 12),
+            (r#"{"matrix": [[1, 1], [1, 1]]}"#, None, 12),
+            (shift, None, 3),
+        ] {
+            let mut image = vec![0.0_f32; length];
+            let mut error = ptr::null_mut();
+            assert!(!call(transform, options, (4, 3), &mut image, &mut error));
+            assert!(!error.is_null());
+            unsafe { seiza_string_free(error) };
+        }
+    }
+
+    #[test]
     fn a_wcs_becomes_fits_header_cards() {
         let wcs =
             seiza::Wcs::from_center_scale_rotation((150.0, 35.0), (99.0, 49.0), 2.0, 15.0, false);
@@ -20388,6 +20961,11 @@ pub const SEIZA_TOLERANCE_HAS_EXPOSURE_FRACTION: u32 = 1 << 6;
 /// flats. This bit is the value, not a presence flag; clear means strict.
 /// Dark/light and flat/dark-flat comparisons remain strict.
 pub const SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH: u32 = 1 << 7;
+/// Opt in to a flat whose recorded telescope name differs from the light's,
+/// as after an equipment profile was renamed. This bit is the value, not a
+/// presence flag; clear means the names must agree. Focal length, filter and
+/// rotator checks still apply.
+pub const SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH: u32 = 1 << 8;
 
 /// How close two readings have to be to count as the same.
 ///
@@ -20407,7 +20985,8 @@ pub const SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH: u32 = 1 << 7;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeizaMatchTolerances {
     /// Bitwise OR of the `SEIZA_TOLERANCE_HAS_*` flags this struct overrides,
-    /// optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH`.
+    /// optionally with `SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH` and
+    /// `SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH`.
     pub known: u32,
     /// Dark exposure against light exposure: the floor, in seconds. The
     /// comparison takes whichever of this and `exposure_fraction` is larger.
@@ -20461,6 +21040,11 @@ impl From<seiza_calibration::MatchTolerances> for SeizaMatchTolerances {
                 | SEIZA_TOLERANCE_HAS_FLAT_SESSION
                 | if tolerances.allow_flat_gain_offset_mismatch {
                     SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH
+                } else {
+                    0
+                }
+                | if tolerances.allow_flat_telescope_mismatch {
+                    SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH
                 } else {
                     0
                 },
@@ -20536,6 +21120,8 @@ unsafe fn match_tolerances(
 
     resolved.allow_flat_gain_offset_mismatch =
         overrides.known & SEIZA_TOLERANCE_ALLOW_FLAT_GAIN_OFFSET_MISMATCH != 0;
+    resolved.allow_flat_telescope_mismatch =
+        overrides.known & SEIZA_TOLERANCE_ALLOW_FLAT_TELESCOPE_MISMATCH != 0;
     resolved
 }
 

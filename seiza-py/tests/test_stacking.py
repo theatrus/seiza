@@ -88,6 +88,48 @@ def test_dark_calibrated_flat_readout_policy_and_context(tmp_path):
         seiza.LiveStacker(light, flat=uncalibrated, options=options)
 
 
+def test_renamed_telescope_flat_needs_the_opt_in_and_survives_a_context(tmp_path):
+    def write(name, data, **cards):
+        header = fits.Header()
+        for key, value in cards.items():
+            header[key] = value
+        path = tmp_path / name
+        fits.writeto(path, data, header, overwrite=True)
+        return path
+
+    light = write("light.fits", synthetic_star_field(), TELESCOP="Pleiades 111", FOCALLEN=528.0)
+    next_light = write("next.fits", synthetic_star_field(), TELESCOP="Pleiades 111", FOCALLEN=528.0)
+    flat = write(
+        "flat.fits",
+        np.ones((128, 160), np.float32),
+        SEIZAMST="FLAT",
+        FLATNORM=True,
+        TELESCOP="William?Optics Pleiades?111",
+        FOCALLEN=528.0,
+    )
+    assert not seiza.MatchTolerances().allow_flat_telescope_mismatch
+    with pytest.raises(seiza.StackError, match="telescope"):
+        seiza.LiveStacker(light, flat=flat, options=no_adjustment_options())
+    gate = seiza.MatchTolerances(allow_flat_telescope_mismatch=True)
+    assert gate.allow_flat_telescope_mismatch
+    options = seiza.StackOptions(normalization="none", rejection="none", match_tolerances=gate)
+    stacker = seiza.LiveStacker(light, flat=flat, options=options)
+    assert stacker.push_fits(next_light).accepted
+    context = tmp_path / "telescope.seiza-stack"
+    stacker.save_context(context)
+    restored = seiza.LiveStacker.open_context(context)
+    assert restored.match_tolerances().allow_flat_telescope_mismatch
+
+    # The same name with its non-ASCII spaces written as `?` needs nothing.
+    spaced = write("spaced.fits", synthetic_star_field(), TELESCOP="William Optics Pleiades 111", FOCALLEN=528.0)
+    seiza.LiveStacker(spaced, flat=flat, options=no_adjustment_options())
+
+    # Focal length still decides.
+    longer = write("longer.fits", synthetic_star_field(), TELESCOP="Pleiades 111", FOCALLEN=750.0)
+    with pytest.raises(seiza.StackError, match="focal length"):
+        seiza.LiveStacker(longer, flat=flat, options=options)
+
+
 def test_stack_options_reject_unknown_modes():
     with pytest.raises(ValueError, match="normalization"):
         seiza.StackOptions(normalization="mystery")

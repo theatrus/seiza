@@ -90,8 +90,8 @@ pub fn stretch_rgb_stars(
 
 /// Screen an already stretched stars-only RGB layer over a display nebula.
 /// All samples must be in [0,1], on one grid. Optional reduction in [0,1]
-/// applies linked one-pixel cross erosion to the stars before screening;
-/// zero preserves their shape. Missing coverage masks the whole output pixel.
+/// draws each star smaller and dims bright cores before screening, as
+/// [`crate::StarPatches::reduce`] does; zero preserves their shape. Missing coverage masks the whole output pixel.
 /// Validation errors leave the nebula unchanged. This does not stretch again.
 pub fn screen_rgb_star_layer(
     nebula: &mut LinearImage,

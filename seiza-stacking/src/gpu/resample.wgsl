@@ -67,6 +67,7 @@ fn clamped(w: u32, t: array<f32, 6>, noise_span: f32) -> f32 {
     let w5 = weights[w * 6u + 5u];
     let positive = w0 * t[0] + w2 * t[2] + w3 * t[3] + w5 * t[5];
     let negative = w1 * t[1] + w4 * t[4];
+    let full = positive + negative;
     if (abs(negative) > params.clamping * abs(positive)) {
         var highest = t[0];
         var lowest = t[0];
@@ -74,11 +75,13 @@ fn clamped(w: u32, t: array<f32, 6>, noise_span: f32) -> f32 {
             highest = max(highest, t[i]);
             lowest = min(lowest, t[i]);
         }
-        if (highest - lowest > noise_span) {
-            return positive / (w0 + w2 + w3 + w5);
+        // The full kernel, limited to the range of the two samples it lies
+        // between, as the CPU's limit_to_neighbours does.
+        if (highest - lowest > noise_span && finite(full)) {
+            return min(max(full, min(t[2], t[3])), max(t[2], t[3]));
         }
     }
-    return positive + negative;
+    return full;
 }
 
 // Bilinear interpolation of four neighbouring samples, NaN if any is.

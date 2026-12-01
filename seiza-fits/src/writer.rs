@@ -178,6 +178,7 @@ fn write_atomically(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&mut std::fs::File>) -> Result<(), FitsError>,
 ) -> Result<(), FitsError> {
+    let path = &*long_path(path);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -204,6 +205,37 @@ fn write_atomically(
     sync_file(temporary.as_file())?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// `path` in a form Windows accepts past 260 characters, for a file written
+/// through a temporary file beside it: absolute, with the `\\?\` prefix,
+/// when the temporary file's longer name could pass the limit. Rust's own
+/// file calls add that prefix themselves, but the `tempfile` crate's
+/// `persist` passes its paths straight to Windows, which then refuses a long
+/// one as not found. Everywhere else, and for a short path, `path` as it is.
+pub fn long_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        // A temporary file is named `.<name>.XXXXXX` or `.tmpXXXXXX` beside
+        // the file; the classic limit is 260 with its terminator, and 248
+        // for a folder.
+        let name = path.file_name().map_or(0, |name| name.len());
+        let text = path.as_os_str().to_str();
+        let prefixed =
+            text.is_some_and(|text| text.starts_with(r"\\?\") || text.starts_with(r"\\.\"));
+        if path.as_os_str().len() + name + 16 >= 248
+            && !prefixed
+            && let Ok(full) = std::path::absolute(path)
+            && let Some(full) = full.to_str().map(str::to_owned)
+        {
+            let verbatim = match full.strip_prefix(r"\\") {
+                Some(share) => format!(r"\\?\UNC\{share}"),
+                None => format!(r"\\?\{full}"),
+            };
+            return std::borrow::Cow::Owned(std::path::PathBuf::from(verbatim));
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
 }
 
 /// Flush a file Seiza has written to stable storage, before it is renamed
@@ -801,6 +833,27 @@ fn write_block_padded(writer: &mut impl Write, bytes: &[u8], padding: u8) -> std
 mod tests {
     use super::*;
     use crate::{FitsImage, Pixels};
+
+    #[test]
+    fn a_file_deep_enough_to_pass_260_characters_is_written() {
+        let root = tempfile::tempdir().unwrap();
+        let mut folder = root.path().to_path_buf();
+        while folder.as_os_str().len() < 250 {
+            folder.push("a-folder-of-a-deep-cache");
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("processed.12345-0.tmp.fits");
+        assert!(path.as_os_str().len() > 260);
+        write_f32_image(&path, 2, 1, F32ImageData::Mono(&[1.0, 2.0]), &[]).unwrap();
+        assert!(path.is_file());
+        // Short paths, and every path off Windows, stay as they are.
+        let short = root.path().join("short.fits");
+        assert_eq!(long_path(&short).as_ref(), short.as_path());
+        #[cfg(not(windows))]
+        assert_eq!(long_path(&path).as_ref(), path.as_path());
+        #[cfg(windows)]
+        assert!(long_path(&path).to_str().unwrap().starts_with(r"\\?\"));
+    }
 
     #[test]
     fn atomic_mono_writer_round_trips_pixels_and_headers() {

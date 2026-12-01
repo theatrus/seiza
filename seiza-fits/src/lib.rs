@@ -25,6 +25,12 @@ mod header;
 mod window;
 mod writer;
 
+/// The header keywords a color camera's Bayer pattern is read from, in
+/// order: `BAYERPAT`, and `COLORTYP`, which some capture programs write
+/// instead. A keyword whose value is no pattern, as `COLORTYP = 'MONO'`, is
+/// passed over.
+pub const BAYER_KEYWORDS: [&str; 2] = ["BAYERPAT", "COLORTYP"];
+
 pub use bayer::{
     BayerPattern, RgbImage16, RgbImageF32, RowOrder, debayer_rgb_f32, debayer_rgb_f32_rows,
     debayer_rgb16,
@@ -36,8 +42,8 @@ pub use seiza_stretch::{
 };
 pub use window::{ImageWindow, MAX_WINDOW_EDGE, read_window};
 pub use writer::{
-    F32ImageData, ImagePart, ImageSamples, WriteHeaderCard, sync_file, update_header_in_place,
-    write_f32_image, write_f32_image_to, write_images, write_images_to,
+    F32ImageData, ImagePart, ImageSamples, WriteHeaderCard, long_path, sync_file,
+    update_header_in_place, write_f32_image, write_f32_image_to, write_images, write_images_to,
 };
 
 use rayon::prelude::*;
@@ -1455,13 +1461,26 @@ impl FitsImage {
     /// The color filter array layout, when the `BAYERPAT` header marks
     /// this as a raw one-shot-color mosaic.
     pub fn bayer_pattern(&self) -> Option<BayerPattern> {
-        BayerPattern::parse(self.header_str("BAYERPAT")?)
+        BAYER_KEYWORDS
+            .iter()
+            .find_map(|key| BayerPattern::parse(self.header_word(key)?))
+    }
+
+    /// A header's word, whether its value was written in quotes or not. An
+    /// XISF keyword may carry a word without quotes, as N.I.N.A. writes
+    /// `BAYERPAT` and `ROWORDER`, and it is then read as
+    /// [`HeaderValue::Raw`].
+    fn header_word(&self, key: &str) -> Option<&str> {
+        match self.header(key)? {
+            HeaderValue::String(word) | HeaderValue::Raw(word) => Some(word.trim()),
+            _ => None,
+        }
     }
 
     /// Declared row direction, or `None` when absent or unrecognized.
     /// Reading an image always preserves the stored pixel order.
     pub fn row_order(&self) -> Option<RowOrder> {
-        RowOrder::parse(self.header_str("ROWORDER")?)
+        RowOrder::parse(self.header_word("ROWORDER")?)
     }
 
     /// CFA pattern at the first stored pixel, before origin offsets.
@@ -1670,6 +1689,31 @@ mod conversion_tests {
         let (pixels, width, height, binning) = image.detection_u8(&params);
         assert_eq!((width, height, binning), (100, 80, 1));
         assert_eq!(pixels, image.stretch_to_u8(&params));
+    }
+
+    #[test]
+    fn colortyp_names_the_pattern_when_bayerpat_does_not() {
+        let mut image = mono_u16(4, 4, |_, _| 0);
+        assert_eq!(image.bayer_pattern(), None);
+        image
+            .headers
+            .push(("COLORTYP".into(), HeaderValue::String("MONO".into())));
+        assert_eq!(image.bayer_pattern(), None);
+        image
+            .headers
+            .push(("COLORTYP".into(), HeaderValue::Raw("grbg".into())));
+        // The first COLORTYP is no pattern; a second card does not count.
+        assert_eq!(image.bayer_pattern(), None);
+        image.headers.clear();
+        image
+            .headers
+            .push(("COLORTYP".into(), HeaderValue::Raw("grbg".into())));
+        assert_eq!(image.bayer_pattern(), Some(BayerPattern::Grbg));
+        // BAYERPAT comes first.
+        image
+            .headers
+            .push(("BAYERPAT".into(), HeaderValue::String("R G G B".into())));
+        assert_eq!(image.bayer_pattern(), Some(BayerPattern::Rggb));
     }
 
     #[test]

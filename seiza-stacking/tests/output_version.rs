@@ -287,34 +287,34 @@ const MONO_SELECTED: &[f64] = &[
     1.0540090e2, 1.0721133e2, 1.0067213e2, 1.9995909e2, 1.0420575e2, 1.0640292e2, 1.1696678e2,
 ];
 const MONO_CONFIGURED: &[f64] = &[
-    1.4679377e2,
-    2.8053118e2,
-    3.9579722e3,
-    9.7689346e1,
-    1.0004929e2,
-    1.0113741e2,
-    1.1472302e2,
-    1.0543855e2,
-    9.8265144e1,
-    1.0051174e2,
-    1.0234735e2,
-    1.0338989e2,
-    1.0463287e2,
-    9.8356514e1,
-    1.0220255e2,
-    4.1954968e2,
-    1.0448453e2,
-    1.0627813e2,
-    1.0029060e2,
-    1.0078748e2,
-    1.0352750e2,
-    1.0656592e2,
-    1.0761611e2,
-    1.0117270e2,
-    1.7328545e2,
-    1.0506029e2,
-    1.0691836e2,
-    1.1124123e2,
+    1.4675320e2,
+    2.8365085e2,
+    4.0270366e3,
+    9.7660736e1,
+    1.0006578e2,
+    1.0114170e2,
+    1.1516280e2,
+    1.0545539e2,
+    9.8243484e1,
+    1.0052736e2,
+    1.0235727e2,
+    1.0338194e2,
+    1.0461739e2,
+    9.8308769e1,
+    1.0222260e2,
+    4.3157071e2,
+    1.0448914e2,
+    1.0629512e2,
+    1.0026187e2,
+    1.0075533e2,
+    1.0352768e2,
+    1.0659035e2,
+    1.0763119e2,
+    1.0115057e2,
+    1.6431621e2,
+    1.0507720e2,
+    1.0692920e2,
+    1.1130820e2,
 ];
 #[rustfmt::skip]
 const BAYER_DEFAULT: &[f64] = &[
@@ -496,7 +496,25 @@ const FLAT_MASTER: &[f64] = &[
 ];
 
 #[rustfmt::skip]
-const LANCZOS_FAINT_SKY: &[f64] = &[8.4685927e1, 3.2274635e2, 4.9984761e3, 3.3304951e1, 3.0932281e1, 3.5184048e1, 5.9957439e1, 2.7124117e1, 3.0464989e1, 3.4795944e1, 3.2388519e1, 2.8068480e1, 1.3059415e1, 2.1547636e1, 3.8839535e1, 3.4230831e1, 2.7425949e1, 2.4102293e1, 3.6724426e1, 2.5792660e1, 2.5640434e1, 3.0832544e1, 2.8127781e1, 3.3777927e1, 1.2685236e2, 2.6635796e1, 2.6544565e1, 4.7433800e1];
+const LANCZOS_FAINT_SKY: &[f64] = &[8.3627119e1, 3.2315326e2, 5.0266499e3, 3.3497566e1, 3.1077627e1, 3.5379463e1, 5.7349735e1, 2.7232866e1, 3.0627705e1, 3.4982132e1, 3.2560734e1, 2.8207228e1, 1.3111811e1, 2.1641768e1, 3.9058727e1, 3.4432831e1, 2.7576889e1, 2.4210505e1, 3.6902695e1, 2.5914249e1, 2.5765648e1, 3.0998714e1, 2.8279078e1, 3.3960361e1, 1.1507903e2, 2.6778532e1, 2.6707981e1, 4.2834343e1];
+
+#[rustfmt::skip]
+const AFFINE_PICTURE_TURN: &[f64] = &[
+    1.0669281e-1, 1.1753756e-1, 1.6638417e0, 1.0658413e-1, 1.1742865e-1, 1.6473383e0,
+    1.0663032e-1, 1.1739160e-1, 1.6708460e0, 7.9387903e-2, 1.2469840e-1, 1.4431113e-1,
+    1.0352906e-1, 5.8048442e-2, 5.0183203e-2, 9.3428887e-2, 1.3189806e-1, 1.3447787e-1,
+    8.4333435e-2, 5.7701375e-2, 6.2326737e-2, 9.9504538e-2, 1.1294979e-1, 1.0617656e-1,
+    1.2195657e-1, 9.2411712e-2, 8.8880800e-2, 1.2643628e-1, 1.4147381e-1, 1.3993628e-1,
+    1.2601529e-1, 1.2433796e-1, 1.2500343e-1, 1.2292023e-1, 1.1556477e-1, 1.2180161e-1,
+    1.5298671e-1, 1.6316076e-1, 1.4565592e-1, 1.0689178e-1, 9.5012993e-2, 9.8594643e-2,
+    1.2339729e-1, 1.4097178e-1, 1.2867332e-1, 1.6638417e0, 1.6473383e0, 1.6708460e0,
+    1.4135695e-1, 1.5128052e-1, 1.1765402e-1, 5.9970059e-2, 5.9050225e-2, 9.8070979e-2,
+    1.3353065e-1, 1.5430766e-1, 1.2938201e-1, 7.2412282e-2, 6.0513813e-2, 9.1796108e-2,
+    1.4548112e-1, 1.4828062e-1, 1.1683086e-1, 8.8169113e-2, 9.1312967e-2, 1.1580082e-1,
+    1.2962399e-1, 1.2610015e-1, 1.1469796e-1, 1.0613766e-1, 1.0301665e-1, 1.2225404e-1,
+    1.3304092e-1, 1.3246162e-1, 1.2431262e-1, 1.3540144e-1, 1.3351312e-1, 1.2630133e-1,
+    9.5993750e-2, 1.0611773e-1, 1.2954190e-1, 1.5752660e-1, 1.3571103e-1, 9.9097133e-2,
+];
 
 #[rustfmt::skip]
 const NO_REJECTION: &[f64] = &[
@@ -722,7 +740,7 @@ const FLAT_MASTER_BIASED: &[f64] = &[
 ];
 
 #[rustfmt::skip]
-const CALIBRATED_LANCZOS: &[f64] = &[7.6287219e1, 2.9006595e2, 4.4910293e3, 2.9534967e1, 2.9864965e1, 3.1820210e1, 5.5377617e1, 2.4196503e1, 2.8247837e1, 3.1877350e1, 2.8865036e1, 2.4440424e1, 1.2469166e1, 1.9518608e1, 3.4876389e1, 3.1328829e1, 2.4560680e1, 2.2051609e1, 3.2256500e1, 2.2979969e1, 2.3849083e1, 2.7529510e1, 2.5574722e1, 2.8107922e1, 1.1146365e2, 2.3342678e1, 2.5058231e1, 4.3918419e1];
+const CALIBRATED_LANCZOS: &[f64] = &[7.5293554e1, 2.9026863e2, 4.5137847e3, 2.9686256e1, 3.0002674e1, 3.1971468e1, 5.1140911e1, 2.4282295e1, 2.8383778e1, 3.2027176e1, 2.8988453e1, 2.4537462e1, 1.2513845e1, 1.9604427e1, 3.5049919e1, 3.1494926e1, 2.4686691e1, 2.2152321e1, 3.2396805e1, 2.3073343e1, 2.3950983e1, 2.7644373e1, 2.5703491e1, 2.8222486e1, 1.0321863e2, 2.3448755e1, 2.5200651e1, 3.8926975e1];
 
 #[rustfmt::skip]
 const BIAS_MASTER: &[f64] = &[
@@ -980,57 +998,6 @@ const CONTINUUM_MEASURED: &[f64] = &[
 ];
 
 #[test]
-fn narrowband_display_modes_keep_their_output() {
-    let mut physical = LinearImage::new(
-        1,
-        4,
-        3,
-        vec![
-            0.1, 0.05, 0.025, 0.1, 0.05, 0.025, 0.2, 0.1, 0.05, 0.5, 0.2, 0.1,
-        ],
-    )
-    .unwrap();
-    seiza_stacking::balance_narrowband(&mut physical, &Default::default()).unwrap();
-    let ha = LinearImage::new(1, 4, 1, physical.data.iter().step_by(3).copied().collect()).unwrap();
-    let oiii = LinearImage::new(
-        1,
-        4,
-        1,
-        physical.data.iter().skip(1).step_by(3).copied().collect(),
-    )
-    .unwrap();
-    let sii = LinearImage::new(
-        1,
-        4,
-        1,
-        physical.data.iter().skip(2).step_by(3).copied().collect(),
-    )
-    .unwrap();
-    let sums: Vec<f64> = [&ha, &oiii, &sii]
-        .iter()
-        .map(|image| image.data.iter().map(|value| f64::from(*value)).sum())
-        .collect();
-    check(
-        "NARROWBAND_BALANCE",
-        &sums,
-        &[9.0000001e-1, 6.5793314e-1, 5.4459879e-1],
-    );
-    let mut nebula = LinearImage::new(1, 1, 3, vec![0.1, 0.2, 0.3]).unwrap();
-    let original = LinearImage::new(1, 1, 3, vec![0.4, 0.5, 0.6]).unwrap();
-    let starless = nebula.clone();
-    seiza_stacking::screen_rgb_stars(&mut nebula, &original, &starless).unwrap();
-    check(
-        "RGB_STARS",
-        &nebula
-            .data
-            .iter()
-            .map(|v| f64::from(*v))
-            .collect::<Vec<_>>(),
-        &[4.0000004e-1, 5.0000000e-1, 6.0000002e-1],
-    );
-}
-
-#[test]
 fn a_mono_stack_with_default_options_keeps_its_output() {
     check(
         "MONO_DEFAULT",
@@ -1244,6 +1211,30 @@ fn a_debayered_stack_keeps_its_output() {
     check("BAYER_DEFAULT", &summary(&snapshot.image), BAYER_DEFAULT);
 }
 
+/// A mosaic whose `BAYERPAT` is a word without quotes, as N.I.N.A. writes it
+/// in an XISF keyword, is debayered as one whose pattern is a quoted string:
+/// the same three planes, not one plane of the raw mosaic.
+#[test]
+fn a_mosaic_with_an_unquoted_pattern_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let unquoted = HeaderValue::Raw("RGGB".into());
+    // The file holds the word without quotes.
+    let path = directory.path().join("light.fits");
+    let headers = [("BAYERPAT".to_string(), unquoted.clone())];
+    write_processed_image_fits_f32(&path, &bayer_field(0.0, 0.0, 0), &headers, &[]).unwrap();
+    let frame = FitsFrame::open(&path).unwrap();
+    let stored = frame.headers.iter().find(|(key, _)| key == "BAYERPAT");
+    assert_eq!(stored.map(|(_, value)| value), Some(&unquoted));
+
+    let snapshot = bayer_stack_with_pattern(unquoted, StackOptions::default());
+    assert_eq!(snapshot.image.channels, 3);
+    check(
+        "BAYER_DEFAULT, unquoted",
+        &summary(&snapshot.image),
+        BAYER_DEFAULT,
+    );
+}
+
 #[test]
 fn a_dark_master_keeps_its_output() {
     let directory = tempfile::tempdir().unwrap();
@@ -1309,6 +1300,67 @@ fn lanczos_on_a_faint_rotated_sky_keeps_its_output() {
         "LANCZOS_FAINT_SKY",
         &summary(&snapshot.image),
         LANCZOS_FAINT_SKY,
+    );
+}
+
+/// A finished color picture, stretched onto 0 to 1 with highlights above
+/// it, turned 7.5 degrees by [`seiza_stacking::resample_affine`] with
+/// Lanczos-3: its kernel, its range limit beside the stars, and its fill.
+#[test]
+fn an_affine_turn_of_a_picture_keeps_its_output() {
+    let (width, height) = (96_usize, 80_usize);
+    let mut data = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            for channel in 0..3 {
+                let (x, y) = (x as f32, y as f32);
+                let sky = 0.12
+                    + 0.05 * (x * 0.21 + channel as f32).sin() * (y * 0.17).cos()
+                    + 0.02
+                        * if (x as usize + 2 * y as usize).is_multiple_of(3) {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                // One-pixel and two-pixel stars, one of them above 1.
+                let star = [
+                    (20.0, 22.0, 0.8),
+                    (48.0, 40.0, 1.6),
+                    (71.0, 30.0, 0.5),
+                    (48.0, 64.0, 0.9),
+                ]
+                .iter()
+                .map(|&(star_x, star_y, peak): &(f32, f32, f32)| {
+                    let distance = (x - star_x).powi(2) + (y - star_y).powi(2);
+                    peak * (-distance / 0.8).exp()
+                })
+                .sum::<f32>();
+                data.push(sky + star);
+            }
+        }
+    }
+    let picture = LinearImage::new(width, height, 3, data).unwrap();
+    let (sine, cosine) = 7.5_f64.to_radians().sin_cos();
+    let middle = ((width - 1) as f64 / 2.0, (height - 1) as f64 / 2.0);
+    let turned = seiza_stacking::resample_affine(
+        &picture,
+        width,
+        height,
+        seiza_stacking::AffineTransform {
+            matrix: [[cosine, -sine], [sine, cosine]],
+            translation_x: middle.0 - (cosine * middle.0 - sine * middle.1),
+            translation_y: middle.1 - (sine * middle.0 + cosine * middle.1),
+        },
+        &seiza_stacking::AffineResampling {
+            interpolation: Interpolation::Lanczos3,
+            fill: 0.0,
+        },
+    )
+    .unwrap();
+    check(
+        "AFFINE_PICTURE_TURN",
+        &summary(&turned),
+        AFFINE_PICTURE_TURN,
     );
 }
 
@@ -2314,8 +2366,8 @@ fn a_large_stack_keeps_its_clipped_fraction() {
                 1.0067999e2,
             ],
             Interpolation::Lanczos3 => &[
-                1.2784698e2,
-                4.8284130e2,
+                1.2707298e2,
+                4.8096598e2,
                 3.6708711e4,
                 1.0121158e2,
                 9.9926559e1,
@@ -3793,8 +3845,13 @@ fn fits_stack(paths: &[PathBuf], options: StackOptions) -> StackSnapshot {
 }
 
 fn bayer_stack(options: StackOptions) -> StackSnapshot {
+    bayer_stack_with_pattern(HeaderValue::String("RGGB".into()), options)
+}
+
+/// The Bayer lights stacked, with their `BAYERPAT` written as `pattern`.
+fn bayer_stack_with_pattern(pattern: HeaderValue, options: StackOptions) -> StackSnapshot {
     let directory = tempfile::tempdir().unwrap();
-    let bayer = [("BAYERPAT".to_string(), HeaderValue::String("RGGB".into()))];
+    let bayer = [("BAYERPAT".to_string(), pattern)];
     let paths = SHIFTS[..6]
         .iter()
         .enumerate()
@@ -5013,93 +5070,6 @@ fn green_reduction_and_response_calibration_keep_their_output() {
 }
 
 #[test]
-fn star_excluded_balance_statistics_keep_their_output() {
-    use seiza_stacking::*;
-    let (n, b, _, _, _) = continuum_measurement_fixture::profile_field();
-    let mut data = Vec::new();
-    for (n, b) in n.data.iter().zip(&b.data) {
-        data.extend_from_slice(&[*n / 1000.0, *b / 2500.0, *n / 2000.0]);
-    }
-    let mut image = LinearImage::new(n.width, n.height, 3, data).unwrap();
-    let report = balance_narrowband(
-        &mut image,
-        &NarrowbandBalanceOptions {
-            star_mask_radius: Some(8.0),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    check(
-        "STAR_EXCLUDED_BALANCE",
-        &[
-            report.masked_pixels as f64,
-            report.detected_stars as f64,
-            report.channels[0].samples as f64,
-            report.channels[1].positive_deviation.unwrap(),
-        ],
-        &[6.3040000e3, 9.6000000e1, 8.9696000e4, 6.5510077e-9],
-    );
-}
-
-fn rgb_star_reduction_fixture(center_gain: f32) -> (LinearImage, LinearImage, LinearImage) {
-    let nebula = LinearImage::new(3, 3, 3, [0.1, 0.2, 0.3].repeat(9)).unwrap();
-    let starless = LinearImage::new(3, 3, 3, vec![0.2; 27]).unwrap();
-    let mut original = Vec::new();
-    for (i, level) in [0.05, 0.2, 0.05, 0.2, 0.8, 0.2, 0.05, 0.2, 0.05]
-        .iter()
-        .enumerate()
-    {
-        let level = level * if i == 4 { center_gain } else { 1.0 };
-        for color in [1.0, 0.5, 0.25] {
-            original.push(1.0 - (1.0 - 0.2) * (1.0 - level * color));
-        }
-    }
-    (
-        nebula,
-        LinearImage::new(3, 3, 3, original).unwrap(),
-        starless,
-    )
-}
-
-#[test]
-fn reduced_rgb_stars_keep_their_output() {
-    // Reference: half blend of centre .8 and cross-neighbour minimum .2
-    // gives .5, or a common RGB star-layer gain of .625.
-    let (mut nebula, original, starless) = rgb_star_reduction_fixture(1.0);
-    seiza_stacking::screen_rgb_stars_reduced(&mut nebula, &original, &starless, 0.5).unwrap();
-    check(
-        "RGB_STAR_REDUCTION",
-        &nebula.data[12..15]
-            .iter()
-            .map(|v| f64::from(*v))
-            .collect::<Vec<_>>(),
-        &[0.55, 0.4, 0.3875],
-    );
-}
-
-#[test]
-fn independently_stretched_rgb_stars_keep_their_output() {
-    // Baseline recorded on the unchanged MTF implementation at m=1/28;
-    // a planted identity curve made this case fail before adding this API.
-    let original = LinearImage::new(2, 1, 3, vec![0.001, 0.002, 0.004, 0.01, 0.02, 0.04]).unwrap();
-    let zero = LinearImage::new(2, 1, 3, vec![0.0; 6]).unwrap();
-    let stars = seiza_stacking::stretch_rgb_stars(&original, &zero, 3.0).unwrap();
-    let mut nebula = LinearImage::new(2, 1, 3, vec![0.2; 6]).unwrap();
-    seiza_stacking::screen_rgb_star_layer(&mut nebula, &stars, 0.0).unwrap();
-    check(
-        "INDEPENDENT_RGB_STAR_STRETCH",
-        &nebula
-            .data
-            .iter()
-            .map(|x| f64::from(*x))
-            .collect::<Vec<_>>(),
-        &[
-            0.22105263, 0.24106464, 0.27826087, 0.37142857, 0.48421053, 0.62352941,
-        ],
-    );
-}
-
-#[test]
 fn experimental_flat_preprocessing_keeps_its_calibrated_output() {
     use seiza_stacking::ExperimentalFlatPreprocessingOptions;
     let directory = tempfile::tempdir().unwrap();
@@ -5216,34 +5186,34 @@ fn a_weighted_local_background_reintegration_keeps_its_output() {
 }
 
 const REINTEGRATED_WEIGHTED_LOCAL: &[f64] = &[
-    1.4430051e2,
-    2.7762134e2,
-    3.9582263e3,
-    9.7750938e1,
-    1.0012254e2,
-    1.0118108e2,
-    1.1473328e2,
-    1.0543856e2,
-    9.8347527e1,
-    1.0060048e2,
-    1.0239714e2,
-    1.0340273e2,
-    1.0463651e2,
-    9.8407661e1,
-    1.0175587e2,
-    1.0338160e2,
-    1.0449772e2,
-    1.0624787e2,
-    1.0031862e2,
-    1.0082601e2,
-    1.0355362e2,
-    1.0656131e2,
-    1.0760386e2,
-    1.0117020e2,
-    1.7327388e2,
-    1.0507133e2,
-    1.0690379e2,
-    1.1121221e2,
+    1.4425810e2,
+    2.8070315e2,
+    4.0270359e3,
+    9.7625908e1,
+    1.0006567e2,
+    1.0115215e2,
+    1.1462225e2,
+    1.0547948e2,
+    9.8226494e1,
+    1.0054294e2,
+    1.0237630e2,
+    1.0340391e2,
+    1.0465302e2,
+    9.8285355e1,
+    1.0171824e2,
+    1.0337960e2,
+    1.0451748e2,
+    1.0629913e2,
+    1.0024150e2,
+    1.0076792e2,
+    1.0355763e2,
+    1.0661588e2,
+    1.0766425e2,
+    1.0112862e2,
+    1.6433710e2,
+    1.0510681e2,
+    1.0694990e2,
+    1.1132300e2,
 ];
 
 #[test]

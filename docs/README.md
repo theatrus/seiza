@@ -40,6 +40,7 @@ without the solver. See [dependency and release rules](../RELEASE.md).
 | [seiza-calibration](../seiza-calibration/README.md) | Calibration responses, matching, grading, and dust analysis |
 | [seiza-stretch](../seiza-stretch/README.md) | Display analysis, transfer plans, and ordered stretches |
 | [seiza-stacking](../seiza-stacking/README.md) | Calibration, registration, normalization, rejection, mosaics, and live stacking |
+| [seiza-compose](../seiza-compose/README.md) | Color composition: palettes, LRGB, Gaia color calibration, narrowband balance, and star layers |
 | [seiza-pipeline](../seiza-pipeline/README.md) | Distributed stacking: partial stacks that describe themselves, combined and resumed by key |
 | [seiza-deconvolution](../seiza-deconvolution/README.md) | Experimental linear-image restoration |
 | [seiza-model](../seiza-model/README.md) | Learned restoration: tiling, noise input, hole guard and an ONNX Runtime backend |
@@ -63,6 +64,7 @@ internals, tradeoffs, and proposals.
   [distributed stacking](design/distributed-stacking.md), [binning](design/binned-stacking.md),
   [background](design/background-extraction.md),
   [stretching](design/stretching.md), [composition](design/color-composition.md),
+  [channel stacks from a color camera](design/dual-band-extraction.md),
   [color calibration](design/color-calibration.md), [deconvolution](design/deconvolution.md),
   [learned restoration](design/ml-restoration-training.md), its
   [training corpus](../training/README.md) and [runtime](design/ml-runtime.md),

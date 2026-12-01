@@ -210,6 +210,16 @@ enum StretchModelArgs {
         /// Explicit input white point
         #[arg(long, default_value_t = 1.0, allow_negative_numbers = true)]
         white: f64,
+        /// Input between black (0) and white (1) where the curve leaves
+        /// its SDR shape for an HDR picture's headroom. This command
+        /// writes an SDR image, which is the same with or without it
+        #[arg(long)]
+        headroom_start: Option<f64>,
+        /// Share of an HDR picture's headroom the brightest sample
+        /// reaches, from 0 through 1. This command writes an SDR image,
+        /// which is the same with or without it
+        #[arg(long, default_value_t = 1.0)]
+        headroom_strength: f64,
     },
     /// Resolve the existing median/MAD Auto-MTF model
     AutoMtf {
@@ -262,6 +272,10 @@ enum StretchModelArgs {
         /// keeps, from 0 through 1
         #[arg(long, default_value_t = 0.0)]
         contrast_recovery: f64,
+        /// The stretched level that becomes black, from 0 through 0.5, with
+        /// the range above stretched to fill again
+        #[arg(long, default_value_t = 0.0)]
+        sky_floor: f64,
         /// Saturation lift, from 0 through 1
         #[arg(long, default_value_t = 0.0)]
         saturation_amount: f64,
@@ -323,6 +337,8 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                headroom_start,
+                headroom_strength,
             } => StretchModel::Ghs(GhsParams {
                 stretch_factor,
                 local_intensity,
@@ -331,6 +347,8 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                headroom_start,
+                headroom_strength,
             }),
             Self::AutoMtf {
                 target_median,
@@ -361,6 +379,7 @@ impl StretchModelArgs {
                 dynamic_range_compression,
                 scale_separation,
                 contrast_recovery,
+                sky_floor,
                 saturation_amount,
                 saturation_boost,
                 no_lightness_mask,
@@ -370,6 +389,7 @@ impl StretchModelArgs {
                 dynamic_range_compression,
                 scale_separation,
                 contrast_recovery,
+                sky_floor,
                 saturation_amount,
                 saturation_boost,
                 lightness_mask: !no_lightness_mask,
@@ -413,6 +433,7 @@ impl StretchModelArgs {
                 protect_highlights,
                 black,
                 white,
+                ..
             } => format!(
                 "generalized hyperbolic stretch factor {stretch_factor}, local intensity {local_intensity}, symmetry {symmetry_point}, shadow protection {protect_shadows}, highlight protection {protect_highlights}, black {black}, white {white}"
             ),
@@ -443,11 +464,12 @@ impl StretchModelArgs {
                 dynamic_range_compression,
                 scale_separation,
                 contrast_recovery,
+                sky_floor,
                 saturation_amount,
                 saturation_boost,
                 no_lightness_mask,
             } => format!(
-                "layered target background {target_background}, aggressiveness {aggressiveness}, dynamic range compression {dynamic_range_compression}, scale separation {scale_separation} px, contrast recovery {contrast_recovery}, saturation {saturation_amount} (boost {saturation_boost}{})",
+                "layered target background {target_background}, aggressiveness {aggressiveness}, dynamic range compression {dynamic_range_compression}, scale separation {scale_separation} px, contrast recovery {contrast_recovery}, sky floor {sky_floor}, saturation {saturation_amount} (boost {saturation_boost}{})",
                 if no_lightness_mask {
                     ", no lightness mask"
                 } else {

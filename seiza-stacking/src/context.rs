@@ -365,6 +365,8 @@ fn write_version(path: &Path, state: ContextWriteState<'_>, format_version: u32)
         None
     };
 
+    // Long Windows paths in a form tempfile's persist accepts.
+    let path = &*seiza_fits::long_path(path);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

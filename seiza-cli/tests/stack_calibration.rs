@@ -920,3 +920,208 @@ fn report_levels_preserve_pixels_and_validate_destinations() {
         assert!(!output.exists());
     }
 }
+
+#[test]
+fn a_renamed_telescope_flat_needs_the_opt_in() {
+    let directory = tempfile::tempdir().unwrap();
+    let lights: Vec<PathBuf> = [(0, 0), (3, 2)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (x, y))| {
+            let path = directory.path().join(format!("light-{index}.fits"));
+            let mut headers = sensor_cards(Some(-10.0));
+            headers.push(WriteHeaderCard::new(
+                "TELESCOP",
+                HeaderValue::String("Pleiades 111".into()),
+            ));
+            headers.push(WriteHeaderCard::new("FOCALLEN", HeaderValue::Float(528.0)));
+            write_f32_image(
+                &path,
+                WIDTH,
+                HEIGHT,
+                F32ImageData::Mono(&star_field(x, y)),
+                &headers,
+            )
+            .unwrap();
+            path
+        })
+        .collect();
+    let flat = directory.path().join("flat.fits");
+    write_f32_image(
+        &flat,
+        WIDTH,
+        HEIGHT,
+        F32ImageData::Mono(&vec![1.0; WIDTH * HEIGHT]),
+        &[
+            WriteHeaderCard::new("SEIZAMST", HeaderValue::String("FLAT".into())),
+            WriteHeaderCard::new("GAIN", HeaderValue::Integer(100)),
+            WriteHeaderCard::new(
+                "TELESCOP",
+                HeaderValue::String("William?Optics Pleiades?111".into()),
+            ),
+            WriteHeaderCard::new("FOCALLEN", HeaderValue::Float(528.0)),
+        ],
+    )
+    .unwrap();
+    let output = directory.path().join("stack.fits");
+    let report = directory.path().join("stack.json");
+    for allow in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_seiza"));
+        command
+            .arg("stack")
+            .args(&lights)
+            .arg("--flat")
+            .arg(&flat)
+            .args(["--reference", "first", "--defects", "off", "--output"])
+            .arg(&output)
+            .arg("--report")
+            .arg(&report);
+        if allow {
+            command.arg("--allow-flat-telescope-mismatch");
+        }
+        let result = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), allow, "{stderr}");
+        if allow {
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            assert_eq!(report["accepted_frames"], 2);
+            assert_eq!(report["calibration"]["allow_flat_telescope_mismatch"], true);
+        } else {
+            assert!(stderr.contains("telescope"), "{stderr}");
+        }
+    }
+
+    // The option needs a flat to compare against.
+    let refused = Command::new(env!("CARGO_BIN_EXE_seiza"))
+        .arg("stack")
+        .args(&lights)
+        .args(["--allow-flat-telescope-mismatch", "--output"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+}
+
+#[test]
+fn rotation_and_normalization_gain_limits_reach_the_stack() {
+    let directory = tempfile::tempdir().unwrap();
+    let lights = write_lights(directory.path());
+    let output = directory.path().join("stack.fits");
+    let report = directory.path().join("stack.json");
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_seiza"))
+            .arg("stack")
+            .args(&lights)
+            .args(["--reference", "first", "--defects", "off", "--output"])
+            .arg(&output)
+            .arg("--report")
+            .arg(&report)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let result = run(&[]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let read = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap()
+    };
+    let configuration = &read()["configuration"];
+    assert_eq!(configuration["maximum_rotation_degrees"], 10.0);
+    assert_eq!(configuration["minimum_normalization_gain"], 0.25);
+    assert_eq!(configuration["maximum_normalization_gain"], 4.0);
+
+    let result = run(&[
+        "--max-rotation",
+        "180",
+        "--min-normalization-gain",
+        "0.05",
+        "--max-normalization-gain",
+        "20",
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let configuration = &read()["configuration"];
+    assert_eq!(configuration["maximum_rotation_degrees"], 180.0);
+    assert_eq!(
+        configuration["minimum_normalization_gain"]
+            .as_f64()
+            .unwrap() as f32,
+        0.05
+    );
+    assert_eq!(configuration["maximum_normalization_gain"], 20.0);
+
+    // A gain range that excludes 1 rejects every frame but the reference.
+    let result = run(&[
+        "--min-normalization-gain",
+        "2",
+        "--max-normalization-gain",
+        "3",
+    ]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("normalization gain"), "{stderr}");
+
+    // A light from a camera turned 90 degrees between sessions is refused
+    // by default and admitted onto the reference grid at 180.
+    let turned = directory.path().join("turned.fits");
+    let field = star_field(2, 1);
+    let rotated: Vec<f32> = (0..WIDTH * HEIGHT)
+        .map(|index| {
+            let (x, y) = (index % WIDTH, index / WIDTH);
+            field[(WIDTH - 1 - x) * WIDTH + y]
+        })
+        .collect();
+    write_f32_image(
+        &turned,
+        WIDTH,
+        HEIGHT,
+        F32ImageData::Mono(&rotated),
+        &sensor_cards(Some(-10.0)),
+    )
+    .unwrap();
+    let with_turned = |extra: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_seiza"))
+            .arg("stack")
+            .args(&lights)
+            .arg(&turned)
+            .args(["--reference", "first", "--defects", "off", "--output"])
+            .arg(&output)
+            .arg("--report")
+            .arg(&report)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        read()["accepted_frames"].as_u64().unwrap()
+    };
+    assert_eq!(with_turned(&[]), 2);
+    assert_eq!(with_turned(&["--max-rotation", "180"]), 3);
+
+    for refused in [
+        &["--max-rotation", "181"][..],
+        &["--max-rotation", "-1"],
+        &["--min-normalization-gain", "0"],
+        &[
+            "--min-normalization-gain",
+            "2",
+            "--max-normalization-gain",
+            "1",
+        ],
+        &["--reference", "expand", "--max-rotation", "90"],
+    ] {
+        let result = run(refused);
+        assert!(!result.status.success(), "{refused:?}");
+    }
+}

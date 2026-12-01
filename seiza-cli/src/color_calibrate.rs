@@ -1,11 +1,12 @@
 use anyhow::{Context, Result};
 use clap::Args;
-use seiza_fits::{HeaderValue, WriteHeaderCard};
-use seiza_stacking::{
+use seiza_compose::{
     ColorCalibration, ColorCalibrationOptions, ColorCalibrationOutcome, ColorCalibrationSkip,
     ColorCalibrationSkipReason, GaiaColorSource, GaiaColors, SOLAR_BP_RP, calibrate_and_stretch,
-    calibrate_color_image, neutralize_clipped, write_processed_image_fits_f32,
+    calibrate_color_image, neutralize_clipped,
 };
+use seiza_fits::{HeaderValue, WriteHeaderCard};
+use seiza_stacking::write_processed_image_fits_f32;
 use seiza_stretch::{ImageShape, StretchConfig, StretchParams, StretchStack};
 use std::path::{Path, PathBuf};
 
@@ -69,6 +70,85 @@ pub(crate) struct ColorCalibrateArgs {
     /// omitted, and the ESA archive is queried when none is found
     #[arg(long)]
     gaia_catalog: Option<PathBuf>,
+    /// Calibrate spectrophotometrically through these three filters, in
+    /// the image's channel order: curve names Seiza ships, such as
+    /// chroma-27041-red,chroma-27042-green,chroma-27043-blue
+    #[arg(long, value_delimiter = ',', num_args = 3, requires = "sensor")]
+    filters: Option<Vec<String>>,
+    /// The sensor behind --filters: a curve name Seiza ships, such as
+    /// sony-imx571
+    #[arg(long, requires = "filters")]
+    sensor: Option<String>,
+    /// Emission-line wavelengths in nanometres, one per --filters channel:
+    /// render lines of equal flux equal rather than a star of
+    /// --white-bp-rp, for narrowband channels
+    #[arg(long, value_delimiter = ',', num_args = 3, requires = "filters")]
+    lines: Option<Vec<f64>>,
+    /// Offline Gaia XP spectra catalog, or a directory holding
+    /// stars-gaia-spectra.bin (built by `seiza build-data gaia-spectra`).
+    /// With --filters, stars in it are predicted from their own spectra.
+    /// Seiza's catalog directories are searched when omitted; without a
+    /// catalog, each star is the black body of its Gaia colour
+    #[arg(long, requires = "filters")]
+    gaia_spectra: Option<PathBuf>,
+}
+
+/// The Gaia XP spectra of the stars on the image, for a spectral
+/// calibration: empty for a photometric one, or when no spectra catalog is
+/// installed and none was asked for.
+fn star_spectra(
+    args: &ColorCalibrateArgs,
+    wcs: Option<&seiza::Wcs>,
+    width: usize,
+    height: usize,
+) -> Result<seiza_compose::GaiaSpectra> {
+    let Some(wcs) = wcs.filter(|_| args.filters.is_some()) else {
+        return Ok(Default::default());
+    };
+    let Some(path) = seiza::data_paths::gaia_spectra(args.gaia_spectra.as_deref())? else {
+        return Ok(Default::default());
+    };
+    let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    Ok(seiza_compose::spectra_from_catalog(
+        &catalog, wcs, width, height,
+    ))
+}
+
+/// The spectral model --filters, --sensor and --lines ask for.
+fn spectral_model(
+    args: &ColorCalibrateArgs,
+) -> Result<Option<seiza_compose::spectral::SpectralModel>> {
+    use seiza_compose::spectral::{CURVE_NAMES, Curve, Passband, SpectralModel, SpectralWhite};
+    let (Some(filters), Some(sensor)) = (&args.filters, &args.sensor) else {
+        return Ok(None);
+    };
+    let curve = |name: &str| {
+        Curve::named(name).with_context(|| {
+            format!(
+                "no curve is named {name:?}; Seiza ships {}",
+                CURVE_NAMES.join(", ")
+            )
+        })
+    };
+    let band = |index: usize| -> Result<Passband> {
+        Ok(Passband {
+            filter: curve(&filters[index])?,
+            sensor: curve(sensor)?,
+            line_nm: args.lines.as_ref().map(|lines| lines[index]),
+        })
+    };
+    let model = SpectralModel {
+        passbands: [band(0)?, band(1)?, band(2)?],
+        white: if args.lines.is_some() {
+            SpectralWhite::EqualLineFlux
+        } else {
+            SpectralWhite::Star
+        },
+        stars: Default::default(),
+    };
+    model.validate()?;
+    Ok(Some(model))
 }
 
 pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
@@ -125,6 +205,8 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
         white_bp_rp: args.white_bp_rp,
         aperture_radius: args.aperture,
         neutralize_background: !args.no_background_neutralization,
+        spectral: spectral_model(&args)?,
+        star_spectra: std::sync::Arc::new(star_spectra(&args, wcs.as_ref(), width, height)?),
         ..ColorCalibrationOptions::default()
     };
 
@@ -286,6 +368,7 @@ fn gaia_input(
                 g: star.g,
                 bp_rp: star.bp_rp(),
                 ruwe: star.ruwe,
+                source_id: None,
             })
             .collect(),
         epoch,
@@ -373,6 +456,12 @@ fn report_calibration(calibration: &ColorCalibration) {
         calibration.stars_measured,
         calibration.stars_offered,
     );
+    if calibration.stars_with_spectra > 0 {
+        println!(
+            "{} stars predicted from their Gaia XP spectra",
+            calibration.stars_with_spectra
+        );
+    }
 }
 
 /// Write the calibrated linear image and the report.

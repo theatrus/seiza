@@ -4219,6 +4219,63 @@ fn reproject<'py>(
     Ok((crate::arrays::into_image_array(py, result.image)?, coverage))
 }
 
+/// Resample ``image`` onto a ``width`` × ``height`` grid through an affine
+/// transform: a turn, a flip, a shift, a scale or any mix of them. A source
+/// pixel ``(x, y)`` lands at ``(a x + b y + translation_x, c x + d y +
+/// translation_y)``, with ``matrix`` ``((a, b), (c, d))``, as
+/// :meth:`Wcs.transformed` takes it. Pixels count from 0 with centres on
+/// whole numbers.
+///
+/// It suits a picture that has been stretched, in 0 to 1 or with highlights
+/// above 1, as well as linear data: it measures no noise and compares no
+/// sample with zero. ``image`` is ``float32``, shaped ``(height, width)``
+/// or ``(height, width, 3)``.
+///
+/// ``interpolation`` is ``"lanczos3"`` or ``"bilinear"``. Lanczos-3 reads
+/// the 6 × 6 nearest samples and limits the result to their range, so it
+/// leaves no dark ring beside a bright star; where one of them is not
+/// finite it reads the four nearest bilinearly. An output pixel whose
+/// centre lands on a source pixel's centre takes that sample unchanged, so
+/// a quarter turn or a flip keeps every sample.
+///
+/// ``fill`` is the value of an output pixel whose centre lies outside the
+/// source. A sample whose source samples are not finite is NaN whatever
+/// ``fill`` is. Raises ``ValueError`` for an empty output or a transform
+/// that cannot be inverted. It runs on the CPU, with the GIL released.
+#[pyfunction]
+#[pyo3(signature = (image, matrix, width, height, *, translation_x=0.0, translation_y=0.0, interpolation="lanczos3", fill=f32::NAN))]
+#[allow(clippy::too_many_arguments)]
+fn resample_affine<'py>(
+    py: Python<'py>,
+    image: PyReadonlyArrayDyn<'py, f32>,
+    matrix: ((f64, f64), (f64, f64)),
+    width: usize,
+    height: usize,
+    translation_x: f64,
+    translation_y: f64,
+    interpolation: &str,
+    fill: f32,
+) -> PyResult<Bound<'py, numpy::PyArrayDyn<f32>>> {
+    let interpolation: seiza_stacking::Interpolation = interpolation
+        .parse()
+        .map_err(|error: seiza_stacking::Error| PyValueError::new_err(error.to_string()))?;
+    let source = linear_image(image)?;
+    let ((a, b), (c, d)) = matrix;
+    let transform = seiza_stacking::AffineTransform {
+        matrix: [[a, b], [c, d]],
+        translation_x,
+        translation_y,
+    };
+    let resampling = seiza_stacking::AffineResampling {
+        interpolation,
+        fill,
+    };
+    let resampled = py
+        .detach(|| seiza_stacking::resample_affine(&source, width, height, transform, &resampling))
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    crate::arrays::into_image_array(py, resampled)
+}
+
 #[pyfunction]
 #[pyo3(signature = (image, reference, *, mask=None, bin=None, clip_sigma=3.0))]
 fn match_linear(
@@ -4294,6 +4351,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyChannelMatch>()?;
     module.add_function(wrap_pyfunction!(match_linear, module)?)?;
     module.add_function(wrap_pyfunction!(reproject, module)?)?;
+    module.add_function(wrap_pyfunction!(resample_affine, module)?)?;
     module.add_function(wrap_pyfunction!(stack_fits, module)?)?;
     module.add_function(wrap_pyfunction!(py_choose_reference, module)?)?;
     module.add_function(wrap_pyfunction!(select_frames, module)?)?;

@@ -63,7 +63,7 @@ test from its first PR, and follows the same rules as stacking and stretching,
 because hosts will cache its previews. Keeping it out of `seiza-stretch` means
 a change to a curve tool does not invalidate cached stretches.
 
-The star-layer tools stay in `seiza-stacking`, next to `star_stretch` and
+The star-layer tools go in `seiza-compose`, next to `star_stretch` and
 `narrowband_balance`, which already handle star layers. The measurements go
 in `seiza-analysis`, which owns the stack reports. HDR and comet stacking go
 in `seiza-stacking`.
@@ -147,11 +147,13 @@ by the plan. `StructureRemover` already implements this decomposition.
   The difference is an Hα estimate. Add it back to R with an amount, and a
   smaller share to B for the usual pink. It runs on linear samples, and
   background neutralisation runs again afterwards.
-- **Dual-band extraction.** For dual-band filters on an OSC camera, separate
-  Hα (mostly R) from OIII (G and B), weighted by the Bayer response. Then
-  build the palettes from those two channels, with a synthesised third
-  channel. The output is linear and goes through the existing composition
-  code.
+- **Dual-band extraction.** Built: `seiza_compose::unmix_lines` separates
+  the lines a dual-band filter passes from a one-shot-color stack, weighted
+  by the sensor's response to each line and by each plane's noise, and
+  `split_rgb` gives a broadband stack's planes. The output is linear, one
+  channel stack per line, and goes through the existing composition code,
+  which builds the two-band palettes. See
+  [channel stacks from a one-shot-color stack](dual-band-extraction.md).
 - **Classical noise reduction.** Wavelet coefficient shrinkage driven by the
   stack's variance map, with the noise of each layer measured rather than
   assumed. This is the deterministic baseline for the learned noise model.
@@ -160,7 +162,7 @@ by the plan. `StructureRemover` already implements this decomposition.
   pixel updated. Crops already update `CRPIX` in colour composition; this
   makes that a general operation.
 
-### Star tools (`seiza-stacking`)
+### Star tools (`seiza-compose`)
 
 - **Linear star reduction.** The display path already erodes a screened star
   layer. In the linear domain, each detected star can instead be re-rendered

@@ -11,6 +11,15 @@
 //! This needs no filter or sensor curves: the stars themselves measure the
 //! camera's response. Background neutralization then offsets each channel so
 //! the sky's median is the same grey in all three.
+//!
+//! With the channels' filter and sensor curves
+//! ([`ColorCalibrationOptions::spectral`]) the calibration is
+//! spectrophotometric instead: each star's colours are predicted from its
+//! spectrum through the curves ([`crate::spectral`]), and the fits find
+//! only each channel's scale, the median offset of the measured colours
+//! from the predicted ones. A narrow or lopsided spread of star colours
+//! then still calibrates, and the white reference may be emission lines
+//! rather than a star.
 
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
@@ -34,6 +43,9 @@ pub struct ColorReferenceStar {
     /// Gaia BP − RP colour, or `None` for a star that only counts as a
     /// neighbour: one without a colour, or whose colour is unreliable.
     pub bp_rp: Option<f32>,
+    /// Gaia DR3 `source_id`, which finds the star's XP spectrum in
+    /// [`ColorCalibrationOptions::star_spectra`].
+    pub source_id: Option<i64>,
 }
 
 impl ColorReferenceStar {
@@ -61,7 +73,13 @@ impl ColorReferenceStar {
             years,
         );
         let (x, y) = wcs.world_to_pixel(ra, dec)?;
-        Some(Self { x, y, g, bp_rp })
+        Some(Self {
+            x,
+            y,
+            g,
+            bp_rp,
+            source_id: None,
+        })
     }
 }
 
@@ -74,7 +92,7 @@ impl ColorReferenceStar {
 
 /// A Gaia DR3 source as colour calibration uses it: ICRS position at
 /// J2016.0, proper motion in mas/yr (`pmra` times cos(dec)), G magnitude,
-/// BP − RP colour, and RUWE.
+/// BP − RP colour, RUWE, and Gaia DR3 `source_id`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GaiaColorSource {
     pub ra: f64,
@@ -84,6 +102,7 @@ pub struct GaiaColorSource {
     pub g: f32,
     pub bp_rp: Option<f32>,
     pub ruwe: Option<f32>,
+    pub source_id: Option<i64>,
 }
 
 /// Every source on a `width` × `height` image observed at `epoch` (a Julian
@@ -114,11 +133,121 @@ pub fn place_gaia_sources(
                     .filter(|colour| colour.is_finite())
                     .filter(|_| source.ruwe.is_none_or(|ruwe| ruwe < 1.4)),
             )
+            .map(|star| ColorReferenceStar {
+                source_id: source.source_id,
+                ..star
+            })
         })
         .filter(|star| {
             star.x >= 0.0 && star.y >= 0.0 && star.x < width as f64 && star.y < height as f64
         })
         .collect()
+}
+
+/// How close, in arcseconds, a source without a `source_id` must lie to a
+/// spectrum's star for [`GaiaSpectra::identify`] to take it as that star.
+pub const SPECTRUM_MATCH_ARCSEC: f64 = 1.0;
+
+/// A star's `source_id`, its J2016.0 `(ra, dec)` when known, and its
+/// spectrum: one of [`GaiaSpectra::entries`].
+type SpectrumEntry<'a> = (
+    i64,
+    Option<(f64, f64)>,
+    &'a crate::spectral::SampledSpectrum,
+);
+
+/// Gaia XP spectra for a spectral calibration, by Gaia DR3 `source_id`.
+/// A spectrum given with its star's J2016.0 position also finds a source
+/// that has no `source_id`, such as the offline catalog's, by position.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GaiaSpectra {
+    spectra: std::collections::HashMap<i64, crate::spectral::SampledSpectrum>,
+    /// Declination, right ascension and `source_id`, by declination.
+    positions: Vec<(f64, f64, i64)>,
+}
+
+impl FromIterator<(i64, Option<(f64, f64)>, crate::spectral::SampledSpectrum)> for GaiaSpectra {
+    /// Spectra from `(source_id, Some((ra, dec)) or None, spectrum)`.
+    fn from_iter<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = (i64, Option<(f64, f64)>, crate::spectral::SampledSpectrum)>,
+    {
+        let mut table = Self::default();
+        for (source_id, position, spectrum) in iter {
+            if let Some((ra, dec)) = position.filter(|(ra, dec)| ra.is_finite() && dec.is_finite())
+            {
+                table.positions.push((dec, ra, source_id));
+            }
+            table.spectra.insert(source_id, spectrum);
+        }
+        table
+            .positions
+            .sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        table
+    }
+}
+
+impl GaiaSpectra {
+    /// How many stars have a spectrum.
+    pub fn len(&self) -> usize {
+        self.spectra.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spectra.is_empty()
+    }
+
+    /// The spectrum of the star `source_id`.
+    pub fn get(&self, source_id: i64) -> Option<&crate::spectral::SampledSpectrum> {
+        self.spectra.get(&source_id)
+    }
+
+    /// Every spectrum as `(source_id, Some((ra, dec)) or None, spectrum)`,
+    /// in `source_id` order: what [`GaiaSpectra::from_iter`] takes.
+    pub fn entries(&self) -> Vec<SpectrumEntry<'_>> {
+        let positions: std::collections::HashMap<i64, (f64, f64)> = self
+            .positions
+            .iter()
+            .map(|&(dec, ra, source_id)| (source_id, (ra, dec)))
+            .collect();
+        let mut entries: Vec<_> = self
+            .spectra
+            .iter()
+            .map(|(&source_id, spectrum)| (source_id, positions.get(&source_id).copied(), spectrum))
+            .collect();
+        entries.sort_by_key(|(source_id, _, _)| *source_id);
+        entries
+    }
+
+    /// The `source_id` of the spectrum whose star lies within
+    /// [`SPECTRUM_MATCH_ARCSEC`] of `(ra, dec)`, J2016.0 degrees: the
+    /// nearest, when two do.
+    pub fn identify(&self, ra: f64, dec: f64) -> Option<i64> {
+        let reach = SPECTRUM_MATCH_ARCSEC / 3600.0;
+        let first = self.positions.partition_point(|(d, _, _)| *d < dec - reach);
+        self.positions[first..]
+            .iter()
+            .take_while(|(d, _, _)| *d <= dec + reach)
+            .map(|(d, r, id)| (seiza::catalog::angular_separation_deg(ra, dec, *r, *d), *id))
+            .filter(|(separation, _)| *separation <= reach)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+}
+
+/// Give each source without a `source_id`, such as the offline catalog's,
+/// the id of the spectrum whose star lies at its position: a caller that
+/// places sources itself for [`calibrate_color`] does this first, as
+/// [`calibrate_color_image`] does.
+pub fn identify_sources(sources: &mut [GaiaColorSource], spectra: &GaiaSpectra) {
+    if spectra.is_empty() {
+        return;
+    }
+    for source in sources {
+        if source.source_id.is_none() {
+            source.source_id = spectra.identify(source.ra, source.dec);
+        }
+    }
 }
 
 /// Settings for [`calibrate_color`].
@@ -145,6 +274,12 @@ pub struct ColorCalibrationOptions {
     /// neighbour bright enough to disturb a calibrator's photometry is in
     /// the catalogue and can disqualify it.
     pub calibrator_max_g: Option<f32>,
+    /// The channels' filter and sensor curves, for a spectrophotometric
+    /// calibration; `None` fits lines against BP − RP with no curves.
+    pub spectral: Option<crate::spectral::SpectralModel>,
+    /// Gaia DR3 XP spectra, for a spectral calibration: a star with one is
+    /// predicted from it rather than from a black body.
+    pub star_spectra: std::sync::Arc<GaiaSpectra>,
 }
 
 impl Default for ColorCalibrationOptions {
@@ -157,8 +292,21 @@ impl Default for ColorCalibrationOptions {
             minimum_stars: 20,
             neutralize_background: true,
             calibrator_max_g: None,
+            spectral: None,
+            star_spectra: Default::default(),
         }
     }
+}
+
+/// How a calibration found its gains.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorCalibrationModel {
+    /// Lines of instrumental colour against BP − RP, with no curves.
+    #[default]
+    Photometric,
+    /// Offsets from the colours the filter and sensor curves predict.
+    Spectral,
 }
 
 /// A straight-line fit of an instrumental colour against BP − RP.
@@ -192,6 +340,10 @@ pub struct ColorStarMeasurement {
     pub flux: [f64; 3],
     /// Whether each fit (red, blue) kept the star.
     pub used: [bool; 2],
+    /// Whether the star's Gaia XP spectrum predicted its colours, rather
+    /// than a black body.
+    #[serde(default)]
+    pub xp_spectrum: bool,
 }
 
 /// The result of [`calibrate_color`]: per-channel gains and offsets, and
@@ -205,9 +357,14 @@ pub struct ColorCalibration {
     pub offsets: [f32; 3],
     /// Each channel's sky median before calibration.
     pub background: [f32; 3],
-    /// `−2.5 log10(R / G)` against BP − RP.
+    /// How the gains were found, which says what the fits hold.
+    #[serde(default)]
+    pub model: ColorCalibrationModel,
+    /// `−2.5 log10(R / G)` against BP − RP. In a spectral calibration, the
+    /// measured colour less the predicted one: its intercept is the
+    /// channel's scale in magnitudes and its slope is 0.
     pub red_fit: ColorFit,
-    /// `−2.5 log10(B / G)` against BP − RP.
+    /// `−2.5 log10(B / G)`, as `red_fit` is.
     pub blue_fit: ColorFit,
     /// The white reference's BP − RP.
     pub white_bp_rp: f32,
@@ -219,6 +376,9 @@ pub struct ColorCalibration {
     /// Catalogue stars offered, and those measured cleanly in all channels.
     pub stars_offered: usize,
     pub stars_measured: usize,
+    /// Measured stars whose colours a Gaia XP spectrum predicted.
+    #[serde(default)]
+    pub stars_with_spectra: usize,
     /// Every cleanly measured star.
     pub measurements: Vec<ColorStarMeasurement>,
 }
@@ -266,7 +426,7 @@ pub fn apply_color_gains(samples: &mut [f32], gains: [f32; 3], offsets: [f32; 3]
 }
 
 /// Render neutral the pixels a stack's clipped raw samples reached, as
-/// [`crate::LiveStacker::clipped_fraction`] gives them: each pixel's
+/// [`seiza_stacking::LiveStacker::clipped_fraction`] gives them: each pixel's
 /// channels rise toward its brightest channel by a smooth step of its
 /// clipped fraction, from none at [`CLIPPED_FADE`]'s first fraction to all
 /// the way at its second. A clipped sample records only that the sky was at
@@ -453,6 +613,23 @@ fn fit_color(
             "invalid colour calibration options",
         ));
     }
+    let white = f64::from(options.white_bp_rp);
+    // The spectral model's prediction for the white reference, found
+    // before any star is measured so a model that cannot run says so.
+    let spectral_white = match &options.spectral {
+        Some(model) => Some(
+            model
+                .validate()
+                .and_then(|()| model.white_colors(white))
+                .map_err(|error| {
+                    ColorCalibrationSkip::new(
+                        ColorCalibrationSkipReason::InvalidOptions,
+                        error.to_string(),
+                    )
+                })?,
+        ),
+        None => None,
+    };
     let ceilings = channel_ceilings(image);
     let fwhm = measure_fwhm(image, stars, &ceilings);
     let aperture_radius = match options.aperture_radius {
@@ -477,24 +654,34 @@ fn fit_color(
     // three of its sigmas. The sky annulus takes a median, which a
     // neighbour or two there does not move.
     let isolated = isolated_stars(stars, geometry.reach());
-    let measurements = isolated
+    // Each measured star, with its XP spectrum when a spectral calibration
+    // has one for it.
+    let (mut measurements, spectra): (Vec<_>, Vec<_>) = isolated
         .par_iter()
         .filter(|star| star.g <= calibrator_max_g)
         .filter_map(|star| {
             let bp_rp = star.colour()?;
             let (x, y) = refine_centroid(image, star.x, star.y, aperture_radius)?;
             let flux = measure(image, x, y, &geometry, &ceilings)?;
-            Some(ColorStarMeasurement {
-                x,
-                y,
-                g: star.g,
-                bp_rp,
-                flux,
-                used: [false; 2],
-            })
+            let spectrum = options
+                .spectral
+                .as_ref()
+                .and(star.source_id)
+                .and_then(|id| options.star_spectra.get(id));
+            Some((
+                ColorStarMeasurement {
+                    x,
+                    y,
+                    g: star.g,
+                    bp_rp,
+                    flux,
+                    used: [false; 2],
+                    xp_spectrum: spectrum.is_some(),
+                },
+                spectrum,
+            ))
         })
-        .collect::<Vec<_>>();
-    let mut measurements = measurements;
+        .unzip();
     // Colour changes a star's profile: optics, seeing and demosaicing all
     // spread red light further than green, so a fixed aperture misses a
     // different share of each channel. Bright, isolated stars measured in
@@ -508,6 +695,19 @@ fn fit_color(
     }
     let in_range =
         |bp_rp: f32| (options.fit_bp_rp_range.0..=options.fit_bp_rp_range.1).contains(&bp_rp);
+    // Each star's predicted colours, for a spectral calibration: the fits
+    // then take what the measurement adds to them.
+    let predicted: Vec<[f64; 2]> = match &options.spectral {
+        Some(model) => measurements
+            .par_iter()
+            .zip(&spectra)
+            .map(|(star, spectrum)| match spectrum {
+                Some(spectrum) => model.spectrum_colors(spectrum, f64::from(star.bp_rp)),
+                None => model.star_colors(f64::from(star.bp_rp)),
+            })
+            .collect(),
+        None => vec![[0.0; 2]; measurements.len()],
+    };
     let mut fit_channel = |channel: usize, slot: usize| {
         let points = measurements
             .iter()
@@ -517,11 +717,16 @@ fn fit_color(
                 (
                     index,
                     f64::from(star.bp_rp),
-                    -2.5 * (star.flux[channel] / star.flux[1]).log10(),
+                    -2.5 * (star.flux[channel] / star.flux[1]).log10() - predicted[index][slot],
                 )
             })
             .collect::<Vec<_>>();
-        let (fit, kept) = robust_line(&points, options.rejection_sigma).ok_or_else(|| {
+        let fitted = if options.spectral.is_some() {
+            robust_offset(&points, options.rejection_sigma)
+        } else {
+            robust_line(&points, options.rejection_sigma)
+        };
+        let (fit, kept) = fitted.ok_or_else(|| {
             ColorCalibrationSkip::new(
                 ColorCalibrationSkipReason::TooFewStars,
                 format!(
@@ -548,12 +753,20 @@ fn fit_color(
     };
     let red_fit = fit_channel(0, 0)?;
     let blue_fit = fit_channel(2, 1)?;
-    let white = f64::from(options.white_bp_rp);
     // A white-reference star records R/G = 10^(−0.4 r): the gain undoes it.
+    // Spectrally, r is the channel's offset plus the white's predicted
+    // colour.
+    let white_colors = match spectral_white {
+        Some(colors) => [
+            red_fit.intercept + colors[0],
+            blue_fit.intercept + colors[1],
+        ],
+        None => [red_fit.at(white), blue_fit.at(white)],
+    };
     let gains = [
-        10f64.powf(0.4 * red_fit.at(white)) as f32,
+        10f64.powf(0.4 * white_colors[0]) as f32,
         1.0,
-        10f64.powf(0.4 * blue_fit.at(white)) as f32,
+        10f64.powf(0.4 * white_colors[1]) as f32,
     ];
     if gains.iter().any(|gain| !(gain.is_finite() && *gain > 0.0)) {
         return Err(ColorCalibrationSkip::new(
@@ -576,6 +789,11 @@ fn fit_color(
         gains,
         offsets,
         background,
+        model: if options.spectral.is_some() {
+            ColorCalibrationModel::Spectral
+        } else {
+            ColorCalibrationModel::Photometric
+        },
         red_fit,
         blue_fit,
         white_bp_rp: options.white_bp_rp,
@@ -583,6 +801,7 @@ fn fit_color(
         aperture_correction,
         stars_offered: stars.len(),
         stars_measured: measurements.len(),
+        stars_with_spectra: spectra.iter().filter(|spectrum| spectrum.is_some()).count(),
         measurements,
     })
 }
@@ -725,6 +944,29 @@ fn image_field(wcs: &seiza::Wcs, width: usize, height: usize) -> ((f64, f64), f6
     (center, radius * 1.02)
 }
 
+/// The spectra a Gaia XP spectra catalog (`stars-gaia-spectra.bin`) holds
+/// for the stars on a `width` × `height` image solved by `wcs`, for
+/// [`ColorCalibrationOptions::star_spectra`]. Positions are at the
+/// catalog's epoch, which the photometry catalog's stars share when both
+/// were built for the same year, so they find their spectra by position.
+pub fn spectra_from_catalog(
+    catalog: &seiza::catalog::GaiaSpectraCatalog,
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+) -> GaiaSpectra {
+    let ((ra, dec), radius) = image_field(wcs, width, height);
+    let wavelengths = catalog.wavelengths();
+    catalog
+        .cone_search(ra, dec, radius, GAIA_PHOTOMETRY_MAX_G)
+        .into_iter()
+        .filter_map(|star| {
+            let spectrum = crate::spectral::SampledSpectrum::new(wavelengths, &star.flux).ok()?;
+            Some((star.source_id, Some((star.ra, star.dec)), spectrum))
+        })
+        .collect()
+}
+
 /// The catalog's stars over a `width` × `height` image.
 fn catalog_sources(
     catalog: &seiza::catalog::PhotometryCatalog,
@@ -745,6 +987,9 @@ fn catalog_sources(
             // An unreliable colour still marks a neighbour.
             bp_rp: star.calibration_bp_rp(),
             ruwe: None,
+            // The offline catalog keeps no source_id: its stars are
+            // predicted from black bodies.
+            source_id: None,
         })
         .collect()
 }
@@ -807,6 +1052,8 @@ pub fn calibrate_color_image(
         }
         GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
     };
+    let mut sources = sources;
+    identify_sources(&mut sources, &options.star_spectra);
     let stars = place_gaia_sources(wcs, width, height, epoch, &sources);
     if !stars.iter().any(|star| star.bp_rp.is_some()) {
         return skip(
@@ -1282,6 +1529,41 @@ fn sky_medians(image: &LinearImage) -> [f32; 3] {
     channels.map(|mut values| median_in_place(&mut values).unwrap_or(0.0))
 }
 
+/// The robust level of `(index, x, y)` points' `y`, a line of slope 0: the
+/// median, taken again after rejecting points more than `sigma` robust
+/// deviations from it until none are. Returns the fit and the indices it
+/// kept.
+fn robust_offset(points: &[(usize, f64, f64)], sigma: f64) -> Option<(ColorFit, Vec<usize>)> {
+    let mut kept = points
+        .iter()
+        .filter(|(_, x, y)| x.is_finite() && y.is_finite())
+        .copied()
+        .collect::<Vec<_>>();
+    let mut last = None;
+    for _ in 0..10 {
+        if kept.len() < 3 {
+            return last;
+        }
+        let mut values = kept.iter().map(|(_, _, y)| *y as f32).collect::<Vec<_>>();
+        let level = f64::from(median_in_place(&mut values.clone())?);
+        let scatter = f64::from(robust_sigma_in_place(&mut values, level as f32)?);
+        let fit = ColorFit {
+            intercept: level,
+            slope: 0.0,
+            scatter,
+            stars: kept.len(),
+        };
+        let before = kept.len();
+        let fitted = kept.iter().map(|(index, _, _)| *index).collect::<Vec<_>>();
+        kept.retain(|(_, _, y)| (y - level).abs() <= sigma * scatter.max(1e-4));
+        last = Some((fit, fitted));
+        if kept.len() == before {
+            break;
+        }
+    }
+    last
+}
+
 /// A least-squares line through `(index, x, y)` points, refitted after
 /// rejecting points more than `sigma` robust deviations off it until none
 /// are. Returns the fit and the indices it kept.
@@ -1342,6 +1624,25 @@ mod tests {
     /// stars brighter in red: instrumental R/G falls by 0.5 magnitudes per
     /// magnitude of BP − RP, B/G rises by 0.8.
     fn field() -> (LinearImage, Vec<ColorReferenceStar>) {
+        field_with(0.1, 1.6, |bp_rp| {
+            let delta = f64::from(bp_rp - SOLAR_BP_RP);
+            // R/G = 0.6 × 10^(0.4 × 0.5 × delta); B/G = 1.4 × 10^(−0.4 × 0.8 × delta).
+            [
+                0.6 * 10f64.powf(0.4 * 0.5 * delta),
+                1.0,
+                1.4 * 10f64.powf(-0.4 * 0.8 * delta),
+            ]
+        })
+    }
+
+    /// A synthetic star field of stars with BP − RP from `bluest` to
+    /// `bluest + span`, each recording `ratios(bp_rp)` of its flux in R, G
+    /// and B.
+    fn field_with(
+        bluest: f32,
+        span: f32,
+        ratios: impl Fn(f32) -> [f64; 3],
+    ) -> (LinearImage, Vec<ColorReferenceStar>) {
         let (width, height) = (1200, 1000);
         let sky = [120.0_f32, 100.0, 90.0];
         let mut data = vec![0.0_f32; width * height * 3];
@@ -1353,16 +1654,10 @@ mod tests {
         for index in 0..140 {
             let x = 30.0 + ((index * 7919) % 1140) as f64 + ((index % 7) as f64) * 0.13;
             let y = 30.0 + ((index * 6271) % 940) as f64 + ((index % 5) as f64) * 0.17;
-            let bp_rp = 0.1 + ((index * 37) % 160) as f32 / 100.0;
+            let bp_rp = bluest + span * ((index * 37) % 160) as f32 / 160.0;
             let g = 9.0 + ((index * 13) % 40) as f32 / 10.0;
             let flux = 2.0e5 * 10f64.powf(-0.4 * f64::from(g - 9.0));
-            let delta = f64::from(bp_rp - SOLAR_BP_RP);
-            // R/G = 0.6 × 10^(0.4 × 0.5 × delta); B/G = 1.4 × 10^(−0.4 × 0.8 × delta).
-            let ratios = [
-                0.6 * 10f64.powf(0.4 * 0.5 * delta),
-                1.0,
-                1.4 * 10f64.powf(-0.4 * 0.8 * delta),
-            ];
+            let ratios = ratios(bp_rp);
             let sigma = 1.5_f64;
             for py in (y as usize).saturating_sub(10)..(y as usize + 11).min(height) {
                 for px in (x as usize).saturating_sub(10)..(x as usize + 11).min(width) {
@@ -1380,6 +1675,7 @@ mod tests {
                 y,
                 g,
                 bp_rp: Some(bp_rp),
+                source_id: None,
             });
         }
         (LinearImage::new(width, height, 3, data).unwrap(), stars)
@@ -1433,6 +1729,212 @@ mod tests {
         assert!((solar[2] / solar[1] - 1.0).abs() < 0.03, "{solar:?}");
     }
 
+    /// Stars whose colours follow the Chroma RGB filters on an IMX571, seen
+    /// through a camera that scales red by `scale[0]` and blue by
+    /// `scale[2]`.
+    fn spectral_field(
+        bluest: f32,
+        span: f32,
+        scale: [f64; 3],
+    ) -> (LinearImage, Vec<ColorReferenceStar>) {
+        let model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        field_with(bluest, span, move |bp_rp| {
+            let colors = model.star_colors(f64::from(bp_rp));
+            [
+                scale[0] * 10f64.powf(-0.4 * colors[0]),
+                scale[1],
+                scale[2] * 10f64.powf(-0.4 * colors[1]),
+            ]
+        })
+    }
+
+    #[test]
+    fn a_spectral_calibration_renders_the_white_star_neutral_from_a_narrow_spread_of_colours() {
+        // Only G and K stars: a line through them reaches the white
+        // reference, but the spectral fit needs no line at all.
+        let scale = [0.55, 1.0, 1.7];
+        let (mut image, stars) = spectral_field(0.75, 0.45, scale);
+        let model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        let options = ColorCalibrationOptions {
+            spectral: Some(model.clone()),
+            ..ColorCalibrationOptions::default()
+        };
+        let calibration = calibrate_color(&image, &stars, &options).unwrap();
+        assert_eq!(calibration.model, ColorCalibrationModel::Spectral);
+        assert_eq!(calibration.red_fit.slope, 0.0);
+        // The red offset is the camera's red scale in magnitudes.
+        assert!(
+            (calibration.red_fit.intercept + 2.5 * scale[0].log10()).abs() < 0.02,
+            "{:?}",
+            calibration.red_fit
+        );
+        // After calibration a star of the white reference's colour records
+        // equal red, green and blue.
+        let white = model.white_colors(f64::from(SOLAR_BP_RP)).unwrap();
+        let red = f64::from(calibration.gains[0]) * scale[0] * 10f64.powf(-0.4 * white[0]);
+        let blue = f64::from(calibration.gains[2]) * scale[2] * 10f64.powf(-0.4 * white[1]);
+        assert!((red - 1.0).abs() < 0.02, "{red} {:?}", calibration.gains);
+        assert!((blue - 1.0).abs() < 0.02, "{blue} {:?}", calibration.gains);
+        calibration.apply(&mut image).unwrap();
+    }
+
+    /// The XP spectrum of a star of `bp_rp` that is no black body: a
+    /// dwarf's black body with a band taken out of its red, deeper the
+    /// redder the star, as molecular bands are.
+    fn banded_spectrum(bp_rp: f32) -> crate::spectral::SampledSpectrum {
+        let kelvin = crate::spectral::star_temperature(f64::from(bp_rp));
+        let depth = 0.25 * f64::from(bp_rp.clamp(0.0, 2.0)) / 2.0;
+        let wavelengths = (0..41)
+            .map(|index| 400.0 + 10.0 * index as f32)
+            .collect::<Vec<_>>();
+        let flux = wavelengths
+            .iter()
+            .map(|nm| {
+                let nm = f64::from(*nm);
+                let microns = nm / 1000.0;
+                let planck = 1.0 / (microns.powi(5) * (1.438_776_877e7 / (nm * kelvin)).exp_m1());
+                let band = 1.0 - depth * (-((nm - 640.0) / 30.0).powi(2)).exp();
+                (planck * band) as f32
+            })
+            .collect::<Vec<_>>();
+        crate::spectral::SampledSpectrum::new(&wavelengths, &flux).unwrap()
+    }
+
+    #[test]
+    fn stars_with_xp_spectra_are_predicted_from_them() {
+        let model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        let scale = [0.55, 1.0, 1.7];
+        let predict = model.clone();
+        let (image, mut stars) = field_with(0.1, 1.6, move |bp_rp| {
+            let colors = predict.spectrum_colors(&banded_spectrum(bp_rp), f64::from(bp_rp));
+            [
+                scale[0] * 10f64.powf(-0.4 * colors[0]),
+                scale[1],
+                scale[2] * 10f64.powf(-0.4 * colors[1]),
+            ]
+        });
+        let mut spectra = Vec::new();
+        for (index, star) in stars.iter_mut().enumerate() {
+            star.source_id = Some(index as i64);
+            spectra.push((index as i64, None, banded_spectrum(star.bp_rp.unwrap())));
+        }
+        let with_spectra = ColorCalibrationOptions {
+            spectral: Some(model.clone()),
+            star_spectra: std::sync::Arc::new(spectra.into_iter().collect()),
+            ..ColorCalibrationOptions::default()
+        };
+        let calibration = calibrate_color(&image, &stars, &with_spectra).unwrap();
+        assert_eq!(calibration.stars_with_spectra, calibration.stars_measured);
+        assert!(calibration.measurements.iter().all(|star| star.xp_spectrum));
+        assert!(
+            (calibration.red_fit.intercept + 2.5 * scale[0].log10()).abs() < 0.01,
+            "{:?}",
+            calibration.red_fit
+        );
+        assert!(
+            calibration.red_fit.scatter < 0.01,
+            "{:?}",
+            calibration.red_fit
+        );
+        // Without the spectra the band is unexplained: the red offsets
+        // spread with the stars' colours.
+        let black_bodies = ColorCalibrationOptions {
+            spectral: Some(model),
+            ..ColorCalibrationOptions::default()
+        };
+        let calibration = calibrate_color(&image, &stars, &black_bodies).unwrap();
+        assert_eq!(calibration.stars_with_spectra, 0);
+        assert!(
+            calibration.red_fit.scatter > 0.01,
+            "{:?}",
+            calibration.red_fit
+        );
+    }
+
+    #[test]
+    fn a_spectra_catalog_gives_the_spectra_of_the_stars_on_an_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stars-gaia-spectra.bin");
+        let mut builder = seiza::catalog::GaiaSpectraCatalogBuilder::new(
+            90,
+            2026.0,
+            vec![400.0, 600.0, 800.0],
+            "test",
+        );
+        let wcs = seiza::Wcs {
+            crval: (83.8, -5.4),
+            crpix: (500.0, 400.0),
+            cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
+            sip: None,
+        };
+        let on_image = wcs.pixel_to_world(100.0, 100.0);
+        let off_image = (83.8, -3.0);
+        for (source_id, (ra, dec)) in [(1, on_image), (2, off_image)] {
+            builder
+                .add(&seiza::catalog::SpectrumStar {
+                    ra,
+                    dec,
+                    g: 10.0,
+                    source_id,
+                    flux: vec![1.0, 2.0, 1.5],
+                })
+                .unwrap();
+        }
+        builder.write_to(&path).unwrap();
+        let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path).unwrap();
+        let spectra = spectra_from_catalog(&catalog, &wcs, 1000, 800);
+        assert_eq!(spectra.len(), 1);
+        assert_eq!(spectra.identify(on_image.0, on_image.1), Some(1));
+        let spectrum = spectra.get(1).unwrap();
+        assert!((spectrum.at(600.0).unwrap() - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_source_without_an_id_finds_its_spectrum_by_position() {
+        let spectrum = banded_spectrum(0.8);
+        let spectra: GaiaSpectra = [
+            (1, Some((83.8, -5.39)), spectrum.clone()),
+            (2, Some((83.8, -5.3906)), spectrum.clone()),
+            (3, None, spectrum),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(spectra.len(), 3);
+        let entries = spectra.entries();
+        let listed: Vec<_> = entries
+            .iter()
+            .map(|(source_id, position, _)| (*source_id, *position))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (1, Some((83.8, -5.39))),
+                (2, Some((83.8, -5.3906))),
+                (3, None)
+            ]
+        );
+        // Half an arcsecond from star 1, and 0.9 arcseconds past star 2,
+        // which is 2.2 arcseconds south of star 1.
+        assert_eq!(spectra.identify(83.8, -5.39 - 0.5 / 3600.0), Some(1));
+        assert_eq!(spectra.identify(83.8, -5.3906 - 0.9 / 3600.0), Some(2));
+        assert_eq!(spectra.identify(83.81, -5.39), None);
+        assert!(spectra.get(3).is_some());
+    }
+
+    #[test]
+    fn a_spectral_model_that_cannot_run_is_refused_before_measuring() {
+        let (image, stars) = field();
+        let mut model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        model.white = crate::spectral::SpectralWhite::EqualLineFlux;
+        let options = ColorCalibrationOptions {
+            spectral: Some(model),
+            ..ColorCalibrationOptions::default()
+        };
+        let skip = fit_color(&image, &stars, &options).unwrap_err();
+        assert_eq!(skip.reason, ColorCalibrationSkipReason::InvalidOptions);
+        assert!(skip.detail.contains("line wavelength"), "{}", skip.detail);
+    }
+
     #[test]
     fn a_flat_topped_star_is_saturated_even_below_the_image_maximum() {
         let (mut image, stars) = field();
@@ -1462,12 +1964,14 @@ mod tests {
             y: 100.0,
             g: 12.0,
             bp_rp: Some(0.8),
+            source_id: None,
         };
         let binary = ColorReferenceStar {
             x: 108.0,
             y: 100.0,
             g: 11.0,
             bp_rp: None,
+            source_id: None,
         };
         assert!(isolated_stars(&[calibrator, binary], 17.0).is_empty());
         assert_eq!(isolated_stars(&[calibrator], 17.0).len(), 1);
@@ -1619,6 +2123,7 @@ mod tests {
                     g: star.g,
                     bp_rp: star.bp_rp,
                     ruwe: None,
+                    source_id: star.source_id,
                 }
             })
             .collect()

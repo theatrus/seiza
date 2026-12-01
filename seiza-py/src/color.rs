@@ -3,16 +3,16 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
-use seiza_fits::HeaderValue;
-use seiza_stacking::{
+use seiza_compose::{
     ChannelSamples, ColorComposition, ColorCrop, ColorNormalization, ColorOptions, CropReport,
-    ForaxxOptions, LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette,
-    ReferenceRegion, RgbLuminance, combine_lrgb as compose_lrgb,
-    combine_narrowband as compose_narrowband,
+    ForaxxOptions, LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette, RgbLuminance,
+    combine_lrgb as compose_lrgb, combine_narrowband as compose_narrowband,
     combine_narrowband_matrix as compose_narrowband_matrix, combine_rgb as compose_rgb,
     combine_super_lrgb as compose_super_lrgb, combine_super_rgb as compose_super_rgb,
     crop_report as report_crop, write_color_fits_f32,
 };
+use seiza_fits::HeaderValue;
+use seiza_stacking::ReferenceRegion;
 use std::path::PathBuf;
 
 fn color_error(error: seiza_stacking::Error) -> PyErr {
@@ -443,7 +443,7 @@ fn balance_narrowband<'py>(
     star_mask_radius: Option<f64>,
 ) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, Bound<'py, PyDict>)> {
     let mut image = linear_image(image)?;
-    let options = seiza_stacking::NarrowbandBalanceOptions {
+    let options = seiza_compose::NarrowbandBalanceOptions {
         shadow_protection,
         oiii_boost,
         sii_boost,
@@ -452,7 +452,7 @@ fn balance_narrowband<'py>(
         star_mask_radius,
     };
     let report = py
-        .detach(|| seiza_stacking::balance_narrowband(&mut image, &options))
+        .detach(|| seiza_compose::balance_narrowband(&mut image, &options))
         .map_err(invalid)?;
     let report = crate::convert::to_python(py, &report)?.cast_into::<PyDict>()?;
     Ok((into_image_array(py, image)?, report))
@@ -469,7 +469,7 @@ fn screen_rgb_stars<'py>(
     let mut nebula = linear_image(nebula)?;
     let original = linear_image(original)?;
     let starless = linear_image(starless)?;
-    py.detach(|| seiza_stacking::screen_rgb_stars(&mut nebula, &original, &starless))
+    py.detach(|| seiza_compose::screen_rgb_stars(&mut nebula, &original, &starless))
         .map_err(invalid)?;
     into_image_array(py, nebula)
 }
@@ -487,7 +487,7 @@ fn screen_rgb_stars_reduced<'py>(
     let original = linear_image(original)?;
     let starless = linear_image(starless)?;
     py.detach(|| {
-        seiza_stacking::screen_rgb_stars_reduced(&mut nebula, &original, &starless, reduction)
+        seiza_compose::screen_rgb_stars_reduced(&mut nebula, &original, &starless, reduction)
     })
     .map_err(invalid)?;
     into_image_array(py, nebula)
@@ -505,7 +505,7 @@ fn stretch_rgb_stars<'py>(
     let original = linear_image(original)?;
     let starless = linear_image(starless)?;
     let image = py
-        .detach(|| seiza_stacking::stretch_rgb_stars(&original, &starless, amount))
+        .detach(|| seiza_compose::stretch_rgb_stars(&original, &starless, amount))
         .map_err(invalid)?;
     into_image_array(py, image)
 }
@@ -521,13 +521,63 @@ fn screen_rgb_star_layer<'py>(
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let mut nebula = linear_image(nebula)?;
     let stars = linear_image(stars)?;
-    py.detach(|| seiza_stacking::screen_rgb_star_layer(&mut nebula, &stars, reduction))
+    py.detach(|| seiza_compose::screen_rgb_star_layer(&mut nebula, &stars, reduction))
         .map_err(invalid)?;
     into_image_array(py, nebula)
 }
 
+/// Three mono arrays: red, green and blue.
+type RgbPlanes<'py> = (
+    Bound<'py, PyArrayDyn<f32>>,
+    Bound<'py, PyArrayDyn<f32>>,
+    Bound<'py, PyArrayDyn<f32>>,
+);
+
+/// The red, green and blue planes of a linear one-shot-color stack, each as
+/// a mono array; the input is unchanged.
+#[pyfunction]
+fn split_rgb<'py>(py: Python<'py>, image: PyReadonlyArrayDyn<'_, f32>) -> PyResult<RgbPlanes<'py>> {
+    let image = linear_image(image)?;
+    let [red, green, blue] = py
+        .detach(|| seiza_compose::split_rgb(&image))
+        .map_err(invalid)?;
+    Ok((
+        into_image_array(py, red)?,
+        into_image_array(py, green)?,
+        into_image_array(py, blue)?,
+    ))
+}
+
+/// Separate the emission lines a dual-band filter passes from a linear
+/// one-shot-color stack: one mono array per response, and the report.
+#[pyfunction]
+#[pyo3(signature = (image, responses, *, noise=None, sky=None))]
+fn unmix_lines<'py>(
+    py: Python<'py>,
+    image: PyReadonlyArrayDyn<'_, f32>,
+    responses: &Bound<'py, PyAny>,
+    noise: Option<[f64; 3]>,
+    sky: Option<[f64; 3]>,
+) -> PyResult<(Bound<'py, PyList>, Bound<'py, PyDict>)> {
+    let image = linear_image(image)?;
+    let responses: Vec<seiza_compose::LineResponse> =
+        crate::convert::from_python(responses, "line responses")?;
+    let options = seiza_compose::LineUnmixOptions { noise, sky };
+    let unmix = py
+        .detach(|| seiza_compose::unmix_lines(&image, &responses, &options))
+        .map_err(invalid)?;
+    let report = crate::convert::to_python(py, &unmix.report)?.cast_into::<PyDict>()?;
+    let lines = PyList::empty(py);
+    for line in unmix.lines {
+        lines.append(into_image_array(py, line)?)?;
+    }
+    Ok((lines, report))
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(stretch_rgb_stars, module)?)?;
+    module.add_function(wrap_pyfunction!(split_rgb, module)?)?;
+    module.add_function(wrap_pyfunction!(unmix_lines, module)?)?;
     module.add_function(wrap_pyfunction!(screen_rgb_star_layer, module)?)?;
     module.add_function(wrap_pyfunction!(balance_narrowband, module)?)?;
     module.add_function(wrap_pyfunction!(screen_rgb_stars, module)?)?;

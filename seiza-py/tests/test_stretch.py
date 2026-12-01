@@ -55,6 +55,36 @@ def test_manual_ghs_exposes_the_reference_parameters() -> None:
     assert stretched[0, 2] == 1.0
 
 
+def test_ghs_headroom_settings_are_kept_and_leave_sdr_output_alone() -> None:
+    image = np.linspace(0.0, 1.0, 64, dtype=np.float32).reshape(8, 8)
+    plain = seiza.resolve_stretch(image, model="ghs", stretch_factor=4.0)
+    assert "headroom_start" not in plain.to_dict()["curves"][0]["params"]
+    assert "headroom_strength" not in plain.to_dict()["curves"][0]["params"]
+    own = seiza.resolve_stretch(
+        image,
+        model="ghs",
+        stretch_factor=4.0,
+        headroom_start=0.4,
+        headroom_strength=0.5,
+    )
+    params = own.to_dict()["curves"][0]["params"]
+    assert params["headroom_start"] == 0.4
+    assert params["headroom_strength"] == 0.5
+    np.testing.assert_array_equal(own.apply(image), plain.apply(image))
+    np.testing.assert_array_equal(
+        seiza.stretch(
+            image,
+            model="ghs",
+            stretch_factor=4.0,
+            headroom_start=0.4,
+            headroom_strength=0.5,
+        ),
+        seiza.stretch(image, model="ghs", stretch_factor=4.0),
+    )
+    with pytest.raises(seiza.EngineError, match="headroom"):
+        seiza.stretch(image, model="ghs", headroom_strength=1.5)
+
+
 def test_ht_rescales_where_mtf_shifts() -> None:
     image = np.linspace(0.0, 1.0, 11, dtype=np.float32)[None]
     levels = {"shadows": 0.2, "midtone": 0.25, "highlights": 0.8}

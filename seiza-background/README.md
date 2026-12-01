@@ -31,6 +31,16 @@ Invalid input pixels remain invalid. Model fitting uses only a bounded number
 of small windows, and correction needs only the caller's input/output buffer; a
 full-size background image is allocated only when requested.
 
+The multiscale model measures the image in cells instead of sample windows
+and builds the background from the whole frame down to a chosen scale, each
+scale taking the median of what the scales above left. Stars are clipped out
+of each cell, and an object up to the size of a cell is passed under, so the
+model follows a gradient no low polynomial does without following every
+sample as a radial-basis surface would. `fit_background_against_reference`
+fits that model to what an image has and a registered reference image of the
+same sky has not; an object both show is in neither's difference, so the
+scale can be much smaller.
+
 This is a conventional, non-ML baseline. The model enum and fit/correction
 split leave room for other estimators without changing the surrounding
 pipeline.

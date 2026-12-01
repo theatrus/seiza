@@ -644,6 +644,170 @@ pub fn parse_gaia_photometry(csv: &str) -> Result<Vec<GaiaPhotometry>> {
     Ok(stars)
 }
 
+/// One Gaia DR3 source's XP spectrum from [`SourceDownloader::gaia_xp_cone`]:
+/// its `source_id`, ICRS position at epoch J2016.0, mean photometry, and its
+/// BP + RP spectrum sampled at `wavelengths_nm`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaiaXpSpectrum {
+    pub source_id: i64,
+    /// Right ascension, degrees.
+    pub ra: f64,
+    /// Declination, degrees.
+    pub dec: f64,
+    /// Proper motion in right ascension times cos(dec), mas/yr, when the
+    /// query asked for it.
+    pub pmra: Option<f64>,
+    /// Proper motion in declination, mas/yr.
+    pub pmdec: Option<f64>,
+    /// G-band mean magnitude.
+    pub g: f32,
+    /// BP mean magnitude, when the query asked for it.
+    pub bp: Option<f32>,
+    /// RP mean magnitude.
+    pub rp: Option<f32>,
+    /// The wavelengths the spectrum is sampled at, in nanometres.
+    pub wavelengths_nm: Vec<f32>,
+    /// Flux per unit wavelength at each wavelength, W m⁻² nm⁻¹.
+    pub flux: Vec<f32>,
+}
+
+/// Split one CSV line at its commas, keeping a quoted field, such as a
+/// spectrum's `"[1.0, 2.0]"`, whole and without its quotes.
+fn split_quoted(line: &str) -> Vec<&str> {
+    let mut fields = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (index, character) in line.char_indices() {
+        match character {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                fields.push(line[start..index].trim().trim_matches('"'));
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(line[start..].trim().trim_matches('"'));
+    fields
+}
+
+/// The rows of GAVO's XP CSV: what follows the `# spectral` comment, its
+/// continuation lines and the header.
+fn xp_rows(csv: &str) -> &str {
+    let mut rest = csv;
+    while let Some((line, after)) = rest.split_once('\n') {
+        let comment = line.starts_with('#') || line.starts_with(char::is_whitespace);
+        rest = after;
+        if !comment {
+            // That was the header.
+            return rest;
+        }
+    }
+    ""
+}
+
+/// Parse the CSV [`SourceDownloader::gaia_xp_cone_csv`] returns: GAVO's
+/// table of sampled XP spectra, whose wavelengths come in a `# spectral =`
+/// comment before the header. The proper motion and BP and RP columns are
+/// read when present. Rows with a missing position, G magnitude or
+/// spectrum, or a spectrum of another length, are skipped.
+pub fn parse_gaia_xp(csv: &str) -> Result<Vec<GaiaXpSpectrum>> {
+    let mut wavelengths = Vec::new();
+    let mut in_spectral = false;
+    let mut lines = csv.lines().peekable();
+    while let Some(line) = lines.peek() {
+        let is_comment = line.starts_with('#');
+        let is_continuation = in_spectral && line.starts_with(char::is_whitespace);
+        if !is_comment && !is_continuation {
+            break;
+        }
+        let mut text = line.trim_start_matches('#').trim();
+        if let Some(rest) = text.strip_prefix("spectral") {
+            in_spectral = true;
+            text = rest.trim_start().trim_start_matches('=');
+        } else if is_comment {
+            in_spectral = false;
+        }
+        if in_spectral {
+            let (values, done) = match text.split_once("//") {
+                Some((values, _)) => (values, true),
+                None => (text, false),
+            };
+            wavelengths.extend(
+                values
+                    .split_whitespace()
+                    .filter_map(|value| value.parse::<f32>().ok()),
+            );
+            if done {
+                in_spectral = false;
+            }
+        }
+        lines.next();
+    }
+    if wavelengths.len() < 2 {
+        return Err(Error::MalformedGaiaChunk);
+    }
+    let header = lines.next().ok_or(Error::MalformedGaiaChunk)?;
+    let columns = split_quoted(header);
+    let column = |name: &str| {
+        columns
+            .iter()
+            .position(|column| *column == name)
+            .ok_or(Error::MalformedGaiaChunk)
+    };
+    let indices = [
+        column("source_id")?,
+        column("ra")?,
+        column("dec")?,
+        column("phot_g_mean_mag")?,
+        column("phot_bp_mean_mag").unwrap_or(usize::MAX),
+        column("phot_rp_mean_mag").unwrap_or(usize::MAX),
+        column("flux")?,
+        column("pmra").unwrap_or(usize::MAX),
+        column("pmdec").unwrap_or(usize::MAX),
+    ];
+    let mut spectra = Vec::new();
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let fields = split_quoted(line);
+        let field = |index: usize| fields.get(indices[index]).copied();
+        let number = |index: usize| {
+            field(index)
+                .and_then(|field| field.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+        };
+        let (Some(source_id), Some(ra), Some(dec), Some(g)) = (
+            field(0).and_then(|field| field.parse::<i64>().ok()),
+            number(1),
+            number(2),
+            number(3),
+        ) else {
+            continue;
+        };
+        let flux = field(6)
+            .unwrap_or_default()
+            .trim_matches(|character| character == '[' || character == ']')
+            .split(',')
+            .map(|value| value.trim().parse::<f32>())
+            .collect::<std::result::Result<Vec<_>, _>>();
+        let Ok(flux) = flux else { continue };
+        if flux.len() != wavelengths.len() {
+            continue;
+        }
+        spectra.push(GaiaXpSpectrum {
+            source_id,
+            ra,
+            dec,
+            g: g as f32,
+            pmra: number(7),
+            pmdec: number(8),
+            bp: number(4).map(|value| value as f32),
+            rp: number(5).map(|value| value as f32),
+            wavelengths_nm: wavelengths.clone(),
+            flux,
+        });
+    }
+    Ok(spectra)
+}
+
 /// One Gaia DR3 source from [`SourceDownloader::gaia_distance_cone`]: its
 /// position at epoch J2016.0, proper motion, G magnitude and colour, and how
 /// far away it is.
@@ -1386,6 +1550,131 @@ impl SourceDownloader {
         Ok(())
     }
 
+    /// The Gaia DR3 XP spectra of every source down to G `max_mag`, with
+    /// positions and proper motions, from GAVO's `gdr3spec` table (every
+    /// 10 nm from 400 to 800 nm), into `gaiaxp-NNNN.csv` files under
+    /// `output`, one per source_id chunk. Resumable: a chunk already
+    /// written is skipped. `seiza build-data gaia-spectra` packs them.
+    pub async fn download_gaia_xp(
+        &self,
+        output: impl AsRef<Path>,
+        max_mag: f32,
+        chunks: u64,
+    ) -> Result<()> {
+        let output = output.as_ref();
+        if !max_mag.is_finite() {
+            return Err(Error::InvalidGaiaMagnitude(max_mag));
+        }
+        if chunks == 0 || chunks > GAIA_SOURCE_ID_MAX {
+            return Err(Error::InvalidGaiaChunks {
+                chunks,
+                max: GAIA_SOURCE_ID_MAX,
+            });
+        }
+        create_dir_all(output).await?;
+        let mut completed = 0u64;
+        for chunk in 0..chunks {
+            let target = output.join(format!("gaiaxp-{chunk:04}.csv"));
+            if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+                completed += 1;
+                continue;
+            }
+            let lo = GAIA_SOURCE_ID_MAX / chunks * chunk;
+            let hi = if chunk + 1 == chunks {
+                GAIA_SOURCE_ID_MAX
+            } else {
+                GAIA_SOURCE_ID_MAX / chunks * (chunk + 1) - 1
+            };
+            let body = self
+                .fetch_xp_range(max_mag, lo, hi, &format!("Gaia XP chunk {chunk:04}"))
+                .await?;
+            let rows = parse_gaia_xp(&body)?.len() as u64;
+            let temp = partial_path(&target);
+            tokio::fs::write(&temp, body.as_bytes())
+                .await
+                .map_err(|source| io("write", &temp, source))?;
+            replace_file(&temp, &target).await?;
+            completed += 1;
+            (self.reporter)(SourceEvent::GaiaChunkComplete {
+                chunk,
+                rows,
+                completed,
+                total: chunks,
+            });
+        }
+        self.ready("Gaia XP spectra", output);
+        Ok(())
+    }
+
+    /// The XP spectra of one source_id range as GAVO's CSV. A range that
+    /// keeps failing, as a dense one does when the query outlasts GAVO's
+    /// synchronous time limit, is split in halves, down to a 64th, and the
+    /// halves' rows are joined under the first half's header.
+    async fn fetch_xp_range(&self, max_mag: f32, lo: u64, hi: u64, label: &str) -> Result<String> {
+        let mut pending = vec![(lo, hi, 0u32)];
+        let mut bodies: Vec<(u64, String)> = Vec::new();
+        while let Some((lo, hi, depth)) = pending.pop() {
+            let query = format!(
+                "SELECT s.source_id, g.ra, g.dec, g.pmra, g.pmdec, g.phot_g_mean_mag, s.flux \
+                 FROM gdr3spec.spectra AS s JOIN gaia.dr3lite AS g ON s.source_id = g.source_id \
+                 WHERE g.phot_g_mean_mag <= {max_mag} AND s.source_id BETWEEN {lo} AND {hi}"
+            );
+            let mut attempts = 0u32;
+            let fetched = loop {
+                attempts += 1;
+                let fetched = self
+                    .gaia_cone_sync(GaiaArchive::Gavo, &query)
+                    .await
+                    .and_then(|body| parse_gaia_xp(&body).map(|_| body));
+                match fetched {
+                    Ok(body) => break Ok(body),
+                    // A range that can be split gets two tries; the last
+                    // split gets four.
+                    Err(error) if attempts < if depth < 6 { 2 } else { 4 } => {
+                        let delay = Duration::from_secs(5 * attempts as u64);
+                        (self.reporter)(SourceEvent::Retry {
+                            label: label.to_owned(),
+                            attempt: attempts,
+                            delay,
+                            error: error.to_string(),
+                        });
+                        tokio::time::sleep(delay).await;
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            match fetched {
+                Ok(body) => bodies.push((lo, body)),
+                Err(error) if depth < 6 && hi > lo => {
+                    (self.reporter)(SourceEvent::Retry {
+                        label: format!("{label}, split in halves"),
+                        attempt: depth + 1,
+                        delay: Duration::ZERO,
+                        error: error.to_string(),
+                    });
+                    let middle = lo + (hi - lo) / 2;
+                    pending.push((middle + 1, hi, depth + 1));
+                    pending.push((lo, middle, depth + 1));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        bodies.sort_by_key(|(lo, _)| *lo);
+        let mut joined = String::new();
+        for (index, (_, body)) in bodies.iter().enumerate() {
+            if index == 0 {
+                joined.push_str(body);
+            } else {
+                joined.push_str(xp_rows(body));
+            }
+            if !joined.ends_with('\n') {
+                joined.push('\n');
+            }
+        }
+        parse_gaia_xp(&joined)?;
+        Ok(joined)
+    }
+
     /// Fetch one source_id range into `target`, retrying, unless an earlier
     /// run already finished it. Returns the row count.
     async fn fetch_gaia_range(
@@ -1626,6 +1915,44 @@ impl SourceDownloader {
         let body = self.gaia_cone_job(archive, query).await?;
         // Check it parses before a caller caches it.
         parse_gaia_photometry(&body)?;
+        Ok(body)
+    }
+
+    /// The Gaia DR3 XP spectra of sources within `radius_deg` of `(ra,
+    /// dec)` down to G `max_mag`, brightest first, from GAVO's table of
+    /// sampled XP spectra (`gdr3spec`, every 10 nm from 400 to 800 nm). The
+    /// ESA archive's table holds sampled spectra for few stars, so GAVO's,
+    /// which holds all 220 million, answers this. A field holding
+    /// [`GAIA_CONE_MAXREC`] stars or more is refused: use a brighter limit.
+    pub async fn gaia_xp_cone(
+        &self,
+        ra: f64,
+        dec: f64,
+        radius_deg: f64,
+        max_mag: f32,
+    ) -> Result<Vec<GaiaXpSpectrum>> {
+        parse_gaia_xp(&self.gaia_xp_cone_csv(ra, dec, radius_deg, max_mag).await?)
+    }
+
+    /// [`Self::gaia_xp_cone`] as GAVO's CSV, for a caller that caches it;
+    /// [`parse_gaia_xp`] reads it.
+    pub async fn gaia_xp_cone_csv(
+        &self,
+        ra: f64,
+        dec: f64,
+        radius_deg: f64,
+        max_mag: f32,
+    ) -> Result<String> {
+        check_cone(ra, dec, radius_deg, max_mag)?;
+        let query = format!(
+            "SELECT source_id, ra, dec, phot_g_mean_mag, phot_bp_mean_mag, \
+             phot_rp_mean_mag, flux FROM gdr3spec.withpos \
+             WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra}, {dec}, {radius_deg})) \
+             AND phot_g_mean_mag <= {max_mag} ORDER BY phot_g_mean_mag"
+        );
+        let body = self.gaia_cone_sync(GaiaArchive::Gavo, &query).await?;
+        // Check it parses before a caller caches it.
+        parse_gaia_xp(&body)?;
         Ok(body)
     }
 
@@ -2622,6 +2949,46 @@ fn io(action: &'static str, path: impl Into<PathBuf>, source: std::io::Error) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_xp_range_keeps_one_header() {
+        let half = |id: u32| {
+            format!(
+                "# spectral = 400.0\n\t410.0 // points\nsource_id,ra,dec,phot_g_mean_mag,flux\n{id},1.0,2.0,10.0,\"[1.0, 2.0]\"\n"
+            )
+        };
+        let (first, second) = (half(1), half(2));
+        let joined = format!("{first}{}", xp_rows(&second));
+        let spectra = parse_gaia_xp(&joined).unwrap();
+        assert_eq!(
+            spectra
+                .iter()
+                .map(|star| star.source_id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(xp_rows("# only a comment\n"), "");
+    }
+
+    #[test]
+    fn gavo_xp_spectra_are_read_with_their_wavelengths() {
+        // GAVO's CSV: the wavelengths in a comment that runs onto lines
+        // starting with a tab, then the header, then a quoted array per row.
+        let csv = "# spectral = 400.0 410.0\n\t420.0 // Spectral points at which flux is sampled\n\
+                   source_id,ra,dec,phot_g_mean_mag,phot_bp_mean_mag,phot_rp_mean_mag,flux\n\
+                   3017363994611276032,83.79,-5.39,12.9,13.3,11.8,\"[1.0e-16, 2.0e-16, 3.0e-16]\"\n\
+                   42,83.80,-5.40,13.5,,,\"[1.0, 2.0]\"\n\
+                   43,83.81,-5.41,,14.0,13.0,\"[1.0, 2.0, 3.0]\"\n";
+        let spectra = parse_gaia_xp(csv).unwrap();
+        // The second row's spectrum is short and the third has no G.
+        assert_eq!(spectra.len(), 1);
+        let star = &spectra[0];
+        assert_eq!(star.source_id, 3017363994611276032);
+        assert_eq!(star.wavelengths_nm, vec![400.0, 410.0, 420.0]);
+        assert_eq!(star.flux, vec![1.0e-16, 2.0e-16, 3.0e-16]);
+        assert_eq!(star.bp, Some(13.3));
+        assert!(parse_gaia_xp("source_id,ra\n1,2\n").is_err());
+    }
 
     #[test]
     fn gaia_distances_parse_with_and_without_parallaxes() {

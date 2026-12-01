@@ -559,11 +559,13 @@ exposes the **superset** of what both apps need.
   days from the exposure by default). Release the catalog with
   `seiza_satellite_catalog_free`. Python's `SatelliteCatalog` is the twin.
 - **Versions** — `seiza_core_version` gives the library release.
-  `seiza_stacking_output_version` and `seiza_stretch_output_version` give the
-  `seiza-stacking` and `seiza-stretch` crate versions, not Seiza releases,
-  whose stacking and stretch output this library reproduces; key
-  cached stacks, masters and stretched images on those, since they move only
-  when output changes. Python's `__version__`, `STACKING_OUTPUT_VERSION` and
+  `seiza_stacking_output_version`, `seiza_compose_output_version` and
+  `seiza_stretch_output_version` give the `seiza-stacking`, `seiza-compose`
+  and `seiza-stretch` crate versions, not Seiza releases, whose stacking,
+  color composition and stretch output this library reproduces; key cached
+  stacks, masters, color pictures and stretched images on those, since they
+  move only when output changes. Python's `__version__`,
+  `STACKING_OUTPUT_VERSION`, `COMPOSE_OUTPUT_VERSION` and
   `STRETCH_OUTPUT_VERSION` are the twins.
 - **Memory** — `seiza_string_free`.
 
@@ -1106,6 +1108,14 @@ cargo build -p seiza-cabi --release
 ```
 
 Consumers link the artifact for their platform and include `seiza_cabi.h`.
+
+`seiza_color_split_rgb(rgb, width, height, red, green, blue, error_out)` writes
+the three planes of a linear one-shot-color stack as mono images.
+`seiza_color_unmix_lines_json(rgb, width, height, request_json, lines,
+error_out)` separates the emission lines a dual-band filter passes: the request
+holds `responses`, the sensor's `red`, `green` and `blue` shares of each line,
+and optionally `noise` and `sky`; `lines` receives one mono image per response,
+and the returned JSON report gives the weights, noise and sky levels used.
 
 `seiza_color_stretch_rgb_stars(original, starless, output, width, height, amount,
 error_out)` extracts a linear RGB residual and writes a separately stretched

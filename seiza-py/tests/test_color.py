@@ -358,3 +358,24 @@ def test_independent_linear_star_stretch_and_screen() -> None:
             seiza.stretch_rgb_stars(original, starless, amount)
     with pytest.raises(ValueError):
         seiza.screen_rgb_star_layer(nebula, stars, 1.1)
+
+
+def test_one_shot_color_stack_splits_into_planes_and_lines() -> None:
+    ha, oiii = (1.0, 0.1, 0.05), (0.05, 1.0, 0.6)
+    lines_in = np.array([[100.0, 50.0], [300.0, 20.0]])
+    stack = (10.0 + lines_in @ np.array([ha, oiii])).astype(np.float32)[np.newaxis]
+    red, green, blue = seiza.split_rgb(stack)
+    np.testing.assert_array_equal(red, stack[..., 0])
+    np.testing.assert_array_equal(green, stack[..., 1])
+    np.testing.assert_array_equal(blue, stack[..., 2])
+    responses = [dict(zip(("red", "green", "blue"), line)) for line in (ha, oiii)]
+    lines, report = seiza.unmix_lines(stack, responses, noise=(1, 1, 1), sky=(10, 10, 10))
+    np.testing.assert_allclose(lines[0], [[110, 310]], atol=1e-3)
+    np.testing.assert_allclose(lines[1], [[60, 30]], atol=1e-3)
+    assert len(report["weights"]) == 2 and report["lineSky"] == [10.0, 10.0]
+    with pytest.raises(ValueError):
+        seiza.unmix_lines(stack, [])
+    with pytest.raises(ValueError):
+        seiza.unmix_lines(stack, [responses[0], responses[0]], noise=(1, 1, 1))
+    with pytest.raises(ValueError):
+        seiza.split_rgb(stack[..., 0])

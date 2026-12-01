@@ -24,6 +24,11 @@ STACKING_OUTPUT_VERSION: str
 """The ``seiza-stacking`` crate version, not the Seiza release, whose stacking,
 master building and registration output this build reproduces. Key cached stacks and masters on it rather than on
 ``__version__``: it moves only when that output changes."""
+COMPOSE_OUTPUT_VERSION: str
+"""The ``seiza-compose`` crate version, not the Seiza release, whose color
+composition, color calibration, narrowband balance and star layer output this
+build reproduces. Key cached color pictures on it as well as on
+``STACKING_OUTPUT_VERSION``: it moves only when that output changes."""
 STRETCH_OUTPUT_VERSION: str
 """The ``seiza-stretch`` crate version, not the Seiza release, whose stretch
 output this build reproduces. Key cached stretched images on it; it moves only
@@ -483,6 +488,7 @@ class FrameSignature:
 
 class MatchTolerances:
     allow_flat_gain_offset_mismatch: bool
+    allow_flat_telescope_mismatch: bool
     exposure_seconds: float
     exposure_fraction: float
     dark_temperature_c: float
@@ -502,6 +508,7 @@ class MatchTolerances:
         flat_session_seconds: int | None = None,
         light_rotation: float | str | None = None,
         allow_flat_gain_offset_mismatch: bool = False,
+        allow_flat_telescope_mismatch: bool = False,
     ) -> None: ...
 
 class FrameCalibrationState:
@@ -1756,6 +1763,7 @@ def fit_background(
     image: npt.NDArray[np.float32],
     *,
     mask: npt.NDArray[np.bool_] | None = None,
+    reference: npt.NDArray[np.float32] | None = None,
     model: str = "polynomial",
     degree: int = 2,
     ridge: float = 1.0e-8,
@@ -1763,6 +1771,9 @@ def fit_background(
     max_control_points: int = 192,
     allow_radial_basis: bool = False,
     minimum_improvement: float = 0.12,
+    scale: float = 0.125,
+    smoothness: float = 0.5,
+    protection: float = 1.0,
     samples_per_axis: int = 12,
     sample_radius: int | None = None,
     search_steps: int = 4,
@@ -2263,6 +2274,8 @@ def stretch(
     symmetry_point: float = 0.0,
     protect_shadows: float = 0.0,
     protect_highlights: float = 1.0,
+    headroom_start: float | None = None,
+    headroom_strength: float = 1.0,
     target_median: float | None = None,
     shadows_clip: float = -2.8,
     black_point_sigma: float | None = 2.7,
@@ -2298,6 +2311,8 @@ def resolve_stretch(
     symmetry_point: float = 0.0,
     protect_shadows: float = 0.0,
     protect_highlights: float = 1.0,
+    headroom_start: float | None = None,
+    headroom_strength: float = 1.0,
     target_median: float | None = None,
     shadows_clip: float = -2.8,
     black_point_sigma: float | None = 2.7,
@@ -2494,6 +2509,17 @@ def reproject(
     interpolation: Literal["bilinear", "lanczos3"] = "bilinear",
     antialias: bool = True,
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]: ...
+def resample_affine(
+    image: npt.NDArray[np.float32],
+    matrix: tuple[tuple[float, float], tuple[float, float]],
+    width: int,
+    height: int,
+    *,
+    translation_x: float = 0.0,
+    translation_y: float = 0.0,
+    interpolation: Literal["bilinear", "lanczos3"] = "lanczos3",
+    fill: float = ...,
+) -> npt.NDArray[np.float32]: ...
 def probe_frame(path: str | Path) -> FrameProbe: ...
 def plan_calibration(
     kind: str,
@@ -2661,11 +2687,42 @@ def remove_structures(
 ) -> npt.NDArray[np.float64]: ...
 
 SOLAR_BP_RP: float
+SPECTRAL_CURVE_NAMES: list[str]
+
+def spectral_star_temperature(bp_rp: float) -> float: ...
+
+class SpectralPassband(TypedDict):
+    # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
+    filter: str | Sequence[tuple[float, float]]
+    sensor: str | Sequence[tuple[float, float]]
+    line_nm: NotRequired[float]
+
+class XpSpectrum(TypedDict):
+    source_id: int
+    # The star's J2016.0 position, which finds a gaia row without a
+    # "source_id", such as the offline catalog's.
+    ra: NotRequired[float]
+    dec: NotRequired[float]
+    # Nanometres, increasing, and the flux per nanometre at each.
+    wavelengths: Sequence[float]
+    flux: Sequence[float]
+
+class SpectralModel(TypedDict):
+    # One passband per channel, in the image's channel order.
+    passbands: Sequence[SpectralPassband]
+    # "star" (the default) or "equal_line_flux".
+    white: NotRequired[Literal["star", "equal_line_flux"]]
+    # The spectrum of a star without an XP spectrum: "gaia_black_body"
+    # (the default) or "dwarf_sequence".
+    stars: NotRequired[Literal["gaia_black_body", "dwarf_sequence"]]
+    # Gaia XP spectra, matched to the gaia rows by their "source_id".
+    xp_spectra: NotRequired[Sequence[XpSpectrum]]
 
 class ColorCalibration:
     gains: tuple[float, float, float]
     offsets: tuple[float, float, float]
     background: tuple[float, float, float]
+    model: str
     red_fit: dict[str, float]
     blue_fit: dict[str, float]
     white_bp_rp: float
@@ -2673,6 +2730,7 @@ class ColorCalibration:
     aperture_correction: tuple[float, float, float]
     stars_offered: int
     stars_measured: int
+    stars_with_spectra: int
     measurements: list[dict[str, Any]]
     def apply(self, image: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]: ...
 
@@ -2686,6 +2744,10 @@ def gaia_photometry_catalog_cone(
     radius_deg: float,
     max_mag: float = 15.0,
 ) -> list[dict[str, float | None]]: ...
+def gaia_spectra_catalog(
+    path: str | Path, wcs: Wcs, width: int, height: int
+) -> list[XpSpectrum]: ...
+def gaia_black_body_temperature(bp_rp: float) -> float: ...
 def read_photo_metadata(
     path: str | Path, width: int | None = None, height: int | None = None
 ) -> dict[str, Any]: ...
@@ -2702,6 +2764,7 @@ def calibrate_color(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> ColorCalibration: ...
 
 class ColorCalibrationOutcome:
@@ -2730,6 +2793,7 @@ def calibrate_color_image(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> tuple[npt.NDArray[np.float32], ColorCalibrationOutcome]: ...
 def calibrate_and_stretch(
     image: npt.NDArray[np.float32],
@@ -2747,10 +2811,29 @@ def calibrate_and_stretch(
     minimum_stars: int = 20,
     neutralize_background: bool = True,
     calibrator_max_g: float | None = None,
+    spectral: SpectralModel | None = None,
 ) -> CalibratedStretch: ...
 def neutralize_clipped(
     image: npt.NDArray[np.float32], clipped: npt.NDArray[np.float32]
 ) -> npt.NDArray[np.float32]: ...
+
+# JPEG files of finished pictures. A picture is a (height, width, 3) float32
+# array; `profile` is the bytes of an ICC profile to embed.
+def save_jpeg(
+    path: str | Path,
+    image: npt.NDArray[np.float32],
+    quality: int = 95,
+    profile: bytes | None = None,
+) -> None: ...
+def save_gain_map_jpeg(
+    path: str | Path,
+    image: npt.NDArray[np.float32],
+    quality: int = 95,
+    map_quality: int = 90,
+    profile: bytes | None = None,
+) -> float: ...
+def srgb_encode(linear: float) -> float: ...
+def srgb_decode(signal: float) -> float: ...
 
 # Flat sessions and their dust. Planes are 2-D float32 arrays; results are
 # dicts of the core's own JSON, as the C ABI's seiza_flat_* and seiza_dust_*
@@ -2861,7 +2944,25 @@ def screen_rgb_stars_reduced(
     nebula: npt.NDArray[np.float32], original: npt.NDArray[np.float32],
     starless: npt.NDArray[np.float32], reduction: float,
 ) -> npt.NDArray[np.float32]:
-    """Screen a linked RGB star layer reduced toward one-pixel erosion; inputs unchanged."""
+    """Screen an RGB star layer with each star drawn smaller; inputs unchanged."""
+    ...
+
+
+def split_rgb(
+    image: npt.NDArray[np.float32],
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """The red, green and blue planes of a linear one-shot-color stack, each a mono array."""
+    ...
+
+
+def unmix_lines(
+    image: npt.NDArray[np.float32],
+    responses: Sequence[Mapping[str, float]],
+    *,
+    noise: tuple[float, float, float] | None = None,
+    sky: tuple[float, float, float] | None = None,
+) -> tuple[list[npt.NDArray[np.float32]], dict[str, Any]]:
+    """Separate the emission lines a dual-band filter passes from a linear one-shot-color stack."""
     ...
 
 
@@ -3354,6 +3455,7 @@ class CalibrationTolerances(TypedDict):
     focal_length_mm: float
     flat_session_seconds: int
     allow_flat_gain_offset_mismatch: NotRequired[bool]
+    allow_flat_telescope_mismatch: NotRequired[bool]
     light_rotation: NotRequired[CalibrationLightRotation]
 
 class CalibrationMasterRecipe(TypedDict):

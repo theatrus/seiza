@@ -374,6 +374,25 @@ filter-curve method and Seiza's BP−RP fit agree within 0.7% when given the sam
 fluxes. The fluxes differ instead. For 60 isolated stars SPCC's PSF photometry
 reports R/G 0.712, while apertures from 4 to 36 px all give 0.667–0.697.
 
+Given the channels' filter and sensor curves, the calibration is
+spectrophotometric: each star's colours are predicted through the curves, and
+the stars fix only each channel's scale. Name the curves Seiza ships:
+
+```
+seiza color-calibrate stack.fits --output stack-cc.fits --sensor sony-imx571 \
+  --filters chroma-27041-red,chroma-27042-green,chroma-27043-blue
+```
+
+For a narrowband image, `--lines` gives each channel's emission line in
+nanometres; the gains then render lines of equal flux equal instead of a
+star:
+
+```
+seiza color-calibrate sho.fits --output sho-cc.fits --sensor sony-imx571 \
+  --filters chroma-27009-sii-3nm,chroma-27001-ha-3nm,chroma-27006-oiii-3nm \
+  --lines 671.6,656.28,500.7
+```
+
 To see the result, add a display image. The calibrated colours are
 stretched with a linked Auto-MTF unless `--stretch` gives another stretch, as
 JSON or a file of it (one stage, or an array of stages applied in order):
@@ -411,6 +430,21 @@ cp ~/gaia-photometry/stars-gaia-photometry.bin ~/.local/share/seiza/catalogs/
 The two steps are also available on their own: `seiza download-data
 gaia-photometry --output chunks [--archive esa|gavo]` and `seiza build-data
 gaia-photometry --input chunks --output stars-gaia-photometry.bin`.
+
+A spectral calibration (`--filters` and `--sensor`) also predicts stars to
+G 13 from their own Gaia XP spectra when the optional spectra catalog is
+installed, or given with `--gaia-spectra`; the report then says how many
+stars used them. Seiza hosts a prebuilt copy (716 MB, from Gaia DR3 under
+the same licence):
+
+```
+seiza setup --preset solver-lite --gaia-spectra
+seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
+```
+
+To build it yourself: `seiza download-data gaia-spectra --output raw/gaia-xp`
+(about 4 GB from GAVO, resumable) and `seiza build-data gaia-spectra --input
+raw/gaia-xp --output stars-gaia-spectra.bin`.
 
 ## Learned models (experimental)
 
@@ -794,6 +828,8 @@ changed:
 | `--reference-image PATH` | none | Use a common FITS/XISF reference for separate channel stacks, including `--reintegrate` and `--drizzle`. Sets only the alignment grid and WCS. `--reference auto\|first` selects a light within this channel for normalization and noise weighting. No external-reference pixels are integrated unless its path is also listed as a light. |
 | `--max-canvas-megasamples` | `256` | Largest canvas `expand` may grow, in millions of samples (pixels times color channels). A run peaks at about 40 bytes per sample, so the default allows about 10 GB. |
 | `--min-overlap` | `0.60`, or `0.05` with `expand` | Expansion requires this fraction of the smaller finite footprint to overlap the growing template. Fixed canvases measure coverage of the reference grid. |
+| `--max-rotation DEGREES` | `10` | Largest rotation, from 0 to 180 degrees, a frame may lie from the reference or its meridian flip. `180` admits lights from a camera turned to any angle between sessions onto the reference grid, keeping its WCS and allowing `--drizzle`; matching, residual and scale checks still guard against a false placement. `expand` always admits any rotation and refuses this flag. |
+| `--min-normalization-gain`, `--max-normalization-gain` | `0.25`, `4.0` | The normalization gain, anywhere in a frame's map, a frame must stay within. A sub with twice the reference's exposure needs a gain near 0.5 before any filter or sky difference, so projects mixing sub lengths or filter generations may need a wider range, such as `0.05` to `20`; inverse-noise weighting still down-weights noisier frames. |
 | `--registration-model similarity\|affine\|quadratic` | `quadratic` | After the similarity match, fit a polynomial to up to 2 000 stars to follow lens distortion. A frame with too few stars keeps its similarity. Under `expand`, each panel's first frame is placed through the lens the panels' overlaps measure (see below). |
 | `--normalization none\|global\|local\|local-background` | `local-background`; `global` with `--reference expand` | `local-background` keeps one gain per channel, measured from star photometry, and matches each tile's background to the reference's, so frames whose sky gradients differ leave no seams where coverage changes. `local` also fits a gain per tile. An expanded canvas defaults to `global`; see [Expanding beyond the reference frame](#expanding-beyond-the-reference-frame). |
 | `--local-tile-size` | `256` | Tile size for `local` and `local-background`. |
@@ -1182,6 +1218,18 @@ flat shot at a different gain or offset, provided it was calibrated with
 matching flat-darks and records `DARKSUB=T`. The default still rejects these
 mismatches. The flag does not relax bias/dark matching or any other flat checks.
 
+Telescope names (`TELESCOP`) are free text from the capture software's
+equipment profile. They match ignoring case, with each run of spaces,
+underscores, `?` and non-ASCII characters read as one space, so a flat
+recording `William?Optics Pleiades?111` (the profile name's non-ASCII spaces
+as the FITS header wrote them) matches lights recording `William Optics
+Pleiades 111`. When the profile was renamed between the lights and the flats,
+`--allow-flat-telescope-mismatch` accepts a flat with another telescope name;
+use it only when the flat was shot through the same optics. Focal length,
+filter and rotator checks still apply, and the report records it under
+`calibration.allow_flat_telescope_mismatch`. In Python, set
+`MatchTolerances(allow_flat_telescope_mismatch=True)`.
+
 `seiza stack` refuses a master flat whose rotator angle differs from a
 light's by more than 2 degrees. When the flats or the lights recorded a
 placeholder instead of a rotator reading, such as the 0 N.I.N.A. records when
@@ -1274,6 +1322,31 @@ Output preserves signed linear samples and missing coverage, carries
 It is not pure line flux: broadband filters can transmit emission themselves.
 No clipping, pedestal, filter-throughput correction or LRGB blending is applied.
 See [the fit contract and defaults](../seiza-stacking/README.md#continuum-fitting-and-signed-residuals).
+
+### Channel stacks from a color camera's stack
+
+`seiza color bands` turns a linear one-shot-color stack into mono channel
+stacks, which `seiza color rgb` and `seiza color narrowband` then compose:
+
+```
+seiza color bands --input osc.fits --output r.fits g.fits b.fits
+
+seiza color bands --input osc.fits --lines ha,oiii \
+  --output ha.fits oiii.fits --report lines.json
+
+seiza color bands --input osc.fits --lines ha,oiii \
+  --response 1,0.11,0.07 --response 0.045,1,0.63 --output ha.fits oiii.fits
+```
+
+Without `--lines` the three planes become red, green and blue. With it, the
+lines a dual-band filter passes (`ha`, `oiii`, `sii`) are separated by the
+sensor's response to each, weighted by each plane's noise. The responses are
+those of a Sony IMX571 color sensor unless `--response red,green,blue` is
+given once per line. `--noise` and `--sky` take the planes' noise and sky
+levels, which are otherwise measured from the stack. Each output keeps the
+stack's WCS and observation headers, with `FILTER` set to its channel, and
+drops the Bayer headers. See
+[the design](../docs/design/dual-band-extraction.md).
 
 ### Color composition
 
@@ -1465,6 +1538,8 @@ seiza download-data prebuilt --output data \
   --file stars-deep-gaia20.bin --file blind-gaia16.idx
 # The optional Gaia photometry catalog for colour calibration is explicit too.
 seiza download-data prebuilt --output data --file stars-gaia-photometry.bin
+# So is the Gaia XP spectra catalog for spectral colour calibration.
+seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
 # So are distances to deep-sky objects (or: seiza setup --object-distances).
 seiza download-data prebuilt --output data --file object-distances.bin
 ```
@@ -1659,7 +1734,10 @@ shifts samples by its clipping points as N.I.N.A. does, so `--shadows 0.2
 rescales, as PixInsight's HistogramTransformation does, and
 reads the curve from a 24-bit table. The `ghs`
 subcommand exposes the deterministic GHS parameters; informed automatic
-selection can be layered over it later. RGB may use `linked`, `unlinked`, or
+selection can be layered over it later. Its `--headroom-start` and
+`--headroom-strength` are the stretch's HDR settings, which shape the curve
+above SDR white where a host draws it into an HDR picture; this command
+writes an SDR image, which is the same with or without them. RGB may use `linked`, `unlinked`, or
 `luminance-preserving` analysis/application.
 Stretching is never applied to linear stack output unless this command or a
 library caller explicitly requests it. See the
@@ -1717,6 +1795,11 @@ coverage gaps and records kernels. It requires original saturation evidence.
 The target must be at least every measured width, at most 32 pixels. Held-out
 pixel validation still checks core/halo cancellation. A reused saved plan
 replays the exact preparation.
+
+Add `"target":"starless"` when the saved plan will be subtracted from starless
+images: the pixel check is then reported and does not refuse the fit. Such a
+plan cannot be written with `--output`, which subtracts it from the inputs
+given, and those still have their stars; save it with `--save-plan` instead.
 
 `seiza color balance --star-mask-radius 8` excludes detected stars from display
 balance statistics. `seiza color reduce-green --input mapped.fits --output

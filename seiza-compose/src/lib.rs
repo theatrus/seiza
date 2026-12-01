@@ -1,0 +1,96 @@
+//! Color composition for astrophotography: mono stacks combined into a
+//! color picture.
+//!
+//! - [`combine_rgb`], [`combine_lrgb`], [`combine_narrowband`] and their
+//!   relatives compose registered channels, with the palettes, LRGB
+//!   luminance and Foraxx blends in [`NarrowbandPalette`]; [`ColorCrop`]
+//!   trims the result to the area every channel covers.
+//! - [`calibrate_color`] and its relatives balance RGB against Gaia
+//!   photometry.
+//! - [`balance_narrowband`] balances narrowband lines, and
+//!   [`stretch_rgb_stars`] and [`screen_rgb_stars`] put stars back over a
+//!   starless picture.
+//! - [`split_rgb`] and [`unmix_lines`] turn a one-shot-color stack into
+//!   channel stacks: red, green and blue, or the emission lines a dual-band
+//!   filter passes.
+//! - [`write_color_fits_f32`] writes a composition as FITS.
+//! - [`picture::Picture`] describes any color picture as layers, masks and
+//!   finishing steps, and [`render::render`] renders one in tiles: the one
+//!   compositor every composition and every host draws through.
+//! - [`tone::Tone`], [`curve::ToneCurve`], [`grade::ColorMixer`] and
+//!   [`grade::ColorGrading`] are finishing steps modeled on Camera Raw's
+//!   and Lightroom's panels.
+//! - [`multiscale::Multiscale`] is a finishing step that moves a picture's
+//!   large-scale brightness and keeps its detail: Multiscale HDR, and HDR
+//!   to SDR.
+//! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
+//!   finishing steps too: Temperature and Tint, and a sharpening of the
+//!   luminance.
+//! - [`picture::LinearGradient`] and [`picture::RadialGradient`] are parts
+//!   of a painted mask, beside brush strokes.
+//!
+//! The channels are [`seiza_stacking::LinearImage`]s, as stacking makes
+//! them, and calls return [`seiza_stacking::Error`].
+//!
+//! # Output version
+//!
+//! [`OUTPUT_VERSION`] names the release of this crate whose output a build
+//! reproduces. A host that caches compositions keys them on it.
+
+mod color;
+mod color_calibration;
+mod crop;
+pub mod curve;
+mod fits;
+#[cfg(feature = "gpu")]
+pub mod gpu;
+pub mod grade;
+pub mod heal;
+pub mod multiscale;
+mod narrowband_balance;
+mod osc;
+pub mod picture;
+pub mod render;
+pub mod sharpen;
+pub mod space;
+pub mod spectral;
+mod star_reduction;
+mod star_stretch;
+pub mod tone;
+pub mod white_balance;
+
+pub(crate) use seiza_stacking::{AffineTransform, Result};
+/// The types this crate's functions take and give, so a caller needs no
+/// other crate to name them.
+pub use seiza_stacking::{Error, LinearImage, ReferenceRegion};
+
+/// The release of this crate whose composition output a build reproduces.
+/// It moves to the next minor version when a change alters any output, and
+/// `tests/output_version.rs` holds it to recorded results.
+pub const OUTPUT_VERSION: &str = "0.3.0";
+
+pub use color::{
+    ColorComposition, ColorNormalization, ColorOptions, ColorTransfer, ForaxxOptions,
+    LrgbLuminance, NarrowbandMatrix, NarrowbandMix, NarrowbandPalette, RgbLuminance, combine_lrgb,
+    combine_narrowband, combine_narrowband_matrix, combine_rgb, combine_super_lrgb,
+    combine_super_rgb,
+};
+pub use color_calibration::{
+    CalibratedStretch, ColorCalibration, ColorCalibrationModel, ColorCalibrationOptions,
+    ColorCalibrationOutcome, ColorCalibrationSkip, ColorCalibrationSkipReason, ColorFit,
+    ColorReferenceStar, ColorStarMeasurement, GaiaColorSource, GaiaColors, GaiaSpectra,
+    SOLAR_BP_RP, SPECTRUM_MATCH_ARCSEC, apply_color_gains, calibrate_and_stretch, calibrate_color,
+    calibrate_color_image, identify_sources, neutralize_clipped, place_gaia_sources,
+    spectra_from_catalog, transform_wcs,
+};
+pub use crop::{
+    ChannelCoverage, ChannelSamples, ColorCrop, CropReport, covered_region, crop_report,
+};
+pub use fits::write_color_fits_f32;
+pub use narrowband_balance::{
+    NarrowbandBalanceOptions, NarrowbandBalanceReport, NarrowbandChannelBalance,
+    balance_narrowband, cross_erosion, screen_rgb_stars, screen_rgb_stars_reduced,
+};
+pub use osc::{LineResponse, LineUnmix, LineUnmixOptions, LineUnmixReport, split_rgb, unmix_lines};
+pub use star_reduction::StarPatches;
+pub use star_stretch::{screen_rgb_star_layer, stretch_rgb_stars};

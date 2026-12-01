@@ -585,6 +585,37 @@ When the output is coarser than the source, `antialias=True` (the default)
 averages `ceil(output scale / source scale)` samples a side per pixel, up to
 16, rather than aliasing. It runs on the CPU.
 
+## Turn, flip or scale a picture
+
+`seiza.resample_affine` resamples an image through an affine transform: a
+turn, a flip, a shift, a scale or any mix of them. It suits a finished
+picture, stretched onto 0 to 1 or with highlights above 1, as well as linear
+data, because it measures no noise and compares no sample with zero.
+
+```python
+import math
+
+angle = math.radians(7.5)
+cosine, sine = math.cos(angle), math.sin(angle)
+height, width = picture.shape[:2]
+middle_x, middle_y = (width - 1) / 2, (height - 1) / 2
+turned = seiza.resample_affine(
+    picture, ((cosine, -sine), (sine, cosine)), width, height,
+    translation_x=middle_x - (cosine * middle_x - sine * middle_y),
+    translation_y=middle_y - (sine * middle_x + cosine * middle_y),
+    fill=0.0,
+)
+```
+
+A source pixel `(x, y)` lands at `(a x + b y + translation_x, c x + d y +
+translation_y)`, with `matrix` `((a, b), (c, d))`, as `Wcs.transformed` takes
+it. `interpolation="lanczos3"`, the default, reads the 6 x 6 nearest samples
+and limits the result to their range, so a bright star gets no dark ring;
+`"bilinear"` reads the four nearest. A quarter turn, a flip or a whole-pixel
+shift keeps every sample exactly. `fill` is the value outside the source, NaN
+by default. The kernel does not widen for a transform that shrinks the
+picture, so a large reduction aliases. It runs on the CPU.
+
 ## Objects in a solved field
 
 `field_objects` lists the catalogued objects in a solved image: deep-sky
@@ -696,6 +727,19 @@ corrected = model.correct(stack)                 # additive subtraction
 illumination_corrected = model.correct(stack, mode="divide")
 partial = model.correct(stack, strength=0.6)      # tune without refitting
 background = model.render()                      # explicit full-size model
+```
+
+`model="multiscale"` models the background from the whole frame down to
+`scale`, a fraction of the longest side (default an eighth), and passes under
+stars and objects smaller than each scale; `smoothness` and `protection` run
+from 0 to 1. With `reference`, an image of the same sky registered to the
+same pixel grid that has no gradient of its own, the model is fitted to what
+the image has and the reference has not, and `scale` can be much smaller:
+
+```python
+model = seiza.fit_background(stack, model="multiscale", scale=0.125)
+model = seiza.fit_background(stack, model="multiscale", scale=1 / 32, reference=survey)
+print(model.diagnostics["reference_scale"])      # reference to image brightness
 ```
 
 Fitting uses deterministic low-noise sample windows, robust sample rejection,
@@ -934,6 +978,31 @@ the fits use, `rejection_sigma` (default 3) their outlier rejection,
 magnitudes brighter than the faintest row given). `calibration.measurements`
 lists every star measured, with its position, `g`, `bp_rp`, R, G, B `flux`,
 and `used`, whether the red and the blue fit kept it.
+
+`spectral=` makes the calibration spectrophotometric: each star's colours are
+predicted through the channels' filter and sensor curves, and the fits find
+only each channel's scale (`calibration.model` is then `"spectral"`, and each
+fit's slope is 0). Name a curve from `seiza.SPECTRAL_CURVE_NAMES` or give
+`[nanometres, value]` points:
+
+```python
+spectral = {"passbands": [
+    {"filter": "chroma-27041-red", "sensor": "sony-imx571"},
+    {"filter": "chroma-27042-green", "sensor": "sony-imx571"},
+    {"filter": "chroma-27043-blue", "sensor": "sony-imx571"},
+]}
+calibration = seiza.calibrate_color(rgb, wcs, gaia, spectral=spectral)
+```
+
+For narrowband channels, give each passband a `line_nm` and set
+`"white": "equal_line_flux"`, so lines of equal flux record equally.
+A star is modelled as the black body of its Gaia colour:
+`seiza.gaia_black_body_temperature(bp_rp)` gives its temperature, and
+`seiza.spectral_star_temperature(bp_rp)` the main-sequence temperature used
+when `"stars": "dwarf_sequence"`. With the optional `stars-gaia-spectra.bin`
+installed, `seiza.gaia_spectra_catalog(path, wcs, width, height)` reads the
+Gaia XP spectra of an image's stars; pass them as `"xp_spectra"` and those
+stars are predicted from their own spectra.
 
 `calibrate_color_image` and `calibrate_and_stretch` place the Gaia stars
 themselves, from rows or the offline catalog, and never fail because
@@ -1314,6 +1383,16 @@ The option also permits selecting different-gain flats in `plan_calibration`,
 but never mixes different gains within one master or relaxes dark-flat
 selection. Saved contexts and reintegration retain the policy.
 
+Telescope names (`TELESCOP`) are free text from the capture software's
+equipment profile. They match ignoring case, with each run of spaces,
+underscores, `?` and non-ASCII characters read as one space, so
+`William?Optics Pleiades?111` (a profile name's non-ASCII spaces as a FITS
+header writes them) matches `William Optics Pleiades 111`. After a profile
+was renamed, opt in with `MatchTolerances(allow_flat_telescope_mismatch=True)`
+once you know the flat was shot through the same optics. Focal length,
+filter and rotator checks still apply, flats averaged into one master must
+still agree with each other, and saved contexts retain the policy.
+
 `StackOptions(maximum_registration_rms=2.0)` sets an absolute registration
 limit in original sensor pixels. There is no running-median RMS gate.
 Plate-solve RMS measures a different fit and does not establish that a
@@ -1668,7 +1747,13 @@ preview = seiza.stretch(linear_rgb, model="layered", target_background=0.15,
 
 Available models are `identity`, `linear`, `asinh`, `percentile-asinh`, `mtf`,
 `ht`, manual `ghs`, `auto-mtf`, `median-anchor`, and `layered`; color strategies are `linked`,
-`unlinked`, and `luminance-preserving`. `mtf` and `ht` both take `shadows`,
+`unlinked`, and `luminance-preserving`. `ghs` also takes `headroom_start`
+(`None` by default) and `headroom_strength` (1 by default), its HDR settings:
+the input between black and white where the curve leaves its SDR shape for
+an HDR picture's headroom, and the share of that headroom the brightest
+sample reaches. A resolved stretch's `to_dict()` holds them for a host that
+draws the curve into a headroom; the arrays `stretch` returns are 0 to 1 and
+the same with or without them. `mtf` and `ht` both take `shadows`,
 `midtone` and `highlights`. `mtf` shifts samples as N.I.N.A. does, the MTF of
 `value - shadows + 1 - highlights`, so shadows 0.2 with highlights 0.8 gives
 the same output as 0 with 1. `ht` clips and rescales as PixInsight's
@@ -2342,9 +2427,14 @@ broadening on copies. Omit `target_fwhm` to choose 1.05 times the broadest measu
 profile. The plan records raw/prepared revisions and kernels;
 `subtract_continuum` replays them on the original arrays. Saturation evidence
 is still required for every original input. Held-out pixel validation defaults
-to `max_pixel_residual=0.15` and remains mandatory for automatic host use.
+to `max_pixel_residual=0.15` and remains mandatory for automatic host use when
+the plan is subtracted from images that still have their stars.
 The result's `pixelValidation` report distinguishes cores/halos from aperture
-flux error. Gaussian matching can still fail this check.
+flux error. Gaussian matching can still fail this check. When the plan will be
+subtracted from starless images, pass `photometry_options={"target": "starless"}`:
+the check still runs and its report (with `target: "starless"`) is kept, but a
+failed check does not refuse the fit, since a starless image has no stars to
+leave cores or halos. The weights are still fitted on the images with stars.
 
 `balance_narrowband(..., star_mask_radius=8)` excludes star circles from curve
 statistics while preserving image coverage. `None` includes stars.
@@ -2389,9 +2479,11 @@ and maximum profile error.
 
 `screen_rgb_stars_reduced(nebula, original, starless, reduction)` returns display
 RGB with a reduced screen-star layer. Reduction 0 preserves ordinary screen
-recombination; 1 uses full one-pixel cross erosion of star intensity. A shared
-RGB gain preserves star-layer color ratios, while invalid neighbours/borders
-retain the unreduced layer. The inputs and starless nebula are unchanged.
+recombination. Above 0, each star of the extracted layer is drawn again
+smaller about its center, half its size at 1, from its own samples, so it
+keeps its profile and colors; bright cores are dimmed more than faint stars,
+and the faintest stars fade out. Missing coverage masks whole pixels. The
+inputs and starless nebula are unchanged.
 This changes display prominence/apparent size, not linear or PSF measurements.
 
 Calibrated export requires `continuumCoefficients` (Python alias
@@ -2400,6 +2492,18 @@ order. Residual zero-level calibration depends on these weights. A changed
 fit/manual weight is rejected even when the raw source revisions are unchanged;
 update the explicit zero levels and snapshots after recalibration. Reports and
 cache identities retain the snapshots.
+
+`split_rgb(image)` returns the red, green and blue planes of a **linear**
+one-shot-color stack as three mono arrays: channel stacks for the color
+composition functions. `unmix_lines(image, responses, noise=None, sky=None)`
+separates the emission lines a dual-band filter passes instead. Each response
+is a mapping of the sensor's `red`, `green` and `blue` shares of one line, such
+as `{"red": 1.0, "green": 0.11, "blue": 0.07}` for H-alpha and
+`{"red": 0.045, "green": 1.0, "blue": 0.63}` for OIII on a Sony IMX571. It
+returns `(lines, report)`: one mono array per response, and the `weights`,
+`noise`, `sky`, `lineSky` and `lineNoise` it used. `noise` and `sky` are
+measured from the stack unless given, three numbers each. The result is linear
+and signed, and a pixel uncovered in any plane is uncovered in every line.
 
 `stretch_rgb_stars(original, starless, amount=5)` takes an aligned **linear** RGB
 original and its linear starless result, extracts the residual, and returns

@@ -19,8 +19,27 @@ use thiserror::Error;
 
 use seiza_stats::NORMAL_MAD_SCALE;
 
+mod core_compression;
+mod hdr_tail;
 mod layered;
-pub use layered::{LayeredParams, ResolvedLayered};
+pub use core_compression::{CoreCompression, ResolvedCore};
+pub use hdr_tail::{HdrTail, HdrTailParams, extended_srgb_decode, extended_srgb_encode};
+pub use layered::{
+    CORE_FLOOR, CORE_KNEE_WIDTH, DRC_KNEE, LayeredHdr, LayeredHdrParams, LayeredMaps,
+    LayeredParams, MAP_REDUCTION, MAX_DETAIL_GAIN, MapSample, ResolvedLayered, STAR_CORE_END_SLOPE,
+    fine_luminance, reduce_luminance,
+};
+
+/// The luminance the stretches read from red, green and blue, as Rec.709
+/// weights them. NaN when any channel is not finite.
+pub fn rgb_luminance(red: f32, green: f32, blue: f32) -> f32 {
+    if red.is_finite() && green.is_finite() && blue.is_finite() {
+        (LUMA_RED * f64::from(red) + LUMA_GREEN * f64::from(green) + LUMA_BLUE * f64::from(blue))
+            as f32
+    } else {
+        f32::NAN
+    }
+}
 
 const LUMA_RED: f64 = 0.2126;
 const LUMA_GREEN: f64 = 0.7152;
@@ -47,7 +66,7 @@ pub type Result<T> = std::result::Result<T, StretchError>;
 /// crate or in a crate it calls. A new model or option whose default leaves
 /// the output alone does not move it. `tests/output_version.rs` fails when
 /// its fixtures' output changes, and `AGENTS.md` gives the steps.
-pub const OUTPUT_VERSION: &str = "0.3.0";
+pub const OUTPUT_VERSION: &str = "0.5.0";
 
 /// Default lower percentile used to map physical linear samples into the
 /// unit-linear domain expected by display stretches.
@@ -316,6 +335,56 @@ pub struct GhsParams {
     pub black: f64,
     /// Explicit input white point.
     pub white: f64,
+    /// Where the curve leaves its SDR shape for an HDR picture's headroom:
+    /// an input between black and white, in `[0, 1]` like the symmetry
+    /// point, so 1 is the white point. Up to that input the curve is the
+    /// one the settings above describe; above it, the curve continues with
+    /// the same value and slope into the headroom, as [`HdrTail`] describes.
+    /// A start where the curve's output is below 0.01 is moved up to the
+    /// input that gives 0.01.
+    ///
+    /// `None` (the default) leaves the choice to the host:
+    /// [`HdrTail::resolve`] then starts the tail at
+    /// [`HdrTailParams::knee`], the picture's own knee. A value here takes
+    /// that knee's place; the two never both apply.
+    ///
+    /// It acts only where a host draws the curve into a headroom, through
+    /// [`HdrTail::resolve`]. A [`StretchPlan`] gives values from 0 to 1 and
+    /// is the same with or without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headroom_start: Option<f64>,
+    /// How far into the picture's headroom the brightest sample
+    /// ([`HdrTailParams::white`]) goes, in `[0, 1]`: the share of
+    /// [`HdrTailParams::headroom`], in stops, that it reaches. At 1 (the
+    /// default) the brightest sample reaches the picture's peak; at 0 it
+    /// ends at SDR white and nothing is brighter than white; at 0.5 in a
+    /// picture with 2 stops of headroom it ends 1 stop above white. The
+    /// range between the start and the brightest sample is spread as
+    /// [`HdrTail`] spreads it: with the curve's slope at the start, turning
+    /// toward a constant slope in stops per stop of input.
+    ///
+    /// Like `headroom_start` it acts only through [`HdrTail::resolve`].
+    #[serde(
+        default = "full_headroom_strength",
+        skip_serializing_if = "is_full_headroom_strength"
+    )]
+    pub headroom_strength: f64,
+}
+
+fn full_headroom_strength() -> f64 {
+    1.0
+}
+
+fn is_full_headroom_strength(strength: &f64) -> bool {
+    *strength == 1.0
+}
+
+impl GhsParams {
+    /// Whether the stretch has HDR settings of its own, which
+    /// [`HdrTail::resolve`] reads in place of the picture's.
+    pub fn has_headroom_settings(&self) -> bool {
+        self.headroom_start.is_some() || self.headroom_strength != 1.0
+    }
 }
 
 /// Parameters for the median anchor stretch: a closed-form midtones-family curve
@@ -424,6 +493,11 @@ pub enum StretchModel {
     /// and fine structure apart; see [`LayeredParams`]. It needs the image's
     /// width and height, so it runs only through the `*_image` methods.
     Layered(LayeredParams),
+    /// The layered stretch for a picture shown above SDR white: bright
+    /// structure's range compressed, and the curve continued into the
+    /// headroom; see [`LayeredHdrParams`]. Like the layered stretch, it
+    /// runs only through the `*_image` methods.
+    LayeredHdr(LayeredHdrParams),
 }
 
 /// Why a shape-less method refuses a layered stage.
@@ -700,10 +774,12 @@ fn apply_stack_f32(
     match shape {
         Some(shape) => shape.validate(data)?,
         None => {
-            if let Some(index) = stages
-                .iter()
-                .position(|config| matches!(config.model, StretchModel::Layered(_)))
-            {
+            if let Some(index) = stages.iter().position(|config| {
+                matches!(
+                    config.model,
+                    StretchModel::Layered(_) | StretchModel::LayeredHdr(_)
+                )
+            }) {
                 return Err(StretchError::Invalid(format!(
                     "stretch stage {}/{}: {LAYERED_NEEDS_SHAPE}",
                     index + 1,
@@ -802,8 +878,12 @@ impl StretchConfig {
                 "maximum analysis samples must be greater than zero".into(),
             ));
         }
-        if let StretchModel::Layered(params) = self.model {
-            return self.resolve_layered(analysis, params);
+        match self.model {
+            StretchModel::Layered(params) => return self.resolve_layered(analysis, params, None),
+            StretchModel::LayeredHdr(params) => {
+                return self.resolve_layered(analysis, params.layered, Some(params.hdr));
+            }
+            _ => {}
         }
         let distributions = match self.color_strategy {
             ColorStrategy::Linked => vec![&analysis.linked],
@@ -840,6 +920,7 @@ impl StretchConfig {
         &self,
         analysis: &StretchAnalysis,
         params: LayeredParams,
+        hdr: Option<LayeredHdr>,
     ) -> Result<StretchPlan> {
         if self.color_strategy == ColorStrategy::Unlinked {
             return Err(StretchError::Invalid(
@@ -863,6 +944,7 @@ impl StretchConfig {
             distribution.statistics,
             distribution.lower_half_noise(),
             params,
+            hdr,
         )?);
         StretchPlan::from_resolved(analysis.channel_count, self.color_strategy, vec![curve])
     }
@@ -1316,6 +1398,19 @@ impl ResolvedGhs {
         let normalization_min = low_slope * -params.protect_shadows + low_value;
         let normalization_max = high_slope * (1.0 - params.protect_highlights) + high_value;
         let normalization_span = normalization_max - normalization_min;
+        if d == 0.0 {
+            // No stretch: the curve is the input range, mapped linearly.
+            return Ok(Self {
+                params,
+                d,
+                low_value: 0.0,
+                low_slope: 1.0,
+                high_value: 0.0,
+                high_slope: 1.0,
+                normalization_min: 0.0,
+                normalization_span: 1.0,
+            });
+        }
         if !normalization_span.is_finite() || normalization_span <= 0.0 {
             return Err(StretchError::Invalid(
                 "GHS parameters do not produce a finite increasing curve".into(),
@@ -1342,6 +1437,15 @@ impl ResolvedGhs {
     fn map(&self, value: f64) -> f64 {
         let x =
             ((value - self.params.black) / (self.params.white - self.params.black)).clamp(0.0, 1.0);
+        self.map_unit(x)
+    }
+
+    /// The curve's output for `x`, an input between black (0) and white (1).
+    #[inline(always)]
+    fn map_unit(&self, x: f64) -> f64 {
+        if self.d == 0.0 {
+            return x;
+        }
         let raw = if x < self.params.protect_shadows {
             self.low_slope * (x - self.params.protect_shadows) + self.low_value
         } else if x < self.params.symmetry_point {
@@ -1361,7 +1465,84 @@ impl ResolvedGhs {
         };
         (raw - self.normalization_min) / self.normalization_span
     }
+
+    /// The curve's slope at `x`, an input between black (0) and white (1):
+    /// output per unit of that input. The curve's pieces meet with one
+    /// slope, so this is the slope from either side.
+    fn slope_unit(&self, x: f64) -> f64 {
+        if self.d == 0.0 {
+            return 1.0;
+        }
+        let raw = if x < self.params.protect_shadows {
+            self.low_slope
+        } else if x < self.params.symmetry_point {
+            ghs_derivative(
+                self.d,
+                self.params.local_intensity,
+                self.params.symmetry_point - x,
+            )
+        } else if x < self.params.protect_highlights {
+            ghs_derivative(
+                self.d,
+                self.params.local_intensity,
+                x - self.params.symmetry_point,
+            )
+        } else {
+            self.high_slope
+        };
+        raw / self.normalization_span
+    }
+
+    /// The input between black (0) and white (1) where the curve's output
+    /// reaches `output`, a value in `[0, 1]`: the inverse of the curve.
+    /// [`GhsParams::headroom_start`] is such an input, so this gives the
+    /// start that matches a knee given as an output.
+    pub fn input_at(self, output: f64) -> f64 {
+        let output = output.clamp(0.0, 1.0);
+        let (mut low, mut high) = (0.0_f64, 1.0_f64);
+        for _ in 0..60 {
+            let middle = 0.5 * (low + high);
+            if self.map_unit(middle) >= output {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    }
+
+    /// The tail that takes this curve into `headroom` stops above SDR white
+    /// from `start`, an input between black (0) and white (1), so that
+    /// `white`, in the samples' own units, reaches the top of the headroom.
+    /// `None` when `white` is not above the start.
+    pub(crate) fn tail_from(
+        &self,
+        start: f64,
+        headroom: f64,
+        white: f64,
+        relax: f64,
+    ) -> Option<HdrTail> {
+        // The tail works in the log of the output's light, so it starts
+        // where the curve gives some.
+        let start = start.clamp(self.input_at(GHS_TAIL_LEAST_OUTPUT), 1.0);
+        let (light, light_slope) = hdr_tail::light_and_slope(self.map_unit(start));
+        HdrTail::from_join(
+            hdr_tail::Join {
+                black: self.params.black,
+                input: start * (self.params.white - self.params.black),
+                log_light: light.ln(),
+                // The curve's slope at the start, in log light per log input.
+                slope: light_slope * self.slope_unit(start) * start / light,
+            },
+            headroom,
+            white,
+            relax,
+        )
+    }
 }
+
+/// The least output a GHS curve's own HDR tail starts from.
+const GHS_TAIL_LEAST_OUTPUT: f64 = 0.01;
 
 impl ResolvedCurve {
     pub fn map(self, value: f32) -> f32 {
@@ -1799,6 +1980,7 @@ impl StretchModel {
                 | Self::AutoMtf(_)
                 | Self::MedianAnchor(_)
                 | Self::Layered(_)
+                | Self::LayeredHdr(_)
         )
     }
 
@@ -1877,7 +2059,9 @@ impl StretchModel {
                 }
             }
             Self::Ghs(params) => {
-                if params.stretch_factor == 0.0 {
+                // Without a stretch the curve is the linear one, unless it
+                // has HDR settings, which only a GHS curve keeps.
+                if params.stretch_factor == 0.0 && !params.has_headroom_settings() {
                     validate_ghs(params)?;
                     ResolvedCurve::Linear {
                         black: params.black,
@@ -1890,7 +2074,8 @@ impl StretchModel {
             Self::PercentileAsinh { .. }
             | Self::AutoMtf(_)
             | Self::MedianAnchor(_)
-            | Self::Layered(_) => {
+            | Self::Layered(_)
+            | Self::LayeredHdr(_) => {
                 return Err(StretchError::Invalid(
                     "data-driven stretch model requires image analysis".into(),
                 ));
@@ -1916,6 +2101,15 @@ fn validate_ghs(params: GhsParams) -> Result<()> {
         return Err(StretchError::Invalid(
             "GHS parameters must satisfy S in [0, 20], b in [-5, 15], and 0 <= LP <= SP <= HP <= 1"
                 .into(),
+        ));
+    }
+    if params
+        .headroom_start
+        .is_some_and(|start| !(0.0..=1.0).contains(&start))
+        || !(0.0..=1.0).contains(&params.headroom_strength)
+    {
+        return Err(StretchError::Invalid(
+            "GHS headroom start and headroom strength must be between zero and one".into(),
         ));
     }
     Ok(())
@@ -2801,6 +2995,8 @@ mod tests {
                 protect_highlights: 0.9,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             })
             .resolve_explicit()
             .unwrap(),
@@ -2812,6 +3008,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             })
             .resolve_explicit()
             .unwrap(),
@@ -2969,6 +3167,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: data.len(),
@@ -2999,6 +3199,8 @@ mod tests {
                 protect_highlights: 0.8,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: data.len(),
@@ -3030,6 +3232,8 @@ mod tests {
                     protect_highlights: 0.9,
                     black: 0.0,
                     white: 1.0,
+                    headroom_start: None,
+                    headroom_strength: 1.0,
                 }),
                 color_strategy: ColorStrategy::Linked,
                 max_analysis_samples: data.len(),
@@ -3262,6 +3466,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.25,
                 white: 0.75,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: 3,
@@ -3303,6 +3509,8 @@ mod tests {
                 protect_highlights: 1.0,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::Linked,
             max_analysis_samples: 3,
@@ -3325,6 +3533,8 @@ mod tests {
                 protect_highlights: 0.85,
                 black: 0.01,
                 white: 0.95,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             color_strategy: ColorStrategy::LuminancePreserving,
             max_analysis_samples: 123_456,
@@ -4032,6 +4242,104 @@ mod tests {
             .data
     }
 
+    /// A planetary nebula: a noisy sky, a faint halo, and a core thousands
+    /// of times brighter with a dark ring inside it, 160 pixels square, in
+    /// colour: the core is greener than the halo.
+    fn nebula() -> (Vec<f32>, ImageShape) {
+        let size = 160;
+        let mut data = Vec::with_capacity(size * size * 3);
+        for y in 0..size {
+            for x in 0..size {
+                let (dx, dy) = (x as f64 - 80.0, y as f64 - 80.0);
+                let r = (dx * dx + dy * dy).sqrt();
+                let noise = 0.0004 * (((x * 7919 + y * 104_729) % 1000) as f64 / 1000.0 - 0.5);
+                let halo = 0.003 * (-r / 40.0).exp();
+                let ring = 1.0 - 0.6 * (-((r - 6.0) / 2.0).powi(2)).exp();
+                let core = 0.9 * (-(r / 10.0).powi(2)).exp() * ring;
+                let sky = 0.01 + noise + halo;
+                data.extend([sky + 0.6 * core, sky + core, sky + 0.8 * core].map(|v| v as f32));
+            }
+        }
+        (
+            data,
+            ImageShape {
+                width: size,
+                height: size,
+                channels: 3,
+            },
+        )
+    }
+
+    fn stretched(data: &[f32], shape: ImageShape, model: StretchModel) -> Vec<f32> {
+        StretchStack::single(StretchConfig {
+            model,
+            color_strategy: ColorStrategy::Linked,
+            max_analysis_samples: 200_000,
+        })
+        .apply_f32_image(data, shape)
+        .unwrap()
+        .data
+    }
+
+    /// The green value at a pixel, and the contrast between the core's
+    /// centre and its dark ring.
+    fn green(output: &[f32], x: usize, y: usize) -> f32 {
+        output[(y * 160 + x) * 3 + 1]
+    }
+
+    #[test]
+    fn the_hdr_layered_stretch_keeps_the_core_and_leaves_the_sky() {
+        let (data, shape) = nebula();
+        let plain = stretched(
+            &data,
+            shape,
+            StretchModel::Layered(LayeredParams::default()),
+        );
+        let hdr = LayeredHdrParams {
+            hdr: LayeredHdr {
+                headroom: 3.0,
+                core_scale: 4.0,
+                core_threshold: 50.0,
+                ..LayeredHdr::default()
+            },
+            ..LayeredHdrParams::default()
+        };
+        let lifted = stretched(&data, shape, StretchModel::LayeredHdr(hdr));
+        // The sky and the halo are as the layered stretch makes them.
+        for (x, y) in [(5, 5), (150, 20), (80, 130), (40, 80)] {
+            assert!(
+                (green(&lifted, x, y) - green(&plain, x, y)).abs() < 2e-3,
+                "({x}, {y}): {} for {}",
+                green(&lifted, x, y),
+                green(&plain, x, y)
+            );
+        }
+        // The layered stretch flattens the core; the HDR one keeps its dark
+        // ring apart from its centre, above SDR white, within the peak.
+        let peak = crate::extended_srgb_encode(8.0);
+        let ring = |output: &[f32]| green(output, 80, 80) - green(output, 86, 80);
+        assert!(ring(&plain) < 0.02, "{}", ring(&plain));
+        assert!(ring(&lifted) > 0.1, "{}", ring(&lifted));
+        assert!(green(&lifted, 80, 80) > 1.0);
+        assert!(lifted.iter().all(|value| *value <= peak + 1e-4));
+        // The core keeps its colour: one gain for every channel.
+        let at = (80 * 160 + 80) * 3;
+        let (r, g, b) = (lifted[at], lifted[at + 1], lifted[at + 2]);
+        assert!(g > b && b > r, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn the_hdr_layered_stretch_reads_from_json_with_defaults() {
+        let model: StretchModel =
+            serde_json::from_str(r#"{"type": "layered-hdr", "headroom": 3}"#).unwrap();
+        let StretchModel::LayeredHdr(params) = model else {
+            panic!("{model:?}");
+        };
+        assert_eq!(params.hdr.headroom, 3.0);
+        assert_eq!(params.hdr.knee, 0.75);
+        assert_eq!(params.layered, LayeredParams::default());
+    }
+
     /// Mean step between neighbouring pixels inside the plateau, where the
     /// checkerboard alternates.
     fn plateau_contrast(output: &[f32]) -> f64 {
@@ -4423,6 +4731,8 @@ mod tests {
                 protect_highlights: 0.9,
                 black: 0.0,
                 white: 1.0,
+                headroom_start: None,
+                headroom_strength: 1.0,
             }),
             StretchModel::AutoMtf(StretchParams::default()),
             StretchModel::MedianAnchor(MedianAnchorParams {

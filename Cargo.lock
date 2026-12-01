@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "directories",
  "image",
@@ -3307,7 +3307,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.11.0"
+version = "0.15.0"
 dependencies = [
  "seiza-fits",
  "seiza-image-io",
@@ -3322,7 +3322,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.3.2"
+version = "0.5.0"
 dependencies = [
  "multiversion",
  "rayon",
@@ -3334,7 +3334,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cabi"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "boon",
  "cbindgen",
@@ -3344,6 +3344,7 @@ dependencies = [
  "seiza-analysis",
  "seiza-background",
  "seiza-calibration",
+ "seiza-compose",
  "seiza-deconvolution",
  "seiza-fits",
  "seiza-image-io",
@@ -3364,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-calibration"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "chrono",
  "nalgebra",
@@ -3380,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cli"
-version = "0.56.0"
+version = "0.60.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3399,6 +3400,7 @@ dependencies = [
  "seiza-analysis",
  "seiza-background",
  "seiza-calibration",
+ "seiza-compose",
  "seiza-deconvolution",
  "seiza-download",
  "seiza-draw",
@@ -3426,12 +3428,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "seiza-compose"
+version = "0.4.0"
+dependencies = [
+ "bytemuck",
+ "half",
+ "naga",
+ "pollster",
+ "rayon",
+ "seiza",
+ "seiza-fits",
+ "seiza-imgproc",
+ "seiza-stacking",
+ "seiza-stats",
+ "seiza-stretch",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "seiza-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "seiza-deconvolution"
-version = "0.2.0"
+version = "0.3.3"
 dependencies = [
  "multiversion",
  "rayon",
@@ -3443,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-download"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "async-compression",
  "directories",
@@ -3473,7 +3496,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-fits"
-version = "0.8.1"
+version = "0.12.0"
 dependencies = [
  "flate2",
  "memmap2",
@@ -3486,11 +3509,13 @@ dependencies = [
 
 [[package]]
 name = "seiza-image-io"
-version = "0.13.1"
+version = "0.17.0"
 dependencies = [
+ "avif-serialize",
  "chrono",
  "image",
  "kamadak-exif",
+ "rav1e",
  "seiza-core",
  "seiza-fits",
  "seiza-xisf",
@@ -3501,7 +3526,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-image-ser"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "seiza-fits",
  "tempfile",
@@ -3517,7 +3542,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.7.0"
+version = "0.11.0"
 dependencies = [
  "directories",
  "half",
@@ -3540,7 +3565,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.26.0"
+version = "0.30.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -3560,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.8.0"
+version = "0.12.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -3577,7 +3602,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "directories",
  "fs2",
@@ -3596,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-sources"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -3609,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.64.0"
+version = "0.68.0"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -3648,7 +3673,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stars"
-version = "0.6.0"
+version = "0.7.3"
 dependencies = [
  "nalgebra",
  "rayon",
@@ -3666,7 +3691,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stretch"
-version = "0.3.3"
+version = "0.6.0"
 dependencies = [
  "rayon",
  "seiza-stats",
@@ -3677,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-xisf"
-version = "0.9.1"
+version = "0.13.0"
 dependencies = [
  "flate2",
  "lz4_flex",
