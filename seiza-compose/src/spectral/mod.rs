@@ -32,7 +32,7 @@ pub struct Curve {
 }
 
 /// The names [`Curve::named`] knows.
-pub const CURVE_NAMES: [&str; 50] = [
+pub const CURVE_NAMES: [&str; 67] = [
     "sony-imx571",
     "sony-imx455",
     "sony-imx585",
@@ -83,6 +83,23 @@ pub const CURVE_NAMES: [&str; 50] = [
     "sony-imx294c-green",
     "sony-imx294c-blue",
     "uv-ir-cut",
+    "chroma-27002-ha-5nm",
+    "chroma-27003-ha-8nm",
+    "chroma-27007-oiii-5nm",
+    "chroma-27008-oiii-8nm",
+    "chroma-27010-sii-5nm",
+    "chroma-27011-sii-8nm",
+    "chroma-27013-nii-3nm",
+    "chroma-27068-heii-4nm",
+    "astronomik-maxfr-12nm-ha",
+    "astronomik-maxfr-12nm-oiii",
+    "astronomik-maxfr-12nm-sii",
+    "baader-cmos-6.5nm-ha",
+    "baader-cmos-6.5nm-oiii",
+    "baader-cmos-6.5nm-sii",
+    "antlia-4.5nm-edge-ha",
+    "antlia-4.5nm-edge-oiii",
+    "antlia-4.5nm-edge-sii",
 ];
 
 impl Curve {
@@ -143,6 +160,23 @@ impl Curve {
             "astronomik-maxfr-6nm-ha" => data::ASTRONOMIK_MAXFR_6NM_HA,
             "astronomik-maxfr-6nm-oiii" => data::ASTRONOMIK_MAXFR_6NM_OIII,
             "astronomik-maxfr-6nm-sii" => data::ASTRONOMIK_MAXFR_6NM_SII,
+            "chroma-27002-ha-5nm" => data::CHROMA_27002_HA_5NM,
+            "chroma-27003-ha-8nm" => data::CHROMA_27003_HA_8NM,
+            "chroma-27007-oiii-5nm" => data::CHROMA_27007_OIII_5NM,
+            "chroma-27008-oiii-8nm" => data::CHROMA_27008_OIII_8NM,
+            "chroma-27010-sii-5nm" => data::CHROMA_27010_SII_5NM,
+            "chroma-27011-sii-8nm" => data::CHROMA_27011_SII_8NM,
+            "chroma-27013-nii-3nm" => data::CHROMA_27013_NII_3NM,
+            "chroma-27068-heii-4nm" => data::CHROMA_27068_HEII_4NM,
+            "astronomik-maxfr-12nm-ha" => data::ASTRONOMIK_MAXFR_12NM_HA,
+            "astronomik-maxfr-12nm-oiii" => data::ASTRONOMIK_MAXFR_12NM_OIII,
+            "astronomik-maxfr-12nm-sii" => data::ASTRONOMIK_MAXFR_12NM_SII,
+            "baader-cmos-6.5nm-ha" => data::BAADER_CMOS_6_5NM_HA,
+            "baader-cmos-6.5nm-oiii" => data::BAADER_CMOS_6_5NM_OIII,
+            "baader-cmos-6.5nm-sii" => data::BAADER_CMOS_6_5NM_SII,
+            "antlia-4.5nm-edge-ha" => data::ANTLIA_4_5NM_EDGE_HA,
+            "antlia-4.5nm-edge-oiii" => data::ANTLIA_4_5NM_EDGE_OIII,
+            "antlia-4.5nm-edge-sii" => data::ANTLIA_4_5NM_EDGE_SII,
             "sony-imx571c-red" => data::SONY_IMX571C_RED,
             "sony-imx571c-green" => data::SONY_IMX571C_GREEN,
             "sony-imx571c-blue" => data::SONY_IMX571C_BLUE,
@@ -623,6 +657,49 @@ pub fn gaia_black_body_temperature(bp_rp: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a curve reaches half its peak on each side, in nanometres.
+    fn half_peak(curve: &Curve) -> (f32, f32) {
+        let peak = curve
+            .points()
+            .iter()
+            .map(|(_, value)| *value)
+            .fold(0.0, f32::max);
+        let above: Vec<f32> = curve
+            .points()
+            .iter()
+            .filter(|(_, value)| *value >= peak / 2.0)
+            .map(|(nm, _)| *nm)
+            .collect();
+        (above[0], above[above.len() - 1])
+    }
+
+    /// Each narrowband curve passes its line, and is as wide as its name
+    /// says, within the half nanometre the curves are sampled at.
+    #[test]
+    fn narrowband_curves_pass_their_lines_at_their_widths() {
+        for (name, line, width) in [
+            ("chroma-27002-ha-5nm", 656.3, 5.0),
+            ("chroma-27003-ha-8nm", 656.3, 8.0),
+            ("chroma-27007-oiii-5nm", 500.7, 5.0),
+            ("chroma-27008-oiii-8nm", 500.7, 8.0),
+            ("chroma-27010-sii-5nm", 671.7, 5.0),
+            ("chroma-27011-sii-8nm", 671.7, 8.0),
+            ("chroma-27013-nii-3nm", 658.4, 3.0),
+            ("chroma-27068-heii-4nm", 468.6, 4.0),
+            ("astronomik-maxfr-12nm-ha", 656.3, 12.0),
+            ("baader-cmos-6.5nm-oiii", 500.7, 6.5),
+        ] {
+            let curve = Curve::named(name).unwrap();
+            let (low, high) = half_peak(&curve);
+            assert!(low < line && line < high, "{name}: {low} to {high}");
+            assert!(
+                ((high - low) - width).abs() <= 1.5,
+                "{name}: {} nm wide",
+                high - low
+            );
+        }
+    }
 
     fn band(filter: &str) -> Passband {
         Passband {
