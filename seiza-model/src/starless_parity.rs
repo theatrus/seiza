@@ -279,3 +279,59 @@ fn bright_stars_halos_are_measured_and_taken_out_as_the_trainer_does() {
         );
     }
 }
+
+#[test]
+fn a_halo_taken_before_another_star_s_is_read_by_it_as_one_star_at_a_time_reads_it() {
+    // Two stars' halos a few hundred pixels apart on a sloping sky: the
+    // fainter is read after the brighter's is taken, as when the two are
+    // taken one call at a time.
+    let size = 1800;
+    let image: Vec<f32> = (0..size * size)
+        .into_par_iter()
+        .map(|index| {
+            let (column, row) = ((index % size) as f64, (index / size) as f64);
+            let halo = |x: f64, y: f64, amount: f64| {
+                amount / (1.0 + ((column - x).powi(2) + (row - y).powi(2)) / 900.0)
+            };
+            let mut total = 0.0;
+            for k in 0..12 {
+                total += hashed(index as u64 * 12 + k, 9);
+            }
+            (100.0
+                + 0.002 * column
+                + halo(700.0, 900.0, 70.0)
+                + halo(1150.0, 900.0, 40.0)
+                + (total - 6.0)) as f32
+        })
+        .collect();
+    let star = |x: f64, flux: f64| seiza_stars::FittedStar {
+        x,
+        y: 900.0,
+        magnitude: 0.0,
+        flux: vec![flux],
+        flux_error: vec![1.0],
+        background: vec![0.0],
+        reduced_chi_squared: 1.0,
+        saturated: false,
+    };
+    let (bright, faint) = (star(700.0, 2e7), star(1150.0, 1e7));
+    let fit = starless_fit();
+    let noise = vec![1.0_f32; size * size];
+    let run = |stars: &[seiza_stars::FittedStar], sky: &mut [f32], model: &mut [f32]| {
+        haloed(
+            sky, model, size, size, stars, 33, &noise, &fit.wings, &fit.halos,
+        )
+    };
+    let (mut together, mut together_model) = (image.clone(), vec![0.0; size * size]);
+    let both = run(
+        &[faint.clone(), bright.clone()],
+        &mut together,
+        &mut together_model,
+    );
+    let (mut alone, mut alone_model) = (image.clone(), vec![0.0; size * size]);
+    let one = run(std::slice::from_ref(&bright), &mut alone, &mut alone_model)
+        + run(std::slice::from_ref(&faint), &mut alone, &mut alone_model);
+    assert_eq!(both, 2);
+    assert_eq!(both, one);
+    assert!(together == alone && together_model == alone_model);
+}

@@ -515,15 +515,19 @@ seiza model starless stack.fits -o starless.fits --stars-output stars.fits \
     --spikes-output spikes.fits --halos-kept 0.25
 ```
 
-The model reads the image, its noise and where its stars are. Those come from
-the star catalogue over the astrometric solution in the image's headers (plate
-solve it first), or from `--star-list`, CSV rows of x, y and magnitude in pixels
-from 0. `--halos-kept` and `--galaxies-kept` are the shares of the halos and
+The model reads the image, its noise, its stars' places and a fit of them made
+from the image alone. The stars start from the star catalogue over the
+astrometric solution in the image's headers (plate solve it first), or from
+`--star-list`, CSV rows of x, y and magnitude in pixels from 0; the run measures
+the image's PSF, takes out the catalogue stars a first fit shows and the stars
+its detector finds that the catalogue lacks, and leaves the sources of the
+object catalogue's galaxies (`--objects`) that are their own. With no solution
+and no list, the detector's stars alone are taken out. It prints how many stars
+each channel listed, refined, carried past their stamps by a wing and took a
+halo from. `--halos-kept` and `--galaxies-kept` are the shares of the halos and
 galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
 stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
-model's own. A model that heals a catalogue fit of the stars reads that fit too,
-which this build does not make yet: give it as `--fit-starless` and
-`--fit-model`. No star-removal model is published yet.
+model's own. No star-removal model is published yet.
 
 ```text
 seiza model backends        # which backends run here, and why the others do not

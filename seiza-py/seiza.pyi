@@ -2013,12 +2013,29 @@ class SharpenModel:
         cancel: Callable[[], bool] | None = None,
     ) -> SharpenReport: ...
 
+class StarlessFitReport:
+    """How a star removal listed one channel's stars and fitted them."""
+
+    listed: int
+    shown: int
+    galaxy_sources: int
+    detected: int
+    refined: int
+    winged: int
+    haloed: int
+    psf_miss: bool
+    fwhm_px: float | None
+    clip_level: float | None
+    global_field: bool
+
 class StarlessChannel:
-    """One channel of a star removal, as it was read."""
+    """One channel of a star removal, as it was read, and how its stars were
+    listed and fitted (None where the caller gave the fit)."""
 
     level: float
     scale: float
     stars: int
+    fit: StarlessFitReport | None
 
 class StarlessReport:
     """What ran in a star removal."""
@@ -2050,8 +2067,8 @@ class Starless:
     ) -> StarlessLayers: ...
 
 class StarlessModel:
-    """A star-removal model, open on a backend. It reads the image and the
-    places of its stars."""
+    """A star-removal model, open on a backend. It reads the image, and the
+    stars it lists and fits from the catalogue given and its own detector."""
 
     backend: str
     tile: int
@@ -2072,6 +2089,7 @@ class StarlessModel:
         image: npt.NDArray[np.float32],
         stars: Sequence[tuple[float, float, float]],
         *,
+        galaxies: Sequence[tuple[float, float, float, float, float]] | None = None,
         fit_starless: npt.NDArray[np.float32] | None = None,
         fit_model: npt.NDArray[np.float32] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
