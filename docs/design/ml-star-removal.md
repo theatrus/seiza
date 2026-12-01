@@ -1292,6 +1292,50 @@ to 512 px, about the sky beyond) would give the network the halo's amount,
 not only its place, from the image alone. The banks' fit planes would have
 to be cut again, and a run trained on them.
 
+### Seventeenth run (planned): halos measured in the fit (2026-12-01)
+
+The fit now takes each bright star's halo out as it is measured on the
+image (`starless_sky.haloed`), and the version 9 banks are cut with it.
+Getting there took several tries on the real test stacks. Each failure is
+worth recording:
+
+- **Rings read against a far sky.** A ring's light, as a quantile of its
+  sectors' medians, was read over the sky 512 to 640 px out. That over-took
+  every star by 0.7 to 1.4 times the noise. A sloping sky puts a ring's
+  lower sectors below its mean, and Coma's brightest star still has light
+  past 512 px.
+- **A plane, bends and a power law.** A plane fitted under the rings fixed
+  the slope. A power law plus a constant then took out the sky the plane
+  misses, which brought both Coma stars to within 0.3 of the noise. But
+  with every star over 20,000 times the noise read this way, the image
+  came out pocked with dark discs. Near a vignetted edge, or in the
+  cluster's glow, a moderately bright star reads the bend of the sky as its
+  own halo.
+- **One shape for every star, scaled by flux.** This fails too. The
+  brightest stars' fluxes are clipped, and the shape their fainter
+  neighbours give falls too soon.
+- **Rings 8 px wide, drawn as read.** These stop at a reflection's flat disc
+  and dig under it.
+
+What works:
+
+1. A star has its halo taken only if the halo stands over 3 times the noise
+   48 px out.
+2. The halo is drawn only while it keeps falling at least as r^-0.75. A
+   bending sky falls slowly or not at all.
+3. The sky under the halo is the median of the rings just past where the
+   halo ends, so the cleaned area meets the sky around it.
+
+On the six test stacks this takes halos about 0 to 18 stars a stack. Coma's
+brightest star comes out clean into its surroundings, and no nebula is
+touched. A reflection's flat disc with a bright rim, around a Coma star by
+the image's edge, is not a halo's shape and is left. The step adds 1 to 28 s
+a stack.
+
+X37 is X35's recipe on the version 9 banks, without the reach plane: the
+fit now carries how much halo light there is, not only where the star is.
+X36's reach plane carved the bright ridge after sharpening.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
