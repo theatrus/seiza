@@ -247,11 +247,14 @@ Seiza ships these curves (`seiza_compose::spectral::CURVE_NAMES`):
 | `sony-imx585` | Relative response of Sony's IMX585, digitized from ToupTek's ATR585M chart |
 | `chroma-27040-lum`, `chroma-27041-red`, `chroma-27042-green`, `chroma-27043-blue` | Chroma LRGB, measured transmission |
 | `chroma-27001-ha-3nm`, `chroma-27006-oiii-3nm`, `chroma-27009-sii-3nm` | Chroma 3 nm narrowband, measured transmission |
+| `chroma-27002-ha-5nm`, `chroma-27007-oiii-5nm`, `chroma-27010-sii-5nm` | Chroma 5 nm narrowband, measured transmission |
+| `chroma-27003-ha-8nm`, `chroma-27008-oiii-8nm`, `chroma-27011-sii-8nm` | Chroma 8 nm narrowband, measured transmission |
+| `chroma-27013-nii-3nm`, `chroma-27068-heii-4nm` | Chroma NII 3 nm (658.3 nm) and He II 4 nm (468.6 nm), measured transmission |
 | `chroma-27055-sloan-u` to `chroma-27059-sloan-z` | Chroma Sloan u', g', r', i', z', measured transmission |
 | `antlia-lrgb-v-pro-lum`, `-red`, `-green`, `-blue` | Antlia LRGB-V Pro, digitized from Antlia's chart |
 | `astronomik-deep-sky-red`, `-green`, `-blue` | Astronomik Deep-Sky RGB, digitized from Astronomik's chart |
 | `baader-lrgb-cmos-red`, `-green`, `-blue` | Baader LRGB CMOS-optimized, digitized from Baader's chart |
-| `antlia-3nm-pro-*`, `baader-ultra-3.5nm-*`, `astronomik-maxfr-6nm-*` (`ha`, `oiii`, `sii`) | Narrowband, modelled as a flat top at the stated centre and width |
+| `antlia-3nm-pro-*`, `antlia-4.5nm-edge-*`, `baader-ultra-3.5nm-*`, `baader-cmos-6.5nm-*`, `astronomik-maxfr-6nm-*`, `astronomik-maxfr-12nm-*` (`ha`, `oiii`, `sii`) | Narrowband, modelled as a flat top at the stated centre and width (Baader's Ultra-Narrowband OIII is 4 nm wide, its H-alpha and SII 3.5 nm) |
 
 Digitized curves were checked against Siril's SPCC database: Antlia's and the
 IMX585's agree within about 1 % in the gains they give. Astronomik's and
