@@ -7,7 +7,8 @@
 
 use crate::bundle::tests::starless_fit;
 use crate::noise::{image_map, noise_input};
-use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
+use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, haloed, reach_plane, shown_stars};
+use rayon::prelude::*;
 use seiza_stars::CatalogueStar;
 use serde::Deserialize;
 
@@ -28,6 +29,7 @@ struct Expected {
     detected: usize,
     psf_miss: Option<f64>,
     winged: usize,
+    haloed: usize,
     noise_median: f32,
 }
 
@@ -145,6 +147,7 @@ fn a_run_lists_and_fits_the_stars_as_the_trainer_does() {
         fitted_sky(&image, width, height, &shown, &sigma, &measured, &fit).unwrap();
     assert_eq!(summary.psf_miss, expected.psf_miss.is_some());
     assert_eq!(summary.winged, expected.winged);
+    assert_eq!(summary.haloed, expected.haloed);
     assert_eq!(
         summary.refined,
         expected.refine.iter().filter(|&&r| r).count()
@@ -174,4 +177,105 @@ fn a_run_lists_and_fits_the_stars_as_the_trainer_does() {
          {largest:.3e}"
     );
     assert!(reach_most < 1e-5 * f64::from(largest), "reach {reach_most}");
+}
+
+/// splitmix64 of `index` + `seed` << 40, as a uniform in [0, 1), as
+/// `make_starless_halo_fixtures.py` draws it.
+fn hashed(index: u64, seed: u64) -> f64 {
+    let mut z = index
+        .wrapping_add(seed << 40)
+        .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 * 2.0_f64.powi(-53)
+}
+
+#[test]
+fn bright_stars_halos_are_measured_and_taken_out_as_the_trainer_does() {
+    let directory = format!(
+        "{}/tests/fixtures/starless/halo",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{directory}/expected.json")).unwrap(),
+    )
+    .unwrap();
+    let size = expected["size"].as_u64().unwrap() as usize;
+    let stride = expected["stride"].as_u64().unwrap() as usize;
+    let fit = starless_fit();
+    for (name, scene) in expected["scenes"].as_object().unwrap() {
+        let number = |key: &str| scene[key].as_f64().unwrap();
+        let (x, y, amount) = (number("x"), number("y"), number("amount"));
+        let seed = scene["seed"].as_u64().unwrap();
+        let sloping = scene["sky"] == "sloping";
+        let mut image: Vec<f32> = (0..size * size)
+            .into_par_iter()
+            .map(|index| {
+                let (column, row) = ((index % size) as f64, (index / size) as f64);
+                let sky = if sloping {
+                    100.0 + 0.002 * (column - 1200.0)
+                } else {
+                    let edge = ((400.0 - column) / 400.0).clamp(0.0, 1.0);
+                    100.0 - 6.0 * (edge * edge)
+                };
+                let halo =
+                    amount / (1.0 + ((column - x) * (column - x) + (row - y) * (row - y)) / 900.0);
+                let mut total = 0.0;
+                for k in 0..12 {
+                    total += hashed(index as u64 * 12 + k, seed);
+                }
+                ((sky + halo) + (total - 6.0)) as f32
+            })
+            .collect();
+        let before = image.clone();
+        let mut model = vec![0.0_f32; size * size];
+        let star = seiza_stars::FittedStar {
+            x,
+            y,
+            magnitude: 0.0,
+            flux: vec![expected["flux"].as_f64().unwrap()],
+            flux_error: vec![1.0],
+            background: vec![0.0],
+            reduced_chi_squared: 1.0,
+            saturated: false,
+        };
+        let count = haloed(
+            &mut image,
+            &mut model,
+            size,
+            size,
+            &[star],
+            expected["stamp_size"].as_u64().unwrap() as usize,
+            &vec![1.0; size * size],
+            &fit.wings,
+            &fit.halos,
+        );
+        assert_eq!(count as u64, scene["haloed"].as_u64().unwrap(), "{name}");
+        let truth: Vec<f32> = std::fs::read(format!("{directory}/{name}.f32"))
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        let side = size.div_ceil(stride);
+        let mut most = 0.0_f64;
+        for (at, &recorded) in truth.iter().enumerate() {
+            let index = (at / side) * stride * size + (at % side) * stride;
+            let change = f64::from(image[index]) - f64::from(before[index]);
+            most = most.max((change - f64::from(recorded)).abs());
+        }
+        let taken: f64 = model.iter().map(|&value| f64::from(value)).sum();
+        eprintln!(
+            "{name}: {count} haloed, the change {most:.3e} off at most, {taken:.1} taken against {}",
+            number("taken")
+        );
+        // The noise is 1, and a value of 100 holds its rounding to 1e-5.
+        assert!(most < 1e-4, "{name}: {most}");
+        assert!(
+            (taken - number("taken")).abs() <= 1e-4 * number("taken").abs().max(1.0),
+            "{name}"
+        );
+    }
 }
