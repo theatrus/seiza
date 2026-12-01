@@ -167,3 +167,10 @@ only in the display layer; missing coverage masks whole RGB pixels. Linear
 inputs stay unchanged. This independently implements the published
 [SetiAstro tone](https://www.setiastro.com/pjsr-scripts), without replicating
 PixInsight's optional ColorSaturation or SCNR processes.
+
+## License
+
+Apache-2.0, apart from the `GAIA_BLACK_BODY` table in
+`src/spectral/data.rs`. That table is derived from the Gaia EDR3 passbands
+(Riello et al. 2021, A&A 649, A3; ESA/Gaia/DPAC) and is under CC BY-SA 3.0
+IGO.
