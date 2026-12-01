@@ -195,8 +195,16 @@ pub(crate) fn network_input(
                         };
                     });
             }
-            // A sharpening model's own planes, which its run fills.
-            InputPlane::Ratio | InputPlane::NonstellarRatio | InputPlane::Points => {}
+            // A sharpening or star-removal model's own planes, which its run
+            // fills.
+            InputPlane::Ratio
+            | InputPlane::NonstellarRatio
+            | InputPlane::Points
+            | InputPlane::FitStarless
+            | InputPlane::FitModel
+            | InputPlane::StarPlaces
+            | InputPlane::StarMarks
+            | InputPlane::Reach => {}
         }
     }
     input
