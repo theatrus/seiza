@@ -996,8 +996,13 @@ calibration = seiza.calibrate_color(rgb, wcs, gaia, spectral=spectral)
 
 For narrowband channels, give each passband a `line_nm` and set
 `"white": "equal_line_flux"`, so lines of equal flux record equally.
-`seiza.spectral_star_temperature(bp_rp)` gives the temperature a star of that
-colour is modelled at.
+A star is modelled as the black body of its Gaia colour:
+`seiza.gaia_black_body_temperature(bp_rp)` gives its temperature, and
+`seiza.spectral_star_temperature(bp_rp)` the main-sequence temperature used
+when `"stars": "dwarf_sequence"`. With the optional `stars-gaia-spectra.bin`
+installed, `seiza.gaia_spectra_catalog(path, wcs, width, height)` reads the
+Gaia XP spectra of an image's stars; pass them as `"xp_spectra"` and those
+stars are predicted from their own spectra.
 
 `calibrate_color_image` and `calibrate_and_stretch` place the Gaia stars
 themselves, from rows or the offline catalog, and never fail because

@@ -29,8 +29,9 @@
 //! to 660 nm: they differ by up to 27 mmag.
 //!
 //! [`GAIA_BLACK_BODY`] is derived from the Gaia EDR3 passbands (Riello et
-//! al. 2021, A&A 649, A3; ESA/Gaia/DPAC, CC BY-SA 3.0 IGO) and their Vega
-//! zero points.
+//! al. 2021, A&A 649, A3; ESA/Gaia/DPAC, CC BY-SA 3.0 IGO), as the SVO
+//! Filter Profile Service serves them (`GAIA/GAIA3.Gbp` and `GAIA3.Grp`),
+//! and their Vega zero points.
 #![cfg_attr(rustfmt, rustfmt_skip)]
 // Measured values such as 0.318 are not approximations of 1/π.
 #![allow(clippy::approx_constant)]

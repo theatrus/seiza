@@ -148,6 +148,14 @@ pub fn place_gaia_sources(
 /// spectrum's star for [`GaiaSpectra::identify`] to take it as that star.
 pub const SPECTRUM_MATCH_ARCSEC: f64 = 1.0;
 
+/// A star's `source_id`, its J2016.0 `(ra, dec)` when known, and its
+/// spectrum: one of [`GaiaSpectra::entries`].
+type SpectrumEntry<'a> = (
+    i64,
+    Option<(f64, f64)>,
+    &'a crate::spectral::SampledSpectrum,
+);
+
 /// Gaia XP spectra for a spectral calibration, by Gaia DR3 `source_id`.
 /// A spectrum given with its star's J2016.0 position also finds a source
 /// that has no `source_id`, such as the offline catalog's, by position.
@@ -192,6 +200,23 @@ impl GaiaSpectra {
     /// The spectrum of the star `source_id`.
     pub fn get(&self, source_id: i64) -> Option<&crate::spectral::SampledSpectrum> {
         self.spectra.get(&source_id)
+    }
+
+    /// Every spectrum as `(source_id, Some((ra, dec)) or None, spectrum)`,
+    /// in `source_id` order: what [`GaiaSpectra::from_iter`] takes.
+    pub fn entries(&self) -> Vec<SpectrumEntry<'_>> {
+        let positions: std::collections::HashMap<i64, (f64, f64)> = self
+            .positions
+            .iter()
+            .map(|&(dec, ra, source_id)| (source_id, (ra, dec)))
+            .collect();
+        let mut entries: Vec<_> = self
+            .spectra
+            .iter()
+            .map(|(&source_id, spectrum)| (source_id, positions.get(&source_id).copied(), spectrum))
+            .collect();
+        entries.sort_by_key(|(source_id, _, _)| *source_id);
+        entries
     }
 
     /// The `source_id` of the spectrum whose star lies within
@@ -1875,6 +1900,19 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(spectra.len(), 3);
+        let entries = spectra.entries();
+        let listed: Vec<_> = entries
+            .iter()
+            .map(|(source_id, position, _)| (*source_id, *position))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (1, Some((83.8, -5.39))),
+                (2, Some((83.8, -5.3906))),
+                (3, None)
+            ]
+        );
         // Half an arcsecond from star 1, and 0.9 arcseconds past star 2,
         // which is 2.2 arcseconds south of star 1.
         assert_eq!(spectra.identify(83.8, -5.39 - 0.5 / 3600.0), Some(1));

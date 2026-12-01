@@ -2730,6 +2730,7 @@ class ColorCalibration:
     aperture_correction: tuple[float, float, float]
     stars_offered: int
     stars_measured: int
+    stars_with_spectra: int
     measurements: list[dict[str, Any]]
     def apply(self, image: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]: ...
 
@@ -2743,6 +2744,10 @@ def gaia_photometry_catalog_cone(
     radius_deg: float,
     max_mag: float = 15.0,
 ) -> list[dict[str, float | None]]: ...
+def gaia_spectra_catalog(
+    path: str | Path, wcs: Wcs, width: int, height: int
+) -> list[XpSpectrum]: ...
+def gaia_black_body_temperature(bp_rp: float) -> float: ...
 def read_photo_metadata(
     path: str | Path, width: int | None = None, height: int | None = None
 ) -> dict[str, Any]: ...

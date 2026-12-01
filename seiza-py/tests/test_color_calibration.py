@@ -84,8 +84,11 @@ def test_calibrate_color_reports_its_stars_and_takes_the_fit_options():
     measurements = calibration.measurements
     assert len(measurements) == calibration.stars_measured
     star = measurements[0]
-    assert set(star) == {"x", "y", "g", "bp_rp", "flux", "used"}
+    assert set(star) == {"x", "y", "g", "bp_rp", "flux", "used", "xp_spectrum"}
     assert len(star["flux"]) == 3 and len(star["used"]) == 2
+    # A photometric calibration predicts no star from a spectrum.
+    assert star["xp_spectrum"] is False
+    assert calibration.stars_with_spectra == 0
 
     with pytest.raises(ValueError):
         seiza.calibrate_color(image, wcs, gaia, minimum_stars=500)

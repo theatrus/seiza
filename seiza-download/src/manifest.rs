@@ -26,7 +26,8 @@ pub const REQUIRED_V2_FILES: &[&str] = REQUIRED_BUNDLE_FILES;
 /// Not every variant is part of the coherent [`REQUIRED_BUNDLE_FILES`] set:
 /// [`Dataset::StarsDeepGaia20`] is an optional, very large deep catalog,
 /// [`Dataset::GaiaPhotometry`] holds Gaia DR3 colours for photometric colour
-/// calibration, [`Dataset::ObjectDistances`] holds distances to the
+/// calibration, [`Dataset::GaiaSpectra`] Gaia DR3 XP spectra for spectral
+/// colour calibration, [`Dataset::ObjectDistances`] holds distances to the
 /// objects in `objects.bin`, and [`Dataset::StarDistances`] distances to
 /// Gaia and Hipparcos stars. They host alongside the bundle but are fetched
 /// only on explicit request.
@@ -34,6 +35,7 @@ pub const REQUIRED_V2_FILES: &[&str] = REQUIRED_BUNDLE_FILES;
 pub enum Dataset {
     BlindGaia16,
     GaiaPhotometry,
+    GaiaSpectra,
     MinorBodies,
     ObjectDistances,
     Objects,
@@ -51,6 +53,7 @@ impl Dataset {
         match self {
             Self::BlindGaia16 => "blind-gaia16.idx",
             Self::GaiaPhotometry => "stars-gaia-photometry.bin",
+            Self::GaiaSpectra => "stars-gaia-spectra.bin",
             Self::MinorBodies => "minor-bodies.bin",
             Self::ObjectDistances => "object-distances.bin",
             Self::Objects => "objects.bin",
@@ -138,6 +141,12 @@ impl CatalogSet {
     /// calibration reads instead of querying the Gaia archive.
     pub fn gaia_photometry() -> Self {
         Self::dataset(Dataset::GaiaPhotometry)
+    }
+
+    /// The optional Gaia DR3 XP spectra catalog (G≤13) that spectral colour
+    /// calibration predicts stars from.
+    pub fn gaia_spectra() -> Self {
+        Self::dataset(Dataset::GaiaSpectra)
     }
 
     /// The optional distances to catalog objects, for placing a nebula or
@@ -722,6 +731,36 @@ mod tests {
         manifest.validate().unwrap();
         let plan = manifest
             .plan(&CatalogSet::gaia_photometry())
+            .unwrap()
+            .into_iter()
+            .map(|file| file.name)
+            .collect::<Vec<_>>();
+        assert_eq!(plan, [name]);
+        assert!(
+            !manifest
+                .plan(&CatalogSet::all())
+                .unwrap()
+                .iter()
+                .any(|file| file.name == name)
+        );
+    }
+
+    #[test]
+    fn optional_gaia_spectra_are_hostable_but_not_required() {
+        let name = Dataset::GaiaSpectra.file_name();
+        assert_eq!(name, "stars-gaia-spectra.bin");
+        assert!(!REQUIRED_BUNDLE_FILES.contains(&name));
+        let mut manifest = manifest();
+        let sha256 = hash('d');
+        manifest.files.push(ManifestFile {
+            key: Some(format!("artifacts/{sha256}/{name}")),
+            bytes: 8,
+            sha256,
+            name: name.to_string(),
+        });
+        manifest.validate().unwrap();
+        let plan = manifest
+            .plan(&CatalogSet::gaia_spectra())
             .unwrap()
             .into_iter()
             .map(|file| file.name)

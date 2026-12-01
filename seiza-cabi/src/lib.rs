@@ -266,6 +266,7 @@ enum CatalogSetupPreset {
     DeepestBlind = 1,
     All = 2,
     GaiaPhotometry = 3,
+    GaiaSpectra = 4,
 }
 
 impl CatalogSetupPreset {
@@ -275,6 +276,7 @@ impl CatalogSetupPreset {
             1 => Ok(Self::DeepestBlind),
             2 => Ok(Self::All),
             3 => Ok(Self::GaiaPhotometry),
+            4 => Ok(Self::GaiaSpectra),
             _ => Err(format!("unsupported catalog setup preset: {value}")),
         }
     }
@@ -306,10 +308,12 @@ impl CatalogSetupPreset {
                 Dataset::StarsDeepGaia20,
                 Dataset::BlindGaia16,
                 Dataset::GaiaPhotometry,
+                Dataset::GaiaSpectra,
                 Dataset::ObjectDistances,
                 Dataset::StarDistances,
             ],
             Self::GaiaPhotometry => &[Dataset::GaiaPhotometry],
+            Self::GaiaSpectra => &[Dataset::GaiaSpectra],
         }
     }
 
@@ -3073,15 +3077,15 @@ struct GaiaSourceJson {
 
 /// A star's Gaia DR3 XP spectrum: its fluxes per nanometre at
 /// `wavelengths`, in nanometres.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct XpSpectrumJson {
     source_id: i64,
     /// The star's J2016.0 position, which finds a source given without a
     /// `sourceId`, such as the offline catalog's.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     ra: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dec: Option<f64>,
     wavelengths: Vec<f32>,
     flux: Vec<f32>,
@@ -3567,6 +3571,87 @@ pub unsafe extern "C" fn seiza_gaia_photometry_catalog_cone_json(
     .unwrap_or(ptr::null_mut())
 }
 
+/// A TAN or TAN-SIP solution from a JSON object of FITS WCS keywords, with
+/// numeric or string values.
+fn wcs_from_keyword_json(wcs_json: *const c_char) -> Result<seiza::Wcs, String> {
+    let wcs: serde_json::Map<String, Value> =
+        serde_json::from_str(&required_str(wcs_json, "WCS keywords")?)
+            .map_err(|error| format!("WCS keywords must be a JSON object: {error}"))?;
+    seiza::Wcs::from_fits_values(
+        |key| match wcs.get(key)? {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse().ok(),
+            _ => None,
+        },
+        |key| wcs.get(key)?.as_str().map(str::to_owned),
+    )
+    .ok_or_else(|| "the WCS keywords do not describe a TAN projection".to_string())
+}
+
+#[unsafe(no_mangle)]
+/// Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
+/// from the local spectra catalog (`stars-gaia-spectra.bin`, which
+/// `seiza build-data gaia-spectra` builds). `catalog_path` is the catalog
+/// file or the directory that holds it; null looks in the standard places.
+/// `wcs_json` is a JSON object of the image's FITS WCS keywords, as
+/// [`seiza_color_calibrate_json`] takes them.
+///
+/// Returns an owned JSON array of spectra, each with `sourceId`, `ra` and
+/// `dec` (J2016.0 degrees), `wavelengths` (nanometres) and `flux`: what the
+/// `spectral` options' `xpSpectra` take, so that a spectral calibration
+/// predicts these stars from their spectra. Free the result, or an
+/// `error_out` string, with [`seiza_string_free`].
+///
+/// # Safety
+/// `catalog_path` must be null or a valid NUL-terminated string, and
+/// `wcs_json` a valid NUL-terminated UTF-8 string. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_spectra_catalog_json(
+    catalog_path: *const c_char,
+    wcs_json: *const c_char,
+    width: usize,
+    height: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let catalog_path = optional_path(catalog_path)?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let path = seiza::data_paths::gaia_spectra(catalog_path.as_deref())
+            .map_err(|error| error.to_string())?
+            .ok_or("no Gaia spectra catalog is installed")?;
+        let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path)
+            .map_err(|error| format!("failed to open {}: {error}", path.display()))?;
+        let spectra = seiza_compose::spectra_from_catalog(&catalog, &wcs, width, height);
+        owned_json(
+            &spectra
+                .entries()
+                .into_iter()
+                .map(|(source_id, position, spectrum)| {
+                    let (wavelengths, flux) = spectrum.points().iter().copied().unzip();
+                    XpSpectrumJson {
+                        source_id,
+                        ra: position.map(|(ra, _)| ra),
+                        dec: position.map(|(_, dec)| dec),
+                        wavelengths,
+                        flux,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// The temperature in kelvins of the black body whose Gaia BP − RP colour
+/// is `bp_rp`: what a spectral calibration takes a star without an XP
+/// spectrum to be. Held at the ends of the table, 25 561 K at BP − RP −0.35
+/// and 1 982 K at 3.5.
+pub extern "C" fn seiza_gaia_black_body_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::gaia_black_body_temperature(bp_rp)
+}
+
 #[unsafe(no_mangle)]
 /// Fit photometric colour calibration for an interleaved linear RGB image
 /// against Gaia DR3 star colours.
@@ -3613,18 +3698,7 @@ pub unsafe extern "C" fn seiza_color_calibrate_json(
     clear_error(error_out);
     ffi_result(error_out, || {
         let image = unsafe { linear_image_from_ffi(data, length, width, height, 3, "image")? };
-        let wcs: serde_json::Map<String, Value> =
-            serde_json::from_str(&required_str(wcs_json, "WCS keywords")?)
-                .map_err(|error| format!("WCS keywords must be a JSON object: {error}"))?;
-        let wcs = seiza::Wcs::from_fits_values(
-            |key| match wcs.get(key)? {
-                Value::Number(number) => number.as_f64(),
-                Value::String(text) => text.trim().parse().ok(),
-                _ => None,
-            },
-            |key| wcs.get(key)?.as_str().map(str::to_owned),
-        )
-        .ok_or("the WCS keywords do not describe a TAN projection")?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
         let gaia: Vec<GaiaSourceJson> =
             serde_json::from_str(&required_str(gaia_json, "Gaia sources")?)
                 .map_err(|error| format!("Gaia sources must be a JSON array: {error}"))?;
@@ -3678,8 +3752,11 @@ pub unsafe extern "C" fn seiza_color_calibration_apply(
 
 #[unsafe(no_mangle)]
 /// The effective temperature in kelvins of a main sequence star of Gaia
-/// colour `bp_rp`: what a spectrophotometric colour calibration models a
-/// star's spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+/// colour `bp_rp`: the black body a spectral colour calibration takes a
+/// star without an XP spectrum to be when the `spectral` options' `stars`
+/// is `dwarf_sequence`. Held at 10 700 K and 3 060 K beyond the sequence.
+/// The default, `gaia_black_body`, uses
+/// [`seiza_gaia_black_body_temperature`].
 pub extern "C" fn seiza_spectral_star_temperature(bp_rp: f64) -> f64 {
     seiza_compose::spectral::star_temperature(bp_rp)
 }
@@ -7224,8 +7301,10 @@ pub unsafe extern "C" fn seiza_catalog_status_json(
 /// Downloads and installs a solver-ready Seiza catalog preset.
 ///
 /// Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
-/// G≤20 package, `2` installs every published catalog, and `3` installs only
-/// the Gaia photometry catalog that colour calibration reads. The call is
+/// G≤20 package, `2` installs every published catalog, `3` installs only
+/// the Gaia photometry catalog that colour calibration reads, and `4` only
+/// the Gaia XP spectra catalog that spectral colour calibration predicts
+/// stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
 /// synchronous and must run off the UI thread. Progress JSON is valid only for
 /// the duration of each callback.
 ///
@@ -19498,10 +19577,19 @@ mod tests {
             CatalogSetupPreset::from_raw(3).unwrap().datasets(),
             [Dataset::GaiaPhotometry]
         );
+        assert_eq!(
+            CatalogSetupPreset::from_raw(4).unwrap().datasets(),
+            [Dataset::GaiaSpectra]
+        );
         assert!(
             CatalogSetupPreset::All
                 .datasets()
                 .contains(&Dataset::GaiaPhotometry)
+        );
+        assert!(
+            CatalogSetupPreset::All
+                .datasets()
+                .contains(&Dataset::GaiaSpectra)
         );
         assert!(
             CatalogSetupPreset::All

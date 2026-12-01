@@ -291,6 +291,7 @@ core = "seiza-compose::ColorStarMeasurement"
 
 [rust.ColorCalibrationOptionsJson]
 core = "seiza-compose::ColorCalibrationOptions"
+star_spectra = { c = "xp_spectra" }
 
 [rust.GaiaSourceJson]
 core = "seiza-sources::GaiaPhotometry"
@@ -1013,6 +1014,8 @@ seiza_star_fit_free = { none = "frees a C handle; Python's garbage collector fre
 # --- color ------------------------------------------------------------------
 seiza_gaia_photometry_cone_json = "gaia_photometry_cone"
 seiza_gaia_photometry_catalog_cone_json = "gaia_photometry_catalog_cone"
+seiza_gaia_spectra_catalog_json = "gaia_spectra_catalog"
+seiza_gaia_black_body_temperature = "gaia_black_body_temperature"
 seiza_color_calibrate_json = "calibrate_color"
 seiza_color_calibration_apply = "ColorCalibration.apply"
 seiza_color_calibrate_image_json = "calibrate_color_image"
