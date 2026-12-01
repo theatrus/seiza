@@ -2574,6 +2574,7 @@ dependencies = [
  "directories",
  "half",
  "libloading 0.9.1",
+ "nalgebra",
  "ort",
  "rayon",
  "rustfft",
