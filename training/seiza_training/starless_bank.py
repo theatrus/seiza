@@ -79,8 +79,9 @@ from .store import Store
 # galaxies, one in some windows, their bulges up to bright stars' peaks; no
 # made star brighter than its stack allows (`PEAK_OVER_CLIP`). 8: halos
 # drawn as far as their light reaches (`halo_reach`), with tails as shallow
-# as real ones (`HALO_BETA`).
-BANK_VERSION = 8
+# as real ones (`HALO_BETA`). 9: the fit's estimate takes out bright stars'
+# halos as far as they are measured on the image (`starless_sky.haloed`).
+BANK_VERSION = 9
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
 # network reads, made from the input alone (`image_sigma`); where the loss

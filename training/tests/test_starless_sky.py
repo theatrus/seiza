@@ -332,3 +332,59 @@ def test_a_bright_star_s_glow_is_masked_as_far_as_it_shows():
     # The others glow hardly at all.
     others = [i for i in range(len(table)) if i != index]
     assert sum(bool(reasons[i] & glow) for i in others) <= len(others) // 10
+
+
+def halo_scene(rng, size, x, y, amount, sky):
+    """A star's residual halo, `amount` times (1 + (r / 30 px)²)⁻¹ (an r⁻²
+    tail), on `sky` with unit noise: what the fit's wing leaves."""
+    yy, xx = np.mgrid[0:size[0], 0:size[1]].astype(np.float64)
+    halo = amount / (1.0 + ((xx - x) ** 2 + (yy - y) ** 2) / 30.0**2)
+    return (sky + halo + rng.standard_normal(size)).astype(np.float32), halo, np.hypot(xx - x, yy - y)
+
+
+def ring_median(plane, radius, low, high):
+    return float(np.median(plane[(radius >= low) & (radius < high)]))
+
+
+def test_a_bright_star_s_halo_is_measured_and_taken_out_over_a_sloping_sky():
+    rng = np.random.default_rng(5)
+    size = (2400, 2400)
+    xx = np.arange(size[1], dtype=np.float64)[None, :]
+    sky = 100.0 + 0.002 * (xx - 1200.0) + np.zeros(size)
+    image, halo, radius = halo_scene(rng, size, 1200.3, 1199.7, 70.0, sky)
+    field = SimpleNamespace(stamp_size=33)
+    star = SimpleNamespace(x=1200.3, y=1199.7, flux=(1e7,), saturated=False)
+    noise = np.ones(size, np.float32)
+    out, model, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
+    assert count == 1
+    left = out - sky
+    # Over 1.5 times the noise 200 px out before, and 0.4 at 400 px; after,
+    # within a third of the noise from 32 px out, and no hole dug.
+    assert ring_median(halo, radius, 190, 210) > 1.5
+    for low, high in ((32, 64), (64, 128), (128, 256), (256, 512)):
+        assert abs(ring_median(left, radius, low, high)) < 0.33, (low, high)
+    # What was taken is in the model, nothing else changed.
+    assert np.allclose(out + model, image, atol=1e-3)
+
+
+def test_a_sky_that_bends_by_a_vignetted_edge_is_not_taken_for_a_halo():
+    rng = np.random.default_rng(6)
+    size = (2400, 2400)
+    xx = np.arange(size[1], dtype=np.float64)[None, :]
+    # The sky falls by 6 times the noise over the 400 px nearest the left edge.
+    sky = 100.0 - 6.0 * np.clip((400.0 - xx) / 400.0, 0.0, 1.0) ** 2 + np.zeros(size)
+    field = SimpleNamespace(stamp_size=33)
+    noise = np.ones(size, np.float32)
+    # A bright star there with a halo: the halo is taken near it, and the sky
+    # further out is not dug into.
+    image, halo, radius = halo_scene(rng, size, 250.0, 1200.0, 70.0, sky)
+    star = SimpleNamespace(x=250.0, y=1200.0, flux=(1e7,), saturated=False)
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
+    assert count == 1
+    left = out - sky
+    assert abs(ring_median(left, radius, 32, 64)) < 1.0
+    assert ring_median(left, radius, 150, 400) > -0.33
+    # A star of no halo strong enough to tell from the bend has none taken.
+    image, _, _ = halo_scene(rng, size, 250.0, 1200.0, 5.0, sky)
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
+    assert count == 0 and np.array_equal(out, image)
