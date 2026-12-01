@@ -64,11 +64,11 @@ pub use backend::{
 };
 pub use bands::NoiseBands;
 pub use bundle::{
-    FieldReading, GalaxySources, GraphFile, GraphInput, HoleGuard, InputPlane, KeptShares,
-    ModelBundle, ModelCard, NoiseInput, NoisePlane, PointsReading, PsfMissReading, PsfReading,
-    ReachReading, Reading, ResidualMode, ScaledCard, SharpenCard, SkyInput, StampEncoder,
-    StampPlane, StarlessCard, StarlessFitCard, StarlessLayer, Strengths, StructureRemoval, Task,
-    TilingCard, VectorInput, WingReading,
+    FieldReading, GalaxySources, GraphFile, GraphInput, HaloReading, HoleGuard, InputPlane,
+    KeptShares, ModelBundle, ModelCard, NoiseInput, NoisePlane, PointsReading, PsfMissReading,
+    PsfReading, ReachReading, Reading, ResidualMode, ScaledCard, SharpenCard, SkyInput,
+    StampEncoder, StampPlane, StarlessCard, StarlessFitCard, StarlessLayer, Strengths,
+    StructureRemoval, Task, TilingCard, VectorInput, WingReading,
 };
 pub use error::ModelError;
 #[cfg(feature = "files")]

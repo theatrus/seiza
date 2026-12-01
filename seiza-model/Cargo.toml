@@ -28,6 +28,7 @@ libloading = "0.9"
 # whose API changes between candidates.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "half", "coreml", "cuda", "tensorrt", "nvrtx", "webgpu", "directml"] }
 rayon.workspace = true
+nalgebra.workspace = true
 rustfft.workspace = true
 seiza-download = { workspace = true, optional = true }
 seiza-fits = { workspace = true, optional = true }

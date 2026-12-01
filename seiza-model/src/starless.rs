@@ -458,6 +458,9 @@ pub struct StarlessFitReport {
     pub refined: usize,
     /// The bright stars carried past their stamps by a wing.
     pub winged: usize,
+    /// The brightest stars whose halos were measured on the image past
+    /// their wings and taken out.
+    pub haloed: usize,
     /// Whether the PSF field's systematic miss was taken out of the stars.
     pub psf_miss: bool,
     /// The PSF field's FWHM at the image's middle, in pixels; NaN where it
@@ -963,6 +966,7 @@ fn channel_stars(
             detected: shown.detected,
             refined: summary.refined,
             winged: summary.winged,
+            haloed: summary.haloed,
             psf_miss: summary.psf_miss,
             fwhm_px: measured.fwhm,
             clip_level: measured.clip,

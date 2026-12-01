@@ -6218,6 +6218,7 @@ bool seiza_starless_kept(const SeizaStarless *starless,
  `shown` (of them, those taken out), `galaxySources` (those left as a
  galaxy's own), `detected` (the detector's stars added), `refined` (the
  places refined), `winged` (the stars carried past their stamps),
+ `haloed` (the stars whose halos were measured past their wings),
  `psfMiss` (whether the field's miss was taken out), `fwhmPx` (the PSF's
  FWHM at the middle, or null), `clipLevel` (or null) and `globalField`
  (whether one PSF stood for the whole image). A host keys cached results

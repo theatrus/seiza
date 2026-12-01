@@ -26,7 +26,7 @@
 //! 4. **The reach plane** ([`reach_plane`]), for a model that reads it: the
 //!    fit's starlight, spread far, over the whole image.
 
-use crate::bundle::{PsfMissReading, ReachReading, StarlessFitCard, WingReading};
+use crate::bundle::{HaloReading, PsfMissReading, ReachReading, StarlessFitCard, WingReading};
 use crate::error::ModelError;
 use crate::psf::{Point, clipped_detections};
 use crate::stats::{median_f32, median_f64};
@@ -370,6 +370,8 @@ pub(crate) struct FitSummary {
     pub(crate) refined: usize,
     /// The stars carried past their stamps by a wing.
     pub(crate) winged: usize,
+    /// The stars whose halos were measured past their wings and taken out.
+    pub(crate) haloed: usize,
     /// Whether the field's systematic miss was taken out.
     pub(crate) psf_miss: bool,
 }
@@ -445,6 +447,17 @@ pub(crate) fn fitted_sky(
         noise,
         &card.wings,
     );
+    summary.haloed = haloed(
+        &mut sky,
+        &mut model,
+        width,
+        height,
+        &fitted,
+        measured.field.stamp_size(),
+        noise,
+        &card.wings,
+        &card.halos,
+    );
     sky.par_iter_mut()
         .zip(plane.par_iter())
         .for_each(|(sky, &value)| {
@@ -455,15 +468,16 @@ pub(crate) fn fitted_sky(
     Ok((sky, model, summary))
 }
 
-/// The median of `noise`'s values that are not NaN within
-/// [`LOCAL_NOISE_REACH`] pixels of `(x, y)`, NaN where there are none.
-fn local_noise(noise: &[f32], width: usize, height: usize, x: f64, y: f64) -> f64 {
+/// The median of `noise`'s values that are not NaN within `reach` pixels of
+/// `(x, y)` ([`LOCAL_NOISE_REACH`] for a star's own noise), NaN where there
+/// are none.
+fn local_noise(noise: &[f32], width: usize, height: usize, x: f64, y: f64, reach: isize) -> f64 {
     let (column, row) = (nearest(x), nearest(y));
-    let top = (row - LOCAL_NOISE_REACH).max(0) as usize;
-    let left = (column - LOCAL_NOISE_REACH).max(0) as usize;
-    let bottom = (row + LOCAL_NOISE_REACH + 1).clamp(0, height as isize) as usize;
-    let right = (column + LOCAL_NOISE_REACH + 1).clamp(0, width as isize) as usize;
-    let mut values = Vec::with_capacity(17 * 17);
+    let top = (row - reach).max(0) as usize;
+    let left = (column - reach).max(0) as usize;
+    let bottom = (row + reach + 1).clamp(0, height as isize) as usize;
+    let right = (column + reach + 1).clamp(0, width as isize) as usize;
+    let mut values = Vec::with_capacity(((2 * reach + 1) * (2 * reach + 1)) as usize);
     for line in top..bottom {
         for &value in &noise[line * width + left.min(right)..line * width + right] {
             if !value.is_nan() {
@@ -607,7 +621,9 @@ pub(crate) fn psf_miss(
             let flux = star.flux[0];
             if star.saturated
                 || !(flux > 0.0)
-                || !(flux >= reading.flux * local_noise(noise, width, height, star.x, star.y))
+                || !(flux
+                    >= reading.flux
+                        * local_noise(noise, width, height, star.x, star.y, LOCAL_NOISE_REACH))
             {
                 return None;
             }
@@ -802,7 +818,8 @@ pub(crate) fn winged(
         .par_iter()
         .filter_map(|star| {
             let flux = star.flux[0];
-            let floor = reading.fade * local_noise(noise, width, height, star.x, star.y);
+            let floor =
+                reading.fade * local_noise(noise, width, height, star.x, star.y, LOCAL_NOISE_REACH);
             if !(flux > 0.0) || !(flux * 4.0 * typical > floor) {
                 return None;
             }
@@ -908,6 +925,464 @@ pub(crate) fn winged(
             });
     }
     wings.len()
+}
+
+/// One sector of one ring about a star, as [`halo_rings`] reads it: its
+/// ring, the median of what is left on it, its mean offset from the star,
+/// how many values it holds and how many pixels each stands for.
+struct Cell {
+    ring: usize,
+    median: f64,
+    along: f64,
+    down: f64,
+    count: f64,
+    pixels: f64,
+}
+
+/// The cells of `values`, each with its offset from the star, on the rings
+/// between `edges` (numbered from `first`), each cut into `sectors` about
+/// the star, in order of ring and sector; a cell holding no finite value is
+/// left out.
+fn sector_cells(
+    values: impl Iterator<Item = (f64, f64, f64)>,
+    edges: &[f64],
+    sectors: usize,
+    first: usize,
+    pixels: f64,
+) -> Vec<Cell> {
+    let rings = edges.len() - 1;
+    let mut held: Vec<(Vec<f64>, f64, f64)> = vec![(Vec::new(), 0.0, 0.0); rings * sectors];
+    for (value, dx, dy) in values {
+        if !value.is_finite() {
+            continue;
+        }
+        // Which ring, as numpy's `digitize` counts the edges at or inside.
+        let ring = edges.partition_point(|&edge| edge <= dx.hypot(dy));
+        if ring == 0 || ring > rings {
+            continue;
+        }
+        let turn = (dy.atan2(dx) + std::f64::consts::PI) / (2.0 * std::f64::consts::PI);
+        let sector = ((turn * sectors as f64) as usize) % sectors;
+        let cell = &mut held[(ring - 1) * sectors + sector];
+        cell.0.push(value);
+        cell.1 += dx;
+        cell.2 += dy;
+    }
+    held.into_iter()
+        .enumerate()
+        .filter_map(|(key, (mut values, along, down))| {
+            let count = values.len() as f64;
+            Some(Cell {
+                ring: first + key / sectors,
+                median: median_f64(&mut values)?,
+                along: along / count,
+                down: down / count,
+                count,
+                pixels,
+            })
+        })
+        .collect()
+}
+
+/// What is left about `(x, y)` in `sky` on the halo rings between `edges`:
+/// each ring's light over a plane fitted to the sky about it, NaN where no
+/// sector of it is kept; None where the sky about it cannot be read.
+#[allow(clippy::too_many_arguments)]
+fn halo_rings(
+    sky: &[f32],
+    width: usize,
+    height: usize,
+    x: f64,
+    y: f64,
+    start: f64,
+    edges: &[f64],
+    reading: &HaloReading,
+) -> Option<Vec<f64>> {
+    if !(0.0 < start && start < reading.reach_px) {
+        return None;
+    }
+    let (column, row) = (nearest(x), nearest(y));
+    let (width_i, height_i) = (width as isize, height as isize);
+    let rings = edges.len() - 1;
+    let sectors = reading.sectors;
+    let fine = edges[..rings]
+        .iter()
+        .filter(|&&edge| edge < reading.fine_px)
+        .count();
+    let mut cells = Vec::new();
+    if fine > 0 {
+        let span = edges[fine].ceil() as isize;
+        let (top, bottom) = ((row - span).max(0), (row + span + 1).min(height_i));
+        let (left, right) = ((column - span).max(0), (column + span + 1).min(width_i));
+        let values = (top.max(0)..bottom.max(top)).flat_map(|line| {
+            (left.max(0)..right.max(left)).map(move |at| {
+                (
+                    f64::from(sky[line as usize * width + at as usize]),
+                    at as f64 - x,
+                    line as f64 - y,
+                )
+            })
+        });
+        cells.extend(sector_cells(values, &edges[..=fine], sectors, 0, 1.0));
+    }
+    // The rest, and the sky, from blocks' means.
+    let block = reading.block_px as isize;
+    let span = reading.sky_px[2].ceil() as isize;
+    let (top, left) = ((row - span).max(0), (column - span).max(0));
+    let bottom = top + ((row + span + 1).min(height_i) - top) / block * block;
+    let right = left + ((column + span + 1).min(width_i) - left) / block * block;
+    if bottom <= top || right <= left {
+        return None;
+    }
+    let middle = (block as f64 - 1.0) / 2.0;
+    let (down_blocks, across_blocks) = ((bottom - top) / block, (right - left) / block);
+    let means: Vec<(f64, f64, f64)> = (0..down_blocks * across_blocks)
+        .into_par_iter()
+        .map(|index| {
+            let (by, bx) = (index / across_blocks, index % across_blocks);
+            let (mut total, mut count) = (0.0, 0);
+            for line in 0..block {
+                let at = (top + by * block + line) as usize * width + (left + bx * block) as usize;
+                for &value in &sky[at..at + block as usize] {
+                    if value.is_finite() {
+                        total += f64::from(value);
+                        count += 1;
+                    }
+                }
+            }
+            let mean = if count > 0 {
+                total / count as f64
+            } else {
+                f64::NAN
+            };
+            (
+                mean,
+                left as f64 + middle + (block * bx) as f64 - x,
+                top as f64 + middle + (block * by) as f64 - y,
+            )
+        })
+        .collect();
+    let outer: Vec<f64> = edges[fine..]
+        .iter()
+        .chain(&reading.sky_px[1..])
+        .copied()
+        .collect();
+    cells.extend(sector_cells(
+        means.into_iter(),
+        &outer,
+        sectors,
+        fine,
+        (block * block) as f64,
+    ));
+    let on_sky = |cell: &Cell| cell.ring >= rings;
+    if cells.iter().filter(|cell| on_sky(cell)).count() < sectors / 2 {
+        return None;
+    }
+    // A light for each halo ring, over a sky that slopes.
+    let unknowns = rings + 3;
+    let outermost = reading.sky_px[2];
+    let row_of = |cell: &Cell| -> Vec<f64> {
+        let mut design = vec![0.0; unknowns];
+        if cell.ring < rings {
+            design[cell.ring] = 1.0;
+        }
+        design[rings] = 1.0;
+        design[rings + 1] = cell.along / outermost;
+        design[rings + 2] = cell.down / outermost;
+        design
+    };
+    let design: Vec<Vec<f64>> = cells.iter().map(row_of).collect();
+    let weight: Vec<f64> = cells
+        .iter()
+        .map(|cell| (cell.count * cell.pixels).sqrt())
+        .collect();
+    let mut kept = vec![true; cells.len()];
+    let mut solved = vec![0.0; unknowns];
+    for _ in 0..reading.rounds {
+        solved = least_squares(&design, &cells, &weight, &kept, unknowns);
+        let miss: Vec<f64> = cells
+            .iter()
+            .zip(&design)
+            .zip(&weight)
+            .map(|((cell, design), weight)| {
+                let fitted: f64 = design.iter().zip(&solved).map(|(a, b)| a * b).sum();
+                (cell.median - fitted).abs() * weight
+            })
+            .collect();
+        let mut held: Vec<f64> = miss
+            .iter()
+            .zip(&kept)
+            .filter(|&(_, &kept)| kept)
+            .map(|(miss, _)| *miss)
+            .collect();
+        let spread = median_f64(&mut held).unwrap_or(f64::NAN);
+        if !(spread > 0.0) {
+            break;
+        }
+        let now: Vec<bool> = miss
+            .iter()
+            .map(|&miss| miss <= reading.clip * spread)
+            .collect();
+        let sky_kept = now
+            .iter()
+            .zip(&cells)
+            .filter(|&(&now, cell)| now && on_sky(cell))
+            .count();
+        if now == kept || sky_kept < sectors / 2 {
+            break;
+        }
+        kept = now;
+    }
+    let mut held = vec![false; rings];
+    for (cell, _) in cells
+        .iter()
+        .zip(&kept)
+        .filter(|&(cell, &kept)| kept && cell.ring < rings)
+    {
+        held[cell.ring] = true;
+    }
+    Some(
+        (0..rings)
+            .map(|ring| if held[ring] { solved[ring] } else { f64::NAN })
+            .collect(),
+    )
+}
+
+/// The least-squares solution of the `kept` rows of `design`, each weighed by
+/// `weight`, for the cells' medians, of least norm where the rows leave some
+/// unknowns free (a ring with no sector kept), as numpy's `lstsq` gives it.
+fn least_squares(
+    design: &[Vec<f64>],
+    cells: &[Cell],
+    weight: &[f64],
+    kept: &[bool],
+    unknowns: usize,
+) -> Vec<f64> {
+    let rows: Vec<usize> = (0..cells.len()).filter(|&index| kept[index]).collect();
+    let matrix = nalgebra::DMatrix::from_fn(rows.len(), unknowns, |row, column| {
+        design[rows[row]][column] * weight[rows[row]]
+    });
+    let target = nalgebra::DVector::from_fn(rows.len(), |row, _| {
+        cells[rows[row]].median * weight[rows[row]]
+    });
+    let svd = matrix.svd(true, true);
+    let largest = svd.singular_values.iter().copied().fold(0.0, f64::max);
+    let cutoff = f64::EPSILON * rows.len().max(unknowns) as f64 * largest;
+    svd.solve(&target, cutoff)
+        .map(|solution| solution.iter().copied().collect())
+        .unwrap_or_else(|_| vec![0.0; unknowns])
+}
+
+/// [`halo_rings`]' light, a ring nothing was kept on taking its neighbours'
+/// light, NaN past the last ring read; None where nothing is read.
+#[allow(clippy::too_many_arguments)]
+fn halo_profile(
+    sky: &[f32],
+    width: usize,
+    height: usize,
+    x: f64,
+    y: f64,
+    start: f64,
+    edges: &[f64],
+    reading: &HaloReading,
+) -> Option<Vec<f64>> {
+    let light = halo_rings(sky, width, height, x, y, start, edges, reading)?;
+    let read: Vec<usize> = (0..light.len())
+        .filter(|&ring| light[ring].is_finite())
+        .collect();
+    let (&first, &last) = (read.first()?, read.last()?);
+    Some(
+        (0..light.len())
+            .map(|ring| {
+                if ring > last {
+                    f64::NAN
+                } else if ring <= first {
+                    light[first]
+                } else if light[ring].is_finite() {
+                    light[ring]
+                } else {
+                    let after = read.partition_point(|&held| held < ring);
+                    let (low, high) = (read[after - 1], read[after]);
+                    let slope = (light[high] - light[low]) / (high - low) as f64;
+                    slope * (ring - low) as f64 + light[low]
+                }
+            })
+            .collect(),
+    )
+}
+
+/// A halo's profile made to fall outward only, cut where it stops falling as
+/// a halo does (at least as `r^−fall` from each ring from `strong_at_px` out
+/// to the first `fall_ratio` times as far), and how many rings of it stay
+/// over `fade` of `floor`.
+fn halo_reach(
+    light: &[f64],
+    middles: &[f64],
+    floor: f64,
+    reading: &HaloReading,
+) -> (Vec<f64>, usize) {
+    let mut fallen = Vec::with_capacity(light.len());
+    let mut least = f64::INFINITY;
+    for &value in light {
+        let value = if value.is_nan() { 0.0 } else { value.max(0.0) };
+        least = least.min(value);
+        fallen.push(least);
+    }
+    for index in 0..middles.len() {
+        let far = middles.partition_point(|&middle| middle < reading.fall_ratio * middles[index]);
+        if far >= middles.len() {
+            break;
+        }
+        if middles[index] < reading.strong_at_px {
+            continue;
+        }
+        if fallen[far] > fallen[index] * (middles[far] / middles[index]).powf(-reading.fall) {
+            fallen[index + 1..].fill(0.0);
+            break;
+        }
+    }
+    let over = fallen
+        .iter()
+        .filter(|&&light| light > reading.fade * floor)
+        .count();
+    (fallen, over)
+}
+
+/// `values` at `at` by numpy's `interp` over the increasing `points`: the
+/// first value before them and `right` past them.
+fn interpolated(at: f64, points: &[f64], values: &[f64], right: f64) -> f64 {
+    let last = points.len() - 1;
+    if at < points[0] {
+        return values[0];
+    }
+    if at > points[last] {
+        return right;
+    }
+    if at == points[last] {
+        return values[last];
+    }
+    let index = points.partition_point(|&point| point <= at) - 1;
+    let slope = (values[index + 1] - values[index]) / (points[index + 1] - points[index]);
+    slope * (at - points[index]) + values[index]
+}
+
+/// `sky` with each bright star's halo, as far as its wing leaves it,
+/// measured on the image and taken out where it is strong; `model` with it
+/// put in. Stars are taken brightest first, each on what those before it
+/// leave. How many stars had one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn haloed(
+    sky: &mut [f32],
+    model: &mut [f32],
+    width: usize,
+    height: usize,
+    fitted: &[FittedStar],
+    stamp_size: usize,
+    noise: &[f32],
+    wings: &WingReading,
+    reading: &HaloReading,
+) -> usize {
+    let start = wings.blended * (stamp_size / 2) as f64;
+    if !(0.0 < start && start < reading.reach_px.min(reading.strong_at_px)) {
+        return 0;
+    }
+    let bins = reading.bins;
+    let edges: Vec<f64> = (0..=bins)
+        .map(|index| start * (reading.reach_px / start).powf(index as f64 / bins as f64))
+        .collect();
+    let middles: Vec<f64> = edges
+        .windows(2)
+        .map(|pair| (pair[0] * pair[1]).sqrt())
+        .collect();
+    let logs: Vec<f64> = middles.iter().map(|middle| middle.ln()).collect();
+    let strong_ring = edges.partition_point(|&edge| edge < reading.strong_at_px) - 1;
+    let mut bright: Vec<&FittedStar> = fitted
+        .iter()
+        .filter(|star| {
+            let flux = star.flux[0];
+            flux > 0.0
+                && flux
+                    >= reading.flux
+                        * local_noise(noise, width, height, star.x, star.y, LOCAL_NOISE_REACH)
+        })
+        .collect();
+    bright.sort_by(|a, b| b.flux[0].total_cmp(&a.flux[0]));
+    let mut count = 0;
+    for star in bright {
+        let Some(raw) = halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
+        else {
+            continue;
+        };
+        // The noise about the star, not on it, where its own light raises it.
+        let floor = local_noise(
+            noise,
+            width,
+            height,
+            star.x,
+            star.y,
+            reading.strong_at_px as isize,
+        );
+        if !(raw[strong_ring] >= reading.strong * floor) {
+            continue;
+        }
+        // The sky under the halo: the light just past where it ends, found in
+        // turn with where it ends.
+        let less = |level: f64| -> Vec<f64> { raw.iter().map(|value| value - level).collect() };
+        let mut level = 0.0;
+        for _ in 0..reading.rounds {
+            let (_, over) = halo_reach(&less(level), &middles, floor, reading);
+            let mut around: Vec<f64> = (0..middles.len())
+                .filter(|&ring| {
+                    middles[ring] >= edges[over]
+                        && middles[ring] < reading.around * edges[over]
+                        && raw[ring].is_finite()
+                })
+                .map(|ring| raw[ring])
+                .collect();
+            let Some(median) = median_f64(&mut around) else {
+                break;
+            };
+            level = median;
+        }
+        let (light, over) = halo_reach(&less(level), &middles, floor, reading);
+        if over == 0 {
+            continue;
+        }
+        let reach = edges[over];
+        let (column, row) = (nearest(star.x), nearest(star.y));
+        let span = reach.ceil() as isize;
+        let top = (row - span).max(0);
+        let bottom = (row + span + 1).min(height as isize);
+        let left = (column - span).max(0);
+        let right = (column + span + 1).min(width as isize);
+        if top >= bottom || left >= right {
+            continue;
+        }
+        let (points, values) = (&logs[..over], &light[..over]);
+        let rows = (bottom - top) as usize;
+        let at = top as usize * width;
+        sky[at..at + rows * width]
+            .par_chunks_mut(width)
+            .zip(model[at..at + rows * width].par_chunks_mut(width))
+            .enumerate()
+            .for_each(|(line, (sky_line, model_line))| {
+                let y = (top + line as isize) as f64;
+                for x in left..right {
+                    let distance = (x as f64 - star.x).hypot(y - star.y);
+                    let drawn = interpolated(distance.max(1e-6).ln(), points, values, 0.0);
+                    let rise = ((distance - start) / (edges[1] - start)).clamp(0.0, 1.0);
+                    let fade = ((reach - distance) / (0.25 * reach)).clamp(0.0, 1.0);
+                    let halo = drawn
+                        * (0.5 - 0.5 * (std::f64::consts::PI * rise).cos())
+                        * (0.5 - 0.5 * (std::f64::consts::PI * fade).cos());
+                    let at = x as usize;
+                    sky_line[at] = (f64::from(sky_line[at]) - halo) as f32;
+                    model_line[at] = (f64::from(model_line[at]) + halo) as f32;
+                }
+            });
+        count += 1;
+    }
+    count
 }
 
 /// The fit's starlight about each pixel, from near and far, in the model's

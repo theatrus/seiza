@@ -111,11 +111,12 @@ def main() -> None:
         "detected": made["detected"],
         "psf_miss": summary["psf_miss"],
         "winged": summary["winged"],
+        "haloed": summary["haloed"],
         "noise_median": float(np.nanmedian(noise)),
     }
     (HERE / "expected.json").write_text(json.dumps(expected, indent=1) + "\n")
     print({name: expected[name] for name in ("clip", "global", "fwhm_px", "listed", "shown", "galaxy_sources",
-                                             "detected", "psf_miss", "winged")},
+                                             "detected", "psf_miss", "winged", "haloed")},
           "refined", sum(made["refine"]))
 
 

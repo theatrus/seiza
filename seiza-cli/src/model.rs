@@ -581,7 +581,7 @@ fn starless(args: StarlessArgs) -> Result<()> {
         if let Some(fit) = &read.fit {
             println!(
                 "  {} of {} catalogue stars shown, {} left as galaxies' own, {} found by the \
-                 detector; PSF {:.2} px{}{}; {} places refined, {} stars winged{}",
+                 detector; PSF {:.2} px{}{}; {} places refined, {} stars winged, {} haloed{}",
                 fit.shown,
                 fit.listed,
                 fit.galaxy_sources,
@@ -598,6 +598,7 @@ fn starless(args: StarlessArgs) -> Result<()> {
                 },
                 fit.refined,
                 fit.winged,
+                fit.haloed,
                 if fit.psf_miss {
                     ", the field's miss taken out"
                 } else {
