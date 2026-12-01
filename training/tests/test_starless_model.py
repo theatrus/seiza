@@ -214,6 +214,51 @@ def test_banks_are_drawn_as_one(small_bank, tmp_path):
     assert config["windows"] == 2 * one.count and config["more_banks"] == [str(directory)]
 
 
+def test_the_starlight_from_beyond_reach_falls_off_smoothly_and_far():
+    fit_model = np.zeros((600, 1000), np.float32)
+    fit_model[300, 100] = 1000.0
+    fit_model[10, 10] = -5000.0  # a fit's negative light is not starlight
+    fit_model[20, 20] = np.nan
+    spread = sm.reach_plane(fit_model)
+    assert spread.shape == fit_model.shape and spread.dtype == np.float32
+    along = spread[300, 100:700]
+    assert along[0] == pytest.approx(along.max(), rel=0.05)
+    # Falling all the way, with no step, and heard 500 px off.
+    assert np.all(np.diff(along[8:500]) < 0)
+    assert np.abs(np.diff(along[8:500], 2)).max() < 1e-2 * along[0]
+    assert along[500] == pytest.approx(1000.0 / (1.0 + (500.0 / sm.REACH_CORE) ** 2), rel=0.1)
+    assert spread.min() >= 0.0
+    # A tile cut from a whole image's plane is the whole image's, not its own.
+    assert sm.reach_plane(fit_model[:, 400:656])[300, 0] == 0.0 < spread[300, 400]
+
+
+def test_a_run_can_read_the_starlight_from_beyond_its_reach(small_bank, tmp_path):
+    store, directory = small_bank
+    found = sm.Bank(directory)
+    with pytest.raises(ValueError):
+        sm.Settings(way="image", reach=True)
+    settings = sm.Settings(way="fit", tile=64, width=8, levels=3, layers=True, reach=True)
+    assert settings.reads == sm.READS["fit"] + (sm.REACH,)
+    planes = {name: np.asarray(found.planes[name][0], dtype=np.float32) for name in found.planes}
+    read, _, scale = sm.network_reads(planes, "fit", reach=True)
+    assert len(read) == len(sm.READS["fit"]) + 1
+    np.testing.assert_allclose(read[-1], np.arcsinh(sm.reach_plane(planes["fit_model"]) / (scale * sm.REACH_SOFT)),
+                               rtol=1e-5)
+    # Training reads a tile's reach from its whole window.
+    batch = sm.batch_from(found, np.array([0]), settings, np.random.default_rng(4))
+    whole = np.arcsinh(sm.reach_plane(planes["fit_model"]) / (scale * sm.REACH_SOFT))
+    tile = batch["planes"][0, -1].numpy()
+    assert tile.shape == (64, 64) and tile.max() <= whole.max() + 1e-3 and tile.min() >= whole.min() - 1e-3
+    record = sm.train(store, name="reaching", bank=directory, validation_bank=directory, settings=settings,
+                      steps=4, batch=4, log_every=2, checkpoint_every=4, where=torch.device("cpu"))
+    assert record["history"]
+    model, loaded = sm.load_run(store, "reaching", torch.device("cpu"))
+    assert loaded.reach and loaded.reads == settings.reads
+    out = sm.layers(model, planes, loaded, torch.device("cpu"))
+    np.testing.assert_allclose(out["starless"] + out["halos"] + out["spikes"] + out["stars"], planes["input"],
+                               rtol=1e-4, atol=1e-3)
+
+
 def with_a_halo(planes):
     """A window's planes with a halo of 20 times the noise at its middle
     added to its input and its halos."""
