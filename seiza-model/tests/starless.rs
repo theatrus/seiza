@@ -5,8 +5,8 @@
 //! `SEIZA_ONNXRUNTIME` names one.
 
 use seiza_model::{
-    Backend, BackendOptions, ImageView, KeptShares, ModelBundle, ModelError, Starless, StarlessFit,
-    StarlessModel, StarlessOptions,
+    Backend, BackendOptions, GalaxyEllipse, ImageView, KeptShares, ModelBundle, ModelError,
+    Starless, StarlessFit, StarlessModel, StarlessOptions,
 };
 use seiza_stars::CatalogueStar;
 use std::path::Path;
@@ -104,15 +104,12 @@ fn a_tiny_starless_model_gives_what_its_graph_makes_of_the_planes_read() {
         return;
     }
     let mut model = open(None);
-    assert!(matches!(
-        run(&mut model, None),
-        Err(ModelError::StarlessFitNeeded { .. })
-    ));
     let fits = fit();
     let result = run(&mut model, Some(&fits)).unwrap();
     let read = result.report.channels[0];
     assert!(result.report.reads_fit);
     assert_eq!(read.stars, 4);
+    assert_eq!(read.fit, None, "the fit and its stars were given");
     let (image, light, _) = field();
 
     // What the graph makes of the planes, released as the trainer releases
@@ -211,4 +208,135 @@ fn the_tile_does_not_change_a_star_removal() {
             "{a} {b}"
         );
     }
+}
+
+/// The fixture `fixtures/make_starless_fit_fixtures.py` recorded: an image,
+/// the catalogue and galaxy listed over it, and what the trainer made of it.
+struct Recorded {
+    width: usize,
+    height: usize,
+    image: Vec<f32>,
+    model: Vec<f32>,
+    expected: serde_json::Value,
+}
+
+fn recorded() -> Recorded {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/starless/fit");
+    let plane = |name: &str| -> Vec<f32> {
+        std::fs::read(format!("{directory}/{name}"))
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect()
+    };
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{directory}/expected.json")).unwrap(),
+    )
+    .unwrap();
+    Recorded {
+        width: expected["width"].as_u64().unwrap() as usize,
+        height: expected["height"].as_u64().unwrap() as usize,
+        image: plane("image.f32"),
+        model: plane("model.f32"),
+        expected,
+    }
+}
+
+#[test]
+fn a_run_given_no_fit_lists_and_fits_the_stars_itself() {
+    if !runtime_present() {
+        return;
+    }
+    let Recorded {
+        width,
+        height,
+        image,
+        model: fitted,
+        expected,
+    } = recorded();
+    let rows = |key: &str| -> Vec<Vec<f64>> {
+        expected[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| value.as_f64().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let stars: Vec<CatalogueStar> = rows("catalogue")
+        .iter()
+        .map(|star| CatalogueStar {
+            x: star[0],
+            y: star[1],
+            magnitude: star[2],
+        })
+        .collect();
+    let galaxies: Vec<GalaxyEllipse> = rows("galaxies")
+        .iter()
+        .map(|galaxy| GalaxyEllipse {
+            x: galaxy[0],
+            y: galaxy[1],
+            semi_major: galaxy[2],
+            semi_minor: galaxy[3],
+            angle_deg: galaxy[4],
+        })
+        .collect();
+    let mut model = open(None);
+    let view = ImageView::new(&image, width, height, 1).unwrap();
+    let result = model
+        .remove_stars(
+            view,
+            &stars,
+            &StarlessOptions {
+                galaxies: &galaxies,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let read = result.report.channels[0];
+    let fit = read.fit.expect("the run's own fit");
+    let count = |key: &str| expected[key].as_u64().unwrap() as usize;
+    assert_eq!(
+        (fit.listed, fit.shown, fit.galaxy_sources, fit.detected),
+        (
+            count("listed"),
+            count("shown"),
+            count("galaxy_sources"),
+            count("detected")
+        )
+    );
+    assert_eq!(read.stars, rows("stars").len());
+    assert_eq!(fit.winged, count("winged"));
+    assert!(fit.psf_miss);
+
+    // The tiny graph's halos are a tenth of the fit's model as it read it:
+    // the trainer's model, through ONNX Runtime.
+    let scale = read.scale;
+    let unit = (f64::from(scale) * ASINH) as f32;
+    let release = |value: f32| value.sinh() * scale * ASINH as f32;
+    let layers = result
+        .kept(&KeptShares {
+            halos: 1.0,
+            galaxies: 1.0,
+        })
+        .unwrap();
+    let mut most = 0.0_f32;
+    for (index, &value) in image.iter().enumerate() {
+        if value.is_nan() {
+            assert!(layers.starless[index].is_nan());
+            continue;
+        }
+        let halos = release(0.1 * (fitted[index] / unit).asinh());
+        let found = layers.starless[index] - value;
+        most = most.max((found - halos).abs() / halos.abs().max(scale));
+    }
+    // The starless image less a pixel of up to 6000 holds its rounding.
+    assert!(most < 1e-3, "the fit's model read {most} of the noise off");
 }
