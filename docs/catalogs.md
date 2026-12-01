@@ -51,8 +51,8 @@ seiza download-data prebuilt --output data --file stars-gaia-photometry.bin
 
 For fainter fields, choose the `blind-deep-gaia20` preset. It installs
 `stars-deep-gaia20.bin` (about 9 GB) and uses the G ≤ 16 blind index.
-The `all` preset includes the G ≤ 20 catalog, photometry, object distances,
-and star distances. A plain `download-data prebuilt` installs the standard
+The `all` preset includes the G ≤ 20 catalog, photometry, XP spectra, object
+distances, and star distances. A plain `download-data prebuilt` installs the standard
 bundle in the table. To add distance data to a smaller setup preset, use
 `--object-distances` or `--star-distances`.
 
@@ -118,6 +118,27 @@ from runtime downloads. Gaia archive downloads can take hours.
 seiza download-data gaia --output raw/gaia --max-mag 17 --chunks 3072
 seiza build-data gaia --input raw/gaia --output stars-deep.bin --max-mag 17
 seiza build-blind-index --data stars-deep.bin --output blind-gaia16.idx --index-mag-limit 16
+```
+
+Spectral colour calibration predicts a star from its own Gaia XP spectrum
+when the optional `stars-gaia-spectra.bin` is installed beside the other
+catalogs. It holds the spectra of the 6.9 million stars to G 13, sampled
+every 10 nm from 400 to 800 nm (716 MB), with positions at the photometry
+catalog's epoch so its stars find their spectra. Install the published
+copy:
+
+```sh
+seiza setup --preset solver-lite --gaia-spectra
+# Or download just this artifact into a portable directory:
+seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
+```
+
+Or build it from GAVO's copy of Gaia DR3 (resumable; about 4 GB and three
+hours):
+
+```sh
+seiza download-data gaia-spectra --output raw/gaia-xp
+seiza build-data gaia-spectra --input raw/gaia-xp --output stars-gaia-spectra.bin
 ```
 
 See the [dataset CLI reference](../seiza-cli/README.md#datasets),

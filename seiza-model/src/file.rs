@@ -402,10 +402,12 @@ fn open_region(
         _ => None,
     };
     if window.planes == 1
-        && header
-            .cards
-            .iter()
-            .any(|(key, value)| key.eq_ignore_ascii_case("BAYERPAT") && pattern(value).is_some())
+        && header.cards.iter().any(|(key, value)| {
+            seiza_fits::BAYER_KEYWORDS
+                .iter()
+                .any(|keyword| key.eq_ignore_ascii_case(keyword))
+                && pattern(value).is_some()
+        })
     {
         return Err(FileError::Bayer);
     }

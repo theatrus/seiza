@@ -19,6 +19,10 @@ pub(crate) struct SetupArgs {
     /// `seiza color-calibrate` uses offline
     #[arg(long)]
     gaia_photometry: bool,
+    /// Also install the Gaia DR3 XP spectra catalog (~720 MB) that spectral
+    /// colour calibration predicts stars to G 13 from
+    #[arg(long)]
+    gaia_spectra: bool,
     /// Also install distances to deep-sky objects (object-distances.bin)
     #[arg(long)]
     object_distances: bool,
@@ -114,6 +118,7 @@ impl SetupPreset {
                 Dataset::StarsDeepGaia20,
                 Dataset::BlindGaia16,
                 Dataset::GaiaPhotometry,
+                Dataset::GaiaSpectra,
                 Dataset::ObjectDistances,
                 Dataset::StarDistances,
             ],
@@ -139,7 +144,7 @@ impl SetupPreset {
                 "Faintest deep solving (large, ~9 GB): objects + Solar System + transients + G≤20 Gaia catalog + blind index"
             }
             Self::All => {
-                "Development and offline use: every published catalog, including the large G≤20 deep catalog (slower, ~9 GB extra), Gaia photometry for colour calibration, object distances, and star distances for parallax videos (~1 GB)"
+                "Development and offline use: every published catalog, including the large G≤20 deep catalog (slower, ~9 GB extra), Gaia photometry and XP spectra for colour calibration, object distances, and star distances for parallax videos (~1 GB)"
             }
         }
     }
@@ -207,6 +212,7 @@ fn run_setup(args: SetupArgs) -> Result<()> {
         let mut files = preset.files();
         for (wanted, dataset) in [
             (args.gaia_photometry, Dataset::GaiaPhotometry),
+            (args.gaia_spectra, Dataset::GaiaSpectra),
             (args.object_distances, Dataset::ObjectDistances),
             (args.star_distances, Dataset::StarDistances),
         ] {
@@ -219,6 +225,9 @@ fn run_setup(args: SetupArgs) -> Result<()> {
         println!("Selection : {}", preset.description());
         if args.gaia_photometry && preset != SetupPreset::All {
             println!("          + Gaia photometry for colour calibration");
+        }
+        if args.gaia_spectra && preset != SetupPreset::All {
+            println!("          + Gaia XP spectra for spectral colour calibration");
         }
         if args.object_distances && preset != SetupPreset::All {
             println!("          + distances to deep-sky objects");
@@ -335,6 +344,9 @@ fn elevated_parameters(args: &SetupArgs) -> Vec<u16> {
     }
     if args.gaia_photometry {
         arguments.push(OsString::from("--gaia-photometry"));
+    }
+    if args.gaia_spectra {
+        arguments.push(OsString::from("--gaia-spectra"));
     }
     if args.object_distances {
         arguments.push(OsString::from("--object-distances"));

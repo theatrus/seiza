@@ -3,9 +3,11 @@
 //! Spectrophotometric colour calibration predicts, for each Gaia star, the
 //! signal each channel collects: the star's spectrum times the channel's
 //! filter transmission times the sensor's quantum efficiency, summed over
-//! wavelength. A star's spectrum here is a black body at the temperature its
-//! BP − RP colour gives (a dwarf of that colour, after Pecaut & Mamajek
-//! 2013, in Mamajek's 2022 table). The predicted colours follow the
+//! wavelength. A star's spectrum is Gaia's own when the caller has it: a
+//! Gaia DR3 XP spectrum, sampled on a grid of wavelengths
+//! ([`SampledSpectrum`]). Otherwise it is a black body, by default the one
+//! whose BP − RP through Gaia's own passbands is the star's
+//! ([`StarSpectra::GaiaBlackBody`]). The predicted colours follow the
 //! camera's real response across hot and cool stars, so the stars need
 //! only fix each channel's overall scale: one number per channel, not a
 //! line.
@@ -13,7 +15,8 @@
 //! A black body misses absorption lines and molecular bands. Across
 //! broadband filters that shifts every star's predicted colour by a smooth
 //! amount, which the per-channel scale absorbs, except for M dwarfs, whose
-//! bands are deep: the default fit range stops short of them.
+//! bands are deep: the default fit range stops short of them. An XP
+//! spectrum has the bands, at Gaia's low resolution.
 
 mod data;
 
@@ -29,7 +32,7 @@ pub struct Curve {
 }
 
 /// The names [`Curve::named`] knows.
-pub const CURVE_NAMES: [&str; 34] = [
+pub const CURVE_NAMES: [&str; 50] = [
     "sony-imx571",
     "sony-imx455",
     "sony-imx585",
@@ -64,6 +67,22 @@ pub const CURVE_NAMES: [&str; 34] = [
     "astronomik-maxfr-6nm-ha",
     "astronomik-maxfr-6nm-oiii",
     "astronomik-maxfr-6nm-sii",
+    "sony-imx571c-red",
+    "sony-imx571c-green",
+    "sony-imx571c-blue",
+    "sony-imx455c-red",
+    "sony-imx455c-green",
+    "sony-imx455c-blue",
+    "sony-imx585c-red",
+    "sony-imx585c-green",
+    "sony-imx585c-blue",
+    "sony-imx533c-red",
+    "sony-imx533c-green",
+    "sony-imx533c-blue",
+    "sony-imx294c-red",
+    "sony-imx294c-green",
+    "sony-imx294c-blue",
+    "uv-ir-cut",
 ];
 
 impl Curve {
@@ -124,6 +143,22 @@ impl Curve {
             "astronomik-maxfr-6nm-ha" => data::ASTRONOMIK_MAXFR_6NM_HA,
             "astronomik-maxfr-6nm-oiii" => data::ASTRONOMIK_MAXFR_6NM_OIII,
             "astronomik-maxfr-6nm-sii" => data::ASTRONOMIK_MAXFR_6NM_SII,
+            "sony-imx571c-red" => data::SONY_IMX571C_RED,
+            "sony-imx571c-green" => data::SONY_IMX571C_GREEN,
+            "sony-imx571c-blue" => data::SONY_IMX571C_BLUE,
+            "sony-imx455c-red" => data::SONY_IMX455C_RED,
+            "sony-imx455c-green" => data::SONY_IMX455C_GREEN,
+            "sony-imx455c-blue" => data::SONY_IMX455C_BLUE,
+            "sony-imx585c-red" => data::SONY_IMX585C_RED,
+            "sony-imx585c-green" => data::SONY_IMX585C_GREEN,
+            "sony-imx585c-blue" => data::SONY_IMX585C_BLUE,
+            "sony-imx533c-red" => data::SONY_IMX533C_RED,
+            "sony-imx533c-green" => data::SONY_IMX533C_GREEN,
+            "sony-imx533c-blue" => data::SONY_IMX533C_BLUE,
+            "sony-imx294c-red" => data::SONY_IMX294C_RED,
+            "sony-imx294c-green" => data::SONY_IMX294C_GREEN,
+            "sony-imx294c-blue" => data::SONY_IMX294C_BLUE,
+            "uv-ir-cut" => data::UV_IR_CUT,
             _ => return None,
         };
         Some(Self {
@@ -190,10 +225,34 @@ impl Passband {
                 if response == 0.0 {
                     return 0.0;
                 }
-                // Photon spectral radiance: B_λ λ / (h c) ∝ λ⁻⁴ / (e^(c₂/λT) − 1),
-                // with λ in micrometres so the numbers stay near 1.
-                let microns = nm / 1000.0;
-                response / (microns.powi(4) * ((C2_NM_K / (nm * kelvin)).exp_m1()))
+                response * black_body_density(nm, kelvin)
+            })
+            .sum::<f64>()
+            * STEP_NM
+    }
+
+    /// Photons a star of `spectrum` gives this channel, in the units of
+    /// [`Passband::black_body_photons`] up to a factor shared by every
+    /// passband for the same star. Beyond the spectrum's ends, within 300 to
+    /// 1100 nm, the star continues as a black body at `kelvin`, scaled to
+    /// meet the spectrum's last 10 nm at each end.
+    pub fn spectrum_photons(&self, spectrum: &SampledSpectrum, kelvin: f64) -> f64 {
+        let (blue, red) = spectrum.end_scales(kelvin);
+        let (first, _) = spectrum.span();
+        let steps = ((SPAN_NM.1 - SPAN_NM.0) / STEP_NM) as usize;
+        (0..=steps)
+            .map(|step| SPAN_NM.0 + step as f64 * STEP_NM)
+            .map(|nm| {
+                let response = self.response(nm);
+                if response == 0.0 {
+                    return 0.0;
+                }
+                let density = match spectrum.at(nm) {
+                    Some(flux) => flux * nm,
+                    None if nm < first => blue * black_body_density(nm, kelvin),
+                    None => red * black_body_density(nm, kelvin),
+                };
+                response * density
             })
             .sum::<f64>()
             * STEP_NM
@@ -205,6 +264,132 @@ impl Passband {
     fn line_photons(&self) -> Option<f64> {
         self.line_nm.map(|nm| self.response(nm) * nm)
     }
+}
+
+/// Photon spectral radiance of a black body at `kelvin`, at `nm`
+/// nanometres: B_λ λ / (h c) ∝ λ⁻⁴ / (e^(c₂/λT) − 1), with λ in micrometres
+/// so the numbers stay near 1.
+fn black_body_density(nm: f64, kelvin: f64) -> f64 {
+    let microns = nm / 1000.0;
+    1.0 / (microns.powi(4) * (C2_NM_K / (nm * kelvin)).exp_m1())
+}
+
+/// A star's Gaia DR3 XP spectrum, sampled on a grid of wavelengths: flux
+/// per unit wavelength (W m⁻² nm⁻¹, though only its shape matters here).
+/// The Gaia archive samples it every 2 nm from 336 to 1020 nm; GAVO's
+/// mirror every 10 nm from 400 to 800 nm.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampledSpectrum {
+    /// Wavelength in nanometres, increasing, and the flux there.
+    points: Vec<(f32, f32)>,
+}
+
+impl SampledSpectrum {
+    /// A spectrum of `fluxes` at `wavelengths` in nanometres. A negative
+    /// flux, which noise gives at the faint ends, counts as none. Fails
+    /// unless there are as many fluxes as wavelengths and at least two,
+    /// the wavelengths increase, every value is finite, and there is some
+    /// light.
+    pub fn new(wavelengths: &[f32], fluxes: &[f32]) -> Result<Self> {
+        if wavelengths.len() != fluxes.len() || wavelengths.len() < 2 {
+            return Err(Error::Color(format!(
+                "a sampled spectrum needs a flux at each of two or more wavelengths, not {} fluxes at {} wavelengths",
+                fluxes.len(),
+                wavelengths.len()
+            )));
+        }
+        if wavelengths
+            .iter()
+            .chain(fluxes)
+            .any(|value| !value.is_finite())
+        {
+            return Err(Error::Color(
+                "a spectrum's wavelengths and fluxes must be finite".into(),
+            ));
+        }
+        if wavelengths.windows(2).any(|pair| pair[1] <= pair[0]) {
+            return Err(Error::Color(
+                "a spectrum's wavelengths must increase".into(),
+            ));
+        }
+        let points = wavelengths
+            .iter()
+            .zip(fluxes)
+            .map(|(nm, flux)| (*nm, flux.max(0.0)))
+            .collect::<Vec<_>>();
+        if points.iter().all(|(_, flux)| *flux == 0.0) {
+            return Err(Error::Color("a spectrum with no flux".into()));
+        }
+        Ok(Self { points })
+    }
+
+    /// The samples, wavelength in nanometres first.
+    pub fn points(&self) -> &[(f32, f32)] {
+        &self.points
+    }
+
+    /// The flux at `nm` nanometres, linear between samples; `None` outside
+    /// the spectrum.
+    pub fn at(&self, nm: f64) -> Option<f64> {
+        let (first, last) = (self.points[0].0, self.points[self.points.len() - 1].0);
+        if !(f64::from(first)..=f64::from(last)).contains(&nm) {
+            return None;
+        }
+        let above = self.points.partition_point(|(x, _)| f64::from(*x) <= nm);
+        if above >= self.points.len() {
+            return Some(f64::from(self.points[self.points.len() - 1].1));
+        }
+        let (x0, y0) = self.points[above - 1];
+        let (x1, y1) = self.points[above];
+        let t = (nm - f64::from(x0)) / f64::from(x1 - x0);
+        Some(f64::from(y0) + t * f64::from(y1 - y0))
+    }
+
+    /// The first and last wavelengths, in nanometres.
+    fn span(&self) -> (f64, f64) {
+        (
+            f64::from(self.points[0].0),
+            f64::from(self.points[self.points.len() - 1].0),
+        )
+    }
+
+    /// The factors that carry a black body at `kelvin` onto the spectrum's
+    /// blue and red ends: each the ratio of the spectrum's photons to the
+    /// black body's over the samples within 10 nm of the end.
+    fn end_scales(&self, kelvin: f64) -> (f64, f64) {
+        let (first, last) = self.span();
+        let scale = |near: &dyn Fn(f64) -> bool| {
+            let (mut star, mut body) = (0.0, 0.0);
+            for (nm, flux) in &self.points {
+                let nm = f64::from(*nm);
+                if near(nm) {
+                    star += f64::from(*flux) * nm;
+                    body += black_body_density(nm, kelvin);
+                }
+            }
+            if body > 0.0 { star / body } else { 0.0 }
+        };
+        (
+            scale(&|nm| nm <= first + 10.0),
+            scale(&|nm| nm >= last - 10.0),
+        )
+    }
+}
+
+/// The spectrum a star without its own XP spectrum is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StarSpectra {
+    /// The black body whose BP − RP through Gaia's EDR3 passbands is the
+    /// star's: it has the star's measured slope from 330 to 1050 nm.
+    #[default]
+    GaiaBlackBody,
+    /// The black body at the effective temperature of a main sequence star
+    /// of the star's BP − RP ([`star_temperature`]). Across Gaia's bands a
+    /// real star is bluer than the black body at its temperature (the Sun's
+    /// BP − RP is 0.82; a 5772 K black body's is 0.87), so this predicts
+    /// every star a little redder than it is.
+    DwarfSequence,
 }
 
 /// What a spectral calibration renders white.
@@ -229,6 +414,9 @@ pub struct SpectralModel {
     pub passbands: [Passband; 3],
     #[serde(default)]
     pub white: SpectralWhite,
+    /// The spectrum of a star without its own XP spectrum.
+    #[serde(default)]
+    pub stars: StarSpectra,
 }
 
 impl SpectralModel {
@@ -246,6 +434,15 @@ impl SpectralModel {
                 band("chroma-27043-blue"),
             ],
             white: SpectralWhite::Star,
+            stars: StarSpectra::GaiaBlackBody,
+        }
+    }
+
+    /// The black-body temperature this model gives a star of `bp_rp`.
+    pub fn temperature(&self, bp_rp: f64) -> f64 {
+        match self.stars {
+            StarSpectra::GaiaBlackBody => gaia_black_body_temperature(bp_rp),
+            StarSpectra::DwarfSequence => star_temperature(bp_rp),
         }
     }
 
@@ -282,11 +479,22 @@ impl SpectralModel {
     /// middle)`, that the channels record of a star of colour `bp_rp`
     /// through a camera of unit gain in every channel.
     pub fn star_colors(&self, bp_rp: f64) -> [f64; 2] {
-        let kelvin = star_temperature(bp_rp);
+        let kelvin = self.temperature(bp_rp);
         colors(
             self.passbands
                 .each_ref()
                 .map(|band| band.black_body_photons(kelvin)),
+        )
+    }
+
+    /// The colours, as [`SpectralModel::star_colors`] gives them, of a star
+    /// of colour `bp_rp` whose XP spectrum is `spectrum`.
+    pub fn spectrum_colors(&self, spectrum: &SampledSpectrum, bp_rp: f64) -> [f64; 2] {
+        let kelvin = self.temperature(bp_rp);
+        colors(
+            self.passbands
+                .each_ref()
+                .map(|band| band.spectrum_photons(spectrum, kelvin)),
         )
     }
 
@@ -394,6 +602,24 @@ pub fn star_temperature(bp_rp: f64) -> f64 {
     t0 + (bp_rp - c0) / (c1 - c0) * (t1 - t0)
 }
 
+/// The temperature in kelvins of the black body whose BP − RP colour
+/// through Gaia's EDR3 passbands is `bp_rp`, interpolated in its logarithm
+/// and held at the table's ends (25 561 K at −0.35, 1 982 K at 3.5).
+pub fn gaia_black_body_temperature(bp_rp: f64) -> f64 {
+    let table = &data::GAIA_BLACK_BODY;
+    let (first, last) = (table[0], table[table.len() - 1]);
+    if !bp_rp.is_finite() || bp_rp <= first.0 {
+        return first.1;
+    }
+    if bp_rp >= last.0 {
+        return last.1;
+    }
+    let above = table.partition_point(|(colour, _)| *colour <= bp_rp);
+    let (c0, t0) = table[above - 1];
+    let (c1, t1) = table[above];
+    (t0.ln() + (bp_rp - c0) / (c1 - c0) * (t1.ln() - t0.ln())).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,6 +716,7 @@ mod tests {
                 band("chroma-27006-oiii-3nm"),
             ],
             white: SpectralWhite::EqualLineFlux,
+            stars: StarSpectra::GaiaBlackBody,
         };
         assert!(model.validate().is_err());
         for (passband, line) in model.passbands.iter_mut().zip([671.6, 656.28, 500.7]) {
@@ -502,5 +729,81 @@ mod tests {
         // cancel, within a third of a magnitude.
         assert!(white[1].abs() < 0.35, "{white:?}");
         assert!(white[0].abs() < 0.35, "{white:?}");
+    }
+    #[test]
+    fn the_gaia_black_body_has_the_colour_it_is_looked_up_by() {
+        // A black body at the Sun's 5772 K is redder in BP − RP than the
+        // Sun: the black body with the Sun's colour is hotter.
+        let sun = gaia_black_body_temperature(0.82);
+        assert!((5900.0..6100.0).contains(&sun), "{sun}");
+        assert_eq!(gaia_black_body_temperature(-5.0), 25561.0);
+        assert_eq!(gaia_black_body_temperature(9.0), 1982.0);
+        assert!(
+            data::GAIA_BLACK_BODY
+                .windows(2)
+                .all(|pair| pair[1].0 > pair[0].0 && pair[1].1 < pair[0].1)
+        );
+        let mut model = SpectralModel::chroma_rgb_imx571();
+        let gaia = model.star_colors(0.82);
+        model.stars = StarSpectra::DwarfSequence;
+        let dwarf = model.star_colors(0.82);
+        // The hotter Gaia black body is predicted bluer.
+        assert!(
+            gaia[0] > dwarf[0] && gaia[1] < dwarf[1],
+            "{gaia:?} {dwarf:?}"
+        );
+    }
+
+    #[test]
+    fn a_black_body_sampled_as_a_spectrum_gives_the_black_bodys_colours() {
+        let model = SpectralModel::chroma_rgb_imx571();
+        let bp_rp = 1.1;
+        let kelvin = model.temperature(bp_rp);
+        // GAVO's grid: 400 to 800 nm every 10 nm; beyond it, the black body.
+        let wavelengths = (0..41)
+            .map(|index| 400.0 + 10.0 * index as f32)
+            .collect::<Vec<_>>();
+        let flux = wavelengths
+            .iter()
+            .map(|nm| {
+                let nm = f64::from(*nm);
+                // Energy flux: the photon density times h c / λ.
+                (black_body_density(nm, kelvin) / nm * 1e3) as f32
+            })
+            .collect::<Vec<_>>();
+        let spectrum = SampledSpectrum::new(&wavelengths, &flux).unwrap();
+        let sampled = model.spectrum_colors(&spectrum, bp_rp);
+        let body = model.star_colors(bp_rp);
+        assert!(
+            (sampled[0] - body[0]).abs() < 0.005 && (sampled[1] - body[1]).abs() < 0.005,
+            "{sampled:?} {body:?}"
+        );
+        assert!(SampledSpectrum::new(&[500.0], &[1.0]).is_err());
+        assert!(SampledSpectrum::new(&[500.0, 510.0], &[1.0]).is_err());
+        assert!(SampledSpectrum::new(&[510.0, 500.0], &[1.0, 1.0]).is_err());
+        assert!(SampledSpectrum::new(&[500.0, 510.0], &[0.0, -1.0]).is_err());
+        assert!(SampledSpectrum::new(&[500.0, 510.0], &[f32::NAN, 1.0]).is_err());
+    }
+
+    #[test]
+    fn a_one_shot_colour_camera_behind_a_uv_ir_cut_predicts_redder_stars_redder() {
+        for sensor in ["imx571c", "imx455c", "imx585c", "imx533c", "imx294c"] {
+            let band = |channel: &str| Passband {
+                filter: Curve::named("uv-ir-cut").unwrap(),
+                sensor: Curve::named(&format!("sony-{sensor}-{channel}")).unwrap(),
+                line_nm: None,
+            };
+            let model = SpectralModel {
+                passbands: [band("red"), band("green"), band("blue")],
+                white: SpectralWhite::Star,
+                stars: StarSpectra::GaiaBlackBody,
+            };
+            model.validate().unwrap();
+            let (hot, cool) = (model.star_colors(0.2), model.star_colors(1.6));
+            assert!(
+                hot[0] > cool[0] && hot[1] < cool[1],
+                "{sensor} {hot:?} {cool:?}"
+            );
+        }
     }
 }

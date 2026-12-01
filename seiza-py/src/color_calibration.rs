@@ -98,6 +98,62 @@ fn gaia_photometry_catalog_cone(
         .collect()
 }
 
+/// Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
+/// solved by `wcs` from an offline catalog (`stars-gaia-spectra.bin`, which
+/// ``seiza build-data gaia-spectra`` builds). `path` is the catalog file or
+/// the directory that holds it.
+///
+/// Returns dicts with `source_id`, `ra` and `dec` (J2016.0 degrees),
+/// `wavelengths` (nanometres) and `flux`: what ``spectral["xp_spectra"]``
+/// takes, so that a spectral calibration predicts these stars from their
+/// spectra.
+#[pyfunction]
+fn gaia_spectra_catalog(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    wcs: PyRef<'_, PyWcs>,
+    width: usize,
+    height: usize,
+) -> PyResult<Vec<Py<PyDict>>> {
+    let wcs = wcs.wcs.clone();
+    let spectra = py
+        .detach(|| {
+            let path = seiza::data_paths::gaia_spectra(Some(&path))
+                .map_err(|error| error.to_string())?
+                .ok_or("no Gaia spectra catalog is installed")?;
+            let catalog = seiza::catalog::GaiaSpectraCatalog::open(&path)
+                .map_err(|error| format!("failed to open {}: {error}", path.display()))?;
+            Ok::<_, String>(seiza_compose::spectra_from_catalog(
+                &catalog, &wcs, width, height,
+            ))
+        })
+        .map_err(PyValueError::new_err)?;
+    spectra
+        .entries()
+        .into_iter()
+        .map(|(source_id, position, spectrum)| {
+            let row = PyDict::new(py);
+            row.set_item("source_id", source_id)?;
+            row.set_item("ra", position.map(|(ra, _)| ra))?;
+            row.set_item("dec", position.map(|(_, dec)| dec))?;
+            let (wavelengths, flux): (Vec<f32>, Vec<f32>) =
+                spectrum.points().iter().copied().unzip();
+            row.set_item("wavelengths", wavelengths)?;
+            row.set_item("flux", flux)?;
+            Ok(row.unbind())
+        })
+        .collect()
+}
+
+/// The temperature in kelvins of the black body whose Gaia BP − RP colour
+/// is `bp_rp`: what a spectral calibration takes a star without an XP
+/// spectrum to be. Held at the ends of the table, 25 561 K at BP − RP −0.35
+/// and 1 982 K at 3.5.
+#[pyfunction]
+fn gaia_black_body_temperature(bp_rp: f64) -> f64 {
+    seiza_compose::spectral::gaia_black_body_temperature(bp_rp)
+}
+
 /// Photometric colour calibration fitted by :func:`calibrate_color`.
 #[pyclass(frozen, name = "ColorCalibration", module = "seiza")]
 pub(crate) struct PyColorCalibration {
@@ -185,9 +241,17 @@ impl PyColorCalibration {
         self.inner.stars_measured
     }
 
+    /// How many measured stars a spectral calibration predicted from their
+    /// own Gaia XP spectra; 0 in a photometric one.
+    #[getter]
+    fn stars_with_spectra(&self) -> usize {
+        self.inner.stars_with_spectra
+    }
+
     /// Every cleanly measured star: a dict with `x`, `y`, `g`, `bp_rp`,
-    /// `flux` (background-subtracted, aperture-corrected R, G, B) and `used`
-    /// (whether the red and the blue fit kept it).
+    /// `flux` (background-subtracted, aperture-corrected R, G, B), `used`
+    /// (whether the red and the blue fit kept it) and `xp_spectrum` (whether
+    /// its colours were predicted from its own XP spectrum).
     #[getter]
     fn measurements<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         self.inner
@@ -203,6 +267,7 @@ impl PyColorCalibration {
                 row.set_item("flux", (r, g, b))?;
                 let [red, blue] = star.used;
                 row.set_item("used", (red, blue))?;
+                row.set_item("xp_spectrum", star.xp_spectrum)?;
                 Ok(row)
             })
             .collect()
@@ -264,6 +329,10 @@ fn gaia_sources(gaia: &[Bound<'_, PyDict>]) -> PyResult<Vec<GaiaColorSource>> {
                 g: required("g")? as f32,
                 bp_rp: bp_rp.map(|value| value as f32),
                 ruwe: number(row, "ruwe")?.map(|ruwe| ruwe as f32),
+                source_id: match row.get_item("source_id")? {
+                    Some(value) if !value.is_none() => Some(value.extract::<i64>()?),
+                    _ => None,
+                },
             })
         })
         .collect()
@@ -413,15 +482,35 @@ struct SpectralSpec {
     passbands: [PassbandSpec; 3],
     #[serde(default)]
     white: seiza_compose::spectral::SpectralWhite,
+    #[serde(default)]
+    stars: seiza_compose::spectral::StarSpectra,
+    #[serde(default)]
+    xp_spectra: Vec<XpSpectrumSpec>,
 }
 
-/// The `spectral=` dict as Seiza's model.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct XpSpectrumSpec {
+    source_id: i64,
+    #[serde(default)]
+    ra: Option<f64>,
+    #[serde(default)]
+    dec: Option<f64>,
+    wavelengths: Vec<f32>,
+    flux: Vec<f32>,
+}
+
+/// XP spectra by Gaia `source_id`, and by position.
+type StarSpectra = std::sync::Arc<seiza_compose::GaiaSpectra>;
+
+/// The `spectral=` dict as Seiza's model, with its XP spectra by Gaia
+/// `source_id`.
 fn spectral_model(
     value: Option<Bound<'_, PyAny>>,
-) -> PyResult<Option<seiza_compose::spectral::SpectralModel>> {
-    use seiza_compose::spectral::{Curve, Passband, SpectralModel};
+) -> PyResult<(Option<seiza_compose::spectral::SpectralModel>, StarSpectra)> {
+    use seiza_compose::spectral::{Curve, Passband, SampledSpectrum, SpectralModel};
     let Some(value) = value.filter(|value| !value.is_none()) else {
-        return Ok(None);
+        return Ok((None, StarSpectra::default()));
     };
     let spec: SpectralSpec = crate::convert::from_python(&value, "spectral")?;
     let curve = |spec: &CurveSpec| -> PyResult<Curve> {
@@ -441,19 +530,37 @@ fn spectral_model(
             line_nm: spec.line_nm,
         })
     };
-    Ok(Some(SpectralModel {
-        passbands: [
-            band(&spec.passbands[0])?,
-            band(&spec.passbands[1])?,
-            band(&spec.passbands[2])?,
-        ],
-        white: spec.white,
-    }))
+    let spectra = spec
+        .xp_spectra
+        .iter()
+        .map(|spectrum| {
+            SampledSpectrum::new(&spectrum.wavelengths, &spectrum.flux)
+                .map(|sampled| (spectrum.source_id, spectrum.ra.zip(spectrum.dec), sampled))
+                .map_err(|error| {
+                    PyValueError::new_err(format!("source {}: {error}", spectrum.source_id))
+                })
+        })
+        .collect::<PyResult<seiza_compose::GaiaSpectra>>()?;
+    Ok((
+        Some(SpectralModel {
+            passbands: [
+                band(&spec.passbands[0])?,
+                band(&spec.passbands[1])?,
+                band(&spec.passbands[2])?,
+            ],
+            white: spec.white,
+            stars: spec.stars,
+        }),
+        std::sync::Arc::new(spectra),
+    ))
 }
 
 /// The effective temperature in kelvins of a main sequence star of Gaia
-/// colour `bp_rp`: what a spectral colour calibration models a star's
-/// spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+/// colour `bp_rp`: the black body a spectral colour calibration takes a
+/// star without an XP spectrum to be when ``spectral["stars"]`` is
+/// ``"dwarf_sequence"``. Held at 10 700 K and 3 060 K beyond the sequence.
+/// The default, ``"gaia_black_body"``, uses
+/// :func:`gaia_black_body_temperature`.
 #[pyfunction]
 fn spectral_star_temperature(bp_rp: f64) -> f64 {
     seiza_compose::spectral::star_temperature(bp_rp)
@@ -516,8 +623,9 @@ fn calibrate_color(
     spectral: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyColorCalibration> {
     let image = linear_image(image)?;
-    let sources = gaia_sources(&gaia)?;
+    let mut sources = gaia_sources(&gaia)?;
     let wcs = wcs.wcs.clone();
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -526,10 +634,12 @@ fn calibrate_color(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let inner = py
         .detach(|| {
+            seiza_compose::identify_sources(&mut sources, &options.star_spectra);
             let stars = place_gaia_sources(&wcs, image.width, image.height, epoch, &sources);
             rust_calibrate_color(&image, &stars, &options)
         })
@@ -590,6 +700,7 @@ fn calibrate_color_image<'py>(
         epoch,
     };
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -598,7 +709,8 @@ fn calibrate_color_image<'py>(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let inner = py
         .detach(|| rust_calibrate_color_image(&mut image, wcs.as_ref(), input.colors(), &options));
@@ -679,6 +791,7 @@ fn calibrate_and_stretch(
         epoch,
     };
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
+    let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
         white_bp_rp,
         fit_bp_rp_range,
@@ -687,7 +800,8 @@ fn calibrate_and_stretch(
         minimum_stars,
         neutralize_background,
         calibrator_max_g,
-        spectral: spectral_model(spectral)?,
+        spectral: model,
+        star_spectra,
     };
     let result = py
         .detach(|| {
@@ -740,6 +854,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyColorCalibration>()?;
     module.add_function(wrap_pyfunction!(gaia_photometry_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_photometry_catalog_cone, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_spectra_catalog, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_black_body_temperature, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_color, module)?)?;
     module.add_class::<PyColorCalibrationOutcome>()?;
     module.add_class::<PyCalibratedStretch>()?;

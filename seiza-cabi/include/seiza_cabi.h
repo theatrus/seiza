@@ -1235,6 +1235,39 @@ char *seiza_gaia_photometry_catalog_cone_json(const char *catalog_path,
                                               char **error_out);
 
 /*
+ Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
+ from the local spectra catalog (`stars-gaia-spectra.bin`, which
+ `seiza build-data gaia-spectra` builds). `catalog_path` is the catalog
+ file or the directory that holds it; null looks in the standard places.
+ `wcs_json` is a JSON object of the image's FITS WCS keywords, as
+ [`seiza_color_calibrate_json`] takes them.
+
+ Returns an owned JSON array of spectra, each with `sourceId`, `ra` and
+ `dec` (J2016.0 degrees), `wavelengths` (nanometres) and `flux`: what the
+ `spectral` options' `xpSpectra` take, so that a spectral calibration
+ predicts these stars from their spectra. Free the result, or an
+ `error_out` string, with [`seiza_string_free`].
+
+ # Safety
+ `catalog_path` must be null or a valid NUL-terminated string, and
+ `wcs_json` a valid NUL-terminated UTF-8 string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_spectra_catalog_json(const char *catalog_path,
+                                      const char *wcs_json,
+                                      size_t width,
+                                      size_t height,
+                                      char **error_out);
+
+/*
+ The temperature in kelvins of the black body whose Gaia BP − RP colour
+ is `bp_rp`: what a spectral calibration takes a star without an XP
+ spectrum to be. Held at the ends of the table, 25 561 K at BP − RP −0.35
+ and 1 982 K at 3.5.
+ */
+double seiza_gaia_black_body_temperature(double bp_rp);
+
+/*
  Fit photometric colour calibration for an interleaved linear RGB image
  against Gaia DR3 star colours.
 
@@ -1296,8 +1329,11 @@ bool seiza_color_calibration_apply(float *data,
 
 /*
  The effective temperature in kelvins of a main sequence star of Gaia
- colour `bp_rp`: what a spectrophotometric colour calibration models a
- star's spectrum with. Held at 10 700 K and 3 060 K beyond the sequence.
+ colour `bp_rp`: the black body a spectral colour calibration takes a
+ star without an XP spectrum to be when the `spectral` options' `stars`
+ is `dwarf_sequence`. Held at 10 700 K and 3 060 K beyond the sequence.
+ The default, `gaia_black_body`, uses
+ [`seiza_gaia_black_body_temperature`].
  */
 double seiza_spectral_star_temperature(double bp_rp);
 
@@ -2986,8 +3022,10 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
  Downloads and installs a solver-ready Seiza catalog preset.
 
  Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
- G≤20 package, `2` installs every published catalog, and `3` installs only
- the Gaia photometry catalog that colour calibration reads. The call is
+ G≤20 package, `2` installs every published catalog, `3` installs only
+ the Gaia photometry catalog that colour calibration reads, and `4` only
+ the Gaia XP spectra catalog that spectral colour calibration predicts
+ stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
 

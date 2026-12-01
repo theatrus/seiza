@@ -105,6 +105,28 @@ pub fn gaia_photometry(arg: Option<&Path>) -> Result<Option<PathBuf>, DataPathEr
     }
 }
 
+/// Gaia DR3 XP spectra catalog for spectral colour calibration
+/// (`stars-gaia-spectra.bin`, built by `seiza build-data gaia-spectra`).
+/// Optional: `Ok(None)` means none is installed, and stars are predicted
+/// from black bodies.
+pub fn gaia_spectra(arg: Option<&Path>) -> Result<Option<PathBuf>, DataPathError> {
+    let result = resolve(
+        arg,
+        "Gaia spectra catalog",
+        Some("SEIZA_GAIA_SPECTRA"),
+        Some("gaia_spectra"),
+        &["stars-gaia-spectra.bin"],
+        None,
+    );
+    match arg {
+        Some(_) => result.map(Some),
+        None => match result {
+            Err(DataPathError::NoDefault { .. }) => Ok(None),
+            other => other.map(Some),
+        },
+    }
+}
+
 /// Prebuilt blind pattern index. Optional: `Ok(None)` means "none found,
 /// build in memory"; an explicitly given path that resolves to nothing is
 /// an error.

@@ -2697,11 +2697,26 @@ class SpectralPassband(TypedDict):
     sensor: str | Sequence[tuple[float, float]]
     line_nm: NotRequired[float]
 
+class XpSpectrum(TypedDict):
+    source_id: int
+    # The star's J2016.0 position, which finds a gaia row without a
+    # "source_id", such as the offline catalog's.
+    ra: NotRequired[float]
+    dec: NotRequired[float]
+    # Nanometres, increasing, and the flux per nanometre at each.
+    wavelengths: Sequence[float]
+    flux: Sequence[float]
+
 class SpectralModel(TypedDict):
     # One passband per channel, in the image's channel order.
     passbands: Sequence[SpectralPassband]
     # "star" (the default) or "equal_line_flux".
     white: NotRequired[Literal["star", "equal_line_flux"]]
+    # The spectrum of a star without an XP spectrum: "gaia_black_body"
+    # (the default) or "dwarf_sequence".
+    stars: NotRequired[Literal["gaia_black_body", "dwarf_sequence"]]
+    # Gaia XP spectra, matched to the gaia rows by their "source_id".
+    xp_spectra: NotRequired[Sequence[XpSpectrum]]
 
 class ColorCalibration:
     gains: tuple[float, float, float]
@@ -2715,6 +2730,7 @@ class ColorCalibration:
     aperture_correction: tuple[float, float, float]
     stars_offered: int
     stars_measured: int
+    stars_with_spectra: int
     measurements: list[dict[str, Any]]
     def apply(self, image: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]: ...
 
@@ -2728,6 +2744,10 @@ def gaia_photometry_catalog_cone(
     radius_deg: float,
     max_mag: float = 15.0,
 ) -> list[dict[str, float | None]]: ...
+def gaia_spectra_catalog(
+    path: str | Path, wcs: Wcs, width: int, height: int
+) -> list[XpSpectrum]: ...
+def gaia_black_body_temperature(bp_rp: float) -> float: ...
 def read_photo_metadata(
     path: str | Path, width: int | None = None, height: int | None = None
 ) -> dict[str, Any]: ...

@@ -431,6 +431,21 @@ The two steps are also available on their own: `seiza download-data
 gaia-photometry --output chunks [--archive esa|gavo]` and `seiza build-data
 gaia-photometry --input chunks --output stars-gaia-photometry.bin`.
 
+A spectral calibration (`--filters` and `--sensor`) also predicts stars to
+G 13 from their own Gaia XP spectra when the optional spectra catalog is
+installed, or given with `--gaia-spectra`; the report then says how many
+stars used them. Seiza hosts a prebuilt copy (716 MB, from Gaia DR3 under
+the same licence):
+
+```
+seiza setup --preset solver-lite --gaia-spectra
+seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
+```
+
+To build it yourself: `seiza download-data gaia-spectra --output raw/gaia-xp`
+(about 4 GB from GAVO, resumable) and `seiza build-data gaia-spectra --input
+raw/gaia-xp --output stars-gaia-spectra.bin`.
+
 ## Learned models (experimental)
 
 `seiza model denoise` takes the noise out of a calibrated, stacked linear
@@ -1523,6 +1538,8 @@ seiza download-data prebuilt --output data \
   --file stars-deep-gaia20.bin --file blind-gaia16.idx
 # The optional Gaia photometry catalog for colour calibration is explicit too.
 seiza download-data prebuilt --output data --file stars-gaia-photometry.bin
+# So is the Gaia XP spectra catalog for spectral colour calibration.
+seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
 # So are distances to deep-sky objects (or: seiza setup --object-distances).
 seiza download-data prebuilt --output data --file object-distances.bin
 ```

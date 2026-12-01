@@ -1002,9 +1002,10 @@ fn solve_blind(
 
 fn dataset_by_file_name(name: &str) -> PyResult<seiza::downloads::Dataset> {
     use seiza::downloads::Dataset;
-    const ALL: [Dataset; 12] = [
+    const ALL: [Dataset; 13] = [
         Dataset::BlindGaia16,
         Dataset::GaiaPhotometry,
+        Dataset::GaiaSpectra,
         Dataset::MinorBodies,
         Dataset::ObjectDistances,
         Dataset::Objects,

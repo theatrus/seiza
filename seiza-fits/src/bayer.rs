@@ -47,9 +47,22 @@ pub enum BayerPattern {
 }
 
 impl BayerPattern {
-    /// Parse a `BAYERPAT` header value.
+    /// Parse a `BAYERPAT` header value, as cameras and programs write it:
+    /// in any case, padded, quoted or not, and with the four colors run
+    /// together or apart (`RGGB`, `rggb`, `'RGGB '`, `R G G B`, `RG/GB`,
+    /// `R-G-G-B`).
     pub fn parse(name: &str) -> Option<BayerPattern> {
-        match name.trim().to_ascii_uppercase().as_str() {
+        let letters: String = name
+            .chars()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    ' ' | '\t' | '\'' | '"' | '-' | '_' | '/' | ',' | ';' | ':'
+                )
+            })
+            .flat_map(char::to_uppercase)
+            .collect();
+        match letters.as_str() {
             "RGGB" => Some(Self::Rggb),
             "BGGR" => Some(Self::Bggr),
             "GRBG" => Some(Self::Grbg),
@@ -437,6 +450,30 @@ fn debayer_edge_pixel<T: DebayerSample>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_is_read_however_it_is_written() {
+        for written in [
+            "RGGB",
+            "rggb",
+            " 'RGGB ' ",
+            "\"RGGB\"",
+            "R G G B",
+            "RG/GB",
+            "R-G-G-B",
+            "r,g,g,b",
+        ] {
+            assert_eq!(
+                BayerPattern::parse(written),
+                Some(BayerPattern::Rggb),
+                "{written}"
+            );
+        }
+        assert_eq!(BayerPattern::parse("gb rg"), Some(BayerPattern::Gbrg));
+        for not in ["", "MONO", "RGB", "RGGBX", "COLOR"] {
+            assert_eq!(BayerPattern::parse(not), None, "{not}");
+        }
+    }
 
     #[test]
     fn luma_by_bands_matches_the_luma_of_the_full_debayer() {
