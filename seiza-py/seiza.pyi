@@ -1910,7 +1910,17 @@ class InstalledModel:
     noise_map: str
     holes: HoleGuard | None
     sharpen: SharpenStrengths | None
+    starless: StarlessDefaults | None
     precisions: list[str]
+
+class StarlessDefaults:
+    """What an installed star-removal model reads its stars on and gives,
+    and the shares it keeps unless told."""
+
+    baseline: str
+    layers: list[str]
+    halos_kept: float
+    galaxies_kept: float
 
 class SharpenStrengths:
     """What an installed sharpening model asks for unless told."""
@@ -2002,6 +2012,71 @@ class SharpenModel:
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> SharpenReport: ...
+
+class StarlessChannel:
+    """One channel of a star removal, as it was read."""
+
+    level: float
+    scale: float
+    stars: int
+
+class StarlessReport:
+    """What ran in a star removal."""
+
+    model: str
+    sha256: str
+    card_sha256: str
+    backend: str
+    precision: str
+    tile: int
+    layers: list[str]
+    reads_fit: bool
+    channels: list[StarlessChannel]
+
+class StarlessLayers:
+    """A star removal's outputs, which add back to the image."""
+
+    starless: npt.NDArray[np.float32]
+    stars: npt.NDArray[np.float32]
+    spikes: npt.NDArray[np.float32]
+    galaxies: npt.NDArray[np.float32]
+
+class Starless:
+    """An image with its stars taken out, and what ran."""
+
+    report: StarlessReport
+    def kept(
+        self, halos: float | None = None, galaxies: float | None = None
+    ) -> StarlessLayers: ...
+
+class StarlessModel:
+    """A star-removal model, open on a backend. It reads the image and the
+    places of its stars."""
+
+    backend: str
+    tile: int
+    def __init__(
+        self,
+        model: str | None = None,
+        backend: str | None = None,
+        *,
+        store: str | Path | None = None,
+        library: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        tile: int | None = None,
+        precision: str | None = None,
+        device_id: int | None = None,
+    ) -> None: ...
+    def remove_stars(
+        self,
+        image: npt.NDArray[np.float32],
+        stars: Sequence[tuple[float, float, float]],
+        *,
+        fit_starless: npt.NDArray[np.float32] | None = None,
+        fit_model: npt.NDArray[np.float32] | None = None,
+        progress: Callable[[int, int, int, int], object] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> Starless: ...
 
 MODEL_OUTPUT_VERSION: str
 

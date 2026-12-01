@@ -1,0 +1,62 @@
+{
+  "format": 1,
+  "name": "starless-tiny",
+  "task": "starless",
+  "graphs": [
+    {
+      "precision": "f32",
+      "file": "model-f32.onnx",
+      "sha256": "90f7a9ad593cdb4134b6b0ed586ab4a06ed914b5eae92cb4d8fa14610b3c844d"
+    }
+  ],
+  "inputs": [
+    {
+      "tensor": "planes",
+      "planes": [
+        "image",
+        "fit-starless",
+        "fit-model",
+        "noise",
+        "star-places",
+        "star-marks"
+      ]
+    }
+  ],
+  "output": "output",
+  "dimensions": [
+    "height",
+    "width"
+  ],
+  "reading": {
+    "noise_map": "image",
+    "noise_plane": "asinh",
+    "sky": "global",
+    "sky_block": 32,
+    "flat_block": 256,
+    "image_map_scale": 1.13,
+    "noise_correlation": 1.24
+  },
+  "tiling": {
+    "tile": 64,
+    "margin": 8,
+    "ramp": 20,
+    "multiple": 16
+  },
+  "parity": [
+    "cpu"
+  ],
+  "starless": {
+    "baseline": "fit-starless",
+    "layers": [
+      "halos",
+      "spikes",
+      "galaxies"
+    ],
+    "asinh": 5.0,
+    "reach_px": 1,
+    "kept": {
+      "halos": 0.0,
+      "galaxies": 1.0
+    }
+  }
+}

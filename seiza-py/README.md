@@ -875,6 +875,30 @@ cache of results keys on `report.card_sha256`, the backend, the precision,
 `stars`, `rest`, `rolloff`, `hold_noise`, `binned_rest`, `full_size_only`
 and `MODEL_OUTPUT_VERSION`.
 
+A `StarlessModel` takes an image's stars out, and gives them back as layers that
+add up to the image. It reads the image, the noise map made from it, and where
+its stars are, which the caller lists as (x, y, magnitude) in the image's
+pixels: the star catalogue's over its astrometric solution, say. The whole image
+is read about one level and scale, so tiles do not show where they meet:
+
+```python
+model = seiza.StarlessModel("starless-v1")
+result = model.remove_stars(stack, stars)
+layers = result.kept(halos=0.25)
+starless, stars_layer = layers.starless, layers.stars
+assert np.allclose(layers.starless + layers.stars + layers.spikes + layers.galaxies,
+                   stack, equal_nan=True)
+```
+
+`kept` makes the outputs at any shares without running the model again:
+`halos` is the share of the stars' halos kept in the starless image (the rest
+goes with the stars), and `galaxies` the share of the galaxies kept (the rest
+goes to `layers.galaxies`), each 0 to 1 and the model's own, which
+`installed_models()` lists under `starless`, when left out. A model that heals a
+catalogue fit of the stars reads that fit, which this build does not make yet:
+pass it as `fit_starless` and `fit_model`, each shaped as the image. No
+star-removal model is published yet.
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and

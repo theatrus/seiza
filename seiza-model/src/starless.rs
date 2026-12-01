@@ -569,11 +569,6 @@ impl StarlessModel {
         self.tiling
     }
 
-    /// What the model reads and gives, as its card says.
-    pub fn starless_card(&self) -> &StarlessCard {
-        &self.starless
-    }
-
     /// Take the stars out of `image`, whose `stars` are listed at their
     /// places in its pixels. Each channel of a colour image runs alone, with
     /// the same stars and a level, scale and noise map of its own. A model
