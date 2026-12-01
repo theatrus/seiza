@@ -801,6 +801,13 @@ fn network_output(
                     .zip(rendered.par_iter())
                     .for_each(|(out, &value)| *out = (value / noise).asinh());
             }
+            // A sharpening card never reads a star-removal model's planes:
+            // its check refuses them.
+            InputPlane::FitStarless
+            | InputPlane::FitModel
+            | InputPlane::StarPlaces
+            | InputPlane::StarMarks
+            | InputPlane::Reach => {}
         }
     }
 
