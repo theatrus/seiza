@@ -504,6 +504,27 @@ stars keep the full-size run's change, so they stay round. `--binned-rest` is
 the share asked of what is not a star on the binned image (left out, the
 card's), and `--full-size-only` keeps a run at full size.
 
+`seiza model starless` takes an image's stars out with a trained star-removal
+model, and gives them back as layers that add up to the image: the starless
+image, the stars (their cores and wings, and the share of their halos that
+leaves with them), their diffraction spikes, and the galaxies moved out of the
+starless image.
+
+```text
+seiza model starless stack.fits -o starless.fits --stars-output stars.fits \
+    --spikes-output spikes.fits --halos-kept 0.25
+```
+
+The model reads the image, its noise and where its stars are. Those come from
+the star catalogue over the astrometric solution in the image's headers (plate
+solve it first), or from `--star-list`, CSV rows of x, y and magnitude in pixels
+from 0. `--halos-kept` and `--galaxies-kept` are the shares of the halos and
+galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
+stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
+model's own. A model that heals a catalogue fit of the stars reads that fit too,
+which this build does not make yet: give it as `--fit-starless` and
+`--fit-model`. No star-removal model is published yet.
+
 ```text
 seiza model backends        # which backends run here, and why the others do not
 seiza model list | verify

@@ -215,6 +215,33 @@ pub(crate) fn infer_at(
     stop: &dyn Fn() -> bool,
     report: &mut dyn FnMut(usize, usize),
 ) -> Result<Vec<f32>, ModelError> {
+    infer_planes(
+        run, planes, channels, 1, width, height, tiling, scale, stop, report,
+    )
+}
+
+/// [`infer_at`], for a network that gives `outputs` planes: `run` fills
+/// them one after the other, each `tile` × `tile`, and they come back blended
+/// one after the other, each `width` × `height`. Every output plane of a
+/// tile takes the same weights.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn infer_planes(
+    run: &mut RunAt<'_>,
+    planes: &[f32],
+    channels: usize,
+    outputs: usize,
+    width: usize,
+    height: usize,
+    tiling: &Tiling,
+    scale: f32,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<f32>, ModelError> {
+    if outputs == 0 {
+        return Err(ModelError::InvalidOption(
+            "a network gives at least one plane".to_string(),
+        ));
+    }
     let tile = tiling.tile;
     let overlap = tiling.grid_overlap()?;
     let count = tiling.tiles(width, height)?;
@@ -229,12 +256,13 @@ pub(crate) fn infer_at(
     // of each axis's sum, and no plane of them need be kept.
     let row_weight = weight_sums(&rows, &row_windows, tile, full_height);
     let column_weight = weight_sums(&columns, &column_windows, tile, full_width);
-    let mut total = vec![0.0_f64; full_width * full_height];
+    let full = full_width * full_height;
+    let mut total = vec![0.0_f64; outputs * full];
 
     let source_x: Vec<usize> = (0..full_width).map(|x| reflected(x, width)).collect();
     let source_y: Vec<usize> = (0..full_height).map(|y| reflected(y, height)).collect();
     let mut input = vec![0.0_f32; channels * tile * tile];
-    let mut residual = vec![0.0_f32; tile * tile];
+    let mut residual = vec![0.0_f32; outputs * tile * tile];
     let mut done = 0;
     for (row, &top) in rows.iter().enumerate() {
         for (column, &left) in columns.iter().enumerate() {
@@ -257,32 +285,36 @@ pub(crate) fn infer_at(
                 return Err(ModelError::NonFiniteOutput { x: left, y: top });
             }
             let (down, across) = (&row_windows[row], &column_windows[column]);
-            total[top * full_width..(top + tile) * full_width]
-                .par_chunks_mut(full_width)
-                .enumerate()
-                .for_each(|(y, line)| {
-                    if down[y] == 0.0 {
-                        return;
-                    }
-                    let out = &mut line[left..left + tile];
-                    let result = &residual[y * tile..(y + 1) * tile];
-                    for ((sum, &value), &weight) in out.iter_mut().zip(result).zip(across) {
-                        *sum += f64::from(value * scale * (down[y] * weight));
-                    }
-                });
+            for (sums, made) in total.chunks_mut(full).zip(residual.chunks(tile * tile)) {
+                sums[top * full_width..(top + tile) * full_width]
+                    .par_chunks_mut(full_width)
+                    .enumerate()
+                    .for_each(|(y, line)| {
+                        if down[y] == 0.0 {
+                            return;
+                        }
+                        let out = &mut line[left..left + tile];
+                        let result = &made[y * tile..(y + 1) * tile];
+                        for ((sum, &value), &weight) in out.iter_mut().zip(result).zip(across) {
+                            *sum += f64::from(value * scale * (down[y] * weight));
+                        }
+                    });
+            }
             done += 1;
             report(done, count);
         }
     }
 
-    let mut blended = vec![0.0_f32; width * height];
+    let mut blended = vec![0.0_f32; outputs * width * height];
     blended
         .par_chunks_mut(width)
         .enumerate()
-        .for_each(|(y, line)| {
+        .for_each(|(line_index, line)| {
+            let (output, y) = (line_index / height, line_index % height);
+            let sums = &total[output * full..(output + 1) * full];
             for (x, out) in line.iter_mut().enumerate() {
                 let weight = (row_weight[y] * column_weight[x]).max(1e-12);
-                *out = (total[y * full_width + x] / weight) as f32;
+                *out = (sums[y * full_width + x] / weight) as f32;
             }
         });
     Ok(blended)
@@ -556,6 +588,47 @@ mod tests {
             refused,
             Err(ModelError::NonFiniteOutput { x: 0, y: 0 })
         ));
+    }
+
+    #[test]
+    fn several_output_planes_blend_each_as_one_plane_alone_would() {
+        let (width, height) = (200, 130);
+        let image: Vec<f32> = (0..width * height)
+            .map(|index| (index % 977) as f32)
+            .collect();
+        let mut three = |planes: &[f32], _: (usize, usize), out: &mut [f32]| {
+            let side = TILING.tile * TILING.tile;
+            for (index, &value) in planes.iter().enumerate() {
+                out[index] = value;
+                out[side + index] = -value;
+                out[2 * side + index] = 0.5 * value + 1.0;
+            }
+            Ok(())
+        };
+        let blended = infer_planes(
+            &mut three,
+            &image,
+            1,
+            3,
+            width,
+            height,
+            &TILING,
+            1.0,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(blended.len(), 3 * width * height);
+        let (first, rest) = blended.split_at(width * height);
+        let (second, third) = rest.split_at(width * height);
+        for (index, &source) in image.iter().enumerate() {
+            assert!((first[index] - source).abs() < 2e-3, "{index}");
+            assert!((second[index] + source).abs() < 2e-3, "{index}");
+            assert!(
+                (third[index] - (0.5 * source + 1.0)).abs() < 2e-3,
+                "{index}"
+            );
+        }
     }
 
     #[test]
