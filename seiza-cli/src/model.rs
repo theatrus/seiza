@@ -3,9 +3,9 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use seiza_model::{
-    Backend, BackendOptions, DenoiseOptions, FileError, KeptShares, ModelBundle, ModelError,
-    ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea,
-    RestorationImage, SharpenModel, SharpenOptions, StarlessFiles, StarlessFit, StarlessLayer,
+    Backend, BackendOptions, DenoiseOptions, FileError, GalaxyEllipse, KeptShares, ModelBundle,
+    ModelError, ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published,
+    RestorationArea, RestorationImage, SharpenModel, SharpenOptions, StarlessFiles, StarlessLayer,
     StarlessModel, StarlessOptions, Task, runtime_info,
 };
 use seiza_stars::CatalogueStar;
@@ -183,23 +183,22 @@ struct StarlessArgs {
     /// rest goes to --galaxies-output (default: the model's)
     #[arg(long, value_name = "SHARE")]
     galaxies_kept: Option<f32>,
-    /// The image's stars as CSV rows of x, y and magnitude, in pixels from 0
-    /// (default: the star catalogue's, over the image's astrometric
-    /// solution)
+    /// A star catalogue's stars over the image, as CSV rows of x, y and
+    /// magnitude in pixels from 0 (default: the installed catalogue's, over
+    /// the astrometric solution in the image's headers; with neither, the
+    /// stars the image's own detector finds). The stars the image shows are
+    /// taken out of them.
     #[arg(long, value_name = "CSV")]
     star_list: Option<PathBuf>,
     /// The star catalogue listed over the image's solution (default: the
     /// installed one)
     #[arg(long, value_name = "PATH")]
     data: Option<PathBuf>,
-    /// The catalogue fit's starless estimate, as FITS of the input's size,
-    /// for a model that reads it; give --fit-model with it. This build does
-    /// not fit the stars itself yet.
-    #[arg(long, value_name = "PATH", requires = "fit_model")]
-    fit_starless: Option<PathBuf>,
-    /// The catalogue fit's stars' model, as FITS of the input's size
-    #[arg(long, value_name = "PATH", requires = "fit_starless")]
-    fit_model: Option<PathBuf>,
+    /// The object catalogue whose galaxies keep their own sources in the
+    /// starless image (default: the installed one, over the image's
+    /// solution)
+    #[arg(long, value_name = "PATH")]
+    objects: Option<PathBuf>,
     /// An installed model's name, or a bundle's directory (default: the one
     /// installed starless model)
     #[arg(long, value_name = "NAME|PATH")]
@@ -456,13 +455,21 @@ fn starless(args: StarlessArgs) -> Result<()> {
 
     let input = RestorationImage::open(&args.input, RestorationArea::Full)?;
     let (width, height) = (input.width(), input.height());
-    let stars = match &args.star_list {
-        Some(path) => read_star_list(path)?,
-        None => catalogue_stars(&input, args.data.as_deref())?,
+    let wcs = headers_wcs(&input);
+    let stars = match (&args.star_list, &wcs) {
+        (Some(path), _) => read_star_list(path)?,
+        (None, Some(wcs)) => catalogue_stars(wcs, width, height, args.data.as_deref())?,
+        (None, None) => {
+            eprintln!(
+                "the input has no TAN astrometric solution in its headers, so its stars are the \
+                 ones its detector finds; plate-solve it, or give --star-list, for the catalogue's"
+            );
+            Vec::new()
+        }
     };
-    let fit = match (&args.fit_starless, &args.fit_model) {
-        (Some(starless), Some(model)) => Some(read_fit(starless, model, width, height)?),
-        _ => None,
+    let galaxies = match &wcs {
+        Some(wcs) => galaxies_over(wcs, width, height, args.objects.as_deref()),
+        None => Vec::new(),
     };
     // No starless model is published, so none is fetched.
     let bundle = ModelStore::default_store()?
@@ -524,8 +531,8 @@ fn starless(args: StarlessArgs) -> Result<()> {
         &mut model,
         &stars,
         &StarlessOptions {
-            galaxies: &[],
-            fit: fit.as_deref(),
+            galaxies: &galaxies,
+            fit: None,
             progress: Some(&progress),
             cancel: Some(&crate::interrupt::interrupted),
         },
@@ -565,12 +572,39 @@ fn starless(args: StarlessArgs) -> Result<()> {
     );
     for (channel, read) in report.channels.iter().enumerate() {
         println!(
-            "channel {}: {} stars, read about {:.6} in units of {:.6}",
+            "channel {}: {} stars taken out, read about {:.6} in units of {:.6}",
             channel + 1,
             read.stars,
             read.level,
             read.scale
         );
+        if let Some(fit) = &read.fit {
+            println!(
+                "  {} of {} catalogue stars shown, {} left as galaxies' own, {} found by the \
+                 detector; PSF {:.2} px{}{}; {} places refined, {} stars winged{}",
+                fit.shown,
+                fit.listed,
+                fit.galaxy_sources,
+                fit.detected,
+                fit.fwhm_px,
+                if fit.global_field {
+                    " (one for the whole image)"
+                } else {
+                    ""
+                },
+                match fit.clip_level {
+                    Some(level) => format!(", clipping at {level}"),
+                    None => String::new(),
+                },
+                fit.refined,
+                fit.winged,
+                if fit.psf_miss {
+                    ", the field's miss taken out"
+                } else {
+                    ""
+                },
+            );
+        }
     }
     Ok(())
 }
@@ -608,13 +642,8 @@ fn parse_star_list(text: &str) -> Result<Vec<CatalogueStar>> {
     Ok(stars)
 }
 
-/// The star catalogue's stars over the image, from the astrometric solution
-/// in its headers, at their places in its pixels: every star within the
-/// field's half diagonal, and a twentieth more, that falls on it, as the
-/// models were trained with.
-fn catalogue_stars(input: &RestorationImage, data: Option<&Path>) -> Result<Vec<CatalogueStar>> {
-    use seiza::catalog::{StarCatalog, TileCatalog};
-
+/// The TAN astrometric solution in the image's headers, if it has one.
+fn headers_wcs(input: &RestorationImage) -> Option<seiza::Wcs> {
     let headers = input.headers().unwrap_or_default();
     let header = |key: &str| {
         headers
@@ -622,19 +651,59 @@ fn catalogue_stars(input: &RestorationImage, data: Option<&Path>) -> Result<Vec<
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
     };
-    let wcs = seiza::Wcs::from_fits_values(
+    seiza::Wcs::from_fits_values(
         |key| header(key).and_then(seiza_fits::HeaderValue::as_f64),
         |key| header(key).and_then(|value| value.as_str().map(str::to_owned)),
     )
-    .context(
-        "the input has no TAN astrometric solution in its headers; plate-solve it first, or give \
-         --star-list",
-    )?;
+}
+
+/// The object catalogue's galaxies over an image of `width` × `height` that
+/// `wcs` solves, as ellipses in its pixels; none, with a note, where no
+/// object catalogue is found.
+fn galaxies_over(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    objects: Option<&Path>,
+) -> Vec<GalaxyEllipse> {
+    let dimensions = (
+        u32::try_from(width).unwrap_or(u32::MAX),
+        u32::try_from(height).unwrap_or(u32::MAX),
+    );
+    let found = seiza::field_objects::field_objects(objects, wcs, dimensions, None);
+    if let Some(error) = &found.object_catalog_error {
+        eprintln!("no galaxies are kept apart from the stars: {error}");
+    }
+    found
+        .objects
+        .iter()
+        .filter(|object| object.kind == "galaxy")
+        .map(|object| GalaxyEllipse {
+            x: object.x,
+            y: object.y,
+            semi_major: object.semi_major_px,
+            semi_minor: object.semi_minor_px,
+            angle_deg: object.angle_deg.unwrap_or(0.0),
+        })
+        .collect()
+}
+
+/// The star catalogue's stars over an image of `width` × `height` that
+/// `wcs` solves, at their places in its pixels: every star within the
+/// field's half diagonal, and a twentieth more, that falls on it, as the
+/// models were trained with. The run takes out those the image shows.
+fn catalogue_stars(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    data: Option<&Path>,
+) -> Result<Vec<CatalogueStar>> {
+    use seiza::catalog::{StarCatalog, TileCatalog};
+
     let data = seiza::data_paths::star_data(data)
         .context("no star catalogue is installed; give --data or --star-list")?;
     let catalog =
         TileCatalog::open(&data).with_context(|| format!("failed to open {}", data.display()))?;
-    let (width, height) = (input.width(), input.height());
     let middle = ((width as f64 - 1.0) / 2.0, (height as f64 - 1.0) / 2.0);
     let (ra, dec) = wcs.pixel_to_world(middle.0, middle.1);
     let radius =
@@ -651,47 +720,6 @@ fn catalogue_stars(input: &RestorationImage, data: Option<&Path>) -> Result<Vec<
                     magnitude: f64::from(star.mag),
                 },
             )
-        })
-        .collect())
-}
-
-/// The catalogue fit's planes, from two FITS files of the input's size, one
-/// fit for each channel.
-fn read_fit(
-    starless: &Path,
-    model: &Path,
-    width: usize,
-    height: usize,
-) -> Result<Vec<StarlessFit>> {
-    let open = |path: &Path| -> Result<seiza_stacking::LinearImage> {
-        let frame = crate::common::open_frame(path, "catalogue fit")?;
-        if (frame.image.width, frame.image.height) != (width, height) {
-            anyhow::bail!(
-                "{} is {} × {}, not the input's {width} × {height}",
-                path.display(),
-                frame.image.width,
-                frame.image.height
-            );
-        }
-        Ok(frame.image)
-    };
-    let (starless, model) = (open(starless)?, open(model)?);
-    if starless.channels != model.channels {
-        anyhow::bail!("the fit's starless estimate and its model have different channels");
-    }
-    let plane = |image: &seiza_stacking::LinearImage, channel: usize| -> Vec<f32> {
-        image
-            .data
-            .iter()
-            .skip(channel)
-            .step_by(image.channels)
-            .copied()
-            .collect()
-    };
-    Ok((0..starless.channels)
-        .map(|channel| StarlessFit {
-            starless: plane(&starless, channel),
-            model: plane(&model, channel),
         })
         .collect())
 }
@@ -998,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn starless_takes_its_outputs_shares_and_a_fit_given_whole() {
+    fn starless_takes_its_outputs_and_shares_and_no_fit() {
         let parsed = Harness::try_parse_from([
             "model",
             "starless",
@@ -1020,6 +1048,7 @@ mod tests {
         assert_eq!(args.spikes_output, None);
         assert_eq!(args.halos_kept, Some(0.25));
         assert_eq!(args.galaxies_kept, None, "the model's own, unless told");
+        assert_eq!(args.objects, None);
         assert!(
             Harness::try_parse_from([
                 "model",
@@ -1031,7 +1060,7 @@ mod tests {
                 "fit.fits",
             ])
             .is_err(),
-            "the fit's estimate without its model"
+            "the run fits the stars itself"
         );
     }
 

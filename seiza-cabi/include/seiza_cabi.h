@@ -636,6 +636,25 @@ typedef struct {
 } SeizaPsfCatalogueStar;
 
 /*
+ A galaxy of an object catalogue over the image, as an ellipse in its
+ pixels (from 0): a catalogue star within one that is the galaxy's own
+ source stays in the starless image with it.
+ */
+typedef struct {
+  double x;
+  double y;
+  /*
+   The semi-axes, in pixels.
+   */
+  double semi_major;
+  double semi_minor;
+  /*
+   The major axis's angle, in degrees from `+x` towards `+y`.
+   */
+  double angle_deg;
+} SeizaGalaxyEllipse;
+
+/*
  Told of each step of a model download, on the downloading thread: one
  event as JSON, valid only for the duration of the call, and the caller's
  context. The event's kind is under `event` (`fetching-manifest`,
@@ -6118,26 +6137,33 @@ size_t seiza_starless_model_tile(const SeizaStarlessModel *model);
 
 /*
  Take the stars out of an image: a linear stack from any stacker, NaN where
- nothing covers a pixel, with `stars` listed at their places in its pixels
- (`magnitude` in any one band: only differences count). Samples are
- row-major with channels interleaved, and each channel runs alone, with the
- same stars. The whole image is read about one level and scale, its median
- and its noise map's, so tiles do not show where they meet.
+ nothing covers a pixel, with the catalogue's `stars` over it listed at
+ their places in its pixels (`magnitude` in any one band: only differences
+ count), or none. Samples are row-major with channels interleaved. Each
+ channel runs alone: its PSF field is measured, the catalogue stars a first
+ fit shows are taken out with the detector's stars the catalogue lacks (the
+ detector's alone where no catalogue star falls on the image), less the
+ sources of `galaxies` that are their own, and a model that heals a
+ catalogue fit reads one the run makes of them. The whole image is read
+ about one level and scale, its median and its noise map's, so tiles do
+ not show where they meet. An image with too few stars to measure a PSF is
+ refused.
 
- A model that heals a catalogue fit of the stars reads that fit, which this
- build does not make yet: `fit_starless` (the image less the fitted stars)
- and `fit_model` (the fitted stars), each laid out as `data` is, are then
- required, and a model that reads no fit takes no notice of them. Release the
- result with [`seiza_starless_free`]; its outputs are made at any shares by
- [`seiza_starless_kept`], with no second inference.
+ A caller that made the fit itself gives it as `fit_starless` (the image
+ less the fitted stars) and `fit_model` (the fitted stars), each laid out
+ as `data` is, with `stars` the stars it took out, which are then marked as
+ they are given. Release the result with [`seiza_starless_free`]; its
+ outputs are made at any shares by [`seiza_starless_kept`], with no second
+ inference.
 
  # Safety
  `model` must be a live [`SeizaStarlessModel`] no other thread is using;
  `data`, and `fit_starless` and `fit_model` when non-null, must each point to
  `data_length` floats; `stars` must point to `star_count` stars, or be null
- when it is 0. `progress` may be null, and is passed `context`. `cancel` must
- be null or a live [`SeizaCancelSignal`] retained until this call returns.
- When non-null, `error_out` must point to writable storage for one pointer.
+ when it is 0, and `galaxies` to `galaxy_count` ellipses, or be null when it
+ is 0. `progress` may be null, and is passed `context`. `cancel` must be null
+ or a live [`SeizaCancelSignal`] retained until this call returns. When
+ non-null, `error_out` must point to writable storage for one pointer.
  */
 SeizaStarless *seiza_starless_model_remove_stars(SeizaStarlessModel *model,
                                                  const float *data,
@@ -6147,6 +6173,8 @@ SeizaStarless *seiza_starless_model_remove_stars(SeizaStarlessModel *model,
                                                  size_t channels,
                                                  const SeizaPsfCatalogueStar *stars,
                                                  size_t star_count,
+                                                 const SeizaGalaxyEllipse *galaxies,
+                                                 size_t galaxy_count,
                                                  const float *fit_starless,
                                                  const float *fit_model,
                                                  SeizaModelProgressCallback progress,
@@ -6184,9 +6212,17 @@ bool seiza_starless_kept(const SeizaStarless *starless,
  graph's), `cardSha256`, `backend`, `precision`, `tile`, `layers` (what the
  model gives beside the starless image: `halos`, `spikes`, `galaxies`),
  `readsFit` (whether it read the catalogue fit), and `channels`, each with
- the `level` and `scale` it was read about and how many of the `stars` given
- fall on the image. A host keys cached results on `cardSha256`, `backend`,
- `precision`, the stars and fit given, and [`seiza_model_output_version`].
+ the `level` and `scale` it was read about, how many `stars` were taken
+ out, and `fit`: null where the caller gave the fit, or how the run listed
+ and fitted the stars, `listed` (the catalogue's stars on the image),
+ `shown` (of them, those taken out), `galaxySources` (those left as a
+ galaxy's own), `detected` (the detector's stars added), `refined` (the
+ places refined), `winged` (the stars carried past their stamps),
+ `psfMiss` (whether the field's miss was taken out), `fwhmPx` (the PSF's
+ FWHM at the middle, or null), `clipLevel` (or null) and `globalField`
+ (whether one PSF stood for the whole image). A host keys cached results
+ on `cardSha256`, `backend`, `precision`, the stars, galaxies and fit
+ given, and [`seiza_model_output_version`].
 
  # Safety
  `starless` must be null or a live [`SeizaStarless`].
