@@ -171,6 +171,8 @@ participating in the Gaia Multilateral Agreement.
 ## License
 
 Apache-2.0 for the code. Catalog data keeps its sources' terms, listed under
-[Data sources](#data-sources). Embedded constellation figures are CC BY 4.0
+[Data sources](#data-sources). `seiza-compose`'s `GAIA_BLACK_BODY` table, in
+`seiza-compose/src/spectral/data.rs`, is derived from the Gaia EDR3
+passbands (Riello et al. 2021; ESA/Gaia/DPAC) and is under CC BY-SA 3.0 IGO. Embedded constellation figures are CC BY 4.0
 ([attribution](seiza/data/constellation-lines/README.md)); Inter is SIL OFL 1.1
 ([font license](seiza-cli/fonts/README.md)).
