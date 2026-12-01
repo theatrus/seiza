@@ -215,20 +215,55 @@ pub(crate) fn infer_at(
     stop: &dyn Fn() -> bool,
     report: &mut dyn FnMut(usize, usize),
 ) -> Result<Vec<f32>, ModelError> {
-    infer_planes(
-        run, planes, channels, 1, width, height, tiling, scale, stop, report,
-    )
+    let planes = StackedPlanes {
+        data: planes,
+        count: channels,
+        width,
+        height,
+    };
+    infer_planes(run, &planes, 1, width, height, tiling, scale, stop, report)
 }
 
-/// [`infer_at`], for a network that gives `outputs` planes: `run` fills
-/// them one after the other, each `tile` × `tile`, and they come back blended
-/// one after the other, each `width` × `height`. Every output plane of a
-/// tile takes the same weights.
+/// Where a run's tiles read the planes the network takes, a row of one plane
+/// at a time, so that a plane need not be held whole when it is cheap to
+/// make.
+pub(crate) trait TilePlanes: Sync {
+    /// How many planes a tile reads.
+    fn count(&self) -> usize;
+    /// Fill `out` with plane `plane`'s row `row` of the image, at its
+    /// columns `columns`.
+    fn fill(&self, plane: usize, row: usize, columns: &[usize], out: &mut [f32]);
+}
+
+/// Planes of an image's size held one after the other.
+pub(crate) struct StackedPlanes<'a> {
+    pub(crate) data: &'a [f32],
+    pub(crate) count: usize,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+}
+
+impl TilePlanes for StackedPlanes<'_> {
+    fn count(&self) -> usize {
+        self.count
+    }
+
+    fn fill(&self, plane: usize, row: usize, columns: &[usize], out: &mut [f32]) {
+        let source = &self.data[(plane * self.height + row) * self.width..][..self.width];
+        for (value, &x) in out.iter_mut().zip(columns) {
+            *value = source[x];
+        }
+    }
+}
+
+/// [`infer_at`], for a network that gives `outputs` planes from the planes
+/// `planes` makes: `run` fills them one after the other, each `tile` ×
+/// `tile`, and they come back blended one after the other, each `width` ×
+/// `height`. Every output plane of a tile takes the same weights.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn infer_planes(
     run: &mut RunAt<'_>,
-    planes: &[f32],
-    channels: usize,
+    planes: &dyn TilePlanes,
     outputs: usize,
     width: usize,
     height: usize,
@@ -286,7 +321,7 @@ pub(crate) fn infer_planes(
 
     let source_x: Vec<usize> = (0..full_width).map(|x| reflected(x, width)).collect();
     let source_y: Vec<usize> = (0..full_height).map(|y| reflected(y, height)).collect();
-    let mut input = vec![0.0_f32; channels * tile * tile];
+    let mut input = vec![0.0_f32; planes.count() * tile * tile];
     let mut residual = vec![0.0_f32; outputs * tile * tile];
     let mut done = 0;
     for (row, &top) in rows.iter().enumerate() {
@@ -308,12 +343,8 @@ pub(crate) fn infer_planes(
                 .par_chunks_mut(tile)
                 .enumerate()
                 .for_each(|(line, out)| {
-                    let (channel, y) = (line / tile, line % tile);
-                    let source =
-                        &planes[channel * width * height + source_y[top + y] * width..][..width];
-                    for (value, &x) in out.iter_mut().zip(&source_x[left..left + tile]) {
-                        *value = source[x];
-                    }
+                    let (plane, y) = (line / tile, line % tile);
+                    planes.fill(plane, source_y[top + y], &source_x[left..left + tile], out);
                 });
             run(&input, (left, top), &mut residual)?;
             if residual.iter().any(|value| !value.is_finite()) {
@@ -630,8 +661,12 @@ mod tests {
         };
         let blended = infer_planes(
             &mut three,
-            &image,
-            1,
+            &StackedPlanes {
+                data: &image,
+                count: 1,
+                width,
+                height,
+            },
             3,
             width,
             height,

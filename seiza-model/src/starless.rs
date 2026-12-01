@@ -34,7 +34,7 @@ use crate::noise::{image_map, noise_input};
 use crate::session::{OrtGraph, TensorShape};
 use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
 use crate::stats::median_f32;
-use crate::tiles::{RunAt, Tiling, infer_planes};
+use crate::tiles::{RunAt, TilePlanes, Tiling, infer_planes};
 use rayon::prelude::*;
 use seiza_stars::CatalogueStar;
 
@@ -203,80 +203,137 @@ pub(crate) struct Reach<'a> {
     pub(crate) soft: f64,
 }
 
-/// The planes the network reads for one channel, one after the other in the
-/// card's order. `plane` is NaN wherever it is not finite.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn network_planes(
-    plane: &[f32],
-    sigma: &[f32],
-    places: &[f32],
-    fit: Option<&StarlessFit>,
-    reach: Option<Reach<'_>>,
-    reading: &Reading,
+/// The planes the network reads for one channel, in the card's order, made
+/// a row at a time as the tiles read them, so none is held whole.
+pub(crate) struct NetworkPlanes<'a> {
+    plane: &'a [f32],
+    sigma: &'a [f32],
+    places: &'a [f32],
+    fit: Option<&'a StarlessFit>,
+    /// The reach plane's spread, and the divisor it is read over.
+    reach: Option<(&'a [f32], f32)>,
+    reading: Reading,
     noise_plane: NoisePlane,
-    planes: &[InputPlane],
-) -> Result<Vec<f32>, ModelError> {
-    let pixels = plane.len();
-    let mut input = vec![0.0_f32; pixels * planes.len()];
-    let fit_plane = |which: InputPlane| -> Result<&[f32], ModelError> {
-        let fit = fit.ok_or_else(|| {
-            ModelError::InvalidOption(format!("the {which} plane needs the catalogue fit"))
-        })?;
-        Ok(match which {
-            InputPlane::FitStarless => &fit.starless,
-            _ => &fit.model,
+    order: Vec<InputPlane>,
+    width: usize,
+}
+
+impl<'a> NetworkPlanes<'a> {
+    /// The planes `order` names of one channel of `width` pixels a row:
+    /// `plane` is NaN wherever it is not finite, `sigma` its noise map and
+    /// `places` its stars' places, each read as the trainer reads them.
+    /// Refused where a plane needs the fit or the reach plane and has none,
+    /// or is not a star-removal model's.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        plane: &'a [f32],
+        sigma: &'a [f32],
+        places: &'a [f32],
+        fit: Option<&'a StarlessFit>,
+        reach: Option<Reach<'a>>,
+        reading: &Reading,
+        noise_plane: NoisePlane,
+        order: &[InputPlane],
+        width: usize,
+    ) -> Result<Self, ModelError> {
+        for &which in order {
+            match which {
+                InputPlane::FitStarless | InputPlane::FitModel if fit.is_none() => {
+                    return Err(ModelError::InvalidOption(format!(
+                        "the {which} plane needs the catalogue fit"
+                    )));
+                }
+                InputPlane::Reach if reach.is_none() => {
+                    return Err(ModelError::InvalidOption(
+                        "the reach plane needs the catalogue fit".to_string(),
+                    ));
+                }
+                // The card's check refuses these for a star-removal model.
+                InputPlane::Ratio | InputPlane::NonstellarRatio | InputPlane::Points => {
+                    return Err(ModelError::ModelContract(format!(
+                        "a star-removal run does not make the {which} plane"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            plane,
+            sigma,
+            places,
+            fit,
+            // As the trainer divides a single-precision plane by a double:
+            // the divisor rounded once.
+            reach: reach
+                .map(|reach| (reach.spread, (f64::from(reading.scale) * reach.soft) as f32)),
+            reading: *reading,
+            noise_plane,
+            order: order.to_vec(),
+            width,
         })
-    };
-    for (out, &which) in input.chunks_mut(pixels).zip(planes) {
+    }
+
+    /// Plane `which` at pixel `index`.
+    fn value(&self, which: InputPlane, index: usize) -> f32 {
+        let reading = &self.reading;
+        let fit = || self.fit.expect("checked when made");
         match which {
-            InputPlane::Image => out
-                .par_iter_mut()
-                .zip(plane.par_iter())
-                .for_each(|(out, &value)| *out = reading.compressed(zeroed(value), reading.level)),
-            InputPlane::FitStarless => out
-                .par_iter_mut()
-                .zip(fit_plane(which)?.par_iter())
-                .for_each(|(out, &value)| *out = reading.compressed(zeroed(value), reading.level)),
-            InputPlane::FitModel => out
-                .par_iter_mut()
-                .zip(fit_plane(which)?.par_iter())
-                .for_each(|(out, &value)| *out = reading.compressed(zeroed(value), 0.0)),
+            InputPlane::Image => reading.compressed(zeroed(self.plane[index]), reading.level),
+            InputPlane::FitStarless => {
+                reading.compressed(zeroed(fit().starless[index]), reading.level)
+            }
+            InputPlane::FitModel => reading.compressed(zeroed(fit().model[index]), 0.0),
             InputPlane::Noise => {
-                out.par_iter_mut()
-                    .zip(sigma.par_iter())
-                    .for_each(|(out, &value)| {
-                        let ratio = zeroed(value) / reading.scale;
-                        *out = match noise_plane {
-                            NoisePlane::Asinh => ratio.asinh(),
-                            NoisePlane::Linear => ratio,
-                        };
-                    })
+                let ratio = zeroed(self.sigma[index]) / reading.scale;
+                match self.noise_plane {
+                    NoisePlane::Asinh => ratio.asinh(),
+                    NoisePlane::Linear => ratio,
+                }
             }
-            InputPlane::StarPlaces => out.copy_from_slice(places),
-            InputPlane::StarMarks => out
-                .par_iter_mut()
-                .zip(places.par_iter())
-                .for_each(|(out, &value)| *out = if value > 0.0 { 1.0 } else { 0.0 }),
+            InputPlane::StarPlaces => self.places[index],
+            InputPlane::StarMarks => {
+                if self.places[index] > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             InputPlane::Reach => {
-                let reach = reach.ok_or_else(|| {
-                    ModelError::InvalidOption("the reach plane needs the catalogue fit".to_string())
-                })?;
-                // As the trainer divides a single-precision plane by a
-                // double: the divisor rounded once.
-                let unit = (f64::from(reading.scale) * reach.soft) as f32;
-                out.par_iter_mut()
-                    .zip(reach.spread.par_iter())
-                    .for_each(|(out, &value)| *out = (value / unit).asinh())
+                let (spread, unit) = self.reach.expect("checked when made");
+                (spread[index] / unit).asinh()
             }
-            // The card's check refuses these for a star-removal model.
             InputPlane::Ratio | InputPlane::NonstellarRatio | InputPlane::Points => {
-                return Err(ModelError::ModelContract(format!(
-                    "a star-removal run does not make the {which} plane"
-                )));
+                unreachable!("refused when made")
             }
         }
     }
-    Ok(input)
+
+    /// Every plane whole, one after the other.
+    #[cfg(test)]
+    pub(crate) fn whole(&self) -> Vec<f32> {
+        let pixels = self.plane.len();
+        let columns: Vec<usize> = (0..self.width).collect();
+        let mut out = vec![0.0; pixels * self.order.len()];
+        for (index, line) in out.chunks_mut(self.width).enumerate() {
+            let (plane, row) = (index / (pixels / self.width), index % (pixels / self.width));
+            self.fill(plane, row, &columns, line);
+        }
+        out
+    }
+}
+
+impl TilePlanes for NetworkPlanes<'_> {
+    fn count(&self) -> usize {
+        self.order.len()
+    }
+
+    fn fill(&self, plane: usize, row: usize, columns: &[usize], out: &mut [f32]) {
+        let which = self.order[plane];
+        let start = row * self.width;
+        for (value, &x) in out.iter_mut().zip(columns) {
+            *value = self.value(which, start + x);
+        }
+    }
 }
 
 /// One channel's layers as the network gives them, each `width` × `height`:
@@ -799,7 +856,7 @@ pub(crate) fn starless_plane(
         _ => None,
     };
     let blended = {
-        let input = network_planes(
+        let input = NetworkPlanes::new(
             &plane,
             &sigma,
             &places,
@@ -811,12 +868,11 @@ pub(crate) fn starless_plane(
             &reading,
             reading_card.noise_plane,
             &planes,
+            width,
         )?;
-        drop((places, reach, sigma));
         infer_planes(
             run,
             &input,
-            planes.len(),
             starless.outputs(),
             width,
             height,
@@ -826,6 +882,7 @@ pub(crate) fn starless_plane(
             &mut |done, tiles| report(done, tiles),
         )?
     };
+    drop((places, reach, sigma));
     let baseline: &[f32] = match (starless.baseline, fit) {
         (InputPlane::FitStarless, Some(fit)) => &fit.starless,
         _ => &plane,
@@ -1231,7 +1288,8 @@ mod tests {
         ];
         let spread = [0.0_f32, 0.0, 300.0, 2.0];
         let planes = [&planes[..], &[InputPlane::Reach]].concat();
-        let read = network_planes(
+        // Two rows of two.
+        let read = NetworkPlanes::new(
             &plane,
             &sigma,
             &places,
@@ -1243,8 +1301,10 @@ mod tests {
             &reading,
             NoisePlane::Asinh,
             &planes,
+            2,
         )
-        .unwrap();
+        .unwrap()
+        .whole();
         assert_eq!(read[6 * 4 + 2], (300.0_f32 / 100.0).asinh());
         let at = |plane: usize, pixel: usize| read[plane * 4 + pixel];
         let unit = (0.1_f64 * 5.0) as f32;
@@ -1259,7 +1319,7 @@ mod tests {
             [at(5, 0), at(5, 1), at(5, 2), at(5, 3)],
             [1.0, 0.0, 1.0, 0.0]
         );
-        let linear = network_planes(
+        let linear = NetworkPlanes::new(
             &plane,
             &sigma,
             &places,
@@ -1268,9 +1328,26 @@ mod tests {
             &reading,
             NoisePlane::Linear,
             &[InputPlane::Noise],
+            2,
         )
-        .unwrap();
+        .unwrap()
+        .whole();
         assert_eq!(linear[2], 0.2_f32 / 0.1);
+        assert!(
+            NetworkPlanes::new(
+                &plane,
+                &sigma,
+                &places,
+                None,
+                None,
+                &reading,
+                NoisePlane::Linear,
+                &[InputPlane::FitModel],
+                2,
+            )
+            .is_err(),
+            "the fit's model with no fit"
+        );
     }
 
     fn starless_of(layers: Layers, width: usize, height: usize) -> Starless {
