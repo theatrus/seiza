@@ -117,6 +117,18 @@ LAYER_WEIGHT = 1.0
 GALAXY = "galaxies"
 # A plane read from the points plane: 1 wherever a star is marked.
 MARKS = "marks"
+# A plane read from the fit's stars, which tells a pixel how much starlight
+# lies about it from further off than the network reaches (a pixel's output
+# depends on the input within about 100 px of it, at five levels): the fit
+# model's light summed in `REACH_CELL` px cells, spread by (1 + (r /
+# `REACH_CORE`)²)⁻¹ out to `REACH_RADIUS` px, brought back to the pixels
+# bilinearly, and read as asinh(spread / (noise × `REACH_SOFT`)). Made over
+# a whole window or image before it is cut into tiles (`reach_plane`).
+REACH = "reach"
+REACH_CELL = 8
+REACH_CORE = 16.0
+REACH_RADIUS = 512
+REACH_SOFT = 1000.0
 # A window shows spikes when its spike truth tops the noise over this many
 # pixels.
 SPIKY_PIXELS = 500
@@ -146,7 +158,9 @@ class Settings:
     gives the galaxies' light as a layer (`GALAXY`), with its penalty
     quadratic up to `galaxy_quadratic` and `galaxy_weight` times as heavy
     (as the spikes'), whether it reads where stars are marked (`MARKS`),
-    and whether it reads the noise map through asinh, as its other planes
+    whether it reads the starlight about each pixel from beyond its own
+    reach (`REACH`, a run reading the fit), and whether it reads the noise
+    map through asinh, as its other planes
     are compressed: a bright star raises the noise map about it, up to tens
     of thousands of times its median on a few windows, and read as it is,
     one such tile throws the network's output to thousands and its
@@ -168,6 +182,7 @@ class Settings:
     galaxy_weight: float = LAYER_WEIGHT
     compressed_noise: bool = False
     structure_weight: float = 1.0
+    reach: bool = False
 
     @property
     def outputs(self) -> int:
@@ -184,7 +199,7 @@ class Settings:
     @property
     def reads(self) -> tuple[str, ...]:
         """The planes the network reads, in order."""
-        return READS[self.way] + ((MARKS,) if self.marks else ())
+        return READS[self.way] + ((MARKS,) if self.marks else ()) + ((REACH,) if self.reach else ())
 
     def __post_init__(self) -> None:
         if self.way not in READS:
@@ -201,6 +216,9 @@ class Settings:
             raise ValueError("a galaxy penalty is set for a run that gives no galaxies' layer")
         if self.structure_weight <= 0.0:
             raise ValueError(f"the sky's structure weighed {self.structure_weight} times is not a weight")
+        if self.reach and "fit_model" not in READS[self.way]:
+            raise ValueError(f"the starlight from beyond reach is read from the fit, which a run reading "
+                             f"the {self.way} has not")
 
 
 class Bank:
@@ -263,16 +281,43 @@ def released(plane: np.ndarray, level: float, scale: float) -> np.ndarray:
     return (np.sinh(plane) * scale * ASINH + level).astype(np.float32)
 
 
+def reach_plane(fit_model: np.ndarray) -> np.ndarray:
+    """The fit's starlight about each pixel, from near and far (`REACH`), in
+    the fit model's units, over the whole of `fit_model` (a window, or an
+    image before it is tiled): its positive light summed in `REACH_CELL` px
+    cells, spread by (1 + (r / `REACH_CORE`)²)⁻¹ out to `REACH_RADIUS` px
+    with nothing beyond the edges, and brought back to the pixels
+    bilinearly, each cell's sum at its centre."""
+    height, width = fit_model.shape
+    cell = REACH_CELL
+    rows, columns = -(-height // cell), -(-width // cell)
+    light = np.zeros((rows * cell, columns * cell), np.float64)
+    light[:height, :width] = np.clip(np.nan_to_num(fit_model, nan=0.0, posinf=0.0, neginf=0.0), 0.0, None)
+    sums = light.reshape(rows, cell, columns, cell).sum(axis=(1, 3))
+    radius = REACH_RADIUS // cell
+    offsets = np.arange(-radius, radius + 1) * float(cell)
+    kernel = 1.0 / (1.0 + (offsets[:, None] ** 2 + offsets[None, :] ** 2) / REACH_CORE ** 2)
+    size = (rows + 2 * radius, columns + 2 * radius)
+    spread = np.fft.irfft2(np.fft.rfft2(sums, size) * np.fft.rfft2(kernel, size), size)
+    spread = np.clip(spread[radius:radius + rows, radius:radius + columns], 0.0, None)
+    fine = torch.nn.functional.interpolate(torch.from_numpy(spread)[None, None], scale_factor=cell,
+                                           mode="bilinear", align_corners=False)[0, 0].numpy()
+    return fine[:height, :width].astype(np.float32)
+
+
 def network_reads(planes: dict[str, np.ndarray], way: str, level: float | None = None,
-                  scale: float | None = None, marks: bool = False, compressed_noise: bool = False
-                  ) -> tuple[list[np.ndarray], float, float]:
+                  scale: float | None = None, marks: bool = False, compressed_noise: bool = False,
+                  reach: bool = False) -> tuple[list[np.ndarray], float, float]:
     """The planes a way's network reads, and the level and scale they are
     read on: by default the input's median, as a runtime knows it with no
     mask, and the noise map's median, or those given (a whole image's). A
     plane with sky is read less the level, a plane without (`SKYLESS`) as
     it is, both compressed; the noise map as its ratio to the scale, or with
     `compressed_noise` through asinh (`Settings.compressed_noise`). With
-    `marks`, where the points plane marks a star, 1, after them (`MARKS`)."""
+    `marks`, where the points plane marks a star, 1, after them (`MARKS`);
+    with `reach`, the starlight about each pixel (`REACH`), from the planes'
+    own `reach` plane, made over the whole window or image they were cut
+    from, or else made from their fit model."""
     level = float(np.nanmedian(planes["input"])) if level is None else float(level)
     scale = (float(np.median(planes["noise"])) or 1.0) if scale is None else float(scale)
     read = []
@@ -286,6 +331,9 @@ def network_reads(planes: dict[str, np.ndarray], way: str, level: float | None =
             read.append(compressed(planes[name], 0.0 if name in SKYLESS else level, scale))
     if marks:
         read.append((planes["points"] > 0).astype(np.float32))
+    if reach:
+        spread = planes[REACH] if REACH in planes else reach_plane(planes["fit_model"])
+        read.append(np.arcsinh(spread / (scale * REACH_SOFT)).astype(np.float32))
     return read, level, scale
 
 
@@ -317,12 +365,16 @@ def example(bank: Bank, index: int, settings: Settings, rng: np.random.Generator
     top, left = (int(rng.integers(0, side - tile + 1)) for _ in range(2))
     cut = (index, slice(top, top + tile), slice(left, left + tile))
     planes = {name: np.asarray(bank.planes[name][cut], dtype=np.float32) for name in bank.planes}
+    if settings.reach:
+        # Over the whole window, so a tile hears of the stars beyond it.
+        planes[REACH] = reach_plane(np.asarray(bank.planes["fit_model"][index], dtype=np.float32))[cut[1:]]
     valid = planes["valid"] > 0
     read, level, scale = network_reads(planes, settings.way, marks=settings.marks,
-                                       compressed_noise=settings.compressed_noise)
+                                       compressed_noise=settings.compressed_noise, reach=settings.reach)
     if settings.level_jitter:
         read, level, scale = network_reads(planes, settings.way, *jittered(level, scale, rng),
-                                           marks=settings.marks, compressed_noise=settings.compressed_noise)
+                                           marks=settings.marks, compressed_noise=settings.compressed_noise,
+                                           reach=settings.reach)
     baseline = compressed(planes[BASELINE[settings.way]], level, scale)
     truth = compressed(planes["starless"], level, scale)
     # Weighed up where stars were, and where galaxies are, made or the clean
@@ -610,10 +662,12 @@ def layers(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Sett
     (`stars`, what is left, with the stars' photon noise); and of the
     starless image, the galaxies' light (`GALAXY`, none from a run without
     `galaxies`). Read about the window's own level and noise, or those given
-    (`network_reads`)."""
+    (`network_reads`). A run with `reach` reads the planes' `reach` plane,
+    which a tile cut from a whole image takes from the whole image's
+    (`reach_plane`), or else one made from the window's own fit."""
     where = where or next(model.parameters()).device
     read, level, scale = network_reads(planes, settings.way, level, scale, marks=settings.marks,
-                                       compressed_noise=settings.compressed_noise)
+                                       compressed_noise=settings.compressed_noise, reach=settings.reach)
     baseline = compressed(planes[BASELINE[settings.way]], level, scale)
     with torch.no_grad():
         out = model(torch.from_numpy(np.stack(read)[None].astype(np.float32)).to(where))[0].cpu().numpy()
