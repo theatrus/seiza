@@ -518,13 +518,26 @@ pub(crate) fn detections(
     height: usize,
     reading: &PointsReading,
 ) -> Vec<Point> {
+    clipped_detections(plane, width, height, reading).0
+}
+
+/// [`detections`], and the level the image's brightest stars clip at, from
+/// the peaks of the card's brightest objects; None where no group of them
+/// shares one.
+pub(crate) fn clipped_detections(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    reading: &PointsReading,
+) -> (Vec<Point>, Option<f64>) {
     let peaks = block_peaks(plane, width, height, reading.peak_block);
     let brightest: Vec<f64> = peaks
         .iter()
         .take(reading.clip_peaks)
         .map(|peak| peak.0)
         .collect();
-    let clipped = clip_level(&brightest).map_or(0, |level| {
+    let level = clip_level(&brightest);
+    let clipped = level.map_or(0, |level| {
         peaks.iter().take_while(|peak| peak.0 >= level).count()
     });
     let (counts, scale) = scaled_counts(plane, width, height);
@@ -545,7 +558,7 @@ pub(crate) fn detections(
             })
             .collect()
     });
-    union(runs, &peaks[..clipped], reading.core_radius)
+    (union(runs, &peaks[..clipped], reading.core_radius), level)
 }
 
 /// The points of the detector's `runs`, in order, each star with its place,

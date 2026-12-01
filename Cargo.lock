@@ -3549,6 +3549,7 @@ dependencies = [
  "libloading 0.9.1",
  "ort",
  "rayon",
+ "rustfft",
  "seiza-download",
  "seiza-fits",
  "seiza-image-io",

@@ -524,6 +524,7 @@ fn starless(args: StarlessArgs) -> Result<()> {
         &mut model,
         &stars,
         &StarlessOptions {
+            galaxies: &[],
             fit: fit.as_deref(),
             progress: Some(&progress),
             cancel: Some(&crate::interrupt::interrupted),

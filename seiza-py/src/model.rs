@@ -1249,9 +1249,9 @@ pub(crate) struct PyStarlessModel {
 /// `ValueError`.
 fn starless_error(error: ModelError) -> PyErr {
     match error {
-        ModelError::InvalidOption(_)
-        | ModelError::InvalidImage(_)
-        | ModelError::StarlessFitNeeded { .. } => PyValueError::new_err(error.to_string()),
+        ModelError::InvalidOption(_) | ModelError::InvalidImage(_) => {
+            PyValueError::new_err(error.to_string())
+        }
         other => model_error(other),
     }
 }
@@ -1406,6 +1406,7 @@ impl PyStarlessModel {
         };
         let stop = || signal.is_cancelled();
         let options = StarlessOptions {
+            galaxies: &[],
             fit: fit.as_deref(),
             progress: Some(&report),
             cancel: Some(&stop),

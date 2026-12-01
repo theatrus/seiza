@@ -2,13 +2,19 @@
 //! layers that add up to the image again.
 //!
 //! The network reads the image, the noise map made from it, and the places of
-//! its stars, as a list the caller gives (a catalogue's, over a solved image,
-//! or a detector's). A model that heals a catalogue fit reads that fit's
-//! starless estimate and stars' model too ([`StarlessFit`]).
+//! its stars. A caller lists the catalogue's stars over the image (from its
+//! astrometric solution), or none; the run takes out those a first fit shows
+//! and the detector's stars the catalogue lacks, as the model's training did
+//! (`starless_fit`). A model that heals a catalogue fit reads that fit's
+//! starless estimate and stars' model too ([`StarlessFit`]), which the run
+//! makes from the image, and a model that reads the reach plane the fit's
+//! starlight spread far over the whole image.
 //!
 //! The whole image is read about one level and one scale, its median and its
-//! noise map's median, so every tile reads a pixel as every other does and
-//! nothing changes where tiles meet. Each tile's planes are compressed as
+//! noise map's median, each with a pixel nothing covers read as 0, as the
+//! trainer reads its windows; so every tile reads a pixel as every other
+//! does and nothing changes where tiles meet. Each tile's planes are
+//! compressed as
 //! `asinh((x − level) / (scale · asinh))` ([`StarlessCard`]); the network
 //! gives the starless image as a residual on its baseline in that space, and
 //! each of its layers about zero, and both are taken back through `sinh`.
@@ -26,6 +32,7 @@ use crate::error::ModelError;
 use crate::model::{ImageView, Progress, compile_cache};
 use crate::noise::{image_map, noise_input};
 use crate::session::{OrtGraph, TensorShape};
+use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
 use crate::stats::median_f32;
 use crate::tiles::{RunAt, Tiling, infer_planes};
 use rayon::prelude::*;
@@ -39,8 +46,9 @@ use seiza_stars::CatalogueStar;
 /// them: the stars listed at their places, fitted with the PSF field measured
 /// on the image itself, bright stars' places refined, the field's systematic
 /// miss taken out of every star, and bright stars carried past their stamps
-/// by a smooth wing. This build does not make the fit itself yet, so a caller
-/// gives it.
+/// by a smooth wing. A run makes it from the image; a caller that has one,
+/// with the stars it took out, may give it instead
+/// ([`StarlessOptions::fit`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StarlessFit {
     /// The image less the fitted stars.
@@ -50,26 +58,6 @@ pub struct StarlessFit {
 }
 
 impl StarlessFit {
-    /// The fit of `stars` in one channel's `plane`, judged by its `noise`
-    /// map.
-    ///
-    /// Not yet ported from the trainer: it refuses with
-    /// [`ModelError::StarlessFitNeeded`], so a model that reads the fit runs
-    /// only with one a caller gives. `docs/design/ml-star-removal.md` lists
-    /// what the port takes.
-    pub(crate) fn measure(
-        model: &str,
-        _plane: &[f32],
-        _width: usize,
-        _height: usize,
-        _stars: &[CatalogueStar],
-        _noise: &[f32],
-    ) -> Result<Self, ModelError> {
-        Err(ModelError::StarlessFitNeeded {
-            model: model.to_string(),
-        })
-    }
-
     fn check(&self, pixels: usize) -> Result<(), ModelError> {
         for (plane, what) in [
             (&self.starless, "starless estimate"),
@@ -90,10 +78,16 @@ impl StarlessFit {
 /// what it may watch and stop.
 #[derive(Clone, Copy, Default)]
 pub struct StarlessOptions<'a> {
-    /// The catalogue fit of each channel, in order, for a model that reads
-    /// it. None, for such a model, refuses the run with
-    /// [`ModelError::StarlessFitNeeded`]; a model that does not read the fit
-    /// takes no notice of it.
+    /// The object catalogue's galaxies over the image. A catalogue star
+    /// within one that is the galaxy's own source, poorly fitted as a star or
+    /// near its middle, is left in the starless image with it, and so is a
+    /// detected star within one.
+    pub galaxies: &'a [GalaxyEllipse],
+    /// The catalogue fit of each channel, in order, made by the caller: the
+    /// stars given are then the ones it took out, and are marked as they are
+    /// given, with no first fit to choose them. None, the run's own: it
+    /// lists the stars the image shows and fits them. A model that does not
+    /// read the fit takes no notice of one.
     pub fit: Option<&'a [StarlessFit]>,
     /// Told after each tile.
     pub progress: Option<&'a (dyn Fn(Progress) + Sync)>,
@@ -116,15 +110,22 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
-    /// The reading of a channel's `plane` and its noise map `sigma`, from
-    /// their finite pixels. A noise map whose median is 0 reads in units of
-    /// 1, as the trainer's does. None when either has no finite pixel.
+    /// The reading of a channel's `plane` and its noise map `sigma`, each
+    /// pixel that is not finite read as 0, as the trainer's windows hold
+    /// them. A noise map whose median is 0 reads in units of 1, as the
+    /// trainer's does. None when the plane has no finite pixel.
     pub(crate) fn of(plane: &[f32], sigma: &[f32], asinh: f64) -> Option<Self> {
-        let finite = |values: &[f32]| -> Vec<f32> {
-            values.iter().copied().filter(|v| v.is_finite()).collect()
+        if !plane.par_iter().any(|value| value.is_finite()) {
+            return None;
+        }
+        let zeroed = |values: &[f32]| -> Vec<f32> {
+            values
+                .par_iter()
+                .map(|&value| if value.is_finite() { value } else { 0.0 })
+                .collect()
         };
-        let level = median_f32(&mut finite(plane))?;
-        let scale = median_f32(&mut finite(sigma))?;
+        let level = median_f32(&mut zeroed(plane))?;
+        let scale = median_f32(&mut zeroed(sigma))?;
         let scale = if scale == 0.0 { 1.0 } else { scale };
         Some(Self::new(level, scale, asinh))
     }
@@ -192,6 +193,16 @@ fn zeroed(value: f32) -> f32 {
     if value.is_nan() { 0.0 } else { value }
 }
 
+/// The reach plane as the network reads it: its spread over `soft` times
+/// the noise, through asinh.
+#[derive(Clone, Copy)]
+pub(crate) struct Reach<'a> {
+    /// The fit's starlight about each pixel ([`reach_plane`]).
+    pub(crate) spread: &'a [f32],
+    /// The card's softening.
+    pub(crate) soft: f64,
+}
+
 /// The planes the network reads for one channel, one after the other in the
 /// card's order. `plane` is NaN wherever it is not finite.
 #[allow(clippy::too_many_arguments)]
@@ -200,6 +211,7 @@ pub(crate) fn network_planes(
     sigma: &[f32],
     places: &[f32],
     fit: Option<&StarlessFit>,
+    reach: Option<Reach<'_>>,
     reading: &Reading,
     noise_plane: NoisePlane,
     planes: &[InputPlane],
@@ -245,11 +257,19 @@ pub(crate) fn network_planes(
                 .par_iter_mut()
                 .zip(places.par_iter())
                 .for_each(|(out, &value)| *out = if value > 0.0 { 1.0 } else { 0.0 }),
+            InputPlane::Reach => {
+                let reach = reach.ok_or_else(|| {
+                    ModelError::InvalidOption("the reach plane needs the catalogue fit".to_string())
+                })?;
+                // As the trainer divides a single-precision plane by a
+                // double: the divisor rounded once.
+                let unit = (f64::from(reading.scale) * reach.soft) as f32;
+                out.par_iter_mut()
+                    .zip(reach.spread.par_iter())
+                    .for_each(|(out, &value)| *out = (value / unit).asinh())
+            }
             // The card's check refuses these for a star-removal model.
-            InputPlane::Reach
-            | InputPlane::Ratio
-            | InputPlane::NonstellarRatio
-            | InputPlane::Points => {
+            InputPlane::Ratio | InputPlane::NonstellarRatio | InputPlane::Points => {
                 return Err(ModelError::ModelContract(format!(
                     "a star-removal run does not make the {which} plane"
                 )));
@@ -260,71 +280,83 @@ pub(crate) fn network_planes(
 }
 
 /// One channel's layers as the network gives them, each `width` × `height`:
-/// the starless image, the halos, the spikes and the galaxies (each zero
-/// where the model gives none), and the stars' cores and wings, what is left.
+/// the starless image, then each layer the model gives, in the card's order,
+/// in one buffer; and the stars' cores and wings, what is left. A layer the
+/// model does not give is zero.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Layers {
-    starless: Vec<f32>,
-    halos: Vec<f32>,
-    spikes: Vec<f32>,
-    galaxies: Vec<f32>,
+    pixels: usize,
+    released: Vec<f32>,
+    order: Vec<StarlessLayer>,
     stars: Vec<f32>,
 }
 
+impl Layers {
+    /// The starless image.
+    pub(crate) fn starless(&self) -> &[f32] {
+        &self.released[..self.pixels]
+    }
+
+    /// One of the model's layers, None where it gives none.
+    pub(crate) fn layer(&self, which: StarlessLayer) -> Option<&[f32]> {
+        let index = self.order.iter().position(|&each| each == which)?;
+        Some(&self.released[(1 + index) * self.pixels..(2 + index) * self.pixels])
+    }
+
+    /// The stars' cores and wings.
+    pub(crate) fn stars(&self) -> &[f32] {
+        &self.stars
+    }
+}
+
 /// The network's blended output for one channel, `outputs` planes one after
-/// the other, taken back to the image's units: the starless image released
-/// from its compressed `baseline`, each of `layers` released about zero, and
-/// the stars what the image holds beyond the starless image, the halos and
-/// the spikes. Every layer is NaN where the image is not finite.
+/// the other, taken back to the image's units in place: the starless image
+/// released from its compressed `baseline`, each of `layers` released about
+/// zero, and the stars what the image holds beyond the starless image, the
+/// halos and the spikes. Every layer is NaN where the image is not finite.
 pub(crate) fn released_layers(
     plane: &[f32],
     baseline: &[f32],
-    output: &[f32],
+    mut output: Vec<f32>,
     layers: &[StarlessLayer],
     reading: &Reading,
 ) -> Layers {
     let pixels = plane.len();
-    let residual = &output[..pixels];
-    let starless: Vec<f32> = residual
-        .par_iter()
+    let (starless, rest) = output.split_at_mut(pixels);
+    starless
+        .par_iter_mut()
         .zip(baseline.par_iter())
-        .map(|(&residual, &base)| {
+        .for_each(|(value, &base)| {
             let base = reading.compressed(zeroed(base), reading.level);
-            reading.released(base + residual, reading.level)
-        })
-        .collect();
-    let layer = |which: StarlessLayer| -> Vec<f32> {
-        match layers.iter().position(|&each| each == which) {
-            Some(index) => output[(1 + index) * pixels..(2 + index) * pixels]
-                .par_iter()
-                .map(|&value| reading.released(value, 0.0))
-                .collect(),
-            None => vec![0.0; pixels],
-        }
+            *value = reading.released(base + *value, reading.level);
+        });
+    rest.par_iter_mut()
+        .for_each(|value| *value = reading.released(*value, 0.0));
+    let found = Layers {
+        pixels,
+        released: output,
+        order: layers.to_vec(),
+        stars: Vec::new(),
     };
-    let (halos, spikes, galaxies) = (
-        layer(StarlessLayer::Halos),
-        layer(StarlessLayer::Spikes),
-        layer(StarlessLayer::Galaxies),
+    let (halos, spikes) = (
+        found.layer(StarlessLayer::Halos),
+        found.layer(StarlessLayer::Spikes),
     );
     let stars: Vec<f32> = (0..pixels)
         .into_par_iter()
-        .map(|index| (zeroed(plane[index]) - starless[index]) - (halos[index] + spikes[index]))
+        .map(|index| {
+            if !plane[index].is_finite() {
+                return f32::NAN;
+            }
+            let (halo, spike) = (
+                halos.map_or(0.0, |plane| plane[index]),
+                spikes.map_or(0.0, |plane| plane[index]),
+            );
+            (plane[index] - found.starless()[index]) - (halo + spike)
+        })
         .collect();
-    let mut found = Layers {
-        starless,
-        halos,
-        spikes,
-        galaxies,
-        stars,
-    };
-    for each in [
-        &mut found.starless,
-        &mut found.halos,
-        &mut found.spikes,
-        &mut found.galaxies,
-        &mut found.stars,
-    ] {
+    let mut found = Layers { stars, ..found };
+    for each in found.released.chunks_mut(pixels) {
         each.par_iter_mut()
             .zip(plane.par_iter())
             .for_each(|(out, value)| {
@@ -339,12 +371,46 @@ pub(crate) fn released_layers(
 /// What one channel was read by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StarlessChannel {
-    /// The level the whole channel was read about: its median.
+    /// The level the whole channel was read about: its median, a pixel
+    /// nothing covers read as 0.
     pub level: f32,
-    /// The scale it was read in: its noise map's median.
+    /// The scale it was read in: its noise map's median, read the same way.
     pub scale: f32,
-    /// How many of the stars given fall on the image.
+    /// How many stars were marked on the image and taken out: those the run
+    /// listed, or those of the stars given with a caller's fit that fall on
+    /// the image.
     pub stars: usize,
+    /// How the run listed and fitted the stars; None where the caller gave
+    /// the fit and its stars.
+    pub fit: Option<StarlessFitReport>,
+}
+
+/// How a run listed one channel's stars and fitted them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarlessFitReport {
+    /// The catalogue's stars on the image.
+    pub listed: usize,
+    /// Of them, those a first fit showed, taken out.
+    pub shown: usize,
+    /// Of them, those left in the starless image as a galaxy's own.
+    pub galaxy_sources: usize,
+    /// The detector's stars the catalogue lacks, taken out.
+    pub detected: usize,
+    /// The stars whose places the fit refined; 0 for a model that reads no
+    /// fit, which is not made.
+    pub refined: usize,
+    /// The bright stars carried past their stamps by a wing.
+    pub winged: usize,
+    /// Whether the PSF field's systematic miss was taken out of the stars.
+    pub psf_miss: bool,
+    /// The PSF field's FWHM at the image's middle, in pixels; NaN where it
+    /// has none.
+    pub fwhm_px: f64,
+    /// The level the image's stars clip at, None where none was found.
+    pub clip_level: Option<f32>,
+    /// Whether too few stars gave a field that varies, so one PSF was fitted
+    /// for the whole image.
+    pub global_field: bool,
 }
 
 /// What ran, for a file's provenance and a host's cache key: a host keys
@@ -439,16 +505,43 @@ impl Starless {
             spikes: vec![0.0; samples],
             galaxies: vec![0.0; samples],
         };
+        let width = self.width;
         for (channel, layers) in self.channels.iter().enumerate() {
-            let at = |index: usize| index * count + channel;
-            for index in 0..self.width * self.height {
-                let (halos, galaxies) = (layers.halos[index], layers.galaxies[index]);
-                out.starless[at(index)] =
-                    (layers.starless[index] + halos_kept * halos) - galaxies_moved * galaxies;
-                out.stars[at(index)] = layers.stars[index] + halos_left * halos;
-                out.spikes[at(index)] = layers.spikes[index];
-                out.galaxies[at(index)] = galaxies_moved * galaxies;
-            }
+            let (starless, stars) = (layers.starless(), layers.stars());
+            let halos = layers.layer(StarlessLayer::Halos);
+            let spikes = layers.layer(StarlessLayer::Spikes);
+            let galaxies = layers.layer(StarlessLayer::Galaxies);
+            // A layer the model does not give is zero, and NaN where the
+            // image is.
+            let value = |plane: Option<&[f32]>, index: usize| {
+                plane.map_or(
+                    if starless[index].is_nan() {
+                        f32::NAN
+                    } else {
+                        0.0
+                    },
+                    |plane| plane[index],
+                )
+            };
+            out.starless
+                .par_chunks_mut(width * count)
+                .zip(out.stars.par_chunks_mut(width * count))
+                .zip(out.spikes.par_chunks_mut(width * count))
+                .zip(out.galaxies.par_chunks_mut(width * count))
+                .enumerate()
+                .for_each(
+                    |(row, (((starless_out, stars_out), spikes_out), galaxies_out))| {
+                        for x in 0..width {
+                            let (index, at) = (row * width + x, x * count + channel);
+                            let (halo, galaxy) = (value(halos, index), value(galaxies, index));
+                            starless_out[at] =
+                                (starless[index] + halos_kept * halo) - galaxies_moved * galaxy;
+                            stars_out[at] = stars[index] + halos_left * halo;
+                            spikes_out[at] = value(spikes, index);
+                            galaxies_out[at] = galaxies_moved * galaxy;
+                        }
+                    },
+                );
         }
         Ok(out)
     }
@@ -569,12 +662,20 @@ impl StarlessModel {
         self.tiling
     }
 
-    /// Take the stars out of `image`, whose `stars` are listed at their
-    /// places in its pixels. Each channel of a colour image runs alone, with
-    /// the same stars and a level, scale and noise map of its own. A model
-    /// that reads the catalogue fit takes each channel's from
-    /// `options.fit`, and refuses the run with
-    /// [`ModelError::StarlessFitNeeded`] without one.
+    /// Take the stars out of `image`, whose catalogue `stars` are listed at
+    /// their places in its pixels (with any magnitude scale: only
+    /// differences count), or none. The run measures the image's PSF field,
+    /// takes out the catalogue stars a first fit shows (less
+    /// `options.galaxies`' own sources) and the detector's stars the
+    /// catalogue lacks, and, for a model that reads it, fits them to make
+    /// the catalogue fit; with no catalogue star on the image, the
+    /// detector's stars alone. Each channel of a colour image runs alone,
+    /// with a level, scale, noise map, stars and fit of its own. A caller's
+    /// `options.fit` takes the place of the run's, with `stars` as the stars
+    /// it took out.
+    ///
+    /// An image whose PSF cannot be measured, with too few stars, is refused
+    /// with [`ModelError::PsfField`].
     pub fn remove_stars(
         &mut self,
         image: ImageView<'_>,
@@ -617,6 +718,7 @@ impl StarlessModel {
                 &self.starless,
                 &self.tiling,
                 stars,
+                options.galaxies,
                 options.fit.map(|fit| &fit[channel]),
                 &|| options.cancel.is_some_and(|cancel| cancel()),
                 &report,
@@ -657,6 +759,7 @@ pub(crate) fn starless_plane(
     starless: &StarlessCard,
     tiling: &Tiling,
     stars: &[CatalogueStar],
+    galaxies: &[GalaxyEllipse],
     fit: Option<&StarlessFit>,
     stop: &dyn Fn() -> bool,
     report: &dyn Fn(usize, usize),
@@ -671,54 +774,144 @@ pub(crate) fn starless_plane(
     let reading = Reading::of(&plane, &sigma, starless.asinh)
         .ok_or_else(|| ModelError::InvalidImage("the image holds no finite pixel".to_string()))?;
     let planes = card.planes();
-    let made;
-    let fit = if planes.contains(&InputPlane::FitStarless) {
-        match fit {
-            Some(fit) => Some(fit),
-            None => {
-                made = StarlessFit::measure(&card.name, &plane, width, height, stars, &sigma)?;
-                Some(&made)
-            }
-        }
-    } else {
-        None
+    let ChannelStars {
+        places,
+        fit: made,
+        report: fit_report,
+        stars: marked,
+    } = match fit {
+        Some(_) => ChannelStars {
+            places: star_places(stars, width, height),
+            fit: None,
+            report: None,
+            stars: stars_on(stars, width, height),
+        },
+        None => channel_stars(
+            &plane, width, height, &sigma, stars, galaxies, starless, &planes,
+        )?,
     };
-    let places = star_places(stars, width, height);
-    let input = network_planes(
-        &plane,
-        &sigma,
-        &places,
-        fit,
-        &reading,
-        reading_card.noise_plane,
-        &planes,
-    )?;
-    let outputs = starless.outputs();
-    let blended = infer_planes(
-        run,
-        &input,
-        planes.len(),
-        outputs,
-        width,
-        height,
-        tiling,
-        1.0,
-        stop,
-        &mut |done, tiles| report(done, tiles),
-    )?;
+    let fit = fit.or(made.as_ref());
+    let reach = match (&starless.reach, fit) {
+        (Some(reading), Some(fit)) if planes.contains(&InputPlane::Reach) => Some((
+            reach_plane(&fit.model, width, height, reading),
+            reading.soft,
+        )),
+        _ => None,
+    };
+    let blended = {
+        let input = network_planes(
+            &plane,
+            &sigma,
+            &places,
+            fit,
+            reach.as_ref().map(|(spread, soft)| Reach {
+                spread,
+                soft: *soft,
+            }),
+            &reading,
+            reading_card.noise_plane,
+            &planes,
+        )?;
+        drop((places, reach, sigma));
+        infer_planes(
+            run,
+            &input,
+            planes.len(),
+            starless.outputs(),
+            width,
+            height,
+            tiling,
+            1.0,
+            stop,
+            &mut |done, tiles| report(done, tiles),
+        )?
+    };
     let baseline: &[f32] = match (starless.baseline, fit) {
         (InputPlane::FitStarless, Some(fit)) => &fit.starless,
         _ => &plane,
     };
-    let layers = released_layers(&plane, baseline, &blended, &starless.layers, &reading);
+    let layers = released_layers(&plane, baseline, blended, &starless.layers, &reading);
     Ok((
         layers,
         StarlessChannel {
             level: reading.level,
             scale: reading.scale,
-            stars: stars_on(stars, width, height),
+            stars: marked,
+            fit: fit_report,
         },
     ))
+}
+
+/// What a run makes of one channel's stars: the places plane, the fit when
+/// the model reads it, and how they were listed and fitted.
+struct ChannelStars {
+    places: Vec<f32>,
+    fit: Option<StarlessFit>,
+    report: Option<StarlessFitReport>,
+    stars: usize,
+}
+
+/// One channel's stars listed from the catalogue's `stars` and the detector,
+/// marked, and fitted where the model reads the fit.
+#[allow(clippy::too_many_arguments)]
+fn channel_stars(
+    plane: &[f32],
+    width: usize,
+    height: usize,
+    sigma: &[f32],
+    stars: &[CatalogueStar],
+    galaxies: &[GalaxyEllipse],
+    starless: &StarlessCard,
+    planes: &[InputPlane],
+) -> Result<ChannelStars, ModelError> {
+    let measured = Measured::of(plane, width, height, &starless.fit)?;
+    let shown = shown_stars(
+        plane,
+        width,
+        height,
+        stars,
+        galaxies,
+        sigma,
+        &measured,
+        &starless.fit,
+    )?;
+    let (fit, summary) = if planes.contains(&InputPlane::FitStarless) {
+        let (sky, model, summary) = fitted_sky(
+            plane,
+            width,
+            height,
+            &shown,
+            sigma,
+            &measured,
+            &starless.fit,
+        )?;
+        (
+            Some(StarlessFit {
+                starless: sky,
+                model,
+            }),
+            summary,
+        )
+    } else {
+        (None, Default::default())
+    };
+    Ok(ChannelStars {
+        places: star_places(&shown.stars, width, height),
+        fit,
+        stars: shown.stars.len(),
+        report: Some(StarlessFitReport {
+            listed: shown.listed,
+            shown: shown.shown,
+            galaxy_sources: shown.galaxy_sources,
+            detected: shown.detected,
+            refined: summary.refined,
+            winged: summary.winged,
+            psf_miss: summary.psf_miss,
+            fwhm_px: measured.fwhm,
+            clip_level: measured.clip,
+            global_field: measured.field.is_global(),
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -776,7 +969,18 @@ mod tests {
                     halos: 0.0,
                     galaxies: 1.0,
                 },
+                fit: crate::bundle::tests::starless_fit(),
+                reach: None,
             }),
+        }
+    }
+
+    /// A fit of `plane` that took out nothing, for a test that gives its
+    /// stars as they are.
+    fn nothing_fitted(plane: &[f32]) -> StarlessFit {
+        StarlessFit {
+            starless: plane.to_vec(),
+            model: vec![0.0; plane.len()],
         }
     }
 
@@ -844,6 +1048,7 @@ mod tests {
             card.starless.as_ref().unwrap(),
             &tiling(card),
             stars,
+            &[],
             fit,
             &|| false,
             &|_, _| {},
@@ -868,11 +1073,12 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_is_the_finite_medians_and_a_zero_noise_reads_in_units_of_one() {
+    fn a_reading_is_the_medians_with_nan_as_zero_and_a_zero_noise_reads_in_units_of_one() {
+        // As the trainer's windows hold a pixel nothing covers: as 0.
         let plane = [f32::NAN, 1.0, 2.0, 3.0, 10.0];
         let sigma = [f32::NAN, 0.5, 0.5, 0.25, 1.0];
         let reading = Reading::of(&plane, &sigma, 5.0).unwrap();
-        assert_eq!((reading.level, reading.scale), (2.5, 0.5));
+        assert_eq!((reading.level, reading.scale), (2.0, 0.5));
         let flat = Reading::of(&[1.0, 2.0, 3.0], &[0.0, 0.0, 0.0], 5.0).unwrap();
         assert_eq!(flat.scale, 1.0);
         assert!(Reading::of(&[f32::NAN], &[1.0], 5.0).is_none());
@@ -906,31 +1112,51 @@ mod tests {
         let (width, height) = (150, 90);
         let plane = sky(width, height);
         let card = card(&IMAGE_WAY, InputPlane::Image, &LAYERS);
-        let (layers, read) = run_with(&card, &plane, width, height, &[], None, &mut |_, out| {
-            out.fill(0.0)
-        })
+        let fit = nothing_fitted(&plane);
+        let (layers, read) = run_with(
+            &card,
+            &plane,
+            width,
+            height,
+            &[],
+            Some(&fit),
+            &mut |_, out| out.fill(0.0),
+        )
         .unwrap();
+        let halos = layers.layer(StarlessLayer::Halos).unwrap();
         for (index, &value) in plane.iter().enumerate() {
             if value.is_nan() {
-                assert!(layers.starless[index].is_nan() && layers.stars[index].is_nan());
+                assert!(layers.starless()[index].is_nan() && layers.stars()[index].is_nan());
                 continue;
             }
-            assert!((layers.starless[index] - value).abs() < 1e-5, "{index}");
-            assert!(layers.stars[index].abs() < 1e-5, "{index}");
-            assert_eq!(layers.halos[index], 0.0);
+            assert!((layers.starless()[index] - value).abs() < 1e-5, "{index}");
+            assert!(layers.stars()[index].abs() < 1e-5, "{index}");
+            assert_eq!(halos[index], 0.0);
         }
         assert!(read.level > 0.1 && read.scale > 0.0);
+        assert_eq!(read.fit, None, "a fit given is not reported as made");
     }
 
     #[test]
-    fn a_fit_first_model_starts_from_the_fit_and_refuses_to_run_without_one() {
+    fn a_run_on_an_image_with_too_few_stars_for_a_psf_is_refused() {
         let (width, height) = (100, 70);
         let plane = sky(width, height);
         let card = card(&FIT_WAY, InputPlane::FitStarless, &LAYERS[..2]);
         let missing = run_with(&card, &plane, width, height, &[], None, &mut |_, out| {
             out.fill(0.0)
         });
-        assert!(matches!(missing, Err(ModelError::StarlessFitNeeded { .. })));
+        assert!(
+            matches!(missing, Err(ModelError::PsfField(_))),
+            "{:?}",
+            missing.err()
+        );
+    }
+
+    #[test]
+    fn a_fit_first_model_starts_from_the_fit_given() {
+        let (width, height) = (100, 70);
+        let plane = sky(width, height);
+        let card = card(&FIT_WAY, InputPlane::FitStarless, &LAYERS[..2]);
         let fit = StarlessFit {
             starless: plane.iter().map(|value| value - 0.05).collect(),
             model: vec![0.05; width * height],
@@ -946,8 +1172,8 @@ mod tests {
         )
         .unwrap();
         for index in (0..width * height).filter(|&index| plane[index].is_finite()) {
-            assert!((layers.starless[index] - fit.starless[index]).abs() < 1e-5);
-            assert!((layers.stars[index] - 0.05).abs() < 1e-5);
+            assert!((layers.starless()[index] - fit.starless[index]).abs() < 1e-5);
+            assert!((layers.stars()[index] - 0.05).abs() < 1e-5);
         }
     }
 
@@ -960,25 +1186,27 @@ mod tests {
         let plane = sky(width, height);
         let card = card(&IMAGE_WAY, InputPlane::Image, &LAYERS[..2]);
         let side = 64 * 64;
+        let fit = nothing_fitted(&plane);
         let (layers, read) = run_with(
             &card,
             &plane,
             width,
             height,
             &[],
-            None,
+            Some(&fit),
             &mut |planes, out| {
                 out.fill(0.0);
                 out[side..2 * side].copy_from_slice(&planes[..side]);
             },
         )
         .unwrap();
+        let halos = layers.layer(StarlessLayer::Halos).unwrap();
         for index in (0..width * height).filter(|&index| plane[index].is_finite()) {
             let expected = plane[index] - read.level;
             assert!(
-                (layers.halos[index] - expected).abs() < 1e-5,
+                (halos[index] - expected).abs() < 1e-5,
                 "{index}: {} against {expected}",
-                layers.halos[index]
+                halos[index]
             );
         }
     }
@@ -1001,16 +1229,23 @@ mod tests {
             InputPlane::StarPlaces,
             InputPlane::StarMarks,
         ];
+        let spread = [0.0_f32, 0.0, 300.0, 2.0];
+        let planes = [&planes[..], &[InputPlane::Reach]].concat();
         let read = network_planes(
             &plane,
             &sigma,
             &places,
             Some(&fit),
+            Some(Reach {
+                spread: &spread,
+                soft: 1000.0,
+            }),
             &reading,
             NoisePlane::Asinh,
             &planes,
         )
         .unwrap();
+        assert_eq!(read[6 * 4 + 2], (300.0_f32 / 100.0).asinh());
         let at = |plane: usize, pixel: usize| read[plane * 4 + pixel];
         let unit = (0.1_f64 * 5.0) as f32;
         assert_eq!(at(0, 2), ((1.5_f32 - 0.5) / unit).asinh());
@@ -1028,6 +1263,7 @@ mod tests {
             &plane,
             &sigma,
             &places,
+            None,
             None,
             &reading,
             NoisePlane::Linear,
@@ -1066,13 +1302,14 @@ mod tests {
         let plane = sky(width, height);
         let card = card(&IMAGE_WAY, InputPlane::Image, &LAYERS);
         let side = 64 * 64;
+        let fit = nothing_fitted(&plane);
         let (layers, _) = run_with(
             &card,
             &plane,
             width,
             height,
             &[],
-            None,
+            Some(&fit),
             &mut |planes, out| {
                 for (index, value) in out.iter_mut().enumerate() {
                     let image = planes[index % side];

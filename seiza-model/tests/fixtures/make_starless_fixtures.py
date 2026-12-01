@@ -30,6 +30,19 @@ WEIGHTS = [
     [0.0, 0.0, 0.0, 0.0, 0.05, 0.0],
     [0.0, 0.0, 0.0, 0.0, 0.0, -0.2],
 ]
+# How the run lists and fits the stars: the trainer's constants, as the
+# bundle writer's `starless_card` records them.
+FIT = {
+    "field": {"components": 3, "minimum_stars": 30, "maximum_stars": 400, "minimum_snr": 30.0,
+              "detection_sigma": 5.0, "isolation_magnitudes": 5.0},
+    "points": {"noise_reduction_radius": 0, "structure_removals": ["filtered", "atrous"], "clip_peaks": 300,
+               "peak_block": 16, "core_radius": 24.0},
+    "shown_snr": 3.0, "refine_snr": 5.0, "max_shift_px": 1.0, "same_star_px": 3.0, "scale_snr": 20.0,
+    "scale_stars": 20,
+    "galaxies": {"point_chi2": 2.0, "middle": 0.15, "least_px": 2.0},
+    "psf_miss": {"flux": 2000.0, "isolation_fwhm": 4.0, "cut_fwhm": 3.0, "stars": 10},
+    "wings": {"trusted": 0.6, "blended": 0.9, "fade": 0.05, "beta": [1.5, 4.0], "reach_px": 512.0},
+}
 
 
 def main() -> None:
@@ -61,7 +74,7 @@ def main() -> None:
         "tiling": {"tile": 64, "margin": 8, "ramp": 20, "multiple": 16},
         "parity": ["cpu"],
         "starless": {"baseline": "fit-starless", "layers": LAYERS, "asinh": 5.0, "reach_px": 1,
-                     "kept": {"halos": 0.0, "galaxies": 1.0}},
+                     "kept": {"halos": 0.0, "galaxies": 1.0}, "fit": FIT},
     }
     (HERE / "card.json").write_text(json.dumps(card, indent=2) + "\n")
 

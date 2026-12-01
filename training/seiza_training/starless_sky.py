@@ -987,6 +987,77 @@ def clean_sky(image: np.ndarray, stars: Sequence[tuple[float, float, float]], *,
     return {"sky": sky, "model": model, "mask": mask, "stars": table, "summary": summary}
 
 
+def runtime_stars(image: np.ndarray, listed: Sequence[tuple[float, float, float]], *, noise: np.ndarray,
+                  galaxies: np.ndarray, found: np.ndarray, clip: float | None,
+                  field: Any) -> dict[str, Any]:
+    """The stars a runtime takes out of `image`, as `measure` lists them
+    (the catalogue's `listed` that a first fit at their places shows at
+    `TAKE_OUT_SNR`, less `galaxies`' own sources, and the detector's stars
+    in `found` the catalogue lacks, on its scale), each marked for refining
+    as `starless_bank.fitted` marks a composite's (its flux, the first fit's
+    or the detector's, at `REFINE_SNR` times the noise over a Gaussian's
+    effective area for the field's FWHM). With no catalogue star on the
+    image, the detector's stars alone, by their instrumental magnitudes.
+    Seiza's `seiza-model` makes the same."""
+    import seiza
+
+    from . import psf_fields
+
+    height, width = image.shape
+    listed = [star for star in listed
+              if math.isfinite(star[2]) and 0 <= star[0] < width and 0 <= star[1] < height]
+    first = (list(seiza.StarFit.fit(np.ascontiguousarray(image), field, listed, noise=noise, saturation=clip,
+                                     positions="fixed").stars) if listed else [])
+    snr = [np.inf if st.saturated else (st.flux[0] / st.flux_error[0]
+                                        if np.isfinite(st.flux[0]) and st.flux_error[0] > 0 else None)
+           for st in first]
+    places = np.array([(x, y) for x, y, _ in listed], dtype=np.float64).reshape(-1, 2)
+    chi2 = np.array([st.reduced_chi_squared for st in first], dtype=np.float64)
+    theirs = galaxy_sources(galaxies, places[:, 0], places[:, 1], chi2)
+    stars, fluxes = [], []
+    for star, st, measured, is_theirs in zip(listed, first, snr, theirs):
+        if not is_theirs and (measured or 0.0) >= TAKE_OUT_SNR:
+            stars.append(star)
+            fluxes.append(st.flux[0])
+    shown = len(stars)
+    scale = magnitude_scale(first) if listed else (1.0, 0.0)
+    if scale is not None:
+        slope, zero = scale
+        for x, y, flux in faint_detections(found, psf_fields.DETECTION_COLUMNS, listed):
+            if within_galaxies(galaxies, np.array([x]), np.array([y]))[0] <= 1.0:
+                continue
+            stars.append((x, y, (-2.5 * math.log10(flux) - zero) / slope))
+            fluxes.append(flux)
+    shape = field.shape_at((width - 1) / 2, (height - 1) / 2)
+    fwhm = round(float(shape.fwhm), 3) if shape is not None else float("nan")
+    fwhm = fwhm if np.isfinite(fwhm) and fwhm > 0 else 3.0
+    footprint = float(np.nanmedian(noise)) * math.sqrt(4.0 * math.pi) * fwhm / 2.3548
+    refine = [bool(flux >= REFINE_SNR * footprint) for flux in fluxes]
+    return {"stars": stars, "refine": refine, "listed": len(listed), "shown": shown,
+            "galaxy_sources": int(np.sum(theirs)), "detected": len(stars) - shown}
+
+
+def runtime_fit(image: np.ndarray, listed: Sequence[tuple[float, float, float]], *, noise: np.ndarray,
+                galaxies: np.ndarray | None = None) -> dict[str, Any]:
+    """The fit a runtime makes of `image` from the catalogue's `listed`
+    stars over it, (x, y, magnitude) in its pixels, and the object
+    catalogue's `galaxies` (`GALAXY_COLUMNS`, axes at least `GALAXY_LEAST`):
+    the clip level and detections the PSF pass reads, the stars of
+    `runtime_stars`, and `clean_sky` of them with wings, with the list as
+    `taken` and `runtime_stars`' counts beside."""
+    from . import psf_fields
+
+    galaxies = np.zeros((0, len(GALAXY_COLUMNS))) if galaxies is None else galaxies
+    image = np.ascontiguousarray(image, dtype=np.float32)
+    found, clip, _ = psf_fields.detections(image)
+    field = measured_field(image, clip)
+    chosen = runtime_stars(image, listed, noise=noise, galaxies=galaxies, found=found, clip=clip, field=field)
+    made = clean_sky(image, chosen["stars"], noise=noise, clip=clip, refine=chosen["refine"], wings=True)
+    counts = {name: chosen[name] for name in ("listed", "shown", "galaxy_sources", "detected")}
+    return {**made, **counts, "taken": chosen["stars"], "refine": chosen["refine"], "clip": clip,
+            "global": bool(field.is_global)}
+
+
 def galaxies_over(wcs: Any, width: int, height: int) -> np.ndarray:
     """The object catalogue's galaxies over an image of `width` × `height`
     with `wcs`, as `GALAXY_COLUMNS`."""

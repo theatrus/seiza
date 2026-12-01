@@ -49,21 +49,10 @@ pub enum ModelError {
         task: Task,
     },
     /// The image's PSF could not be measured, so a sharpening model has
-    /// nothing to be told: too few stars, most often.
+    /// nothing to be told, and a star-removal model no stars to list or fit:
+    /// too few stars, most often.
     #[error("the image's PSF could not be measured: {0}")]
     PsfField(#[from] seiza_stars::PsfFieldError),
-    /// A star-removal model reads the catalogue fit's planes, and the run was
-    /// given none. This build does not yet fit an image's stars itself, so a
-    /// caller gives the fit's starless estimate and stars' model for each
-    /// channel ([`StarlessFit`](crate::StarlessFit)).
-    #[error(
-        "{model} reads the catalogue fit's planes, which this build cannot make yet: give the \
-         fit's starless estimate and stars' model"
-    )]
-    StarlessFitNeeded {
-        /// The model's name.
-        model: String,
-    },
     /// The image cannot be run: empty, the wrong length, or with no finite pixels.
     #[error("{0}")]
     InvalidImage(String),
