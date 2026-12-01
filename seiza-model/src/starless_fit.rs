@@ -1311,26 +1311,31 @@ pub(crate) fn haloed(
         })
         .collect();
     bright.sort_by(|a, b| b.flux[0].total_cmp(&a.flux[0]));
-    // Every star's halo is read at once on the sky as it is, and read again
-    // in turn only where a halo taken before it changed what it reads: few
-    // stars have one, so most are read once, all together.
+    // Every star's halo is read at once on the sky as it is. Where a halo is
+    // taken, the stars after it whose reading it changed are read again,
+    // all together, when the first of them comes: so each is read on the
+    // sky every star before it left, as when they are read one at a time.
     let read = |sky: &[f32], star: &FittedStar| {
         halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
     };
-    let first: Vec<Option<Vec<f64>>> = bright.par_iter().map(|star| read(sky, star)).collect();
+    let mut profiles: Vec<Option<Vec<f64>>> =
+        bright.par_iter().map(|star| read(sky, star)).collect();
+    let mut stale = vec![false; bright.len()];
     let reads = reading.sky_px[2].ceil() as isize;
-    let mut taken: Vec<[isize; 4]> = Vec::new();
     let mut count = 0;
-    for (star, first) in bright.into_iter().zip(first) {
-        let (column, row) = (nearest(star.x), nearest(star.y));
-        let changed = taken.iter().any(|&[top, bottom, left, right]| {
-            top <= row + reads
-                && row - reads < bottom
-                && left <= column + reads
-                && column - reads < right
-        });
-        let raw = if changed { read(sky, star) } else { first };
-        let Some(raw) = raw else {
+    for index in 0..bright.len() {
+        if stale[index] {
+            let again: Vec<usize> = (index..bright.len()).filter(|&at| stale[at]).collect();
+            let sky: &[f32] = sky;
+            let made: Vec<Option<Vec<f64>>> =
+                again.par_iter().map(|&at| read(sky, bright[at])).collect();
+            for (at, profile) in again.into_iter().zip(made) {
+                profiles[at] = profile;
+                stale[at] = false;
+            }
+        }
+        let star = bright[index];
+        let Some(raw) = profiles[index].take() else {
             continue;
         };
         // The noise about the star, not on it, where its own light raises it.
@@ -1369,6 +1374,7 @@ pub(crate) fn haloed(
             continue;
         }
         let reach = edges[over];
+        let (column, row) = (nearest(star.x), nearest(star.y));
         let span = reach.ceil() as isize;
         let top = (row - span).max(0);
         let bottom = (row + span + 1).min(height as isize);
@@ -1399,7 +1405,13 @@ pub(crate) fn haloed(
                     model_line[at] = (f64::from(model_line[at]) + halo) as f32;
                 }
             });
-        taken.push([top, bottom, left, right]);
+        for (later, stale) in bright.iter().zip(stale.iter_mut()).skip(index + 1) {
+            let (column, row) = (nearest(later.x), nearest(later.y));
+            *stale |= top <= row + reads
+                && row - reads < bottom
+                && left <= column + reads
+                && column - reads < right;
+        }
         count += 1;
     }
     count
