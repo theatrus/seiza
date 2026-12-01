@@ -26,6 +26,10 @@
 //! 4. **The reach plane** ([`reach_plane`]), for a model that reads it: the
 //!    fit's starlight, spread far, over the whole image.
 
+// Each test is the trainer's `not (a > b)`, which a NaN passes: the port
+// keeps its form, so a value nothing measured is turned away as there.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use crate::bundle::{HaloReading, PsfMissReading, ReachReading, StarlessFitCard, WingReading};
 use crate::error::ModelError;
 use crate::psf::{Point, clipped_detections};
@@ -1307,10 +1311,26 @@ pub(crate) fn haloed(
         })
         .collect();
     bright.sort_by(|a, b| b.flux[0].total_cmp(&a.flux[0]));
+    // Every star's halo is read at once on the sky as it is, and read again
+    // in turn only where a halo taken before it changed what it reads: few
+    // stars have one, so most are read once, all together.
+    let read = |sky: &[f32], star: &FittedStar| {
+        halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
+    };
+    let first: Vec<Option<Vec<f64>>> = bright.par_iter().map(|star| read(sky, star)).collect();
+    let reads = reading.sky_px[2].ceil() as isize;
+    let mut taken: Vec<[isize; 4]> = Vec::new();
     let mut count = 0;
-    for star in bright {
-        let Some(raw) = halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
-        else {
+    for (star, first) in bright.into_iter().zip(first) {
+        let (column, row) = (nearest(star.x), nearest(star.y));
+        let changed = taken.iter().any(|&[top, bottom, left, right]| {
+            top <= row + reads
+                && row - reads < bottom
+                && left <= column + reads
+                && column - reads < right
+        });
+        let raw = if changed { read(sky, star) } else { first };
+        let Some(raw) = raw else {
             continue;
         };
         // The noise about the star, not on it, where its own light raises it.
@@ -1349,7 +1369,6 @@ pub(crate) fn haloed(
             continue;
         }
         let reach = edges[over];
-        let (column, row) = (nearest(star.x), nearest(star.y));
         let span = reach.ceil() as isize;
         let top = (row - span).max(0);
         let bottom = (row + span + 1).min(height as isize);
@@ -1380,6 +1399,7 @@ pub(crate) fn haloed(
                     model_line[at] = (f64::from(model_line[at]) + halo) as f32;
                 }
             });
+        taken.push([top, bottom, left, right]);
         count += 1;
     }
     count

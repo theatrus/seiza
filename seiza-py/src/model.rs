@@ -1091,7 +1091,8 @@ impl PyStarlessChannel {
 /// showed and were taken out (`shown`) and those left as a galaxy's own
 /// (`galaxy_sources`), the detector's stars added (`detected`), the places
 /// refined (`refined`, 0 for a model that reads no fit), the stars carried
-/// past their stamps (`winged`), whether the PSF field's miss was taken out
+/// past their stamps (`winged`), the stars whose halos were measured past
+/// their wings and taken out (`haloed`), whether the PSF field's miss was taken out
 /// (`psf_miss`), the field's FWHM at the image's middle (`fwhm_px`, `None`
 /// where it has none), the level the stars clip at (`clip_level`, `None`
 /// where none was found), and whether one PSF stood for the whole image
@@ -1117,6 +1118,8 @@ pub(crate) struct PyStarlessFitReport {
     #[pyo3(get)]
     winged: usize,
     #[pyo3(get)]
+    haloed: usize,
+    #[pyo3(get)]
     psf_miss: bool,
     #[pyo3(get)]
     fwhm_px: Option<f64>,
@@ -1135,6 +1138,7 @@ impl From<&StarlessFitReport> for PyStarlessFitReport {
             detected: fit.detected,
             refined: fit.refined,
             winged: fit.winged,
+            haloed: fit.haloed,
             psf_miss: fit.psf_miss,
             fwhm_px: fit.fwhm_px.is_finite().then_some(fit.fwhm_px),
             clip_level: fit.clip_level,
@@ -1328,6 +1332,10 @@ pub(crate) struct PyStarlessModel {
     tile: usize,
 }
 
+/// A galaxy as Python gives it: (x, y, semi_major, semi_minor, angle_deg),
+/// in pixels and degrees.
+type GalaxyRow = (f64, f64, f64, f64, f64);
+
 /// A star removal's refusal as Python raises it: an image with too few stars
 /// for a PSF as `TooFewStarsError`, and a bad image, share or fit as
 /// `ValueError`.
@@ -1459,7 +1467,7 @@ impl PyStarlessModel {
         py: Python<'_>,
         image: PyReadonlyArrayDyn<'_, f32>,
         stars: Vec<(f64, f64, f64)>,
-        galaxies: Option<Vec<(f64, f64, f64, f64, f64)>>,
+        galaxies: Option<Vec<GalaxyRow>>,
         fit_starless: Option<PyReadonlyArrayDyn<'_, f32>>,
         fit_model: Option<PyReadonlyArrayDyn<'_, f32>>,
         progress: Option<Py<PyAny>>,
