@@ -33,7 +33,9 @@ For a product:
    instead (step 5). Where the fit's estimate is wanted rather than a
    truth, as the bank's fit planes are and a runtime's fit is, each bright
    star is carried on past its stamp by a Moffat wing (`WING_*`), so its
-   square edge is not left in the estimate.
+   square edge is not left in the estimate, and the brightest stars' halos,
+   which reach far past where a Moffat wing fades, are measured on the
+   image ring by ring and taken out with them (`HALO_*`).
 4. The noise each star is judged by: the image's noise map, with the star's
    own photon noise, whose scale is found from how the leftovers' scatter
    grows with the stars' light (`photon_term`). Judged by the sky's noise
@@ -164,6 +166,66 @@ WING_BLENDED = 0.9
 WING_FADE = 0.05
 WING_BETA = (1.5, 4.0)
 WING_REACH = 512
+
+# Then each bright star's halo, as far as the wing leaves it, is measured on
+# the image and taken out: a Moffat of the field's FWHM falls far faster than
+# a real halo, which on a deep stack still stands half the noise over the sky
+# 130 px from a G 4 star where the wing has long faded, and 0.9 at 230 px
+# (2026-12-01). About each star over `HALO_FLUX` times its noise in flux,
+# what is left is read in `HALO_BINS` rings from the wing's blend out to
+# `HALO_REACH` px, evenly spread in the logarithm of the radius, and on the
+# sky rings `HALO_SKY` px out, each cut into `GLOW_SECTORS` sectors. The
+# sectors' medians are fitted, weighed by the square root of their pixels,
+# as a light for each halo ring (none on the sky rings) over a sky that
+# slopes across the star (a plane); a sector more than `HALO_CLIP` times the
+# median miss off the fit is dropped and the fit made again, so a nebula on
+# some sides of the star, or another star's halo, is not read as this one's.
+# What of the sky the plane misses about the star (a bend, or a sky ring cut
+# by the image's edge) is taken off every ring as the median of the rings
+# just past where the halo ends (to `HALO_AROUND` times as far), that and
+# where it ends found in turn `HALO_ROUNDS` times: so the sky the halo is
+# taken to meets the sky about it, with no disc's edge, and what of a
+# halo's tail lies under the noise past its end is left rather than a
+# disc dug under the sky. (A power law's constant fitted to the rings
+# misread real halos' tails by up to the noise, digging discs and cutting
+# halos short.) A sky that bends cannot always be told
+# from a halo: near a vignetted edge, or in a cluster's glow, every bright
+# star so read took a disc of sky out with it. So only a star whose halo
+# stands over `HALO_STRONG` times its noise on the ring `HALO_STRONG_AT` px
+# out, where a halo is far over what the sky bends, has its halo taken, and
+# only as far as it stays over `HALO_FADE` of the noise and keeps falling
+# from there, at least as r^-`HALO_FALL` to `HALO_FALL_RATIO` times as far:
+# a halo falls as
+# r^-1 to r^-2 that far out, and a sky that bends near a vignetted edge
+# falls slowly, or not at all, so a star there keeps only the steep part
+# near it. (One shape shared
+# by the image's stars, scaled by their fluxes, fits no better: the
+# brightest stars' fluxes are clipped and the shape their fainter
+# neighbours give falls too soon. Nor do rings 8 px wide drawn as read:
+# where a reflection lays a flat disc with a bright rim about a star, as
+# about Coma's G 4.7 star by the image's edge, the reach then stops at the
+# disc and digs under it; such a ghost is not a halo's shape, and is
+# partly left.) The halo falls outward only (each ring
+# at most the one inside it), a ring nothing is read on takes its
+# neighbours' light, and it is drawn between the rings' middles, linear in
+# the logarithm of the radius, raised in by a cosine over the first ring and
+# faded out over the last quarter; past 64 px the rings are read from 4 px
+# blocks' means, for speed. Stars are taken brightest first, each on what
+# the ones before leave.
+HALO_FLUX = 20000.0
+HALO_BINS = 24
+HALO_REACH = 768
+HALO_SKY = (768.0, 896.0, 1024.0)
+HALO_CLIP = 4.0
+HALO_FADE = 0.25
+HALO_STRONG = 3.0
+HALO_STRONG_AT = 48.0
+HALO_FALL = 0.75
+HALO_FALL_RATIO = 1.6
+HALO_AROUND = 2.0
+HALO_ROUNDS = 3
+HALO_BLOCK = 4
+HALO_FINE = 64.0
 
 # The photon term is read from pixels where the stars' model is over this
 # many times the sky's noise, from `PHOTON_PIXELS` of them at least, in
@@ -403,6 +465,187 @@ def winged(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any
     return sky.astype(np.float32), model.astype(np.float32), count
 
 
+def sector_cells(values: np.ndarray, dx: np.ndarray, dy: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """For each ring of `edges` about the origin of the offsets (`dx`, `dy`)
+    and each of `GLOW_SECTORS` sectors that holds any of `values`: the ring,
+    the median, the mean offsets and how many, as rows."""
+    rings = len(edges) - 1
+    ring = np.digitize(np.hypot(dx, dy), edges) - 1
+    sector = ((np.arctan2(dy, dx) + np.pi) / (2 * np.pi) * GLOW_SECTORS).astype(int) % GLOW_SECTORS
+    inside = (ring >= 0) & (ring < rings) & np.isfinite(values)
+    keys = ring[inside] * GLOW_SECTORS + sector[inside]
+    order = np.argsort(keys, kind="stable")
+    keys = keys[order]
+    ordered, along, down = values[inside][order], dx[inside][order], dy[inside][order]
+    bounds = np.searchsorted(keys, np.arange(rings * GLOW_SECTORS + 1))
+    rows = [(key // GLOW_SECTORS, np.median(ordered[a:b]), along[a:b].mean(), down[a:b].mean(), b - a)
+            for key, (a, b) in enumerate(zip(bounds[:-1], bounds[1:])) if b > a]
+    return np.array(rows, dtype=np.float64).reshape(-1, 5)
+
+
+def halo_rings(sky: np.ndarray, x: float, y: float, start: float,
+               edges: np.ndarray) -> tuple[np.ndarray, float, float] | None:
+    """What is left about (x, y) in `sky` on the rings of `edges` (`HALO_*`):
+    each ring's light over the plane fitted to the sky about it (NaN where
+    nothing is read), and how far that plane slopes across `HALO_SKY`'s
+    outer edge; None where the sky about it cannot be read."""
+    if not (0 < start < HALO_REACH):
+        return None
+    height, width = sky.shape
+    column, row = int(round(x)), int(round(y))
+    fine = int(np.sum(edges[:-1] < HALO_FINE))
+    parts = []
+    if fine:
+        span = int(math.ceil(edges[fine]))
+        top, bottom = max(0, row - span), min(height, row + span + 1)
+        left, right = max(0, column - span), min(width, column + span + 1)
+        part = np.asarray(sky[top:bottom, left:right], dtype=np.float64)
+        dx = np.broadcast_to(np.arange(left, right)[None, :] - x, part.shape)
+        dy = np.broadcast_to(np.arange(top, bottom)[:, None] - y, part.shape)
+        cells = sector_cells(part, dx, dy, edges[:fine + 1])
+        parts.append(np.column_stack([cells, np.ones(len(cells))]))
+    # The rest, and the sky, from blocks' means.
+    block = HALO_BLOCK
+    span = int(math.ceil(HALO_SKY[-1]))
+    top, left = max(0, row - span), max(0, column - span)
+    bottom = top + (min(height, row + span + 1) - top) // block * block
+    right = left + (min(width, column + span + 1) - left) // block * block
+    if bottom <= top or right <= left:
+        return None
+    part = np.asarray(sky[top:bottom, left:right], dtype=np.float64)
+    blocks = part.reshape(part.shape[0] // block, block, part.shape[1] // block, block)
+    counted = np.isfinite(blocks).sum(axis=(1, 3))
+    means = np.where(counted > 0, np.nansum(blocks, axis=(1, 3)) / np.maximum(counted, 1), np.nan)
+    middle = (block - 1) / 2.0
+    dx = np.broadcast_to(left + middle + block * np.arange(means.shape[1])[None, :] - x, means.shape)
+    dy = np.broadcast_to(top + middle + block * np.arange(means.shape[0])[:, None] - y, means.shape)
+    cells = sector_cells(means, dx, dy, np.concatenate([edges[fine:], HALO_SKY[1:]]))
+    cells[:, 0] += fine
+    parts.append(np.column_stack([cells, np.full(len(cells), float(block * block))]))
+    cells = np.concatenate(parts)
+    ring, light_read, along, down = cells[:, 0].astype(int), cells[:, 1], cells[:, 2], cells[:, 3]
+    rings = len(edges) - 1
+    if np.sum(ring >= rings) < GLOW_SECTORS // 2:
+        return None
+    # A light for each halo ring, over a sky that slopes.
+    u, v = along / HALO_SKY[-1], down / HALO_SKY[-1]
+    design = np.zeros((len(cells), rings + 3))
+    halo_rows = np.nonzero(ring < rings)[0]
+    design[halo_rows, ring[halo_rows]] = 1.0
+    design[:, rings:] = np.column_stack([np.ones(len(cells)), u, v])
+    weight = np.sqrt(cells[:, 4] * cells[:, 5])
+    kept = np.ones(len(cells), dtype=bool)
+    for _ in range(HALO_ROUNDS):
+        solved = np.linalg.lstsq(design[kept] * weight[kept, None], light_read[kept] * weight[kept], rcond=None)[0]
+        miss = np.abs(light_read - design @ solved) * weight
+        spread = float(np.median(miss[kept]))
+        if not spread > 0:
+            break
+        now = miss <= HALO_CLIP * spread
+        if np.array_equal(now, kept) or np.sum(now & (ring >= rings)) < GLOW_SECTORS // 2:
+            break
+        kept = now
+    held = np.bincount(ring[kept & (ring < rings)], minlength=rings)[:rings] > 0
+    light = np.where(held, solved[:rings], np.nan)
+    return light, solved[rings], float(np.hypot(solved[rings + 1], solved[rings + 2]))
+
+
+def halo_profile(sky: np.ndarray, x: float, y: float, start: float,
+                 edges: np.ndarray) -> np.ndarray | None:
+    """The light left about (x, y) in `sky` on the rings of `edges` over the
+    plane fitted to the sky about it (`HALO_*`), a ring nothing was read on
+    taking its neighbours' light, NaN past the last ring read; None where the
+    sky about it cannot be read."""
+    found = halo_rings(sky, x, y, start, edges)
+    if found is None:
+        return None
+    light = found[0]
+    held = np.isfinite(light)
+    if not held.any():
+        return None
+    read = np.nonzero(held)[0]
+    light = np.interp(np.arange(len(light)), read, light[read])
+    return np.where(np.arange(len(light)) > read[-1], np.nan, light)
+
+
+def halo_edges(start: float) -> np.ndarray:
+    """The rings a halo is read on (`HALO_*`): `HALO_BINS` from `start` px
+    to `HALO_REACH`, evenly spread in the logarithm of the radius."""
+    return start * (HALO_REACH / start) ** (np.arange(HALO_BINS + 1) / HALO_BINS)
+
+
+def halo_reach(light: np.ndarray, middles: np.ndarray, floor: float) -> tuple[np.ndarray, int]:
+    """A halo's profile made to fall outward only, cut where it stops
+    falling as a halo does (at least as r^-`HALO_FALL` from each ring from
+    `HALO_STRONG_AT` px out to the first `HALO_FALL_RATIO` times as far; a
+    halo's core may be flatter), and how many rings of it stay
+    over `HALO_FADE` of `floor`."""
+    light = np.minimum.accumulate(np.clip(np.nan_to_num(light, nan=0.0), 0.0, None))
+    ahead = np.searchsorted(middles, HALO_FALL_RATIO * middles)
+    for index, far in enumerate(ahead):
+        if far >= len(middles):
+            break
+        if middles[index] < HALO_STRONG_AT:
+            continue
+        if light[far] > light[index] * (middles[far] / middles[index]) ** -HALO_FALL:
+            light[index + 1:] = 0.0
+            break
+    return light, int(np.sum(light > HALO_FADE * floor))
+
+
+def haloed(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any,
+           noise: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """`sky` with each bright star's halo, as far as the wing leaves it,
+    measured on it and taken out where it is strong (`HALO_*`); `model` with
+    it put in; and how many stars had one."""
+    sky = sky.astype(np.float64)
+    model = model.astype(np.float64)
+    height, width = sky.shape
+    start = WING_BLENDED * (field.stamp_size // 2)
+    if not (0 < start < min(HALO_REACH, HALO_STRONG_AT)):
+        return sky.astype(np.float32), model.astype(np.float32), 0
+    edges = halo_edges(start)
+    middles = np.sqrt(edges[:-1] * edges[1:])
+    strong_ring = int(np.searchsorted(edges, HALO_STRONG_AT) - 1)
+    bright = [st for st in fitted if st.flux[0] > 0 and st.flux[0] >= HALO_FLUX * local_noise(noise, st.x, st.y)]
+    count = 0
+    for st in sorted(bright, key=lambda star: -star.flux[0]):
+        raw = halo_profile(sky, st.x, st.y, start, edges)
+        # The noise about the star, not on it, where its own light raises it.
+        floor = local_noise(noise, st.x, st.y, int(HALO_STRONG_AT))
+        if raw is None or not raw[strong_ring] >= HALO_STRONG * floor:
+            continue
+        # The sky under the halo: the light just past where it ends, found
+        # in turn with where it ends.
+        level = 0.0
+        for _ in range(HALO_ROUNDS):
+            light, over = halo_reach(raw - level, middles, floor)
+            around = (middles >= edges[over]) & (middles < HALO_AROUND * edges[over]) & np.isfinite(raw)
+            if not around.any():
+                break
+            level = float(np.median(raw[around]))
+        light, over = halo_reach(raw - level, middles, floor)
+        if not over:
+            continue
+        reach = float(edges[over])
+        column, row = int(round(st.x)), int(round(st.y))
+        span = int(math.ceil(reach))
+        top, bottom = max(0, row - span), min(height, row + span + 1)
+        left, right = max(0, column - span), min(width, column + span + 1)
+        if top >= bottom or left >= right:
+            continue
+        distance = np.hypot(np.arange(left, right)[None, :] - st.x, np.arange(top, bottom)[:, None] - st.y)
+        drawn = np.interp(np.log(np.maximum(distance, 1e-6)), np.log(middles[:over]), light[:over],
+                          left=light[0], right=0.0)
+        rise = np.clip((distance - start) / (edges[1] - start), 0.0, 1.0)
+        fade = np.clip((reach - distance) / (0.25 * reach), 0.0, 1.0)
+        halo = drawn * (0.5 - 0.5 * np.cos(np.pi * rise)) * (0.5 - 0.5 * np.cos(np.pi * fade))
+        sky[top:bottom, left:right] -= halo
+        model[top:bottom, left:right] += halo
+        count += 1
+    return sky.astype(np.float32), model.astype(np.float32), count
+
+
 def glow_reach(sky: np.ndarray, x: float, y: float, floor: float, start: float) -> float:
     """How far what is left about (x, y) glows (`GLOW_*`): the outer edge of
     the last of the rings from `start` px on that glow, each after the one
@@ -584,9 +827,10 @@ def clean_sky(image: np.ndarray, stars: Sequence[tuple[float, float, float]], *,
     miss = psf_miss(sky, fitted, noise, fwhm) if np.isfinite(fwhm) else None
     if miss is not None:
         sky = without_miss(sky, fitted, miss)
-    carried = 0
+    carried = haloes = 0
     if wings:
         sky, model, carried = winged(sky, model, fitted, field, noise)
+        sky, model, haloes = haloed(sky, model, fitted, field, noise)
     inverse_gain, shape_error = photon_terms(sky, model, noise)
     judged = np.sqrt(noise.astype(np.float64) ** 2 + inverse_gain * np.clip(model, 0, None))
 
@@ -637,6 +881,7 @@ def clean_sky(image: np.ndarray, stars: Sequence[tuple[float, float, float]], *,
         "psf_miss": None if miss is None else round(float(miss.sum()), 5),
         "stamp_px": int(field.stamp_size),
         "winged": carried,
+        "haloed": haloes,
         "photon_term": round(inverse_gain, 5),
         "shape_error": round(shape_error, 5),
         "clip_level": clip,
