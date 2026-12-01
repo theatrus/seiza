@@ -1,0 +1,35 @@
+{
+ "size": 2400,
+ "stride": 16,
+ "flux": 10000000.0,
+ "stamp_size": 33,
+ "scenes": {
+  "sloping": {
+   "sky": "sloping",
+   "x": 1200.3,
+   "y": 1199.7,
+   "amount": 70.0,
+   "seed": 5,
+   "haloed": 1,
+   "taken": 838771.875
+  },
+  "vignetted": {
+   "sky": "vignetted",
+   "x": 250.0,
+   "y": 1200.0,
+   "amount": 70.0,
+   "seed": 6,
+   "haloed": 1,
+   "taken": 672415.25
+  },
+  "faint": {
+   "sky": "vignetted",
+   "x": 250.0,
+   "y": 1200.0,
+   "amount": 5.0,
+   "seed": 7,
+   "haloed": 0,
+   "taken": 0.0
+  }
+ }
+}

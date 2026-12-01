@@ -638,6 +638,60 @@ pub struct StarlessFitCard {
     pub psf_miss: PsfMissReading,
     /// How bright stars are carried past their stamps.
     pub wings: WingReading,
+    /// How the brightest stars' halos are measured past their wings and
+    /// taken out.
+    pub halos: HaloReading,
+}
+
+/// How each bright star's halo, as far as its wing leaves it, is measured on
+/// the image and taken out. About each star over `flux` times its noise in
+/// flux, what is left is read in `bins` rings from where its wing is blended
+/// in out to `reach_px`, evenly spread in the logarithm of the radius, and
+/// on the sky rings between the `sky_px` radii, each cut into `sectors`.
+/// The sectors' medians are fitted, weighed by the square root of their
+/// pixels, as a light for each halo ring over a sky that slopes across the
+/// star; a sector more than `clip` times the median miss off the fit is
+/// dropped and the fit made again, `rounds` times at most. The sky the halo
+/// meets is the median of the rings just past where it ends (to `around`
+/// times as far), that and where it ends found in turn `rounds` times. Only
+/// a star whose halo stands over `strong` times its noise on the ring
+/// `strong_at_px` out has it taken, and only as far as it stays over `fade`
+/// of the noise and falls, at least as `r^−fall` to `fall_ratio` times as
+/// far. Past `fine_px` the rings are read from the means of blocks
+/// `block_px` across.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HaloReading {
+    /// A star's halo is read when its flux is this many times its noise.
+    pub flux: f64,
+    /// The halo's rings.
+    pub bins: usize,
+    /// How far the halo is read, in pixels.
+    pub reach_px: f64,
+    /// The sky rings' edges, in pixels, the first at `reach_px`.
+    pub sky_px: [f64; 3],
+    /// The sectors each ring is cut into.
+    pub sectors: usize,
+    /// A sector this many times the median miss off the fit is dropped.
+    pub clip: f64,
+    /// The halo ends where its light falls under this share of the noise.
+    pub fade: f64,
+    /// A halo is taken only where it stands this many times the noise...
+    pub strong: f64,
+    /// ...this many pixels out; the noise is the median within as many.
+    pub strong_at_px: f64,
+    /// A halo falls at least as r to the minus this...
+    pub fall: f64,
+    /// ...from each ring to this many times as far.
+    pub fall_ratio: f64,
+    /// The sky past a halo is read to this many times its reach.
+    pub around: f64,
+    /// How many times the fit is made, and the sky and the reach found.
+    pub rounds: usize,
+    /// The side of the blocks the outer rings are read from, in pixels.
+    pub block_px: usize,
+    /// Rings starting within this many pixels are read pixel by pixel.
+    pub fine_px: f64,
 }
 
 /// How a star-removal run's PSF field is measured:
@@ -848,6 +902,30 @@ impl StarlessFitCard {
             && positive(wings.reach_px))
         {
             return refuse(format!("carries wings by {wings:?}"));
+        }
+        let halos = self.halos;
+        if !(positive(halos.flux)
+            && halos.bins > 0
+            && positive(halos.reach_px)
+            && halos.sky_px[0] == halos.reach_px
+            && halos.sky_px[0] < halos.sky_px[1]
+            && halos.sky_px[1] < halos.sky_px[2]
+            && halos.sky_px[2].is_finite()
+            && halos.sectors >= 2
+            && positive(halos.clip)
+            && positive(halos.fade)
+            && positive(halos.strong)
+            && positive(halos.strong_at_px)
+            && positive(halos.fall)
+            && halos.fall_ratio > 1.0
+            && halos.fall_ratio.is_finite()
+            && halos.around > 1.0
+            && halos.around.is_finite()
+            && halos.rounds > 0
+            && halos.block_px > 0
+            && positive(halos.fine_px))
+        {
+            return refuse(format!("measures halos by {halos:?}"));
         }
         Ok(())
     }
@@ -1443,7 +1521,11 @@ pub(crate) mod tests {
         "galaxies": {"point_chi2": 2.0, "middle": 0.15, "least_px": 2.0},
         "psf_miss": {"flux": 2000.0, "isolation_fwhm": 4.0, "cut_fwhm": 3.0, "stars": 10},
         "wings": {"trusted": 0.6, "blended": 0.9, "fade": 0.05, "beta": [1.5, 4.0],
-                  "reach_px": 512.0}
+                  "reach_px": 512.0},
+        "halos": {"flux": 20000.0, "bins": 24, "reach_px": 768.0,
+                  "sky_px": [768.0, 896.0, 1024.0], "sectors": 8, "clip": 4.0, "fade": 0.25,
+                  "strong": 3.0, "strong_at_px": 48.0, "fall": 0.75, "fall_ratio": 1.6,
+                  "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0}
     }"#;
 
     /// [`STARLESS_FIT`], read.

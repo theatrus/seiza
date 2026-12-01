@@ -300,6 +300,12 @@ def starless_fit_card() -> dict[str, Any]:
                      "cut_fwhm": sky.PSF_MISS_CUT, "stars": sky.PSF_MISS_STARS},
         "wings": {"trusted": sky.WING_TRUSTED, "blended": sky.WING_BLENDED, "fade": sky.WING_FADE,
                   "beta": list(sky.WING_BETA), "reach_px": float(sky.WING_REACH)},
+        "halos": {"flux": sky.HALO_FLUX, "bins": sky.HALO_BINS, "reach_px": float(sky.HALO_REACH),
+                  "sky_px": [float(edge) for edge in sky.HALO_SKY], "sectors": sky.GLOW_SECTORS,
+                  "clip": sky.HALO_CLIP, "fade": sky.HALO_FADE, "strong": sky.HALO_STRONG,
+                  "strong_at_px": sky.HALO_STRONG_AT, "fall": sky.HALO_FALL, "fall_ratio": sky.HALO_FALL_RATIO,
+                  "around": sky.HALO_AROUND, "rounds": sky.HALO_ROUNDS, "block_px": sky.HALO_BLOCK,
+                  "fine_px": sky.HALO_FINE},
     }
 
 

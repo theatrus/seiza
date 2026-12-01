@@ -1480,5 +1480,6 @@
  "detected": 3,
  "psf_miss": 0.02172,
  "winged": 109,
+ "haloed": 0,
  "noise_median": 4.003718852996826
 }

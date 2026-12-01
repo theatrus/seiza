@@ -381,6 +381,7 @@ struct StarlessFitResponse {
     detected: usize,
     refined: usize,
     winged: usize,
+    haloed: usize,
     psf_miss: bool,
     /// None where the field has no FWHM at the image's middle.
     fwhm_px: Option<f64>,
@@ -397,6 +398,7 @@ impl From<&StarlessFitReport> for StarlessFitResponse {
             detected: fit.detected,
             refined: fit.refined,
             winged: fit.winged,
+            haloed: fit.haloed,
             psf_miss: fit.psf_miss,
             fwhm_px: fit.fwhm_px.is_finite().then_some(fit.fwhm_px),
             clip_level: fit.clip_level,
@@ -1503,6 +1505,7 @@ pub unsafe extern "C" fn seiza_starless_kept(
 /// `shown` (of them, those taken out), `galaxySources` (those left as a
 /// galaxy's own), `detected` (the detector's stars added), `refined` (the
 /// places refined), `winged` (the stars carried past their stamps),
+/// `haloed` (the stars whose halos were measured past their wings),
 /// `psfMiss` (whether the field's miss was taken out), `fwhmPx` (the PSF's
 /// FWHM at the middle, or null), `clipLevel` (or null) and `globalField`
 /// (whether one PSF stood for the whole image). A host keys cached results
@@ -2543,6 +2546,7 @@ mod tests {
                 ("galaxySources", "galaxy_sources"),
                 ("detected", "detected"),
                 ("winged", "winged"),
+                ("haloed", "haloed"),
             ] {
                 assert_eq!(fit[key], expected[recorded], "{key}");
             }
