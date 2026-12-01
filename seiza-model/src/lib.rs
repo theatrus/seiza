@@ -9,7 +9,10 @@
 //! A shipped model takes an image and nothing else, from any stacker. Whatever
 //! else it reads is made from that image, as its [`ModelCard`] says: a noise
 //! model ([`NoiseModel`]) its noise map, and a sharpening model
-//! ([`SharpenModel`]) its PSF field and point sources besides.
+//! ([`SharpenModel`]) its PSF field and point sources besides. A star-removal
+//! model ([`StarlessModel`]) reads the noise map and the places of the
+//! image's stars, as a caller lists them, and gives the image back as layers
+//! that add up to it.
 //!
 //! ```no_run
 //! use seiza_model::{
@@ -46,6 +49,7 @@ mod sharpen;
 #[cfg(test)]
 mod sharpen_parity;
 mod sky;
+mod starless;
 mod stats;
 mod store;
 mod tiles;
@@ -56,17 +60,25 @@ pub use backend::{
 };
 pub use bands::NoiseBands;
 pub use bundle::{
-    GraphFile, GraphInput, HoleGuard, InputPlane, ModelBundle, ModelCard, NoiseInput, NoisePlane,
-    PointsReading, PsfReading, Reading, ResidualMode, ScaledCard, SharpenCard, SkyInput,
-    StampEncoder, StampPlane, Strengths, StructureRemoval, Task, TilingCard, VectorInput,
+    GraphFile, GraphInput, HoleGuard, InputPlane, KeptShares, ModelBundle, ModelCard, NoiseInput,
+    NoisePlane, PointsReading, PsfReading, Reading, ResidualMode, ScaledCard, SharpenCard,
+    SkyInput, StampEncoder, StampPlane, StarlessCard, StarlessLayer, Strengths, StructureRemoval,
+    Task, TilingCard, VectorInput,
 };
 pub use error::ModelError;
 #[cfg(feature = "files")]
-pub use file::{FileError, FileRestoration, FileSharpening, RestorationArea, RestorationImage};
+pub use file::{
+    FileError, FileRestoration, FileSharpening, FileStarless, RestorationArea, RestorationImage,
+    StarlessFiles,
+};
 pub use model::{
     ChannelScales, DenoiseOptions, DenoiseReport, Denoised, ImageView, NoiseModel, Progress,
 };
 pub use sharpen::{SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel};
+pub use starless::{
+    Starless, StarlessChannel, StarlessFit, StarlessLayers, StarlessModel, StarlessOptions,
+    StarlessReport,
+};
 pub use store::ModelStore;
 #[cfg(feature = "download")]
 pub use store::Published;
