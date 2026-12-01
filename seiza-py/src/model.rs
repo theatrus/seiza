@@ -13,13 +13,14 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use seiza::downloads::{CachePolicy, DownloadEvent, ModelManager, OnnxRuntimeInstaller};
+use seiza_model::GalaxyEllipse;
 use seiza_model::{
     Backend, BackendOptions, ChannelScales, DenoiseOptions, DenoiseReport, Denoised,
     FileRestoration, HoleGuard, ImageView, KeptShares, ModelBundle, ModelError, ModelStore,
     NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage,
     SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel, Starless,
-    StarlessFit, StarlessLayers, StarlessModel, StarlessOptions, StarlessReport, Task,
-    runtime_info,
+    StarlessFit, StarlessFitReport, StarlessLayers, StarlessModel, StarlessOptions, StarlessReport,
+    Task, runtime_info,
 };
 use seiza_stars::CatalogueStar;
 use std::path::PathBuf;
@@ -1054,8 +1055,9 @@ impl PyStarlessDefaults {
 }
 
 /// One channel of a star removal, as it was read: the `level` and `scale` the
-/// whole channel was read about (its median and its noise map's), and how
-/// many of the `stars` given fall on the image.
+/// whole channel was read about (its median and its noise map's, a pixel
+/// nothing covers read as 0), how many `stars` were taken out, and `fit`, how
+/// the run listed and fitted them (`None` where the caller gave the fit).
 #[pyclass(
     skip_from_py_object,
     name = "StarlessChannel",
@@ -1070,6 +1072,86 @@ pub(crate) struct PyStarlessChannel {
     scale: f32,
     #[pyo3(get)]
     stars: usize,
+    #[pyo3(get)]
+    fit: Option<PyStarlessFitReport>,
+}
+
+#[pymethods]
+impl PyStarlessChannel {
+    fn __repr__(&self) -> String {
+        format!(
+            "StarlessChannel(level={}, scale={}, stars={})",
+            self.level, self.scale, self.stars
+        )
+    }
+}
+
+/// How a star removal listed one channel's stars and fitted them: the
+/// catalogue's stars on the image (`listed`), of them those a first fit
+/// showed and were taken out (`shown`) and those left as a galaxy's own
+/// (`galaxy_sources`), the detector's stars added (`detected`), the places
+/// refined (`refined`, 0 for a model that reads no fit), the stars carried
+/// past their stamps (`winged`), whether the PSF field's miss was taken out
+/// (`psf_miss`), the field's FWHM at the image's middle (`fwhm_px`, `None`
+/// where it has none), the level the stars clip at (`clip_level`, `None`
+/// where none was found), and whether one PSF stood for the whole image
+/// (`global_field`).
+#[pyclass(
+    skip_from_py_object,
+    name = "StarlessFitReport",
+    module = "seiza",
+    frozen
+)]
+#[derive(Clone)]
+pub(crate) struct PyStarlessFitReport {
+    #[pyo3(get)]
+    listed: usize,
+    #[pyo3(get)]
+    shown: usize,
+    #[pyo3(get)]
+    galaxy_sources: usize,
+    #[pyo3(get)]
+    detected: usize,
+    #[pyo3(get)]
+    refined: usize,
+    #[pyo3(get)]
+    winged: usize,
+    #[pyo3(get)]
+    psf_miss: bool,
+    #[pyo3(get)]
+    fwhm_px: Option<f64>,
+    #[pyo3(get)]
+    clip_level: Option<f32>,
+    #[pyo3(get)]
+    global_field: bool,
+}
+
+impl From<&StarlessFitReport> for PyStarlessFitReport {
+    fn from(fit: &StarlessFitReport) -> Self {
+        Self {
+            listed: fit.listed,
+            shown: fit.shown,
+            galaxy_sources: fit.galaxy_sources,
+            detected: fit.detected,
+            refined: fit.refined,
+            winged: fit.winged,
+            psf_miss: fit.psf_miss,
+            fwhm_px: fit.fwhm_px.is_finite().then_some(fit.fwhm_px),
+            clip_level: fit.clip_level,
+            global_field: fit.global_field,
+        }
+    }
+}
+
+#[pymethods]
+impl PyStarlessFitReport {
+    fn __repr__(&self) -> String {
+        format!(
+            "StarlessFitReport(listed={}, shown={}, galaxy_sources={}, detected={}, refined={}, \
+             winged={})",
+            self.listed, self.shown, self.galaxy_sources, self.detected, self.refined, self.winged
+        )
+    }
 }
 
 /// What ran in a star removal: the model, its graph's and card's hashes, the
@@ -1117,6 +1199,7 @@ impl From<&StarlessReport> for PyStarlessReport {
                     level: read.level,
                     scale: read.scale,
                     stars: read.stars,
+                    fit: read.fit.as_ref().map(PyStarlessFitReport::from),
                 })
                 .collect(),
         }
@@ -1245,10 +1328,14 @@ pub(crate) struct PyStarlessModel {
     tile: usize,
 }
 
-/// A star removal's refusal as Python raises it: a bad image, share or fit as
+/// A star removal's refusal as Python raises it: an image with too few stars
+/// for a PSF as `TooFewStarsError`, and a bad image, share or fit as
 /// `ValueError`.
 fn starless_error(error: ModelError) -> PyErr {
     match error {
+        ModelError::PsfField(seiza_stars::PsfFieldError::TooFewStars { .. }) => {
+            crate::psf_field::TooFewStarsError::new_err(error.to_string())
+        }
         ModelError::InvalidOption(_) | ModelError::InvalidImage(_) => {
             PyValueError::new_err(error.to_string())
         }
@@ -1348,22 +1435,31 @@ impl PyStarlessModel {
 
     /// Take the stars out of `image`, float32 of shape (height, width) or
     /// (height, width, 3), NaN where nothing covers a pixel. `stars` lists
-    /// its stars as (x, y, magnitude), at their places in its pixels from 0
-    /// and in any one band. Each channel runs alone, with the same stars, and
-    /// the whole image is read about one level and scale. A model that heals
-    /// a catalogue fit of the stars reads that fit, which this build does not
-    /// make yet: `fit_starless`, the image less the fitted stars, and
-    /// `fit_model`, the fitted stars, each shaped as the image; without them
-    /// such a model raises `ValueError`. `progress` is called with (channel,
-    /// channels, tile, tiles) after each tile, and `cancel`, a callable
-    /// returning true, stops the run.
-    #[pyo3(signature = (image, stars, *, fit_starless=None, fit_model=None, progress=None, cancel=None))]
+    /// the star catalogue's stars over it as (x, y, magnitude), at their
+    /// places in its pixels from 0 and in any one band, or none. Each channel
+    /// runs alone: its PSF field is measured, the catalogue stars a first fit
+    /// shows are taken out with the stars its detector finds that the
+    /// catalogue lacks (the detector's alone where no catalogue star falls on
+    /// the image), less the own sources of `galaxies`, the object catalogue's
+    /// galaxies as (x, y, semi_major, semi_minor, angle_deg) in pixels, and a
+    /// model that heals a catalogue fit reads one the run makes. The whole
+    /// image is read about one level and scale. An image with too few stars
+    /// for a PSF raises `TooFewStarsError`.
+    ///
+    /// A caller that made the fit itself gives it as `fit_starless`, the
+    /// image less the fitted stars, and `fit_model`, the fitted stars, each
+    /// shaped as the image, with `stars` the stars it took out, marked as
+    /// they are given. `progress` is called with (channel, channels, tile,
+    /// tiles) after each tile, and `cancel`, a callable returning true, stops
+    /// the run.
+    #[pyo3(signature = (image, stars, *, galaxies=None, fit_starless=None, fit_model=None, progress=None, cancel=None))]
     #[allow(clippy::too_many_arguments)]
     fn remove_stars(
         &self,
         py: Python<'_>,
         image: PyReadonlyArrayDyn<'_, f32>,
         stars: Vec<(f64, f64, f64)>,
+        galaxies: Option<Vec<(f64, f64, f64, f64, f64)>>,
         fit_starless: Option<PyReadonlyArrayDyn<'_, f32>>,
         fit_model: Option<PyReadonlyArrayDyn<'_, f32>>,
         progress: Option<Py<PyAny>>,
@@ -1376,6 +1472,17 @@ impl PyStarlessModel {
         let stars: Vec<CatalogueStar> = stars
             .into_iter()
             .map(|(x, y, magnitude)| CatalogueStar { x, y, magnitude })
+            .collect();
+        let galaxies: Vec<GalaxyEllipse> = galaxies
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(x, y, semi_major, semi_minor, angle_deg)| GalaxyEllipse {
+                x,
+                y,
+                semi_major,
+                semi_minor,
+                angle_deg,
+            })
             .collect();
         let fit = match (&fit_starless, &fit_model) {
             (None, None) => None,
@@ -1406,7 +1513,7 @@ impl PyStarlessModel {
         };
         let stop = || signal.is_cancelled();
         let options = StarlessOptions {
-            galaxies: &[],
+            galaxies: &galaxies,
             fit: fit.as_deref(),
             progress: Some(&report),
             cancel: Some(&stop),
@@ -1776,6 +1883,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStarlessLayers>()?;
     m.add_class::<PyStarlessReport>()?;
     m.add_class::<PyStarlessChannel>()?;
+    m.add_class::<PyStarlessFitReport>()?;
     m.add_class::<PyStarlessDefaults>()?;
     m.add_function(wrap_pyfunction!(model_backends, m)?)?;
     m.add_function(wrap_pyfunction!(model_catalog, m)?)?;
