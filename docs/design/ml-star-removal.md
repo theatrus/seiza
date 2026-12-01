@@ -1174,11 +1174,45 @@ taken out (raw, then the two sharpenings):
 - The weight takes from the layers what it gives the sky. Weighing it
   harder is not the way to keep X33's stars and X31's nebula.
 
-### Fifteenth run (proposed)
+### Fifteenth run: both banks, twice as long (2026-11-30)
 
-- **X35**: X33 for 160,000 steps. With both banks a run has twice the
-  windows, so at 80,000 steps X33 saw each half as often as X31 saw its
-  own; longer has helped more than wider.
+X35 is X33 for 160,000 steps: with both banks a run has twice the windows,
+so at 80,000 steps X33 saw each half as often as X31 saw its own. It ran
+without collapse.
+
+| | plain: structure, median / mean | plain: stars | plain: sky | plain: halos / spikes / galaxies found | plain: galaxies kept | sharpened: structure, median / mean | sharpened: cores, mean |
+|---|---|---|---|---|---|---|---|
+| X31 | 0.082 / 0.61 | 0.406 | 0.052 | 0.76 / 0.55 / 0.60 | 0.976 | 0.089 / 0.52 | 1.86 |
+| X33 | 0.156 / 1.80 | 0.409 | 0.063 | 0.71 / 0.63 / 0.62 | 0.972 | 0.226 / 1.03 | 1.01 |
+| X35 | 0.164 / 0.90 | 0.393 | 0.051 | 0.82 / 0.72 / 0.75 | 0.982 | 0.125 / 0.42 | 1.02 |
+
+Share of the two bright ridges' light taken out (raw, then the two
+sharpenings), and the light left at the middle of each test stack's two
+brightest stars, in noise units:
+
+| | first ridge | second ridge | raw, C925 | raw, Ultracat | sharpened, C925 | sharpened, Ultracat |
+|---|---|---|---|---|---|---|
+| X31 | 0.008, 0.008, 0.015 | 0.053, 0.089, 0.108 | -1.3 to 0.3 | -0.1 to 1.8 | -2.6 to -0.3 | 12.7 to 9,800 |
+| X33 | 0.160, 0.201, 0.208 | 0.152, 0.328, 0.371 | 0.1 to 1.0 | -0.1 to 7.3 | -1.2 to 3.1 | 0.5 to 43 |
+| X35 | 0.011, 0.013, 0.014 | 0.090, 0.108, 0.118 | 0.0 to 1.1 | 0.4 to 3.0 | -1.3 to 1.2 | -2.3 to 3.3 |
+
+- **X35 is the best run yet.** It keeps the bright ridges as X31 does and
+  takes the bright stars out of raw and sharpened stacks alike: no star's
+  middle is left above 3.3 times the noise, where X31 left up to 9,800 on
+  the sharpened Ultracat stacks and X33 up to 43 on the sharpened Coma.
+  It finds the most of each layer of any run, and its stars and sky are
+  the closest.
+- **The median error over sharp structure on the plain bank is still
+  X33's**, twice X31's, though its mean is half X33's, and on the
+  sharpened bank it is second only to X31. On the Ultracat stack X33
+  carved, its heaviest light taken where no star is lies in bright stars'
+  outer halos, not in the nebula.
+- It keeps the galaxies (the Coma galaxies 0.97 to 1.00, NGC 4738 whole),
+  and its share of taken-out light where no star is, 0.11% to 1.3%, is
+  the lowest of the three on most stacks.
+- **What is left:** the brightest Coma star keeps up to 2.4 times the noise
+  above the sky from 8 to 28 px out (X31 none), and its taken-out halo
+  still ends at a tile's edge in places.
 
 ### Galaxies
 
