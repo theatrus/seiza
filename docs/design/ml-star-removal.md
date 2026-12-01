@@ -1223,6 +1223,75 @@ cannot tell its halo from the sky. Tiling cannot mend this; the network
 has to be told where the bright stars are from further off, or reach
 further itself.
 
+### Sixteenth run: the starlight from beyond reach (2026-12-01)
+
+X36 is X35 with one more read, `--reach`: the fit's model of the stars'
+light, summed in 8 px cells and spread by (1 + (r / 16 px)²)⁻¹ out to
+512 px, then read on the asinh of its ratio to 1,000 times the noise. It is
+made over the whole window in training, and over the whole image before
+tiling, so a tile hears of a bright star far outside it. It costs about
+1 ms a window and ran without collapse, at 192 ms a step against X35's 145.
+
+| | plain: structure, median / mean | plain: stars | plain: sky | plain: halos / spikes / galaxies found | plain: galaxies kept | sharpened: structure, median / mean | sharpened: cores, mean |
+|---|---|---|---|---|---|---|---|
+| X31 | 0.082 / 0.61 | 0.406 | 0.052 | 0.76 / 0.55 / 0.60 | 0.976 | 0.089 / 0.52 | 1.86 |
+| X35 | 0.164 / 0.90 | 0.393 | 0.051 | 0.82 / 0.72 / 0.75 | 0.982 | 0.125 / 0.42 | 1.02 |
+| X36 | 0.105 / 0.91 | 0.397 | 0.050 | 0.84 / 0.81 / 0.77 | 0.985 | 0.101 / 0.335 | 1.09 |
+
+| | first ridge | second ridge | raw, C925 | raw, Ultracat | sharpened, C925 | sharpened, Ultracat |
+|---|---|---|---|---|---|---|
+| X35 | 0.011, 0.013, 0.014 | 0.090, 0.108, 0.118 | 0.0 to 1.1 | 0.4 to 3.0 | -1.3 to 1.2 | -2.3 to 3.3 |
+| X36 | 0.013, 0.014, 0.017 | 0.074, 0.141, 0.206 | -0.5 to 0.7 | -0.6 to 2.7 | -1.1 to 1.8 | -1.4 to 1.1 |
+
+The brightest Coma star's halo, raw: the median light above the sky
+(320 to 400 px out) in 8 px rings, in noise units:
+
+| from the star | 48 px | 64 px | 80 px | 96 px | 112 px | 128 px | 160 px |
+|---|---|---|---|---|---|---|---|
+| input | 4.0 | 2.1 | 1.3 | 0.9 | 0.7 | 0.5 | 0.4 |
+| X35 | 1.0 | 0.9 | 0.9 | 0.8 | 0.7 | 0.6 | 0.4 |
+| X36 | 0.4 | 0.4 | 0.4 | 0.5 | 0.5 | 0.5 | 0.4 |
+
+- **The square is gone, and the bank scores are the best yet.** The light
+  X36 takes out about Coma's two brightest stars is as strong along the
+  diagonals as along the axes at every radius, so it ends in a circle, not
+  a square. X36 finds the most of every layer. Its sky is the closest, and
+  its mean error over sharp structure on the sharpened bank is the lowest
+  of any run. On the plain bank, its median error there is back near X31's.
+  It leaves less light where no star is listed than X35 does on 15 of the 18
+  stack views (six stacks, raw and both sharpenings). The exceptions are
+  Coma's three views, because X36 takes more of its halos and they reach
+  past the listed stars, and the raw a68180 stack, by a little. It brings the
+  sharpened Ultracat stars' middles to within 1.4 times the noise, where X35
+  left up to 3.3.
+- **But it still stops about 115 px out.** The light it takes out falls to
+  exactly nothing by 112 to 128 px from both Coma stars (X35: 96 px). Past
+  that, the starless image there is the fit's own, and the fit's wing (a
+  Moffat of the field's FWHM) has faded long before the real halo has. About
+  the brightest star, what X36 leaves is a smooth 0.4 to 0.5 times the noise
+  out to the point where the input's halo falls to that level, with no edge.
+  About the second, it leaves 0.9 inside 64 px and 1.2 at 100 px, where the
+  input's halo carries on: a disc 0.3 times the noise darker than the halo
+  around it.
+- **The reach plane tells the network where the star is, not how much halo
+  it has.** On the plain bank's validation windows, both runs find about
+  half the faint halo light 100 to 300 px from a halo's star (0.43 to 0.61
+  of it), and X36 no more than X35. Halos in the banks vary widely in their
+  share of the star's light, width and fall-off. Sub-noise light at that
+  distance can't be told apart from a sky gradient within the network's
+  ±101 px, so the network hedges.
+- **It carves the bright ridge after sharpening.** It takes 14% and 21% of
+  the second ridge's light after the two sharpenings, where X35 took 11% and
+  12%. On the raw stack it takes less than X35.
+
+**Next: measure the halo in the fit.** The fit gives each bright star's
+wing a Moffat of the field's FWHM and β. That shape falls far faster than a
+real halo, so it ends where the network's reach does. Taking each bright
+star's wing from the image's own radial profile instead (ring medians out
+to 512 px, about the sky beyond) would give the network the halo's amount,
+not only its place, from the image alone. The banks' fit planes would have
+to be cut again, and a run trained on them.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
