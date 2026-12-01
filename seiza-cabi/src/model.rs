@@ -1335,6 +1335,7 @@ fn with_starless_options<T>(
 ) -> T {
     with_inference_options(progress, cancel, context, |options| {
         run(&StarlessOptions {
+            galaxies: &[],
             fit,
             progress: options.progress,
             cancel: options.cancel,

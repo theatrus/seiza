@@ -256,8 +256,33 @@ pub(crate) fn infer_planes(
     // of each axis's sum, and no plane of them need be kept.
     let row_weight = weight_sums(&rows, &row_windows, tile, full_height);
     let column_weight = weight_sums(&columns, &column_windows, tile, full_width);
-    let full = full_width * full_height;
-    let mut total = vec![0.0_f64; outputs * full];
+    // The sums are kept for one band of rows, a tile tall, from the top of
+    // the row of tiles being run: the rows above it take nothing more, so
+    // they are blended and let go before the band moves down.
+    let band = tile * full_width;
+    let mut total = vec![0.0_f64; outputs * band];
+    let mut band_top = 0;
+    let mut blended = vec![0.0_f32; outputs * width * height];
+    let finish = |total: &[f64], band_top: usize, until: usize, blended: &mut [f32]| {
+        let until = until.min(height);
+        if until <= band_top {
+            return;
+        }
+        for (output, plane) in blended.chunks_mut(width * height).enumerate() {
+            let sums = &total[output * band..(output + 1) * band];
+            plane[band_top * width..until * width]
+                .par_chunks_mut(width)
+                .enumerate()
+                .for_each(|(line, out)| {
+                    let y = band_top + line;
+                    let sums = &sums[line * full_width..(line + 1) * full_width];
+                    for (x, out) in out.iter_mut().enumerate() {
+                        let weight = (row_weight[y] * column_weight[x]).max(1e-12);
+                        *out = (sums[x] / weight) as f32;
+                    }
+                });
+        }
+    };
 
     let source_x: Vec<usize> = (0..full_width).map(|x| reflected(x, width)).collect();
     let source_y: Vec<usize> = (0..full_height).map(|y| reflected(y, height)).collect();
@@ -265,6 +290,16 @@ pub(crate) fn infer_planes(
     let mut residual = vec![0.0_f32; outputs * tile * tile];
     let mut done = 0;
     for (row, &top) in rows.iter().enumerate() {
+        if top > band_top {
+            finish(&total, band_top, top, &mut blended);
+            // The rows from `top` on move to the band's head.
+            let moved = (top - band_top).min(tile) * full_width;
+            for sums in total.chunks_mut(band) {
+                sums.copy_within(moved.., 0);
+                sums[band - moved..].fill(0.0);
+            }
+            band_top = top;
+        }
         for (column, &left) in columns.iter().enumerate() {
             if stop() {
                 return Err(ModelError::Cancelled);
@@ -285,9 +320,8 @@ pub(crate) fn infer_planes(
                 return Err(ModelError::NonFiniteOutput { x: left, y: top });
             }
             let (down, across) = (&row_windows[row], &column_windows[column]);
-            for (sums, made) in total.chunks_mut(full).zip(residual.chunks(tile * tile)) {
-                sums[top * full_width..(top + tile) * full_width]
-                    .par_chunks_mut(full_width)
+            for (sums, made) in total.chunks_mut(band).zip(residual.chunks(tile * tile)) {
+                sums.par_chunks_mut(full_width)
                     .enumerate()
                     .for_each(|(y, line)| {
                         if down[y] == 0.0 {
@@ -305,18 +339,7 @@ pub(crate) fn infer_planes(
         }
     }
 
-    let mut blended = vec![0.0_f32; outputs * width * height];
-    blended
-        .par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(line_index, line)| {
-            let (output, y) = (line_index / height, line_index % height);
-            let sums = &total[output * full..(output + 1) * full];
-            for (x, out) in line.iter_mut().enumerate() {
-                let weight = (row_weight[y] * column_weight[x]).max(1e-12);
-                *out = (sums[y * full_width + x] / weight) as f32;
-            }
-        });
+    finish(&total, band_top, band_top + tile, &mut blended);
     Ok(blended)
 }
 
