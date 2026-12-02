@@ -389,6 +389,9 @@ pub const BENEATH: [&str; 3] = ["r", "g", "b"];
 pub struct PixelMath {
     /// The inputs the expressions name, each once.
     pub reads: Vec<crate::picture::InputRead>,
+    /// The name of each of `reads`, in lower case, as the expressions
+    /// write it.
+    pub names: Vec<String>,
     /// The expressions of red, green and blue.
     pub channels: [Expression; 3],
     /// For each expression, what each of its inputs stands for, in the
@@ -428,6 +431,7 @@ impl PixelMath {
         }
         Ok(Self {
             reads,
+            names,
             channels,
             sources,
         })
