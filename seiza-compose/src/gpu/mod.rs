@@ -1027,7 +1027,9 @@ impl GpuScene {
                     }
                     // A layered stretch is drawn by the shader, past its
                     // row, while there is room for its constants and maps.
-                    let layered = layered_stage(read).filter(|_| scene.layered.len() < MAX_LAYERED);
+                    // One place among the layered stretches serves every
+                    // layer, mask and step that reads the input the same way.
+                    let layered = layered_of(&mut scene, read);
                     if layered_stage(read).is_some() && layered.is_none() {
                         scene.left_out.push(format!(
                             "{named}'s layered stretch past the GPU's {MAX_LAYERED}, drawn with its curve alone"
@@ -1045,25 +1047,8 @@ impl GpuScene {
                         scene.layers.push(slot);
                         continue;
                     };
-                    if let Some(stage) = layered {
-                        let map_layer = scene.layered.len();
-                        let mut constants = stage.constants(map_layer, inputs);
-                        // What follows the layered stretch, read from a row
-                        // of its own over the stretch's range.
-                        constants[33] = -1.0;
-                        if let Some(after) = after_layered_row(read, stage.peak()) {
-                            if scene.rows.len() < LAYER_ROWS {
-                                scene.rows.push(after);
-                                constants[33] = (scene.rows.len() - 1) as f32;
-                            } else {
-                                scene.left_out.push(format!(
-                                    "the stretch after {named}'s layered one, with no stretch row left"
-                                ));
-                                scene.overflow = true;
-                            }
-                        }
-                        scene.layered.push((constants, stage.maps()));
-                        slot[17] = map_layer as f32;
+                    if let Some(place) = layered {
+                        slot[17] = place as f32;
                     }
                     let [layer_band, blended, amount] = band(read);
                     slot[..3].copy_from_slice(color);
