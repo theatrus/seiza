@@ -326,7 +326,7 @@ pub const MAP_REDUCTION: usize = 4;
 /// whole image at [`MAP_REDUCTION`] times less resolution: what makes the
 /// stretch depend on more than each pixel. Each map pixel stands for the
 /// mean of a square of image pixels; between them a reader interpolates.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct LayeredMaps {
     /// The maps' width and height in map pixels.
     pub width: usize,
@@ -343,6 +343,24 @@ pub struct LayeredMaps {
     /// headroom takes the brightest sample instead; see
     /// [`ResolvedLayered::rolls_off_to_white`].
     pub white: f32,
+}
+
+/// Two sets of maps are equal when their samples are the same bits. A map
+/// of a picture with pixels no frame covers holds samples that are not
+/// numbers, and by the numbers' own comparison such a map would not equal
+/// itself: a host that looks for a stretch it already has would then never
+/// find one.
+impl PartialEq for LayeredMaps {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &[f32], b: &[f32]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        };
+        self.width == other.width
+            && self.height == other.height
+            && self.white.to_bits() == other.white.to_bits()
+            && same(&self.core, &other.core)
+            && same(&self.large, &other.large)
+    }
 }
 
 /// A layered stretch's maps at one image pixel: the core compression's base
@@ -978,6 +996,23 @@ fn transpose(values: &[f32], width: usize, height: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Maps with a sample that is not a number equal themselves, and not
+    /// maps with another sample.
+    #[test]
+    fn maps_with_samples_that_are_not_numbers_equal_themselves() {
+        let maps = LayeredMaps {
+            width: 2,
+            height: 1,
+            core: vec![f32::NAN, 1.0],
+            large: vec![0.5, f32::NAN],
+            white: 2.0,
+        };
+        assert_eq!(maps, maps.clone());
+        let mut other = maps.clone();
+        other.large[0] = 0.25;
+        assert_ne!(maps, other);
+    }
 
     #[test]
     fn a_sky_floor_goes_to_black_and_the_peak_stays_the_peak() {
