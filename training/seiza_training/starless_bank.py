@@ -81,7 +81,14 @@ from .store import Store
 # drawn as far as their light reaches (`halo_reach`), with tails as shallow
 # as real ones (`HALO_BETA`). 9: the fit's estimate takes out bright stars'
 # halos as far as they are measured on the image (`starless_sky.haloed`).
-BANK_VERSION = 9
+# 10: no halo taken where it is not round, nor about a star within a galaxy,
+# made (`HALO_FREE_GALAXY`) or catalogued.
+BANK_VERSION = 10
+# The fit takes no halo about a star where the made galaxies' light is over
+# this many times the noise, nor within a catalogue galaxy's ellipse: as the
+# runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
+# `halo_free`).
+HALO_FREE_GALAXY = 1.0
 # A bank's planes, a window each: the composite; its starless truth; the
 # catalogue fit's starless estimate and its stars' model; the noise map a
 # network reads, made from the input alone (`image_sigma`); where the loss
@@ -674,7 +681,8 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
             "galaxies": galaxies.astype(np.float32), "listed": listed}
 
 
-def fitted(made: dict[str, Any], noise: np.ndarray, clip: float | None, fwhm: float) -> dict[str, Any]:
+def fitted(made: dict[str, Any], noise: np.ndarray, clip: float | None, fwhm: float,
+           galaxy_mask: np.ndarray | None = None) -> dict[str, Any]:
     """The catalogue fit of a composite, as the runtime fits an image: its
     stars at the places they were put, with their places refined where their
     signal to noise reaches `starless_sky.REFINE_SNR` (a star's light over
@@ -682,13 +690,18 @@ def fitted(made: dict[str, Any], noise: np.ndarray, clip: float | None, fwhm: fl
     the field measured on it and bright stars carried on past its stamps,
     so no square edge is left in the estimate (`starless_sky.clean_sky`,
     `wings`). The galaxies' catalogue sources are fitted with them, as a
-    catalogue lists them among its stars."""
+    catalogue lists them among its stars; no halo is taken about a star
+    within a galaxy, made or in `galaxy_mask` (`HALO_FREE_GALAXY`)."""
     sources = catalogued(made)
     listed = [(float(x), float(y), float(m)) for x, y, m, _ in sources]
     fluxes = sources[:, 3] if listed else np.zeros(0)
     footprint = float(np.nanmedian(noise)) * math.sqrt(4.0 * math.pi) * fwhm / 2.3548
     refine = [bool(flux >= starless_sky.REFINE_SNR * footprint) for flux in fluxes]
-    return starless_sky.clean_sky(made["input"], listed, noise=noise, clip=clip, refine=refine, wings=True)
+    halo_free = np.nan_to_num(made["galaxies"]) > HALO_FREE_GALAXY * noise
+    if galaxy_mask is not None:
+        halo_free |= galaxy_mask.astype(bool)
+    return starless_sky.clean_sky(made["input"], listed, noise=noise, clip=clip, refine=refine, wings=True,
+                                  halo_free=halo_free)
 
 
 def catalogued(made: dict[str, Any]) -> np.ndarray:
@@ -782,7 +795,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                 sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
                 made = sharpened(made, sharpen)
             noise = image_sigma(made["input"]).astype(np.float32)
-            fit = fitted(made, noise, clip_after(made["input"], clip), fwhm)
+            fit = fitted(made, noise, clip_after(made["input"], clip), fwhm, galaxy_mask)
             plane = points_plane(catalogued(made), sky.shape)
             full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
                     "fit_model": fit["model"], "noise": noise, "valid": valid.astype(np.uint8), "points": plane,
