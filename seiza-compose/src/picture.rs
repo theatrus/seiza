@@ -1287,6 +1287,10 @@ pub enum FinishKind {
     /// An unsharp mask of the luminance, with each pixel's color kept. It
     /// reads each pixel's surroundings.
     Unsharp(crate::sharpen::UnsharpMask),
+    /// A roll-off of the highlights: values above a knee are brought under
+    /// the picture's peak, with each pixel's color kept. As a picture's
+    /// last step it takes the place of the clip at the peak.
+    RollOff(crate::roll_off::RollOff),
     /// Where the step's mask is painted, the picture from `offset` pixels
     /// away, with `shift` added, and with `matched`, an amount that varies
     /// over the stroke so the copy meets the place healed all along it.
@@ -1431,6 +1435,9 @@ impl Picture {
             FinishKind::Multiscale(step) => {
                 FinishKind::Multiscale(crate::multiscale::Multiscale { peak, ..*step })
             }
+            FinishKind::RollOff(step) => {
+                FinishKind::RollOff(crate::roll_off::RollOff { peak, ..*step })
+            }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
                 headroom: self.headroom,
@@ -1444,7 +1451,7 @@ impl Picture {
     /// [`Self::rendered_kind`] gives it, with its peak of `peaks`.
     pub(crate) fn finish_steps(&self, peaks: &StepPeaks) -> std::borrow::Cow<'_, [FinishStep]> {
         let changed = |kind: &FinishKind| match kind {
-            FinishKind::Multiscale(_) => true,
+            FinishKind::Multiscale(_) | FinishKind::RollOff(_) => true,
             FinishKind::Tone(_) => self.headroom > 0.0,
             _ => false,
         };

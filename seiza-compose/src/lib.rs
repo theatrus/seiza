@@ -26,6 +26,9 @@
 //! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
 //!   finishing steps too: Temperature and Tint, and a sharpening of the
 //!   luminance.
+//! - [`roll_off::RollOff`] is a finishing step that brings values above a
+//!   knee under the picture's peak with each pixel's color kept, where a
+//!   host would clip them.
 //! - [`picture::LinearGradient`] and [`picture::RadialGradient`] are parts
 //!   of a painted mask, beside brush strokes.
 //!
@@ -51,6 +54,7 @@ mod narrowband_balance;
 mod osc;
 pub mod picture;
 pub mod render;
+pub mod roll_off;
 pub mod sharpen;
 pub mod space;
 pub mod spectral;

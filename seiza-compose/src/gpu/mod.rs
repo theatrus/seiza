@@ -1419,6 +1419,12 @@ impl GpuScene {
                 slot[1] = f32::from(balance.is_identity());
                 slot[8..11].copy_from_slice(&balance.gains(self.space));
             }
+            FinishKind::RollOff(step) => {
+                slot[0] = 12.0;
+                let [start, peak] = step.packed();
+                slot[1] = start;
+                slot[8] = peak;
+            }
             FinishKind::Unsharp(step) => {
                 slot[0] = 11.0;
                 let [amount, threshold, edge] = step.resolved().packed();

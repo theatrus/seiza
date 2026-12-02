@@ -2757,6 +2757,24 @@ fn a_white_balance_matches_the_cpu() {
     );
 }
 
+/// A roll-off of the highlights in the same placements: the GPU scales a
+/// pixel whose brightest channel is above the knee as the CPU does, toward
+/// the peak of the picture the step works on.
+#[test]
+fn a_roll_off_matches_the_cpu() {
+    use seiza_compose::picture::FinishKind;
+    use seiza_compose::roll_off::RollOff;
+    // A low knee, which the test pictures reach in an HDR picture too.
+    check_placements(
+        "roll-off",
+        &FinishKind::RollOff(RollOff {
+            knee: 0.3,
+            peak: 1.0,
+        }),
+        true,
+    );
+}
+
 /// An unsharp mask in the same placements: the GPU measures the Gaussian
 /// and the window's means and range in the step's layer of the local
 /// textures, and sharpens as the CPU does.

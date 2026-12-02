@@ -67,9 +67,9 @@ struct LayeredStep {
 struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
-    // 10 a white balance, 11 an unsharp mask.
+    // 10 a white balance, 11 an unsharp mask, 12 a roll-off.
     // y: amount; for tone and color, exposure; for a tone curve or a white
-    // balance, 1 when it changes nothing. z: the mask layer that limits the step, or -1
+    // balance, 1 when it changes nothing; for a roll-off, where it starts. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
@@ -87,6 +87,7 @@ struct FinishStep {
     // value at SDR white, y: the slope it continues with above white. For
     // a multiscale step, x: the peak of the picture it works on. For a
     // white balance, rgb: the gains of the light of red, green and blue.
+    // For a roll-off, x: the peak it approaches.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation. z: for tone and color
     // and for a multiscale step or an unsharp mask, the step's layer in
@@ -688,6 +689,20 @@ fn white_balance(color: vec3f, step: FinishStep) -> vec3f {
     return sign(color) * vec3f(curve_value(light.r), curve_value(light.g), curve_value(light.b));
 }
 
+// A roll-off of the highlights, as `RollOff::apply` in Rust: the pixel's
+// brightest channel above the start follows a curve toward the peak, and
+// the other two are scaled with it.
+fn roll_off(color: vec3f, step: FinishStep) -> vec3f {
+    let start = step.kind.y;
+    let brightest = max(color.r, max(color.g, color.b));
+    if !(brightest > start) {
+        return color;
+    }
+    let room = step.shift.x - start;
+    let rolled = start + room * (1.0 - exp(-(brightest - start) / room));
+    return color * (rolled / brightest);
+}
+
 // An unsharp mask with a pixel's surroundings, as
 // `ResolvedUnsharp::apply_around` in Rust. `measured` is the luminance the
 // surroundings were measured with at this pixel, `blurred` its Gaussian
@@ -731,6 +746,9 @@ fn alone(color: vec3f) -> array<vec4f, 2> {
 // Tone step or a multiscale step with each pixel's own means. The Finish pass and a step in the stack of layers
 // both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    if step.kind.x > 11.5 {
+        return roll_off(color, step);
+    }
     if step.kind.x > 10.5 {
         // An unsharp mask of a pixel alone changes nothing.
         return color;

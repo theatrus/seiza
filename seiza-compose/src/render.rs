@@ -1273,6 +1273,12 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
                 .flat_map(|pixel| crate::white_balance::apply_gains(*pixel, gains))
                 .collect()
         }
+        FinishKind::RollOff(step) => rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| step.apply(*pixel))
+            .collect(),
         // An unsharp mask that changes the picture reads each pixel's
         // surroundings, and is applied where they are measured.
         FinishKind::Unsharp(_) | FinishKind::Heal { .. } => rgb.to_vec(),
