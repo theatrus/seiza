@@ -1110,6 +1110,12 @@ fn pixel_math_steps_match_the_cpu() {
             "max(r, g) * 0.8",
             "~r * g + 0.1",
         ]))),
+        // The luminance beneath: a saturation written out.
+        Layer::new(LayerKind::Step(math([
+            "max(l + (t - l) * 1.6, 0)",
+            "max(l + (t - l) * 1.6, 0)",
+            "max(l + (t - l) * 1.6, 0)",
+        ]))),
         // Inputs beside the picture beneath, behind a mask at an opacity.
         Layer {
             mask: Some(0),

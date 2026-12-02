@@ -374,11 +374,18 @@ pub enum PixelSource {
     Beneath(usize),
     /// The read at this place in [`PixelMath::reads`].
     Read(usize),
+    /// The luminance of the picture beneath the step, with the weights of
+    /// the picture's working space: what its Saturation adjustment moves
+    /// each channel away from.
+    Luminance,
 }
 
 /// The names of the picture beneath a pixel math step: its red, green and
 /// blue.
 pub const BENEATH: [&str; 3] = ["r", "g", "b"];
+
+/// The name of the luminance of the picture beneath a pixel math step.
+pub const LUMINANCE: &str = "l";
 
 /// The name of the channel an expression of a pixel math step is the new
 /// value of, in the picture beneath: red in the expression of red. One
@@ -387,9 +394,9 @@ pub const BENEATH: [&str; 3] = ["r", "g", "b"];
 pub const THIS_CHANNEL: &str = "t";
 
 /// A pixel math step: three expressions, the new red, green and blue of
-/// each pixel, of the picture beneath the step (`r`, `g` and `b`, and `t`
-/// for the channel the expression is of) and of inputs by name, each as
-/// its read stretches it. As a step in a picture's
+/// each pixel, of the picture beneath the step (`r`, `g` and `b`, `t` for
+/// the channel the expression is of, and `l` for its luminance) and of
+/// inputs by name, each as its read stretches it. As a step in a picture's
 /// stack it is an adjustment layer; a mask, a clip and an opacity limit it
 /// as they limit any step.
 #[derive(Clone, Debug, PartialEq)]
@@ -413,6 +420,10 @@ pub struct PixelMath {
     /// The brightest value of the picture the step works on: 1 for an SDR
     /// picture. Not a setting; a picture sets it when it renders the step.
     pub peak: f32,
+    /// The weights of red, green and blue in the luminance `l` stands for:
+    /// the working space's. Not a setting; a picture sets them when it
+    /// renders the step. sRGB's until then.
+    pub luma: [f32; 3],
 }
 
 impl PixelMath {
@@ -430,6 +441,10 @@ impl PixelMath {
             for name in expression.inputs() {
                 if name == THIS_CHANNEL {
                     sources.push(PixelSource::Beneath(channel));
+                    continue;
+                }
+                if name == LUMINANCE {
+                    sources.push(PixelSource::Luminance);
                     continue;
                 }
                 if let Some(channel) = BENEATH.iter().position(|beneath| beneath == name) {
@@ -456,6 +471,7 @@ impl PixelMath {
             sources,
             fit: None,
             peak: 1.0,
+            luma: crate::space::WorkingSpace::Srgb.luma_weights(),
         })
     }
 
@@ -508,6 +524,11 @@ impl PixelMath {
             samples.extend(self.sources[channel].iter().map(|source| match source {
                 PixelSource::Beneath(at) => beneath[*at],
                 PixelSource::Read(at) => reads.get(*at).copied().unwrap_or(0.0),
+                // As `WorkingSpace::luma` works it out.
+                PixelSource::Luminance => self.luma[0].mul_add(
+                    beneath[0],
+                    self.luma[1].mul_add(beneath[1], self.luma[2] * beneath[2]),
+                ),
             }));
             let worked = self.channels[channel].value(samples, work);
             *value = if worked.is_nan() { 0.0 } else { worked };
@@ -1159,6 +1180,14 @@ mod tests {
             [0.1 * 2.0 + 0.1, 0.2 * 2.0 + 0.1, 0.3 * 2.0 + 0.1]
         );
         assert_eq!(Expression::parse("t").unwrap().inputs(), ["t"]);
+        // `l` is the luminance beneath, with the picture's weights.
+        let gray = || Expression::parse("l").unwrap();
+        let mut step = PixelMath::new([gray(), gray(), gray()], |_| None).unwrap();
+        step.luma = [0.5, 0.25, 0.25];
+        assert_eq!(
+            step.apply([0.4, 0.8, 0.0], &[], &mut samples, &mut work),
+            [0.4; 3]
+        );
         assert!(Expression::parse("$ 2").is_err());
     }
 

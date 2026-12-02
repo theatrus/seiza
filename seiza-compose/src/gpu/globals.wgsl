@@ -892,11 +892,12 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 8>) -> f32
 
 // A pixel math step, as `PixelMath::apply` in Rust: the new red, green and
 // blue from the step's three programs, whose inputs are `reads` in places 0
-// to 3 and the picture beneath in places 4 to 6. A value that is not a
+// to 3, the picture beneath in places 4 to 6 and its luminance in place 7. A value that is not a
 // number is 0.
 fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 4>) -> vec3f {
     let inputs = array<f32, 8>(
-        reads[0], reads[1], reads[2], reads[3], color.r, color.g, color.b, 0.0,
+        reads[0], reads[1], reads[2], reads[3], color.r, color.g, color.b,
+        dot(color, globals.luma.xyz),
     );
     var out = vec3f(0.0);
     for (var channel = 0; channel < 3; channel++) {

@@ -1576,7 +1576,10 @@ impl GpuScene {
                                         Some(crate::pixel_math::PixelSource::Beneath(channel)) => {
                                             4 + channel
                                         }
-                                        None => 7,
+                                        Some(crate::pixel_math::PixelSource::Luminance) => 7,
+                                        // A place the shader has no input at,
+                                        // which reads as 0.
+                                        None => 8,
                                     };
                                     [1.0, place as f32]
                                 }
