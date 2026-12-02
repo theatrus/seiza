@@ -161,7 +161,9 @@ struct LayerHeal {
 struct ComputedMask {
     // x: the band, or -1 for none. y: a second band blended into it before
     // the stretch, or -1. z: how much of the second. w: the row of the
-    // stretch table that holds the band's stretch.
+    // stretch table that holds the band's stretch, plus 256 times one more
+    // than the place of the band's layered stretch in `globals.layered`,
+    // which the row then stops before.
     first: vec4f,
     second: vec4f,
     third: vec4f,

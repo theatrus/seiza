@@ -932,6 +932,38 @@ impl GpuScene {
                 row_keys.push((scale, before_layered, read.transfer.clone(), row));
                 Some(row)
             };
+        // The layered stretch of an input a computed mask or a pixel math
+        // step reads, drawn by the shader past the input's row as a layer's
+        // is: its place among the layered stretches, made the first time
+        // the read is met. `None` for a read with no such stretch, or with
+        // no room left, which is then drawn with its curve alone.
+        let mut layered_reads: Vec<(InputRead, usize)> = Vec::new();
+        let mut layered_of = |scene: &mut Self, read: &InputRead| -> Option<usize> {
+            let stage = layered_stage(read)?;
+            if let Some((_, place)) = layered_reads.iter().find(|(known, _)| known == read) {
+                return Some(*place);
+            }
+            if scene.layered.len() >= MAX_LAYERED {
+                return None;
+            }
+            let place = scene.layered.len();
+            let mut constants = stage.constants(place, inputs);
+            // What follows the layered stretch, from a row of its own.
+            constants[33] = -1.0;
+            if let Some(after) = after_layered_row(read, stage.peak())
+                && scene.rows.len() < LAYER_ROWS
+            {
+                scene.rows.push(after);
+                constants[33] = (scene.rows.len() - 1) as f32;
+            }
+            scene.layered.push((constants, stage.maps()));
+            layered_reads.push((read.clone(), place));
+            Some(place)
+        };
+        // A read's row, with its layered stretch's place in the 256s.
+        let row_code = |row: usize, layered: Option<usize>| {
+            (row + 256 * layered.map_or(0, |place| place + 1)) as f32
+        };
         let band = |read: &InputRead| -> [f32; 3] {
             let layer = input(read).map_or(-1.0, |input| input.layer as f32);
             let (blended, amount) = read
@@ -1106,19 +1138,22 @@ impl GpuScene {
                     .chain([None; MAX_COMPUTED_READS]),
             ) {
                 let values = match read {
-                    Some(read) => match row_of(&mut scene, read, false) {
-                        Some(row) => {
-                            let [layer_band, blended, amount] = band(read);
-                            [layer_band, blended, amount, row as f32]
+                    Some(read) => {
+                        let layered = layered_of(&mut scene, read);
+                        match row_of(&mut scene, read, layered.is_some()) {
+                            Some(row) => {
+                                let [layer_band, blended, amount] = band(read);
+                                [layer_band, blended, amount, row_code(row, layered)]
+                            }
+                            None => {
+                                scene.left_out.push(format!(
+                                    "an input of computed mask {index}, with no stretch row left"
+                                ));
+                                scene.overflow = true;
+                                [-1.0, -1.0, 0.0, 0.0]
+                            }
                         }
-                        None => {
-                            scene.left_out.push(format!(
-                                "an input of computed mask {index}, with no stretch row left"
-                            ));
-                            scene.overflow = true;
-                            [-1.0, -1.0, 0.0, 0.0]
-                        }
-                    },
+                    }
                     None => [-1.0, -1.0, 0.0, 0.0],
                 };
                 slot[place..place + 4].copy_from_slice(&values);
@@ -1307,20 +1342,23 @@ impl GpuScene {
                 let mut slot = [0.0_f32; COMPUTED_FLOATS];
                 for place in 0..MAX_COMPUTED_READS {
                     let values = match step.reads.get(place) {
-                        Some(read) => match row_of(&mut scene, read, false) {
-                            Some(row) => {
-                                let [layer_band, blended, amount] = band(read);
-                                [layer_band, blended, amount, row as f32]
+                        Some(read) => {
+                            let layered = layered_of(&mut scene, read);
+                            match row_of(&mut scene, read, layered.is_some()) {
+                                Some(row) => {
+                                    let [layer_band, blended, amount] = band(read);
+                                    [layer_band, blended, amount, row_code(row, layered)]
+                                }
+                                None => {
+                                    scene.left_out.push(format!(
+                                        "an input of {}, with no stretch row left",
+                                        naming.layer(at)
+                                    ));
+                                    scene.overflow = true;
+                                    [-1.0, -1.0, 0.0, 0.0]
+                                }
                             }
-                            None => {
-                                scene.left_out.push(format!(
-                                    "an input of {}, with no stretch row left",
-                                    naming.layer(at)
-                                ));
-                                scene.overflow = true;
-                                [-1.0, -1.0, 0.0, 0.0]
-                            }
-                        },
+                        }
                         None => [-1.0, -1.0, 0.0, 0.0],
                     };
                     slot[4 * place..4 * place + 4].copy_from_slice(&values);

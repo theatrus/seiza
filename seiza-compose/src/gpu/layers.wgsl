@@ -141,6 +141,13 @@ fn layered(value: f32, index: i32, doc: vec2f, uv: vec2f) -> f32 {
     if at < 0 {
         return value;
     }
+    return layered_at(value, at, doc, uv);
+}
+
+// The layered stretch at place `at` of `globals.layered`, of `value` at
+// picture position `doc` and tile position `uv`: a layer's, or that of an
+// input a computed mask or a pixel math step reads.
+fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     let step = globals.layered[at];
     // The luminance the stretch reads: a guide's, which the channel then
     // follows, or the sample's own.
@@ -287,24 +294,32 @@ fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
 
 // One of a computed mask's bands, stretched, or `none` when the mask has no
 // such band.
-fn computed_read(uv: vec2f, read: vec4f, none: f32) -> f32 {
+fn computed_read(uv: vec2f, read: vec4f, none: f32, doc: vec2f) -> f32 {
     if read.x < 0.0 {
         return none;
     }
-    return stretched(band_sample(uv, read.x, read.y, read.z), read.w);
+    // w holds the row of the band's stretch and, in the 256s, one more than
+    // the place of its layered stretch, which the row stops before.
+    let code = i32(read.w);
+    let value = stretched(band_sample(uv, read.x, read.y, read.z), f32(code % 256));
+    let at = code / 256 - 1;
+    if at < 0 {
+        return value;
+    }
+    return layered_at(value, at, doc, uv);
 }
 
 // A computed mask as its bands give it at a place in a tile: its pixel
 // math, or the product of their stretched samples, shaped; then raised to
 // the mask's reach.
-fn computed_shape(index: i32, uv: vec2f) -> f32 {
+fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
     let mask = globals.computed[index];
     if mask.program.y > 0.5 {
         let inputs = array<f32, 8>(
-            computed_read(uv, mask.first, 0.0),
-            computed_read(uv, mask.second, 0.0),
-            computed_read(uv, mask.third, 0.0),
-            computed_read(uv, mask.fourth, 0.0),
+            computed_read(uv, mask.first, 0.0, doc),
+            computed_read(uv, mask.second, 0.0, doc),
+            computed_read(uv, mask.third, 0.0, doc),
+            computed_read(uv, mask.fourth, 0.0, doc),
             0.0,
             0.0,
             0.0,
@@ -318,13 +333,8 @@ fn computed_shape(index: i32, uv: vec2f) -> f32 {
         return pow(min(value, 1.0), mask.shape.z);
     }
     var product = 1.0;
-    if mask.first.x >= 0.0 {
-        product *= stretched(band_sample(uv, mask.first.x, mask.first.y, mask.first.z), mask.first.w);
-    }
-    if mask.second.x >= 0.0 {
-        product *= stretched(band_sample(uv, mask.second.x, mask.second.y, mask.second.z), mask.second.w);
-    }
-    product *= computed_read(uv, mask.third, 1.0) * computed_read(uv, mask.fourth, 1.0);
+    product *= computed_read(uv, mask.first, 1.0, doc) * computed_read(uv, mask.second, 1.0, doc);
+    product *= computed_read(uv, mask.third, 1.0, doc) * computed_read(uv, mask.fourth, 1.0, doc);
     product = clamp(product, 0.0, 1.0);
     if mask.shape.x > 0.5 {
         product = pow(product, 1.0 - product);
@@ -341,7 +351,7 @@ fn computed_mask(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     if mask.touch.z > 0.0 {
         value = textureLoad(smoothed_masks, pixel, index, 0).r;
     } else {
-        value = computed_shape(index, uv);
+        value = computed_shape(index, uv, doc_of(pixel));
     }
     if mask.touch.x >= 0.0 {
         value = max(value, textureLoad(layer_masks, pixel, i32(mask.touch.x), 0).r);
@@ -385,7 +395,7 @@ fn computed_fragment(in: TileVertex) -> EveryMask {
     var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for (var index = 0; index < 8; index++) {
         if globals.computed[index].touch.z > 0.0 {
-            values[index] = computed_shape(index, in.uv);
+            values[index] = computed_shape(index, in.uv, in.doc);
         }
     }
     return every_mask(values);
@@ -637,10 +647,10 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
                 // that holds its reads.
                 let reads = globals.computed[i32(step.heal.x)];
                 let worked = pixel_math(color, step, array<f32, 4>(
-                    computed_read(in.uv, reads.first, 0.0),
-                    computed_read(in.uv, reads.second, 0.0),
-                    computed_read(in.uv, reads.third, 0.0),
-                    computed_read(in.uv, reads.fourth, 0.0),
+                    computed_read(in.uv, reads.first, 0.0, in.doc),
+                    computed_read(in.uv, reads.second, 0.0, in.doc),
+                    computed_read(in.uv, reads.third, 0.0, in.doc),
+                    computed_read(in.uv, reads.fourth, 0.0, in.doc),
                 ));
                 color = mix(color, worked, ranged);
                 continue;

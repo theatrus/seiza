@@ -380,9 +380,16 @@ pub enum PixelSource {
 /// blue.
 pub const BENEATH: [&str; 3] = ["r", "g", "b"];
 
+/// The name of the channel an expression of a pixel math step is the new
+/// value of, in the picture beneath: red in the expression of red. One
+/// expression written with it serves all three channels. PixelMath's `$T`
+/// reads as it.
+pub const THIS_CHANNEL: &str = "t";
+
 /// A pixel math step: three expressions, the new red, green and blue of
-/// each pixel, of the picture beneath the step (`r`, `g` and `b`) and of
-/// inputs by name, each as its read stretches it. As a step in a picture's
+/// each pixel, of the picture beneath the step (`r`, `g` and `b`, and `t`
+/// for the channel the expression is of) and of inputs by name, each as
+/// its read stretches it. As a step in a picture's
 /// stack it is an adjustment layer; a mask, a clip and an opacity limit it
 /// as they limit any step.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,8 +417,12 @@ impl PixelMath {
         let mut reads = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut sources: [Vec<PixelSource>; 3] = Default::default();
-        for (expression, sources) in channels.iter().zip(&mut sources) {
+        for (channel, (expression, sources)) in channels.iter().zip(&mut sources).enumerate() {
             for name in expression.inputs() {
+                if name == THIS_CHANNEL {
+                    sources.push(PixelSource::Beneath(channel));
+                    continue;
+                }
                 if let Some(channel) = BENEATH.iter().position(|beneath| beneath == name) {
                     sources.push(PixelSource::Beneath(channel));
                     continue;
@@ -543,6 +554,12 @@ fn tokens(source: &str) -> Result<Vec<(Token, usize)>, PixelMathError> {
                 problem: format!("`{written}` is not a number."),
             })?;
             tokens.push((Token::Number(number), start));
+            continue;
+        }
+        // PixelMath writes the image an expression is run on as `$T`: the
+        // dollar is passed over, and the name is `t`.
+        if character == '$' && text.get(at + 1).is_some_and(|next| next.is_alphabetic()) {
+            at += 1;
             continue;
         }
         if character.is_alphabetic() || character == '_' {
@@ -922,6 +939,22 @@ mod tests {
                 assert_eq!(two.value(&[a, b], &mut work), shaped(a * b));
             }
         }
+    }
+
+    /// One expression of `t`, or of PixelMath's `$T`, is each channel of
+    /// the picture beneath in its own expression.
+    #[test]
+    fn this_channel_is_the_channel_the_expression_is_of() {
+        let one = || Expression::parse("$T * 2 + r").unwrap();
+        let step = PixelMath::new([one(), one(), one()], |_| None).unwrap();
+        assert!(step.reads.is_empty());
+        let (mut samples, mut work) = (Vec::new(), Vec::new());
+        assert_eq!(
+            step.apply([0.1, 0.2, 0.3], &[], &mut samples, &mut work),
+            [0.1 * 2.0 + 0.1, 0.2 * 2.0 + 0.1, 0.3 * 2.0 + 0.1]
+        );
+        assert_eq!(Expression::parse("t").unwrap().inputs(), ["t"]);
+        assert!(Expression::parse("$ 2").is_err());
     }
 
     #[test]

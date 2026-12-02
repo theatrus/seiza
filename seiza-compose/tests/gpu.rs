@@ -1911,6 +1911,93 @@ fn core_compression_beside_layered_stretches_matches_the_cpu() {
     );
 }
 
+/// A computed mask and a pixel math step that read inputs stretched with
+/// layered stretches: the GPU draws each input's whole stretch, with its
+/// maps, as the CPU does, and nothing is left out as drawn with its curve
+/// alone.
+#[test]
+fn masks_and_pixel_math_read_a_layered_stretch_in_full() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{
+        ComputedMask, FinishKind, InputRead, Layer, LayerKind, LayeredStage, Transfer,
+        TransferStage,
+    };
+    use seiza_compose::pixel_math::{Expression, PixelMath};
+    use seiza_stretch::{
+        ColorStrategy, LayeredParams, ResolvedCurve, StretchConfig, StretchModel, reduce_luminance,
+    };
+    use std::sync::Arc;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let layered_read = |input: usize| {
+        let image = &inputs[input];
+        let finite: Vec<f32> = image
+            .data
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        let config = StretchConfig {
+            model: StretchModel::Layered(LayeredParams::default()),
+            color_strategy: ColorStrategy::Linked,
+            max_analysis_samples: 200_000,
+        };
+        let plan = config.resolve_for(&finite, 1).unwrap();
+        let ResolvedCurve::Layered(layered) = plan.curves()[0] else {
+            panic!("not layered");
+        };
+        let (reduced, width, height) = reduce_luminance(&image.data, image.width, image.height);
+        let maps = Arc::new(layered.measure(&reduced, width, height));
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Layered(LayeredStage::new(layered, maps))]),
+        )
+    };
+    let reads = [layered_read(0), layered_read(1), layered_read(2)];
+    let math = PixelMath::new(
+        ["m = OIII ^ ~OIII; m * SII + ~m * r", "mean(g, Ha)", "b"]
+            .map(|source| Expression::parse(source).unwrap()),
+        |name| match name {
+            "sii" => Some(reads[0].clone()),
+            "ha" => Some(reads[1].clone()),
+            "oiii" => Some(reads[2].clone()),
+            _ => None,
+        },
+    )
+    .unwrap();
+    let picture = Picture {
+        layers: vec![
+            Layer::added(reads[1].clone(), [0.2, 0.8, 0.3]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(reads[0].clone(), [0.9, 0.2, 0.1])
+            },
+            Layer::new(LayerKind::Step(FinishKind::PixelMath(Arc::new(math)))),
+        ],
+        computed: vec![ComputedMask::of_expression(
+            Expression::parse("p = Ha * OIII; p ^ ~p").unwrap(),
+            vec![reads[1].clone(), reads[2].clone()],
+            0.0,
+        )],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    assert_eq!(
+        GpuScene::new(&picture, &places).left_out,
+        Vec::<String>::new()
+    );
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("layered reads: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
 /// Two layers that share a row made after a layered stretch's own row: the
 /// second reads the shared row, not the one before it.
 #[test]
