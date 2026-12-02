@@ -1336,6 +1336,76 @@ X37 is X35's recipe on the version 9 banks, without the reach plane: the
 fit now carries how much halo light there is, not only where the star is.
 X36's reach plane carved the bright ridge after sharpening.
 
+### Seventeenth run: halos measured in the fit, the result (2026-12-02)
+
+X37 trained cleanly in 6.5 hours, with no collapse. It is not better than
+X36.
+
+The version 9 validation banks hold the same windows as version 8, with the
+same goals. Only the fit's planes differ, so the numbers line up (all
+windows, run, median):
+
+| | structure | stars | sky | cores | galaxies kept | halos found | galaxies found |
+|---|---|---|---|---|---|---|---|
+| X35, plain | .164 | .393 | .051 | .028 | .982 | .82 | .75 |
+| X36, plain | .105 | .397 | .050 | .044 | .985 | .84 | .77 |
+| X37, plain | .235 | .399 | .051 | .031 | .979 | .72 | .64 |
+| X35, sharpened | .125 | .518 | .061 | .069 | .997 | .60 | .73 |
+| X36, sharpened | .101 | .516 | .057 | .098 | .998 | .60 | .80 |
+| X37, sharpened | .134 | .511 | .060 | .091 | .998 | .52 | .72 |
+
+The mean structure error is worse still: 1.18 and 1.15, against X36's .91
+and .34.
+
+**The measured-halo step reads some galaxies as halos.** The fit's own
+starless estimate is 41% worse on the plain validation bank than version
+8's: its loss is .058, against .041. Window by window, the step is worse on
+21 of 560 windows and better on 1. In each of those 21 windows, version 8's
+fit was right where version 9 cuts a dark disc 200 to 500 px across and up
+to 100 times the noise deep.
+
+All of these windows hold a large made galaxy with a catalogue point on or
+beside its nucleus. The rings around that point read the galaxy's light,
+falling outward, as a halo. The clipping of odd sectors does not stop it,
+because the galaxy fills most sectors. On the six test stacks, no point on
+a galaxy was bright enough to pass the step's gate (M51's stack had no star
+haloed), so the step looked clean there. A real image with a bright galaxy
+nucleus in the catalogue would be carved the same way. The test stacks'
+galaxies are kept as X35 and X36 kept them: Coma's at .97 to 1.0 of their
+light.
+
+The network learned to repair the fit, and it learned that the fit's halos
+are often wrong. Around Coma's second bright star, X37 puts back about the
+noise at 32 to 96 px out, where the fit had taken the halo out cleanly.
+X37's starless loss ends level with X35's (.0188 against .0185), so the
+network makes up for the step without gaining from it.
+
+On the test stacks:
+
+- **The ridge after sharpening is no longer carved.** a68180's bright ridge
+  loses .064, .103 and .113 of its light (raw, s50, s70), against X36's
+  .074, .141 and .206 and X35's .090, .108 and .118.
+- **Unlisted light is higher than X36's** on 15 of the 18 stack views. Coma
+  is the exception: .97, 1.32 and 1.33%, against 1.16, 1.42 and 1.50%.
+- **More heavy blocks.** On a68180, 18 blocks have over 300 noise-pixels,
+  against X36's 10. On Coma after sharpening, 71 do, against 49.
+- **Coma's brightest star is cleaner in close.** Within 40 px, X37 leaves 0.1
+  to 0.5 times the noise, against X36's 1.1 to 1.4. Past 100 px every run
+  leaves the same light, about 0.5 of the noise out to 240 px. The fit reads
+  that light, which falls slowly out to 600 px, as the cluster's sky.
+- **The taken-out light is round** and ends by 112 px, as with X36.
+
+These stack renders blend tiles as the runtime does. X31 to X36's renders
+used a blend that weighted tile edges. That moves 99.9% of pixels by 0.02
+of the noise or less, but beside bright stars it moves them by more, so the
+comparisons near bright stars are rough. Next, the halo step needs a
+test that a galaxy fails, before the banks are cut again:
+
+- A halo is round. A ring's sectors must agree with one another, once the
+  plane is fitted, to within a share of the ring's light.
+- No halo is taken around a point inside a known galaxy. In the banks, these
+  are the made galaxies; at runtime, the catalogue galaxies.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
