@@ -469,13 +469,29 @@ impl Plan {
                             * RangeMask::weight_of(layer.range, picture.space.luma(beneath))
                     })
                     .collect();
-                apply_step(
-                    &picture.rendered_kind(kind, peaks.layers[end]),
-                    &cover,
-                    &mut rgb,
-                    &padded,
-                    picture.space,
-                );
+                if let FinishKind::PixelMath(step) = kind {
+                    // Pixel math reads its inputs beside the picture
+                    // beneath it.
+                    let planes: Vec<Vec<f32>> = step.reads.iter().map(&read).collect();
+                    let worked = step.apply_planes(&rgb, &planes);
+                    for (at, (pixel, new)) in rgb
+                        .as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .zip(worked.as_chunks::<3>().0)
+                        .enumerate()
+                    {
+                        *pixel = cover_mix(*pixel, *new, cover[at]);
+                    }
+                } else {
+                    apply_step(
+                        &picture.rendered_kind(kind, peaks.layers[end]),
+                        &cover,
+                        &mut rgb,
+                        &padded,
+                        picture.space,
+                    );
+                }
                 for (blended, color) in state.iter_mut().zip(rgb.as_chunks::<3>().0) {
                     blended.color = *color;
                 }
@@ -483,7 +499,7 @@ impl Plan {
             start = end + 1;
         }
         let combined: Vec<f32> = state.iter().flat_map(|blended| blended.color).collect();
-        let finished = finish(picture, &padded, &masks, combined);
+        let finished = finish(picture, &padded, &masks, combined, &read);
         let mut out = Vec::with_capacity(tile.width * tile.height * 3);
         for row in 0..tile.height {
             for column in 0..tile.width {
@@ -1053,7 +1069,13 @@ fn luminance(
 
 /// The Finish steps over the padded area. A heal copies the picture as the
 /// steps before it left it, heals left out.
-fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<f32>) -> Vec<f32> {
+fn finish(
+    picture: &Picture,
+    padded: &Padded,
+    masks: &[Vec<f32>],
+    combined: Vec<f32>,
+    read: &dyn Fn(&InputRead) -> Vec<f32>,
+) -> Vec<f32> {
     if picture.finish.is_empty() {
         return combined;
     }
@@ -1182,8 +1204,18 @@ fn finish(picture: &Picture, padded: &Padded, masks: &[Vec<f32>], combined: Vec<
                 }
             }
             kind => {
+                // Pixel math reads its inputs beside the picture.
+                let planes: Option<Vec<Vec<f32>>> = match kind {
+                    FinishKind::PixelMath(step) => Some(step.reads.iter().map(read).collect()),
+                    _ => None,
+                };
                 for buffer in [&mut out, &mut plain] {
-                    let adjusted = adjust_finish(kind, buffer, picture.space);
+                    let adjusted = match (kind, &planes) {
+                        (FinishKind::PixelMath(step), Some(planes)) => {
+                            step.apply_planes(buffer, planes)
+                        }
+                        _ => adjust_finish(kind, buffer, picture.space),
+                    };
                     for (at, (pixel, new)) in buffer
                         .as_chunks_mut::<3>()
                         .0
@@ -1269,6 +1301,9 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
                 .flat_map(|pixel| crate::white_balance::apply_gains(*pixel, gains))
                 .collect()
         }
+        // With no reads at hand, an input a pixel math names is 0. The
+        // renderer applies the step where it has them.
+        FinishKind::PixelMath(step) => step.apply_planes(rgb, &[]),
         FinishKind::RollOff(step) => rgb
             .as_chunks::<3>()
             .0

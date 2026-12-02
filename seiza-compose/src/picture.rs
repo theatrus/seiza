@@ -1329,6 +1329,9 @@ pub enum FinishKind {
     /// An unsharp mask of the luminance, with each pixel's color kept. It
     /// reads each pixel's surroundings.
     Unsharp(crate::sharpen::UnsharpMask),
+    /// Pixel math: the new red, green and blue as expressions of the
+    /// picture beneath and of inputs by name.
+    PixelMath(std::sync::Arc<crate::pixel_math::PixelMath>),
     /// A roll-off of the highlights: values above a knee are brought under
     /// the picture's peak, with each pixel's color kept. As a picture's
     /// last step it takes the place of the clip at the peak.
@@ -1533,6 +1536,15 @@ impl Picture {
         }
         for mask in &self.computed {
             mask.reads.iter().for_each(&mut note);
+        }
+        let steps = self.layers.iter().filter_map(|layer| match &layer.kind {
+            LayerKind::Step(kind) => Some(kind),
+            _ => None,
+        });
+        for kind in steps.chain(self.finish.iter().map(|step| &step.kind)) {
+            if let FinishKind::PixelMath(step) = kind {
+                step.reads.iter().for_each(&mut note);
+            }
         }
         inputs.sort_unstable();
         inputs.dedup();

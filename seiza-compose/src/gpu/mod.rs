@@ -235,9 +235,12 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
     computed: Vec<([f32; COMPUTED_FLOATS], f32)>,
-    /// The steps of the pixel math programs the computed masks run, one
-    /// after another.
+    /// The steps of the pixel math programs the computed masks and the
+    /// pixel math steps run, one after another.
     programs: Vec<[f32; 2]>,
+    /// For the pixel math step about to be packed: the computed slot that
+    /// holds its reads, or -1 for a step with none.
+    math_reads: f32,
     finish: Vec<([f32; FINISH_FLOATS], Option<[i64; 2]>)>,
     /// How many of [`Self::finish`] are the Finish stage's: the steps in
     /// the stack follow them.
@@ -1284,6 +1287,50 @@ impl GpuScene {
                 scene.finish.push(packed);
                 continue;
             }
+            // A pixel math step's inputs take a computed mask's place: the
+            // shader reads them there, beside the picture beneath.
+            scene.math_reads = -1.0;
+            if let FinishKind::PixelMath(step) = &kind
+                && !step.reads.is_empty()
+            {
+                if step.reads.len() > MAX_COMPUTED_READS
+                    || scene.computed.len() >= MAX_COMPUTED_MASKS
+                {
+                    scene.left_out.push(format!(
+                        "{}, pixel math with more inputs than the GPU reads",
+                        naming.layer(at)
+                    ));
+                    scene.overflow = true;
+                    scene.layers[at][3] = 0.0;
+                    continue;
+                }
+                let mut slot = [0.0_f32; COMPUTED_FLOATS];
+                for place in 0..MAX_COMPUTED_READS {
+                    let values = match step.reads.get(place) {
+                        Some(read) => match row_of(&mut scene, read, false) {
+                            Some(row) => {
+                                let [layer_band, blended, amount] = band(read);
+                                [layer_band, blended, amount, row as f32]
+                            }
+                            None => {
+                                scene.left_out.push(format!(
+                                    "an input of {}, with no stretch row left",
+                                    naming.layer(at)
+                                ));
+                                scene.overflow = true;
+                                [-1.0, -1.0, 0.0, 0.0]
+                            }
+                        },
+                        None => [-1.0, -1.0, 0.0, 0.0],
+                    };
+                    slot[4 * place..4 * place + 4].copy_from_slice(&values);
+                }
+                // No strokes, and nothing to smooth.
+                slot[4 * MAX_COMPUTED_READS + 4] = -1.0;
+                slot[4 * MAX_COMPUTED_READS + 5] = -1.0;
+                scene.math_reads = scene.computed.len() as f32;
+                scene.computed.push((slot, 0.0));
+            }
             let packed = scene.pack_step(&kind, -1.0, 1.0, layer.range, false, at);
             scene.layers[at][13] = scene.finish.len() as f32;
             scene.finish.push(packed);
@@ -1450,6 +1497,62 @@ impl GpuScene {
                 slot[0] = 10.0;
                 slot[1] = f32::from(balance.is_identity());
                 slot[8..11].copy_from_slice(&balance.gains(self.space));
+            }
+            FinishKind::PixelMath(step) => {
+                slot[0] = 13.0;
+                // The computed slot that holds the step's reads, or -1. A
+                // Finish step has no tiles to read, so one with reads is
+                // left out there.
+                slot[4] = -1.0;
+                if !step.reads.is_empty() && local {
+                    self.left_out.push(format!(
+                        "finishing step {index}, pixel math that reads inputs"
+                    ));
+                    self.overflow = true;
+                    slot[3] = 0.0;
+                } else {
+                    slot[4] = self.math_reads;
+                }
+                self.math_reads = -1.0;
+                // Each channel's program: where it starts, how many steps
+                // it has and how many named values it keeps. A program's
+                // inputs are places 0 to 3 for the reads and 4 to 6 for the
+                // red, green and blue beneath.
+                let steps: usize = step
+                    .channels
+                    .iter()
+                    .map(|channel| channel.ops().len())
+                    .sum();
+                if self.programs.len() + steps > MAX_PROGRAM_STEPS {
+                    self.left_out.push(format!(
+                        "step {index}'s pixel math, past the GPU's {MAX_PROGRAM_STEPS} steps"
+                    ));
+                    self.overflow = true;
+                    slot[3] = 0.0;
+                } else {
+                    for (channel, (expression, sources)) in
+                        step.channels.iter().zip(&step.sources).enumerate()
+                    {
+                        let at = FINISH_COLOR + 4 * channel;
+                        slot[at] = self.programs.len() as f32;
+                        slot[at + 1] = expression.ops().len() as f32;
+                        slot[at + 2] = expression.named() as f32;
+                        self.programs
+                            .extend(expression.ops().iter().map(|op| match op {
+                                crate::pixel_math::Op::Input(input) => {
+                                    let place = match sources.get(*input) {
+                                        Some(crate::pixel_math::PixelSource::Read(read)) => *read,
+                                        Some(crate::pixel_math::PixelSource::Beneath(channel)) => {
+                                            4 + channel
+                                        }
+                                        None => 7,
+                                    };
+                                    [1.0, place as f32]
+                                }
+                                other => other.packed(),
+                            }));
+                    }
+                }
             }
             FinishKind::RollOff(step) => {
                 slot[0] = 12.0;

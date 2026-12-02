@@ -1048,6 +1048,140 @@ fn pixel_math_masks_match_the_cpu() {
     }
 }
 
+/// Pixel math steps in the stack: of the picture beneath alone, and of
+/// inputs by name beside it, under a mask and an opacity. The GPU runs the
+/// three programs with the same inputs the CPU hands them. A step that
+/// writes Foraxx's SHO mix from the inputs alone matches the same picture
+/// made of tinted layers behind computed masks.
+#[test]
+fn pixel_math_steps_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{
+        ComputedMask, FinishKind, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_compose::pixel_math::{Expression, PixelMath};
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let named = |name: &str| match name {
+        "sii" => Some(read(0)),
+        "ha" => Some(read(1)),
+        "oiii" => Some(read(2)),
+        _ => None,
+    };
+    let math = |channels: [&str; 3]| {
+        let step = PixelMath::new(
+            channels.map(|source| Expression::parse(source).unwrap()),
+            named,
+        )
+        .unwrap();
+        FinishKind::PixelMath(std::sync::Arc::new(step))
+    };
+    let beneath = vec![
+        Layer::added(read(0), [0.9, 0.2, 0.1]),
+        Layer::added(read(1), [0.1, 0.7, 0.2]),
+        Layer::added(read(2), [0.1, 0.2, 0.8]),
+    ];
+    let over = |step: Layer| Picture {
+        layers: beneath.iter().cloned().chain([step]).collect(),
+        masks: vec![common::stroke([60.0, 50.0], [300.0, 220.0], 40.0)],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let foraxx = [
+        "m = OIII ^ ~OIII; m * SII + ~m * Ha",
+        "p = Ha * OIII; m = p ^ ~p; m * Ha + ~m * OIII",
+        "OIII",
+    ];
+    let cases = [
+        // The picture beneath alone: a swap and a gain.
+        Layer::new(LayerKind::Step(math([
+            "b",
+            "max(r, g) * 0.8",
+            "~r * g + 0.1",
+        ]))),
+        // Inputs beside the picture beneath, behind a mask at an opacity.
+        Layer {
+            mask: Some(0),
+            opacity: 0.7,
+            ..Layer::new(LayerKind::Step(math([
+                "iif(Ha > 0.3, r, SII)",
+                "mean(g, Ha, OIII)",
+                "rescale(b * ~SII, 0.05, 0.7)",
+            ])))
+        },
+        Layer::new(LayerKind::Step(math(foraxx))),
+    ];
+    let mut last = Vec::new();
+    for (at, step) in cases.into_iter().enumerate() {
+        let picture = over(step);
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "case {at}"
+        );
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("pixel math step {at}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "case {at}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        let (plain, _) = both(
+            &Picture {
+                layers: beneath.clone(),
+                ..Picture::default()
+            },
+            &images,
+        )
+        .unwrap();
+        let (moved, _, _) = gap(&cpu, &plain);
+        assert!(moved > 1e-3, "case {at}: moved {moved:e}");
+        last = cpu;
+    }
+    // The Foraxx mix as tinted layers behind computed masks.
+    let behind = |input: usize, tint: [f32; 3], mask: usize, inverted: bool| Layer {
+        computed: Some(mask + usize::from(inverted) * 2),
+        ..Layer::added(read(input), tint)
+    };
+    let weak = |mask: ComputedMask| ComputedMask {
+        inverted: true,
+        ..mask
+    };
+    let layered = Picture {
+        layers: vec![
+            behind(0, [1.0, 0.0, 0.0], 0, false),
+            behind(1, [1.0, 0.0, 0.0], 0, true),
+            behind(1, [0.0, 1.0, 0.0], 1, false),
+            behind(2, [0.0, 1.0, 0.0], 1, true),
+            Layer::added(read(2), [0.0, 0.0, 1.0]),
+        ],
+        computed: vec![
+            ComputedMask::foraxx(vec![read(2)], 0.0),
+            ComputedMask::foraxx(vec![read(1), read(2)], 0.0),
+            weak(ComputedMask::foraxx(vec![read(2)], 0.0)),
+            weak(ComputedMask::foraxx(vec![read(1), read(2)], 0.0)),
+        ],
+        ..Picture::default()
+    };
+    let (layers, _) = both(&layered, &images).unwrap();
+    let (mean, _, largest) = gap(&last, &layers);
+    assert!(largest < 1e-4, "mean {mean:e}, max {largest:e}");
+}
+
 /// Multiscale steps, in the Finish stage and in the stack, in an HDR
 /// picture: the GPU measures each one's wide and fine windows in its own
 /// layer of the local textures, with the step's own half-widths, and maps

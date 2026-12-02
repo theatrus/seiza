@@ -367,6 +367,117 @@ fn midtones(m: f32, x: f32) -> f32 {
     (m - 1.0) * x / ((2.0 * m - 1.0) * x - m)
 }
 
+/// What one of a pixel math step's names stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelSource {
+    /// The picture beneath the step: its red (0), green (1) or blue (2).
+    Beneath(usize),
+    /// The read at this place in [`PixelMath::reads`].
+    Read(usize),
+}
+
+/// The names of the picture beneath a pixel math step: its red, green and
+/// blue.
+pub const BENEATH: [&str; 3] = ["r", "g", "b"];
+
+/// A pixel math step: three expressions, the new red, green and blue of
+/// each pixel, of the picture beneath the step (`r`, `g` and `b`) and of
+/// inputs by name, each as its read stretches it. As a step in a picture's
+/// stack it is an adjustment layer; a mask, a clip and an opacity limit it
+/// as they limit any step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PixelMath {
+    /// The inputs the expressions name, each once.
+    pub reads: Vec<crate::picture::InputRead>,
+    /// The expressions of red, green and blue.
+    pub channels: [Expression; 3],
+    /// For each expression, what each of its inputs stands for, in the
+    /// order of [`Expression::inputs`].
+    pub sources: [Vec<PixelSource>; 3],
+}
+
+impl PixelMath {
+    /// The step of `channels`, with `read_of` giving the read of each
+    /// input they name other than `r`, `g` and `b`. Refused, naming the
+    /// input, when `read_of` has none for it.
+    pub fn new(
+        channels: [Expression; 3],
+        mut read_of: impl FnMut(&str) -> Option<crate::picture::InputRead>,
+    ) -> Result<Self, String> {
+        let mut reads = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut sources: [Vec<PixelSource>; 3] = Default::default();
+        for (expression, sources) in channels.iter().zip(&mut sources) {
+            for name in expression.inputs() {
+                if let Some(channel) = BENEATH.iter().position(|beneath| beneath == name) {
+                    sources.push(PixelSource::Beneath(channel));
+                    continue;
+                }
+                let place = match names.iter().position(|known| known == name) {
+                    Some(place) => place,
+                    None => {
+                        let read =
+                            read_of(name).ok_or_else(|| format!("There is no input `{name}`."))?;
+                        reads.push(read);
+                        names.push(name.clone());
+                        names.len() - 1
+                    }
+                };
+                sources.push(PixelSource::Read(place));
+            }
+        }
+        Ok(Self {
+            reads,
+            channels,
+            sources,
+        })
+    }
+
+    /// The step's red, green and blue at a pixel whose picture beneath is
+    /// `beneath` and whose reads give `reads`. A value that is not a number
+    /// is 0. `samples` and `work` are space the call uses.
+    pub fn apply(
+        &self,
+        beneath: [f32; 3],
+        reads: &[f32],
+        samples: &mut Vec<f32>,
+        work: &mut Vec<f32>,
+    ) -> [f32; 3] {
+        let mut out = [0.0_f32; 3];
+        for (channel, value) in out.iter_mut().enumerate() {
+            samples.clear();
+            samples.extend(self.sources[channel].iter().map(|source| match source {
+                PixelSource::Beneath(at) => beneath[*at],
+                PixelSource::Read(at) => reads.get(*at).copied().unwrap_or(0.0),
+            }));
+            let worked = self.channels[channel].value(samples, work);
+            *value = if worked.is_nan() { 0.0 } else { worked };
+        }
+        out
+    }
+
+    /// The step over interleaved red, green and blue, with each read's
+    /// samples over the same pixels in `planes`. A pixel that is not
+    /// covered, or that a read does not cover, stays as it is.
+    pub(crate) fn apply_planes(&self, rgb: &[f32], planes: &[Vec<f32>]) -> Vec<f32> {
+        let (mut reads, mut samples, mut work) =
+            (vec![0.0_f32; planes.len()], Vec::new(), Vec::new());
+        let mut out = Vec::with_capacity(rgb.len());
+        for (at, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
+            for (read, plane) in reads.iter_mut().zip(planes) {
+                *read = plane[at];
+            }
+            let covered = pixel.iter().chain(&reads).all(|value| value.is_finite());
+            out.extend(if covered {
+                self.apply(*pixel, &reads, &mut samples, &mut work)
+            } else {
+                *pixel
+            });
+        }
+        out
+    }
+}
+
 /// The expression of Foraxx's blend factor of `inputs`: their product
 /// raised to the power of 1 minus itself, which lifts faint signal.
 pub fn power_of_inverse(inputs: &[&str]) -> String {
