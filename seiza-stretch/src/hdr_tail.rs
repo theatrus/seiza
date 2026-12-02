@@ -202,6 +202,15 @@ impl HdrTail {
         let slope = slope.max(1e-3);
         let span = ((white - black) / knee_input).ln();
         let wanted = headroom * std::f64::consts::LN_2 - knee_light;
+        // A roll-off to white has little light left above the knee. Under a
+        // steep curve the turn from the curve's slope alone would use all
+        // of it, and the tail would be at white long before the white. The
+        // turn is held to half of what is left.
+        let relax = if headroom <= 0.0 && wanted > 0.0 {
+            relax.min(0.5 * wanted / slope)
+        } else {
+            relax
+        };
         let turned = relax * (1.0 - (-span / relax).exp());
         let power = ((wanted - slope * turned) / (span - turned)).max(1e-3);
         Some(Self {
@@ -313,6 +322,37 @@ mod tests {
             (above / below - 1.0).abs() < 0.15,
             "{below} below, {above} above"
         );
+    }
+
+    /// A roll-off to white under a curve that is steep at the knee does
+    /// not reach white long before the white: the turn from the curve's
+    /// slope is held to half of the light that is left, so samples a tenth
+    /// as bright as the white and the white itself are drawn apart.
+    #[test]
+    fn a_roll_off_under_a_steep_curve_keeps_bright_samples_apart() {
+        let knee_light = f64::from(extended_srgb_decode(0.75)).ln();
+        let join = |slope: f64| Join {
+            black: 0.0,
+            input: 0.01,
+            log_light: knee_light,
+            slope,
+        };
+        let white = 6.0;
+        let tail = HdrTail::from_join(join(5.0), 0.0, white, crate::ROLL_OFF_RELAX).unwrap();
+        // Unheld, the turn alone would pass white: 5 x 0.25 is more than
+        // the 0.65 of log light between the knee and white.
+        assert!(tail.relax < crate::ROLL_OFF_RELAX, "{tail:?}");
+        assert!(tail.power > 1e-3, "{tail:?}");
+        let curve = ResolvedCurve::Identity;
+        let (tenth, top) = (tail.map(curve, 0.6), tail.map(curve, white as f32));
+        assert!(tenth < top - 0.02, "{tenth} {top}");
+        assert!((top - 1.0).abs() < 1e-3, "{top}");
+        // A gentle curve keeps the turn it was asked for.
+        let gentle = HdrTail::from_join(join(0.5), 0.0, white, crate::ROLL_OFF_RELAX).unwrap();
+        assert_eq!(gentle.relax, crate::ROLL_OFF_RELAX);
+        // With headroom the turn is as asked, whatever the slope.
+        let hdr = HdrTail::from_join(join(5.0), 2.0, white, 1.0).unwrap();
+        assert_eq!(hdr.relax, 1.0);
     }
 
     #[test]
