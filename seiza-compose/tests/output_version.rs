@@ -729,6 +729,74 @@ fn independently_stretched_rgb_stars_keep_their_output() {
     );
 }
 
+/// A star with a clipped core in an orange halo, calibrated and stretched
+/// with its clipped map and no plate solution: nothing is calibrated, and
+/// the core takes its halo's colour before the stretch.
+#[test]
+fn a_clipped_core_keeps_its_output_through_calibrate_and_stretch() {
+    let (width, height) = (33, 33);
+    let mut data = Vec::with_capacity(width * height * 3);
+    let mut marks = vec![0.0_f32; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let distance = (x as f32 - 16.0).hypot(y as f32 - 16.0);
+            let jitter = ((x * 31 + y * 17) % 13) as f32 * 1e-4;
+            data.extend(if distance <= 3.0 {
+                marks[y * width + x] = 1.0;
+                [0.90, 1.00, 0.98]
+            } else if distance <= 10.0 {
+                [0.60 + jitter, 0.45 + jitter, 0.30 + jitter]
+            } else {
+                [0.010 + jitter, 0.012 + jitter, 0.011 + jitter]
+            });
+        }
+    }
+    let image = LinearImage::new(width, height, 3, data).unwrap();
+    let map = LinearImage::new(width, height, 1, marks).unwrap();
+    let stretch = seiza_stretch::StretchStack::single(seiza_stretch::StretchConfig {
+        model: seiza_stretch::StretchModel::AutoMtf(seiza_stretch::StretchParams::default()),
+        color_strategy: seiza_stretch::ColorStrategy::Linked,
+        max_analysis_samples: 200_000,
+    });
+    let result = seiza_compose::calibrate_and_stretch(
+        image,
+        None,
+        seiza_compose::GaiaColors::Sources {
+            sources: &[],
+            epoch: None,
+        },
+        &seiza_compose::ColorCalibrationOptions::default(),
+        &stretch,
+        Some(&map),
+    )
+    .unwrap();
+    assert!(result.calibration.calibration().is_none());
+    let at = |x: usize, y: usize| {
+        let at = (y * width + x) * 3;
+        result.image.data[at..at + 3]
+            .iter()
+            .map(|value| f64::from(*value))
+            .collect::<Vec<_>>()
+    };
+    let actual = [at(16, 16), at(18, 16), at(22, 16), at(2, 2)].concat();
+    check("CLIPPED_CORE", &actual, CLIPPED_CORE);
+}
+
+const CLIPPED_CORE: &[f64] = &[
+    9.9985439e-1,
+    9.9312413e-1,
+    9.7985303e-1,
+    9.9985439e-1,
+    9.9312192e-1,
+    9.7984320e-1,
+    9.8645735e-1,
+    9.7546643e-1,
+    9.5396519e-1,
+    1.4119159e-1,
+    2.0957087e-1,
+    1.7676449e-1,
+];
+
 /// A one-shot-color stack of two lines as an IMX571 records them, over a
 /// sky per plane, with a jitter that stands for noise.
 fn dual_band_stack() -> LinearImage {

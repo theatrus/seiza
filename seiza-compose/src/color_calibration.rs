@@ -1242,7 +1242,7 @@ pub fn calibrate_and_stretch(
 ) -> Result<CalibratedStretch> {
     let calibration = calibrate_color_image(&mut image, wcs, gaia, options);
     if let Some(clipped) = clipped {
-        neutralize_clipped(&mut image, clipped)?;
+        recolor_clipped(&mut image, clipped)?;
     }
     let mut linked_stages = Vec::new();
     let relinked;
