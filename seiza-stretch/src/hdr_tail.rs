@@ -50,6 +50,17 @@ pub(crate) fn light_and_slope(value: f64) -> (f64, f64) {
     }
 }
 
+/// [`HdrTailParams::relax`] for a tail with no headroom, which rolls off to
+/// SDR white at the image's brightest sample.
+///
+/// A star's core is tens to hundreds of times brighter than the knee. At
+/// the default of 1 the tail keeps the curve's slope for so long that all
+/// of that range is drawn within a ten-thousandth of white: on a real
+/// narrowband stack of 61 megapixels, 55,610 pixels. At a quarter the tail
+/// turns to its own slope at once, 3 pixels of that stack are that close to
+/// white, and its 99th percentile is where it was.
+pub const ROLL_OFF_RELAX: f64 = 0.25;
+
 /// How an HDR tail is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HdrTailParams {

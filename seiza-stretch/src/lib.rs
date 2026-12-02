@@ -23,7 +23,9 @@ mod core_compression;
 mod hdr_tail;
 mod layered;
 pub use core_compression::{CoreCompression, ResolvedCore};
-pub use hdr_tail::{HdrTail, HdrTailParams, extended_srgb_decode, extended_srgb_encode};
+pub use hdr_tail::{
+    HdrTail, HdrTailParams, ROLL_OFF_RELAX, extended_srgb_decode, extended_srgb_encode,
+};
 pub use layered::{
     CORE_FLOOR, CORE_KNEE_WIDTH, DRC_KNEE, LayeredHdr, LayeredHdrParams, LayeredMaps,
     LayeredParams, MAP_REDUCTION, MAX_DETAIL_GAIN, MapSample, ResolvedLayered, STAR_CORE_END_SLOPE,
@@ -66,7 +68,7 @@ pub type Result<T> = std::result::Result<T, StretchError>;
 /// crate or in a crate it calls. A new model or option whose default leaves
 /// the output alone does not move it. `tests/output_version.rs` fails when
 /// its fixtures' output changes, and `AGENTS.md` gives the steps.
-pub const OUTPUT_VERSION: &str = "0.5.0";
+pub const OUTPUT_VERSION: &str = "0.7.0";
 
 /// Default lower percentile used to map physical linear samples into the
 /// unit-linear domain expected by display stretches.

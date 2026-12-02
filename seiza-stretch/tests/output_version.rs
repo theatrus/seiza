@@ -7,8 +7,9 @@
 //! failure prints.
 
 use seiza_stretch::{
-    ColorStrategy, GhsParams, ImageShape, LayeredParams, MedianAnchorParams, SampleDomain,
-    SampleNormalization, StretchConfig, StretchModel, StretchParams, StretchStack,
+    ColorStrategy, GhsParams, ImageShape, LayeredHdr, LayeredHdrParams, LayeredParams,
+    MedianAnchorParams, SampleDomain, SampleNormalization, StretchConfig, StretchModel,
+    StretchParams, StretchStack,
 };
 
 const WIDTH: usize = 160;
@@ -224,6 +225,45 @@ fn large_physical_and_integer_output_keep_their_output() {
          seiza-stretch/src/lib.rs to the release that will ship this change, \
          and record the new output:\n{}",
         failures.join("\n")
+    );
+}
+
+/// The HDR layered stretch with no headroom, on a field whose brightest
+/// samples are several times its white: the roll-off to white, which ends
+/// at the brightest sample.
+#[test]
+fn a_layered_roll_off_keeps_its_output() {
+    let bright = field()
+        .into_iter()
+        .map(|value| 4.0 * value)
+        .collect::<Vec<_>>();
+    assert!(bright.iter().any(|value| *value > 3.0));
+    let stack = StretchStack::new(vec![StretchConfig {
+        model: StretchModel::LayeredHdr(LayeredHdrParams {
+            layered: LayeredParams::default(),
+            hdr: LayeredHdr {
+                headroom: 0.0,
+                ..LayeredHdr::default()
+            },
+        }),
+        color_strategy: ColorStrategy::Linked,
+        max_analysis_samples: seiza_stretch::DEFAULT_SAMPLE_ANALYSIS_SAMPLES,
+    }])
+    .unwrap();
+    let output = stack
+        .apply_f32_image(&bright, ImageShape::new(WIDTH, HEIGHT, 3))
+        .unwrap();
+    let failure = compare(
+        "LAYERED_HDR_ROLL_OFF",
+        &summary(&output.data),
+        expected("LAYERED_HDR_ROLL_OFF"),
+    );
+    assert!(
+        failure.is_none(),
+        "the output changed. If that is intended, set OUTPUT_VERSION in \
+         seiza-stretch/src/lib.rs to the release that will ship this change, \
+         and record the new output:\n{}",
+        failure.unwrap()
     );
 }
 
@@ -506,6 +546,7 @@ fn expected(case: &str) -> &'static [f64] {
             4.1000000e1, 3.8000000e1, 2.7000000e1, 5.7000000e1, 4.4000000e1, 3.8000000e1,
             6.0000000e1, 4.5000000e1, 4.0000000e1, 5.7000000e1, 5.3000000e1, 4.1000000e1,
         ],
+        "LAYERED_HDR_ROLL_OFF" => &[2.2122966e-1, 2.6366575e-1, 9.9999994e-1, 1.3744259e-1, 1.7900128e-1, 9.0193576e-1, 1.1885156e-1, 1.6164783e-1, 9.7217530e-1, 6.0528800e-2, 3.8469378e-2, 3.1366765e-2, 1.2426669e-1, 9.2141822e-2, 3.9528728e-2, 1.7176074e-1, 1.0954683e-1, 9.9405520e-2, 1.8286692e-1, 1.5761808e-1, 1.3575092e-1, 2.3918156e-1, 1.3441367e-1, 1.3989782e-1, 9.0647414e-2, 5.0723340e-2, 4.0195882e-2, 1.3982220e-1, 7.1464889e-2, 9.2268020e-2, 2.8406852e-1, 1.7364420e-1, 1.8196832e-1, 2.8178462e-1, 1.9412781e-1, 1.9618188e-1, 2.4235024e-1, 1.4738114e-1, 1.4600876e-1, 8.2878962e-2, 5.9398416e-2, 3.3653144e-2, 1.9379266e-1, 6.7700081e-2, 5.9411276e-2, 3.5149994e-1, 1.7087926e-1, 1.8155272e-1, 3.0607343e-1, 1.5395187e-1, 2.1514612e-1, 2.3148032e-1, 1.8498664e-1, 1.0035925e-1, 3.3189300e-2, 2.3258960e-2, 1.9748736e-2, 1.6277073e-1, 8.9904472e-2, 3.8385741e-2, 2.6190463e-1, 1.7134717e-1, 1.4897537e-1, 2.3798640e-1, 1.3142389e-1, 1.7499767e-1, 4.9273112e-1, 4.5353237e-1, 3.9799783e-1, 7.7084787e-2, 5.0692335e-2, 3.2436233e-2, 8.3600141e-2, 7.1444578e-2, 3.0633181e-2, 1.7691690e-1, 1.0143241e-1, 6.8516105e-2, 1.9846395e-1, 1.0762140e-1, 8.1246525e-2, 1.7673065e-1, 1.4997622e-1, 8.5692905e-2],
         _ => &[],
     }
 }
