@@ -212,6 +212,22 @@ WING_REACH = 512
 # faded out over the last quarter; past 64 px the rings are read from 4 px
 # blocks' means, for speed. Stars are taken brightest first, each on what
 # the ones before leave.
+#
+# A halo is round, and a galaxy, read in rings about a catalogue source on
+# or near its nucleus, mostly is not: the rings fall outward as a halo's do,
+# and the clipping of odd sectors does not catch it, since the galaxy fills
+# most of them. So a ring whose light stands over `HALO_ROUND_STRONG` times
+# the noise (where a bending sky by a vignetted edge cannot make it uneven)
+# is round only while its faintest sector but `HALO_ROUND_MISS`, over
+# the plane, holds `HALO_ROUND` of its brightest but as many, and a star
+# with a strong ring that is not round has no halo taken at all (a halo
+# left in is better than a galaxy cut into). A galaxy seen face-on is
+# round, so where the galaxies are known (`clean_sky`'s `halo_free`: the
+# catalogue's galaxies at runtime, the composites' galaxies in the banks)
+# no star within one has a halo taken at all. (Version 9's banks, without
+# either, cut discs up to 100 times the noise deep into 21 of the 560
+# validation windows, each a large made galaxy with a source on its
+# nucleus.)
 HALO_FLUX = 20000.0
 HALO_BINS = 24
 HALO_REACH = 768
@@ -226,6 +242,9 @@ HALO_AROUND = 2.0
 HALO_ROUNDS = 3
 HALO_BLOCK = 4
 HALO_FINE = 64.0
+HALO_ROUND = 0.5
+HALO_ROUND_MISS = 1
+HALO_ROUND_STRONG = 10.0
 
 # The photon term is read from pixels where the stars' model is over this
 # many times the sky's noise, from `PHOTON_PIXELS` of them at least, in
@@ -484,11 +503,12 @@ def sector_cells(values: np.ndarray, dx: np.ndarray, dy: np.ndarray, edges: np.n
 
 
 def halo_rings(sky: np.ndarray, x: float, y: float, start: float,
-               edges: np.ndarray) -> tuple[np.ndarray, float, float] | None:
+               edges: np.ndarray) -> tuple[np.ndarray, float, float, np.ndarray] | None:
     """What is left about (x, y) in `sky` on the rings of `edges` (`HALO_*`):
     each ring's light over the plane fitted to the sky about it (NaN where
-    nothing is read), and how far that plane slopes across `HALO_SKY`'s
-    outer edge; None where the sky about it cannot be read."""
+    nothing is read), the plane's level, how far it slopes across
+    `HALO_SKY`'s outer edge, and whether each ring is lopsided (not round);
+    None where the sky about it cannot be read."""
     if not (0 < start < HALO_REACH):
         return None
     height, width = sky.shape
@@ -547,25 +567,37 @@ def halo_rings(sky: np.ndarray, x: float, y: float, start: float,
         kept = now
     held = np.bincount(ring[kept & (ring < rings)], minlength=rings)[:rings] > 0
     light = np.where(held, solved[:rings], np.nan)
-    return light, solved[rings], float(np.hypot(solved[rings + 1], solved[rings + 2]))
+    # Whether each ring is lopsided: of all its sectors, over the plane, the
+    # faintest but `HALO_ROUND_MISS` under `HALO_ROUND` of the brightest but
+    # as many (a halo's sectors all hold about the same light; a galaxy's
+    # along its axis far more than across it).
+    over_plane = light_read - design[:, rings:] @ solved[rings:]
+    lopsided = np.zeros(rings, dtype=bool)
+    for index in range(rings):
+        values = np.sort(over_plane[ring == index])
+        if len(values) >= GLOW_SECTORS - HALO_ROUND_MISS:
+            high = values[-1 - HALO_ROUND_MISS]
+            lopsided[index] = high > 0 and values[HALO_ROUND_MISS] < HALO_ROUND * high
+    return light, solved[rings], float(np.hypot(solved[rings + 1], solved[rings + 2])), lopsided
 
 
 def halo_profile(sky: np.ndarray, x: float, y: float, start: float,
-                 edges: np.ndarray) -> np.ndarray | None:
+                 edges: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """The light left about (x, y) in `sky` on the rings of `edges` over the
     plane fitted to the sky about it (`HALO_*`), a ring nothing was read on
-    taking its neighbours' light, NaN past the last ring read; None where the
-    sky about it cannot be read."""
+    taking its neighbours' light, NaN past the last ring read, and whether
+    each ring is lopsided (`halo_rings`); None where the sky about it cannot
+    be read."""
     found = halo_rings(sky, x, y, start, edges)
     if found is None:
         return None
-    light = found[0]
+    light, lopsided = found[0], found[3]
     held = np.isfinite(light)
     if not held.any():
         return None
     read = np.nonzero(held)[0]
     light = np.interp(np.arange(len(light)), read, light[read])
-    return np.where(np.arange(len(light)) > read[-1], np.nan, light)
+    return np.where(np.arange(len(light)) > read[-1], np.nan, light), lopsided & held
 
 
 def halo_edges(start: float) -> np.ndarray:
@@ -594,9 +626,10 @@ def halo_reach(light: np.ndarray, middles: np.ndarray, floor: float) -> tuple[np
 
 
 def haloed(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any,
-           noise: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+           noise: np.ndarray, halo_free: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, int]:
     """`sky` with each bright star's halo, as far as the wing leaves it,
-    measured on it and taken out where it is strong (`HALO_*`); `model` with
+    measured on it and taken out where it is strong and round (`HALO_*`),
+    none for a star where `halo_free` is set (within a galaxy); `model` with
     it put in; and how many stars had one."""
     sky = sky.astype(np.float64)
     model = model.astype(np.float64)
@@ -610,10 +643,19 @@ def haloed(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any
     bright = [st for st in fitted if st.flux[0] > 0 and st.flux[0] >= HALO_FLUX * local_noise(noise, st.x, st.y)]
     count = 0
     for st in sorted(bright, key=lambda star: -star.flux[0]):
-        raw = halo_profile(sky, st.x, st.y, start, edges)
+        column, row = int(round(st.x)), int(round(st.y))
+        if halo_free is not None and 0 <= row < height and 0 <= column < width and halo_free[row, column]:
+            continue
+        profile = halo_profile(sky, st.x, st.y, start, edges)
         # The noise about the star, not on it, where its own light raises it.
         floor = local_noise(noise, st.x, st.y, int(HALO_STRONG_AT))
-        if raw is None or not raw[strong_ring] >= HALO_STRONG * floor:
+        if profile is None:
+            continue
+        raw, uneven = profile
+        if not raw[strong_ring] >= HALO_STRONG * floor:
+            continue
+        # Not round: a strong ring whose sectors differ too much.
+        if np.any((np.nan_to_num(raw) > HALO_ROUND_STRONG * floor) & uneven):
             continue
         # The sky under the halo: the light just past where it ends, found
         # in turn with where it ends.
@@ -628,7 +670,6 @@ def haloed(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any
         if not over:
             continue
         reach = float(edges[over])
-        column, row = int(round(st.x)), int(round(st.y))
         span = int(math.ceil(reach))
         top, bottom = max(0, row - span), min(height, row + span + 1)
         left, right = max(0, column - span), min(width, column + span + 1)
@@ -795,14 +836,16 @@ def measured_field(image: np.ndarray, clip: float | None) -> Any:
 
 def clean_sky(image: np.ndarray, stars: Sequence[tuple[float, float, float]], *, noise: np.ndarray,
               clip: float | None = None, refine: Sequence[bool] | None = None,
-              wings: bool = False) -> dict[str, Any]:
+              wings: bool = False, halo_free: np.ndarray | None = None) -> dict[str, Any]:
     """`image` with `stars`, (x, y, magnitude), fitted with the PSF field
     measured on it and taken out (steps 2 to 5 of the module's): the clean
     sky, the stars' model, the mask, the stars' table (`STAR_COLUMNS`) and a
     summary. With `refine`, only the stars it marks have their positions
     refined, first, and the rest are fitted where they are listed, on what
     the first leave. With `wings`, for the fit's estimate rather than a
-    truth, bright stars are carried on past their stamps (`WING_*`)."""
+    truth, bright stars are carried on past their stamps (`WING_*`) and
+    their halos measured and taken out (`HALO_*`), but for stars where
+    `halo_free` is set: within the galaxies known."""
     import seiza
 
     image = np.ascontiguousarray(image, dtype=np.float32)
@@ -830,7 +873,7 @@ def clean_sky(image: np.ndarray, stars: Sequence[tuple[float, float, float]], *,
     carried = haloes = 0
     if wings:
         sky, model, carried = winged(sky, model, fitted, field, noise)
-        sky, model, haloes = haloed(sky, model, fitted, field, noise)
+        sky, model, haloes = haloed(sky, model, fitted, field, noise, halo_free)
     inverse_gain, shape_error = photon_terms(sky, model, noise)
     judged = np.sqrt(noise.astype(np.float64) ** 2 + inverse_gain * np.clip(model, 0, None))
 

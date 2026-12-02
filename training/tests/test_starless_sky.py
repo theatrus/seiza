@@ -1,6 +1,7 @@
 """The starless model's clean skies: stars fitted with a stack's own PSF field
 and taken out, the field's miss, the photon noise, and the mask."""
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -388,3 +389,58 @@ def test_a_sky_that_bends_by_a_vignetted_edge_is_not_taken_for_a_halo():
     image, _, _ = halo_scene(rng, size, 250.0, 1200.0, 5.0, sky)
     out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
     assert count == 0 and np.array_equal(out, image)
+
+
+def galaxy_light(size, x, y, amount, axes, angle):
+    """An elliptical galaxy's light, `amount` times exp(-r / 40 px) in its
+    own elliptical radius (`axes` the semi-axes' ratio to it)."""
+    yy, xx = np.mgrid[0:size[0], 0:size[1]].astype(np.float64)
+    turn = math.radians(angle)
+    along = (xx - x) * math.cos(turn) + (yy - y) * math.sin(turn)
+    across = -(xx - x) * math.sin(turn) + (yy - y) * math.cos(turn)
+    return amount * np.exp(-np.hypot(along / axes[0], across / axes[1]) / 40.0)
+
+
+def galaxy_scene(rng, size, x, y, amount, axes, angle):
+    """`galaxy_light` on a flat sky with unit noise: what a catalogue source
+    on its nucleus sits in."""
+    return (100.0 + galaxy_light(size, x, y, amount, axes, angle) + rng.standard_normal(size)).astype(np.float32)
+
+
+def test_a_galaxy_about_a_source_on_its_nucleus_is_not_taken_for_a_halo():
+    rng = np.random.default_rng(7)
+    size = (2400, 2400)
+    field = SimpleNamespace(stamp_size=33)
+    noise = np.ones(size, np.float32)
+    star = SimpleNamespace(x=1200.0, y=1200.0, flux=(1e7,), saturated=False)
+    # Three, two and one and a half times as long as wide: their rings fall
+    # outward as a halo's do, but are not round.
+    for axes, angle in (((3.0, 1.0), 30.0), ((2.0, 1.0), 70.0), ((1.5, 1.0), 10.0)):
+        image = galaxy_scene(rng, size, 1200.0, 1200.0, 200.0, axes, angle)
+        out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
+        assert count == 0 and np.array_equal(out, image), axes
+    # A round one is kept only where the galaxies are known.
+    image = galaxy_scene(rng, size, 1200.0, 1200.0, 200.0, (1.0, 1.0), 0.0)
+    free = np.zeros(size, dtype=bool)
+    free[1150:1250, 1150:1250] = True
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise, free)
+    assert count == 0 and np.array_equal(out, image)
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], field, noise)
+    assert count == 1
+
+
+def test_a_galaxy_beside_a_halo_is_not_dug_into():
+    rng = np.random.default_rng(8)
+    size = (2400, 2400)
+    image, halo, _ = halo_scene(rng, size, 1200.0, 1200.0, 70.0, np.full(size, 100.0))
+    # A long galaxy 220 px away, crossing the halo's outer rings.
+    image = (image + galaxy_light(size, 1420.0, 1200.0, 60.0, (4.0, 1.0), 90.0)).astype(np.float32)
+    field = SimpleNamespace(stamp_size=33)
+    star = SimpleNamespace(x=1200.0, y=1200.0, flux=(1e7,), saturated=False)
+    out, _, _ = ss.haloed(image, np.zeros(size, np.float32), [star], field, np.ones(size, np.float32))
+    # Nothing is taken past the halo's own light, on the galaxy or off it.
+    taken = image - out
+    assert float(np.max(taken - halo)) < 1.0
+    yy, xx = np.mgrid[0:size[0], 0:size[1]]
+    across = (np.abs(xx - 1420) < 20) & (np.abs(yy - 1200) < 300)
+    assert float(np.median((taken - halo)[across])) < 0.33
