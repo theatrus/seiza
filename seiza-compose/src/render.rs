@@ -469,7 +469,8 @@ impl Plan {
                             * RangeMask::weight_of(layer.range, picture.space.luma(beneath))
                     })
                     .collect();
-                if let FinishKind::PixelMath(step) = kind {
+                let rendered = picture.rendered_kind(kind, peaks.layers[end]);
+                if let FinishKind::PixelMath(step) = &rendered {
                     // Pixel math reads its inputs beside the picture
                     // beneath it.
                     let planes: Vec<Vec<f32>> = step.reads.iter().map(&read).collect();
@@ -484,13 +485,7 @@ impl Plan {
                         *pixel = cover_mix(*pixel, *new, cover[at]);
                     }
                 } else {
-                    apply_step(
-                        &picture.rendered_kind(kind, peaks.layers[end]),
-                        &cover,
-                        &mut rgb,
-                        &padded,
-                        picture.space,
-                    );
+                    apply_step(&rendered, &cover, &mut rgb, &padded, picture.space);
                 }
                 for (blended, color) in state.iter_mut().zip(rgb.as_chunks::<3>().0) {
                     blended.color = *color;

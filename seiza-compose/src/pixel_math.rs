@@ -404,6 +404,15 @@ pub struct PixelMath {
     /// For each expression, what each of its inputs stands for, in the
     /// order of [`Expression::inputs`].
     pub sources: [Vec<PixelSource>; 3],
+    /// The lowest and the highest value the expressions give over the
+    /// whole picture, when the result is to be rescaled where it leaves
+    /// the picture's range: see [`Self::rescale`]. A host measures them,
+    /// with [`Self::unscaled`] in a picture that ends at the step. `None`
+    /// leaves the result as computed.
+    pub fit: Option<[f32; 2]>,
+    /// The brightest value of the picture the step works on: 1 for an SDR
+    /// picture. Not a setting; a picture sets it when it renders the step.
+    pub peak: f32,
 }
 
 impl PixelMath {
@@ -445,7 +454,42 @@ impl PixelMath {
             names,
             channels,
             sources,
+            fit: None,
+            peak: 1.0,
         })
+    }
+
+    /// The step with its result left as computed: what a host renders to
+    /// measure [`Self::fit`].
+    pub fn unscaled(&self) -> Self {
+        Self {
+            fit: None,
+            ..self.clone()
+        }
+    }
+
+    /// What the result is taken down by and then multiplied by, so that
+    /// it lies within 0 to [`Self::peak`]: `(value - offset) * gain`.
+    ///
+    /// The range from the lower of [`Self::fit`]'s lowest and 0 to the
+    /// higher of its highest and the peak goes onto 0 to the peak, in
+    /// proportion. So a result within the picture's range is not changed,
+    /// one that only goes above the peak is scaled down with black where
+    /// it was, and one that goes below 0 is raised to 0 as well. With no
+    /// fit, or one that is not numbers, nothing changes.
+    pub fn rescale(&self) -> [f32; 2] {
+        let peak = if self.peak.is_finite() {
+            self.peak.max(1.0)
+        } else {
+            1.0
+        };
+        match self.fit {
+            Some([low, high]) if low.is_finite() && high.is_finite() => {
+                let (low, high) = (low.min(0.0), high.max(peak));
+                [low, peak / (high - low)]
+            }
+            _ => [0.0, 1.0],
+        }
     }
 
     /// The step's red, green and blue at a pixel whose picture beneath is
@@ -467,6 +511,10 @@ impl PixelMath {
             }));
             let worked = self.channels[channel].value(samples, work);
             *value = if worked.is_nan() { 0.0 } else { worked };
+        }
+        if self.fit.is_some() {
+            let [offset, gain] = self.rescale();
+            out = out.map(|value| (value - offset) * gain);
         }
         out
     }
@@ -955,6 +1003,35 @@ mod tests {
         );
         assert_eq!(Expression::parse("t").unwrap().inputs(), ["t"]);
         assert!(Expression::parse("$ 2").is_err());
+    }
+
+    /// A result that leaves the picture's range is rescaled into it in
+    /// proportion; one within it is left as computed.
+    #[test]
+    fn a_result_outside_the_range_is_rescaled_into_it() {
+        let double = || Expression::parse("t * 2 - 0.5").unwrap();
+        let mut step = PixelMath::new([double(), double(), double()], |_| None).unwrap();
+        let (mut samples, mut work) = (Vec::new(), Vec::new());
+        let mut worked =
+            |step: &PixelMath, pixel: [f32; 3]| step.apply(pixel, &[], &mut samples, &mut work);
+        assert_eq!(worked(&step, [0.0, 0.5, 1.0]), [-0.5, 0.5, 1.5]);
+        // Measured from -0.5 to 1.5: onto 0 to 1.
+        step.fit = Some([-0.5, 1.5]);
+        assert_eq!(worked(&step, [0.0, 0.5, 1.0]), [0.0, 0.5, 1.0]);
+        // In a picture that reaches 2 the top is in range, so only the
+        // part below 0 is brought in: -0.5 to 2 onto 0 to 2.
+        step.peak = 2.0;
+        assert_eq!(step.rescale(), [-0.5, 0.8]);
+        // Only above the peak: scaled, with black where it was.
+        step.peak = 1.0;
+        step.fit = Some([0.2, 4.0]);
+        assert_eq!(step.rescale(), [0.0, 0.25]);
+        // Within the range, or not measured: as computed.
+        step.fit = Some([0.1, 0.9]);
+        assert_eq!(step.rescale(), [0.0, 1.0]);
+        step.fit = Some([f32::NAN, 2.0]);
+        assert_eq!(step.rescale(), [0.0, 1.0]);
+        assert_eq!(step.unscaled().fit, None);
     }
 
     #[test]

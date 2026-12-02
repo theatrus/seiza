@@ -1152,6 +1152,52 @@ fn pixel_math_steps_match_the_cpu() {
         assert!(moved > 1e-3, "case {at}: moved {moved:e}");
         last = cpu;
     }
+    // A result that leaves the range, rescaled into it from its measured
+    // lowest and highest, in an SDR picture and in one with headroom.
+    for headroom in [0.0, 1.5] {
+        let mut step = PixelMath::new(
+            ["t * 4 - 0.9", "t * 4 - 0.9", "t * 4 - 0.9"]
+                .map(|source| Expression::parse(source).unwrap()),
+            named,
+        )
+        .unwrap();
+        let unscaled = Picture {
+            headroom,
+            ..over(Layer::new(LayerKind::Step(FinishKind::PixelMath(
+                std::sync::Arc::new(step.clone()),
+            ))))
+        };
+        let (raw, _) = both(&unscaled, &images).unwrap();
+        let finite = || raw.iter().copied().filter(|value| value.is_finite());
+        let (low, high) = (
+            finite().fold(f32::INFINITY, f32::min),
+            finite().fold(f32::NEG_INFINITY, f32::max),
+        );
+        let peak = unscaled.peak();
+        assert!(low < 0.0 && high > peak, "{low} to {high}, peak {peak}");
+        step.fit = Some([low, high]);
+        let fitted = Picture {
+            headroom,
+            ..over(Layer::new(LayerKind::Step(FinishKind::PixelMath(
+                std::sync::Arc::new(step),
+            ))))
+        };
+        let (cpu, gpu) = both(&fitted, &images).unwrap();
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "rescaled, headroom {headroom}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        let within = || cpu.iter().copied().filter(|value| value.is_finite());
+        let (least, most) = (
+            within().fold(f32::INFINITY, f32::min),
+            within().fold(f32::NEG_INFINITY, f32::max),
+        );
+        assert!(
+            least.abs() < 1e-5 && (most - peak).abs() < 1e-4,
+            "{least} to {most}, peak {peak}"
+        );
+    }
     // The Foraxx mix as tinted layers behind computed masks.
     let behind = |input: usize, tint: [f32; 3], mask: usize, inverted: bool| Layer {
         computed: Some(mask + usize::from(inverted) * 2),

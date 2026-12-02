@@ -119,6 +119,8 @@ struct FinishStep {
     // ranges and y where a luminance of one half is placed among them.
     // For pixel math, the first three: each channel's program, x: its first
     // step in `globals.programs`, y: how many steps, z: its named values.
+    // The fourth, x: what the result is taken down by, y: what it is then
+    // multiplied by.
     color: array<vec4f, 6>,
 }
 
@@ -905,7 +907,9 @@ fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 4>) -> vec3f {
         }
         out[channel] = value;
     }
-    return out;
+    // The rescale of a result that leaves the picture's range: 0 and 1
+    // when there is none.
+    return (out - vec3f(step.color[3].x)) * step.color[3].y;
 }
 
 // A step of the Finish stage that maps each pixel alone: a stretch, a

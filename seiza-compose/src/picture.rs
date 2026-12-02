@@ -1483,6 +1483,13 @@ impl Picture {
             FinishKind::RollOff(step) => {
                 FinishKind::RollOff(crate::roll_off::RollOff { peak, ..*step })
             }
+            // A step that rescales its result does so up to the peak.
+            FinishKind::PixelMath(step) if step.fit.is_some() && step.peak != peak => {
+                FinishKind::PixelMath(std::sync::Arc::new(crate::pixel_math::PixelMath {
+                    peak,
+                    ..(**step).clone()
+                }))
+            }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
                 headroom: self.headroom,
@@ -1497,6 +1504,7 @@ impl Picture {
     pub(crate) fn finish_steps(&self, peaks: &StepPeaks) -> std::borrow::Cow<'_, [FinishStep]> {
         let changed = |kind: &FinishKind| match kind {
             FinishKind::Multiscale(_) | FinishKind::RollOff(_) => true,
+            FinishKind::PixelMath(step) => step.fit.is_some(),
             FinishKind::Tone(_) => self.headroom > 0.0,
             _ => false,
         };

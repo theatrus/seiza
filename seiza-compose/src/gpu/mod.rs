@@ -1553,6 +1553,14 @@ impl GpuScene {
                     self.overflow = true;
                     slot[3] = 0.0;
                 } else {
+                    // What the result is taken down by and multiplied by.
+                    let [offset, gain] = if step.fit.is_some() {
+                        step.rescale()
+                    } else {
+                        [0.0, 1.0]
+                    };
+                    slot[FINISH_COLOR + 12] = offset;
+                    slot[FINISH_COLOR + 13] = gain;
                     for (channel, (expression, sources)) in
                         step.channels.iter().zip(&step.sources).enumerate()
                     {
