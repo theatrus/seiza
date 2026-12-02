@@ -904,6 +904,163 @@ impl Parser<'_> {
     }
 }
 
+/// A function of the language, for an editor to offer: its name, how it is
+/// written, and what it gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionHelp {
+    pub name: &'static str,
+    /// The function with its values named: `rescale(x, low, high)`.
+    pub form: &'static str,
+    /// What it gives, as a sentence.
+    pub gives: &'static str,
+}
+
+/// Every function of the language, in the order an editor lists them. A
+/// test holds this list to the functions the parser reads.
+pub const FUNCTION_HELP: [FunctionHelp; 16] = [
+    help("min", "min(a, b, ...)", "The least of its values."),
+    help("max", "max(a, b, ...)", "The greatest of its values."),
+    help("mean", "mean(a, b, ...)", "The mean of its values."),
+    help("avg", "avg(a, b, ...)", "The mean of its values, as mean."),
+    help("sum", "sum(a, b, ...)", "The sum of its values."),
+    help(
+        "iif",
+        "iif(condition, then, otherwise)",
+        "`then` where the condition is not 0, and `otherwise` elsewhere.",
+    ),
+    help(
+        "range",
+        "range(x, low, high)",
+        "`x` held between `low` and `high`.",
+    ),
+    help(
+        "rescale",
+        "rescale(x, low, high)",
+        "`x` with `low` to `high` mapped onto 0 to 1, and held there.",
+    ),
+    help(
+        "mtf",
+        "mtf(midtones, x)",
+        "The midtones transfer function of `x`: 0 and 1 stay, and `midtones` goes to a half.",
+    ),
+    help(
+        "pow",
+        "pow(x, y)",
+        "`x` raised to the power `y`, as `x ^ y`.",
+    ),
+    help("abs", "abs(x)", "`x` without its sign."),
+    help("sqrt", "sqrt(x)", "The square root of `x`."),
+    help("exp", "exp(x)", "e raised to the power `x`."),
+    help("ln", "ln(x)", "The natural logarithm of `x`."),
+    help("log", "log(x)", "The logarithm of `x` in base 10."),
+    help("log2", "log2(x)", "The logarithm of `x` in base 2."),
+];
+
+const fn help(name: &'static str, form: &'static str, gives: &'static str) -> FunctionHelp {
+    FunctionHelp { name, form, gives }
+}
+
+/// What a stretch of an expression's text is, for an editor to color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanKind {
+    Number,
+    /// A name that is not followed by a bracket: an input, the picture
+    /// beneath, or a value named earlier. The language cannot tell which
+    /// names a host has, so the host decides.
+    Name,
+    /// A name followed by an opening bracket that is a function.
+    Function,
+    /// A name followed by an opening bracket that is no function.
+    UnknownFunction,
+    /// An operator, a bracket, a comma or a semicolon.
+    Mark,
+    /// Text that is not part of the language.
+    Unknown,
+}
+
+/// One stretch of an expression's text: where it starts and ends, counted
+/// in characters from 0, and what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+    pub kind: SpanKind,
+}
+
+/// `source` as the stretches an editor colors, in order. Text between them
+/// is space. This reads any text, wrong or unfinished: what the language
+/// has no word for is [`SpanKind::Unknown`].
+pub fn spans(source: &str) -> Vec<Span> {
+    let text: Vec<char> = source.chars().collect();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let character = text[at];
+        if character.is_whitespace() {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let kind = if character.is_ascii_digit() || character == '.' {
+            while at < text.len() && (text[at].is_ascii_digit() || text[at] == '.') {
+                at += 1;
+            }
+            // An exponent, as the parser reads it.
+            if at < text.len() && (text[at] == 'e' || text[at] == 'E') {
+                let mut end = at + 1;
+                if end < text.len() && (text[end] == '+' || text[end] == '-') {
+                    end += 1;
+                }
+                if end < text.len() && text[end].is_ascii_digit() {
+                    while end < text.len() && text[end].is_ascii_digit() {
+                        end += 1;
+                    }
+                    at = end;
+                }
+            }
+            SpanKind::Number
+        } else if character.is_alphabetic()
+            || character == '_'
+            || (character == '$' && text.get(at + 1).is_some_and(|next| next.is_alphabetic()))
+        {
+            at += 1;
+            while at < text.len()
+                && (text[at].is_alphanumeric() || matches!(text[at], '_' | '.' | '@'))
+            {
+                at += 1;
+            }
+            let name: String = text[start..at].iter().collect::<String>().to_lowercase();
+            let called = text[at..]
+                .iter()
+                .find(|next| !next.is_whitespace())
+                .is_some_and(|next| *next == '(');
+            match (called, is_function(&name)) {
+                (true, true) => SpanKind::Function,
+                (true, false) => SpanKind::UnknownFunction,
+                (false, _) => SpanKind::Name,
+            }
+        } else {
+            let rest: String = text[at..text.len().min(at + 2)].iter().collect();
+            match MARKS.iter().find(|mark| rest.starts_with(**mark)) {
+                Some(mark) => {
+                    at += mark.len();
+                    SpanKind::Mark
+                }
+                None => {
+                    at += 1;
+                    SpanKind::Unknown
+                }
+            }
+        };
+        spans.push(Span {
+            start,
+            end: at,
+            kind,
+        });
+    }
+    spans
+}
+
 fn is_function(name: &str) -> bool {
     OF_MANY.contains(&name) || FUNCTIONS.iter().any(|(known, _, _)| *known == name)
 }
@@ -1032,6 +1189,70 @@ mod tests {
         step.fit = Some([f32::NAN, 2.0]);
         assert_eq!(step.rescale(), [0.0, 1.0]);
         assert_eq!(step.unscaled().fit, None);
+    }
+
+    /// Every function the parser reads has help, and help is of no other.
+    #[test]
+    fn every_function_has_help() {
+        let helped: Vec<&str> = FUNCTION_HELP.iter().map(|help| help.name).collect();
+        let read: Vec<&str> = FUNCTIONS
+            .iter()
+            .map(|(name, _, _)| *name)
+            .chain(OF_MANY)
+            .collect();
+        for name in &read {
+            assert!(helped.contains(name), "{name} has no help");
+        }
+        assert_eq!(helped.len(), read.len());
+        // Each form reads as an expression, its values as inputs.
+        for help in FUNCTION_HELP {
+            let form = help.form.replace(", ...", "");
+            assert!(Expression::parse(&form).is_ok(), "{}", help.form);
+            assert!(help.form.starts_with(help.name));
+        }
+    }
+
+    #[test]
+    fn text_is_read_in_stretches_for_an_editor_to_color() {
+        let kinds = |source: &str| -> Vec<(String, SpanKind)> {
+            let text: Vec<char> = source.chars().collect();
+            spans(source)
+                .into_iter()
+                .map(|span| (text[span.start..span.end].iter().collect(), span.kind))
+                .collect()
+        };
+        use SpanKind::*;
+        let read = kinds("m = max(Ha, 1e-2) ^ ~$T; blur (m) # ha@stars <= .5");
+        let expected = [
+            ("m", Name),
+            ("=", Mark),
+            ("max", Function),
+            ("(", Mark),
+            ("Ha", Name),
+            (",", Mark),
+            ("1e-2", Number),
+            (")", Mark),
+            ("^", Mark),
+            ("~", Mark),
+            ("$T", Name),
+            (";", Mark),
+            ("blur", UnknownFunction),
+            ("(", Mark),
+            ("m", Name),
+            (")", Mark),
+            ("#", Unknown),
+            ("ha@stars", Name),
+            ("<=", Mark),
+            (".5", Number),
+        ];
+        assert_eq!(read.len(), expected.len(), "{read:?}");
+        for ((text, kind), (wanted, wanted_kind)) in read.iter().zip(expected) {
+            assert_eq!((text.as_str(), *kind), (wanted, wanted_kind));
+        }
+        // A function's name with no bracket is a name, and unfinished text
+        // is read as far as it goes.
+        assert_eq!(kinds("max + (")[0].1, Name);
+        assert!(spans("").is_empty());
     }
 
     #[test]
