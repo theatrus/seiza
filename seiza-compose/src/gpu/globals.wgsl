@@ -153,13 +153,15 @@ struct LayerHeal {
     matched_rows: vec4f,
 }
 
-// A mask computed at each pixel from one or two bands.
+// A mask computed at each pixel from up to four bands.
 struct ComputedMask {
     // x: the band, or -1 for none. y: a second band blended into it before
     // the stretch, or -1. z: how much of the second. w: the row of the
     // stretch table that holds the band's stretch.
     first: vec4f,
     second: vec4f,
+    third: vec4f,
+    fourth: vec4f,
     // x: 1 to raise the product to the power of 1 minus itself. y: 1 for
     // 1 minus the result. z: the power the shaped product is raised to.
     shape: vec4f,
@@ -168,6 +170,10 @@ struct ComputedMask {
     // smoothed before the strokes, as the standard deviation of a blur in
     // surface pixels; 0 is not at all.
     touch: vec4f,
+    // The mask's pixel math, in place of the product and its shape. x: its
+    // first step in `globals.programs`. y: how many steps it has, 0 for no
+    // pixel math. z: how many named values it keeps.
+    program: vec4f,
 }
 
 struct Globals {
@@ -218,6 +224,10 @@ struct Globals {
     // The viewport the passes draw in, in surface pixels: x, y, width and
     // height. `view` maps the picture to clip space within it.
     viewport: vec4f,
+    // The steps of every pixel math program, one after another. x: the
+    // step's number, as `pixel_math::Op::packed` in Rust gives it. y: the
+    // number, place or count it carries.
+    programs: array<vec4f, 256>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

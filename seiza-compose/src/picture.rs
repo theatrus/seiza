@@ -525,12 +525,17 @@ impl RangeMask {
     }
 }
 
-/// A mask computed at each pixel from one or two inputs: the product of
-/// their transferred samples, kept within 0 to 1, shaped, smoothed, with
-/// painted strokes added or taken away.
+/// A mask computed at each pixel from its inputs: the product of their
+/// transferred samples, or a pixel math expression of them, kept within 0
+/// to 1, shaped, smoothed, with painted strokes added or taken away.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedMask {
     pub reads: Vec<InputRead>,
+    /// A pixel math expression that is the mask before `reach`, in place
+    /// of the product and `power_of_inverse`. Its inputs are `reads`, in
+    /// the order of [`crate::pixel_math::Expression::inputs`]; a name with
+    /// no read is 0. A value that is not a number is 0.
+    pub expression: Option<std::sync::Arc<crate::pixel_math::Expression>>,
     /// Whether the product `p` becomes `p^(1-p)`, as Foraxx's blend factors
     /// are.
     pub power_of_inverse: bool,
@@ -550,10 +555,47 @@ pub struct ComputedMask {
 }
 
 impl ComputedMask {
+    /// The mask `expression` gives, with `reads` for its inputs in the
+    /// order it names them.
+    pub fn of_expression(
+        expression: crate::pixel_math::Expression,
+        reads: Vec<InputRead>,
+        smoothing: f32,
+    ) -> Self {
+        Self {
+            expression: Some(std::sync::Arc::new(expression)),
+            power_of_inverse: false,
+            ..Self::foraxx(reads, smoothing)
+        }
+    }
+
+    /// The mask's value before `reach` at a pixel where its reads give
+    /// `samples`. `work` is space for the expression.
+    pub(crate) fn shaped(&self, samples: &[f32], work: &mut Vec<f32>) -> f32 {
+        if let Some(expression) = &self.expression {
+            let value = expression.value(samples, work);
+            return if value.is_nan() {
+                0.0
+            } else {
+                value.clamp(0.0, 1.0)
+            };
+        }
+        let product = samples
+            .iter()
+            .fold(1.0_f32, |product, sample| product * sample)
+            .clamp(0.0, 1.0);
+        if self.power_of_inverse {
+            product.powf(1.0 - product)
+        } else {
+            product
+        }
+    }
+
     /// The mask of `reads`, shaped as Foraxx shapes a blend factor.
     pub fn foraxx(reads: Vec<InputRead>, smoothing: f32) -> Self {
         Self {
             reads,
+            expression: None,
             power_of_inverse: true,
             reach: 1.0,
             smoothing,

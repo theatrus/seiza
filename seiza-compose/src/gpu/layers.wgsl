@@ -285,10 +285,165 @@ fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
     return sample;
 }
 
-// A computed mask as its bands give it at a place in a tile: the product of
-// their stretched samples, shaped and raised to the mask's reach.
+fn truth(holds: bool) -> f32 {
+    if holds {
+        return 1.0;
+    }
+    return 0.0;
+}
+
+// The midtones transfer function of `x` with its midtones at `m`.
+fn program_midtones(m: f32, x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
+}
+
+// A pixel math program run on a pixel's inputs, as
+// `pixel_math::Expression::value` in Rust: `count` steps from `start` in
+// `globals.programs`, on a stack whose first `named` places are the
+// program's named values.
+fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 4>) -> f32 {
+    var stack: array<f32, 32>;
+    var given = inputs;
+    var top = named;
+    for (var at = start; at < start + count; at++) {
+        let step = globals.programs[at];
+        let code = i32(step.x);
+        let carried = i32(step.y);
+        if code == 0 {
+            stack[top] = step.y;
+            top += 1;
+        } else if code == 1 {
+            var sample = 0.0;
+            if carried < 4 {
+                sample = given[carried];
+            }
+            stack[top] = sample;
+            top += 1;
+        } else if code == 2 {
+            stack[top] = stack[carried];
+            top += 1;
+        } else if code == 3 {
+            top -= 1;
+            stack[carried] = stack[top];
+        } else if code >= 20 && code <= 23 {
+            // The least, the greatest, the sum or the mean of the top
+            // `carried` values.
+            let first = max(top - carried, named);
+            var value = stack[first];
+            for (var each = first + 1; each < top; each++) {
+                if code == 20 {
+                    value = min(value, stack[each]);
+                } else if code == 21 {
+                    value = max(value, stack[each]);
+                } else {
+                    value += stack[each];
+                }
+            }
+            if code == 23 {
+                value /= f32(max(top - first, 1));
+            }
+            top = first;
+            stack[top] = value;
+            top += 1;
+        } else if code >= 30 && code <= 32 {
+            let c = stack[top - 1];
+            let b = stack[top - 2];
+            let a = stack[top - 3];
+            top -= 3;
+            var value = 0.0;
+            if code == 30 {
+                if a != 0.0 {
+                    value = b;
+                } else {
+                    value = c;
+                }
+            } else if code == 31 {
+                value = min(max(a, b), c);
+            } else if c != b {
+                value = clamp((a - b) / (c - b), 0.0, 1.0);
+            }
+            stack[top] = value;
+            top += 1;
+        } else if (code >= 9 && code <= 11) || (code >= 24 && code <= 29) {
+            let a = stack[top - 1];
+            var value = 0.0;
+            switch code {
+                case 9 { value = -a; }
+                case 10 { value = 1.0 - a; }
+                case 11 { value = truth(a == 0.0); }
+                case 24 { value = abs(a); }
+                case 25 { value = sqrt(a); }
+                case 26 { value = exp(a); }
+                case 27 { value = log(a); }
+                case 28 { value = log(a) / log(10.0); }
+                default { value = log2(a); }
+            }
+            stack[top - 1] = value;
+        } else {
+            let b = stack[top - 1];
+            let a = stack[top - 2];
+            top -= 2;
+            var value = 0.0;
+            switch code {
+                case 4 { value = a + b; }
+                case 5 { value = a - b; }
+                case 6 { value = a * b; }
+                case 7 { value = a / b; }
+                case 8 { value = pow(a, b); }
+                case 12 { value = truth(a < b); }
+                case 13 { value = truth(a <= b); }
+                case 14 { value = truth(a > b); }
+                case 15 { value = truth(a >= b); }
+                case 16 { value = truth(a == b); }
+                case 17 { value = truth(a != b); }
+                case 18 { value = truth(a != 0.0 && b != 0.0); }
+                case 19 { value = truth(a != 0.0 || b != 0.0); }
+                default { value = program_midtones(a, b); }
+            }
+            stack[top] = value;
+            top += 1;
+        }
+    }
+    if top <= named {
+        return 0.0;
+    }
+    return stack[top - 1];
+}
+
+// One of a computed mask's bands, stretched, or `none` when the mask has no
+// such band.
+fn computed_read(uv: vec2f, read: vec4f, none: f32) -> f32 {
+    if read.x < 0.0 {
+        return none;
+    }
+    return stretched(band_sample(uv, read.x, read.y, read.z), read.w);
+}
+
+// A computed mask as its bands give it at a place in a tile: its pixel
+// math, or the product of their stretched samples, shaped; then raised to
+// the mask's reach.
 fn computed_shape(index: i32, uv: vec2f) -> f32 {
     let mask = globals.computed[index];
+    if mask.program.y > 0.5 {
+        let inputs = array<f32, 4>(
+            computed_read(uv, mask.first, 0.0),
+            computed_read(uv, mask.second, 0.0),
+            computed_read(uv, mask.third, 0.0),
+            computed_read(uv, mask.fourth, 0.0),
+        );
+        var value = run_program(i32(mask.program.x), i32(mask.program.y), i32(mask.program.z), inputs);
+        // A value that is not a number is 0, as on the CPU.
+        if !(value >= 0.0) {
+            value = 0.0;
+        }
+        return pow(min(value, 1.0), mask.shape.z);
+    }
     var product = 1.0;
     if mask.first.x >= 0.0 {
         product *= stretched(band_sample(uv, mask.first.x, mask.first.y, mask.first.z), mask.first.w);
@@ -296,6 +451,7 @@ fn computed_shape(index: i32, uv: vec2f) -> f32 {
     if mask.second.x >= 0.0 {
         product *= stretched(band_sample(uv, mask.second.x, mask.second.y, mask.second.z), mask.second.w);
     }
+    product *= computed_read(uv, mask.third, 1.0) * computed_read(uv, mask.fourth, 1.0);
     product = clamp(product, 0.0, 1.0);
     if mask.shape.x > 0.5 {
         product = pow(product, 1.0 - product);

@@ -682,21 +682,17 @@ fn computed_mask(
 ) -> Vec<f32> {
     let reads: Vec<Vec<f32>> = mask.reads.iter().map(read).collect();
     let mut weights = vec![1.0_f32; padded.pixels()];
+    let (mut samples, mut work) = (vec![0.0_f32; reads.len()], Vec::new());
     let mut shape: Vec<f32> = (0..padded.pixels())
         .map(|at| {
             if !covered[at] || reads.iter().any(|plane| !plane[at].is_finite()) {
                 weights[at] = 0.0;
                 return 0.0;
             }
-            let product = reads
-                .iter()
-                .fold(1.0_f32, |product, plane| product * plane[at])
-                .clamp(0.0, 1.0);
-            let shaped = if mask.power_of_inverse {
-                product.powf(1.0 - product)
-            } else {
-                product
-            };
+            for (sample, plane) in samples.iter_mut().zip(&reads) {
+                *sample = plane[at];
+            }
+            let shaped = mask.shaped(&samples, &mut work);
             if mask.reach == 1.0 {
                 shaped
             } else {

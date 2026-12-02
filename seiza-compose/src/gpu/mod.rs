@@ -43,6 +43,13 @@ pub const MAX_HEALS: usize = 16;
 pub const MAX_HEALED_LAYERS: usize = 4;
 /// The most computed masks one draw holds.
 pub const MAX_COMPUTED_MASKS: usize = 8;
+/// The most inputs one computed mask reads.
+pub const MAX_COMPUTED_READS: usize = 4;
+/// The floats of one computed mask: four for each read, then its shape,
+/// its touch-ups and its program.
+const COMPUTED_FLOATS: usize = 4 * MAX_COMPUTED_READS + 12;
+/// The most steps the pixel math programs of one draw have together.
+pub const MAX_PROGRAM_STEPS: usize = 256;
 /// The entries in one row of the stretch table.
 pub const STRETCH_TABLE_WIDTH: usize = 4096;
 /// The stretch table's rows for layers: one per transfer a layer or a
@@ -227,7 +234,10 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
 #[derive(Clone, Debug, Default)]
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
-    computed: Vec<([f32; 16], f32)>,
+    computed: Vec<([f32; COMPUTED_FLOATS], f32)>,
+    /// The steps of the pixel math programs the computed masks run, one
+    /// after another.
+    programs: Vec<[f32; 2]>,
     finish: Vec<([f32; FINISH_FLOATS], Option<[i64; 2]>)>,
     /// How many of [`Self::finish`] are the Finish stage's: the steps in
     /// the stack follow them.
@@ -1079,16 +1089,19 @@ impl GpuScene {
                 ));
                 scene.overflow = true;
             }
-            if mask.reads.len() > 2 {
-                scene
-                    .left_out
-                    .push(format!("computed mask {index}'s inputs past two"));
+            if mask.reads.len() > MAX_COMPUTED_READS {
+                scene.left_out.push(format!(
+                    "computed mask {index}'s inputs past {MAX_COMPUTED_READS}"
+                ));
             }
-            let mut slot = [0.0_f32; 16];
-            for (place, read) in [0, 4]
-                .into_iter()
-                .zip(mask.reads.iter().take(2).map(Some).chain([None, None]))
-            {
+            let mut slot = [0.0_f32; COMPUTED_FLOATS];
+            for (place, read) in (0..MAX_COMPUTED_READS).map(|read| 4 * read).zip(
+                mask.reads
+                    .iter()
+                    .take(MAX_COMPUTED_READS)
+                    .map(Some)
+                    .chain([None; MAX_COMPUTED_READS]),
+            ) {
                 let values = match read {
                     Some(read) => match row_of(&mut scene, read, false) {
                         Some(row) => {
@@ -1107,11 +1120,30 @@ impl GpuScene {
                 };
                 slot[place..place + 4].copy_from_slice(&values);
             }
-            slot[8] = if mask.power_of_inverse { 1.0 } else { 0.0 };
-            slot[9] = if mask.inverted { 1.0 } else { 0.0 };
-            slot[10] = mask.reach.clamp(0.05, 20.0);
-            slot[12] = mask_index(mask.added);
-            slot[13] = mask_index(mask.removed);
+            let shape = 4 * MAX_COMPUTED_READS;
+            slot[shape] = if mask.power_of_inverse { 1.0 } else { 0.0 };
+            slot[shape + 1] = if mask.inverted { 1.0 } else { 0.0 };
+            slot[shape + 2] = mask.reach.clamp(0.05, 20.0);
+            slot[shape + 4] = mask_index(mask.added);
+            slot[shape + 5] = mask_index(mask.removed);
+            // The mask's pixel math: where its program starts, how many
+            // steps it has, and how many named values it keeps.
+            if let Some(expression) = &mask.expression {
+                let steps = expression.ops();
+                if scene.programs.len() + steps.len() > MAX_PROGRAM_STEPS {
+                    scene.left_out.push(format!(
+                        "computed mask {index}'s pixel math, past the GPU's {MAX_PROGRAM_STEPS} steps"
+                    ));
+                    scene.overflow = true;
+                } else {
+                    slot[shape + 8] = scene.programs.len() as f32;
+                    slot[shape + 9] = steps.len() as f32;
+                    slot[shape + 10] = expression.named() as f32;
+                    scene
+                        .programs
+                        .extend(steps.iter().map(|step| step.packed()));
+                }
+            }
             scene.computed.push((slot, mask.smoothing.max(0.0)));
         }
         let mut healed_layers: Vec<usize> = Vec::new();
@@ -1523,7 +1555,7 @@ struct Globals {
     finish: [[f32; FINISH_FLOATS]; MAX_FINISH_STEPS],
     healed: [[f32; 4]; MAX_HEALED_LAYERS],
     heals: [[f32; HEAL_FLOATS]; MAX_HEALS],
-    computed: [[f32; 16]; MAX_COMPUTED_MASKS],
+    computed: [[f32; COMPUTED_FLOATS]; MAX_COMPUTED_MASKS],
     local: [f32; 4],
     area: [f32; 4],
     luma: [f32; 4],
@@ -1533,6 +1565,7 @@ struct Globals {
     to_lms: [[f32; 4]; 3],
     from_lms: [[f32; 4]; 3],
     viewport: [f32; 4],
+    programs: [[f32; 4]; MAX_PROGRAM_STEPS],
 }
 
 /// Where the picture sits in the area drawn.
@@ -2545,7 +2578,8 @@ impl GpuCompositor {
             finish: [[0.0; FINISH_FLOATS]; MAX_FINISH_STEPS],
             healed: [[-1.0, -1.0, 0.0, 0.0]; MAX_HEALED_LAYERS],
             heals: [[0.0; HEAL_FLOATS]; MAX_HEALS],
-            computed: [[0.0; 16]; MAX_COMPUTED_MASKS],
+            computed: [[0.0; COMPUTED_FLOATS]; MAX_COMPUTED_MASKS],
+            programs: [[0.0; 4]; MAX_PROGRAM_STEPS],
             local: [
                 scene.local.first().map_or(-1.0, |step| *step as f32),
                 window(crate::tone::LOCAL_RADIUS),
@@ -2581,7 +2615,10 @@ impl GpuCompositor {
         for (slot, (mask, smoothing)) in globals.computed.iter_mut().zip(&scene.computed) {
             *slot = *mask;
             // The blur's reach in drawn pixels.
-            slot[14] = (f64::from(*smoothing) * view.zoom) as f32;
+            slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(*smoothing) * view.zoom) as f32;
+        }
+        for (slot, step) in globals.programs.iter_mut().zip(&scene.programs) {
+            *slot = [step[0], step[1], 0.0, 0.0];
         }
         for (slot, healed) in globals.healed.iter_mut().zip(&scene.healed) {
             *slot = *healed;

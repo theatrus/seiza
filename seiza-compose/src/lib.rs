@@ -53,6 +53,7 @@ pub mod multiscale;
 mod narrowband_balance;
 mod osc;
 pub mod picture;
+pub mod pixel_math;
 pub mod render;
 pub mod roll_off;
 pub mod sharpen;

@@ -964,6 +964,90 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
     );
 }
 
+/// Computed masks written as pixel math, of one input, of three, with
+/// named values, functions and comparisons, smoothed or not: the GPU runs
+/// each mask's program as the CPU does. The first is Foraxx's blend factor
+/// and matches the mask made the built-in way.
+#[test]
+fn pixel_math_masks_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{ComputedMask, InputRead, Layer, Transfer, TransferStage};
+    use seiza_compose::pixel_math::Expression;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let masked = |computed: ComputedMask| Picture {
+        layers: vec![
+            Layer::added(read(1), [0.1, 0.5, 0.2]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(read(0), [0.9, 0.3, 0.1])
+            },
+        ],
+        computed: vec![computed],
+        ..Picture::default()
+    };
+    let of = |source: &str, reads: Vec<InputRead>, smoothing: f32| {
+        let expression = Expression::parse(source).unwrap();
+        assert_eq!(expression.inputs().len(), reads.len(), "{source}");
+        masked(ComputedMask::of_expression(expression, reads, smoothing))
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let built_in = masked(ComputedMask::foraxx(vec![read(0), read(2)], 0.0));
+    let cases = [
+        ("p = a * c; p ^ ~p", vec![read(0), read(2)], 0.0),
+        ("a ^ ~a", vec![read(0)], 3.0),
+        (
+            "m = max(a, b, c); n = mean(a, b, c); iif(m > 0.3, rescale(n, 0.1, 0.6), mtf(0.2, min(a, b)) / 2)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
+        (
+            "range(sqrt(abs(a - b)) + 0.25 * (c >= 0.2 && !(a < 0.05)), 0, 1)",
+            vec![read(0), read(1), read(2)],
+            2.0,
+        ),
+    ];
+    for (at, (source, reads, smoothing)) in cases.into_iter().enumerate() {
+        let picture = of(source, reads, smoothing);
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "{source}"
+        );
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{source}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{source}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        if at == 0 {
+            let (same, _) = both(&built_in, &images).unwrap();
+            let (mean, _, largest) = gap(&cpu, &same);
+            assert!(largest < 1e-6, "mean {mean:e}, max {largest:e}");
+        } else {
+            // The mask is not all 0 or all 1: it changes the picture.
+            let (plain, _) = both(&of("0 * a", vec![read(0)], 0.0), &images).unwrap();
+            let (moved, _, _) = gap(&cpu, &plain);
+            assert!(moved > 1e-3, "{source}: moved {moved:e}");
+        }
+    }
+}
+
 /// Multiscale steps, in the Finish stage and in the stack, in an HDR
 /// picture: the GPU measures each one's wide and fine windows in its own
 /// layer of the local textures, with the step's own half-widths, and maps
