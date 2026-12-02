@@ -1406,6 +1406,37 @@ test that a galaxy fails, before the banks are cut again:
 - No halo is taken around a point inside a known galaxy. In the banks, these
   are the made galaxies; at runtime, the catalogue galaxies.
 
+### Eighteenth run (planned): halos that are round (2026-12-02)
+
+The halo step now leaves a star alone in two cases:
+- **A lopsided ring.** Each ring is split into sectors and the plane is
+  fitted. If the second faintest sector holds under half the light of the
+  second brightest, the ring is lopsided. A star whose lopsided ring is over
+  10 times the noise gets no halo taken. On made images:
+  - a 3:1 galaxy is caught from 50 px out;
+  - a 2:1 galaxy from 69 px;
+  - a 1.5:1 galaxy from 114 px;
+  - round halos are never caught, even beside a sky that bends near the
+    image's edge.
+- **A star inside a known galaxy.** This covers round, face-on galaxies,
+  which the ring test can't catch. Known galaxies are:
+  - in the banks, the made galaxies brighter than the noise and the
+    catalogue's galaxies;
+  - at runtime, the catalogue's galaxies.
+
+When in doubt the step leaves a halo in, since a missed halo costs less than
+a carved galaxy. The banks are cut again as version 10. The check against
+version 8's validation windows:
+- Plain: v10 is worse than version 8 in 4 windows, worse than version 9 in
+  none, and better than version 9 in 18. The four are real halos taken about
+  1 noise too deep, as version 9 also did; the most any takes over
+  version 8 is 5.4 noise. Version 9's 21 galaxy cuts, up to 100 noise deep,
+  are gone.
+- Sharpened: v10 is worse than version 8 in no window.
+
+X38 is X35's recipe on the version 10 banks, plain and sharpened, on one
+GPU.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
