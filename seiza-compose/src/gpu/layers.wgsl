@@ -292,38 +292,53 @@ fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
     return sample;
 }
 
-// One of a computed mask's bands, stretched, or `none` when the mask has no
-// such band.
-fn computed_read(uv: vec2f, read: vec4f, none: f32, doc: vec2f) -> f32 {
-    if read.x < 0.0 {
-        return none;
-    }
-    // w holds the row of the band's stretch and, in the 256s, one more than
-    // the place of its layered stretch, which the row stops before.
-    let code = i32(read.w);
-    let value = stretched(band_sample(uv, read.x, read.y, read.z), f32(code % 256));
-    let at = code / 256 - 1;
-    if at < 0 {
-        return value;
-    }
-    return layered_at(value, at, doc, uv);
+// `list` with `value` at `place`, for a place from 0 to 3; any other place
+// leaves the list as it is. A list is filled this way in a loop, with no
+// write at a computed place: Direct3D's FXC compiler unrolls a loop that has
+// one, and then holds a copy of the loop's work for each time around.
+fn placed(list: vec4f, place: i32, value: f32) -> vec4f {
+    return select(list, vec4f(value), vec4<bool>(place == 0, place == 1, place == 2, place == 3));
 }
 
-// The eight reads of the computed slot `slot` at a place in a tile, an
-// unused read as 0. The list is made whole, with no write at a computed
-// place: see `run_program` in the globals.
-fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> array<f32, 8> {
-    let reads = globals.computed[slot].reads;
-    return array<f32, 8>(
-        computed_read(uv, reads[0], 0.0, doc),
-        computed_read(uv, reads[1], 0.0, doc),
-        computed_read(uv, reads[2], 0.0, doc),
-        computed_read(uv, reads[3], 0.0, doc),
-        computed_read(uv, reads[4], 0.0, doc),
-        computed_read(uv, reads[5], 0.0, doc),
-        computed_read(uv, reads[6], 0.0, doc),
-        computed_read(uv, reads[7], 0.0, doc),
-    );
+// What a computed slot reads at a place in a tile.
+struct Reads {
+    // The first four reads, an unused read as 0.
+    low: vec4f,
+    // The last four.
+    high: vec4f,
+    // The product of the reads in use, 1 with none.
+    product: f32,
+}
+
+// The eight reads of the computed slot `slot` at a place in a tile: each
+// band stretched, by its row and then by its layered stretch when it has
+// one. One loop reads them all, so the shader holds the layered stretch
+// once for each place that reads a slot. FXC copies a function into every
+// place that calls it, and eight copies here made a shader it could not
+// compile correctly.
+fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> Reads {
+    var low = vec4f(0.0);
+    var high = vec4f(0.0);
+    var product = 1.0;
+    for (var read = 0; read < 8; read++) {
+        let source = globals.computed[slot].reads[read];
+        if source.x < 0.0 {
+            continue;
+        }
+        // w holds the row of the band's stretch and, in the 256s, one more
+        // than the place of its layered stretch, which the row stops
+        // before.
+        let code = i32(source.w);
+        var value = stretched(band_sample(uv, source.x, source.y, source.z), f32(code % 256));
+        let at = code / 256 - 1;
+        if at >= 0 {
+            value = layered_at(value, at, doc, uv);
+        }
+        product *= value;
+        low = placed(low, read, value);
+        high = placed(high, read - 4, value);
+    }
+    return Reads(low, high, product);
 }
 
 // A computed mask as its bands give it at a place in a tile: its pixel
@@ -331,11 +346,12 @@ fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> array<f32, 8> {
 // the mask's reach.
 fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
     let mask = globals.computed[index];
+    let reads = computed_reads(index, uv, doc);
     if mask.program.y > 0.5 {
         // A mask has no picture beneath: those inputs are 0.
-        let reads = computed_reads(index, uv, doc);
         let inputs = array<f32, 12>(
-            reads[0], reads[1], reads[2], reads[3], reads[4], reads[5], reads[6], reads[7],
+            reads.low.x, reads.low.y, reads.low.z, reads.low.w,
+            reads.high.x, reads.high.y, reads.high.z, reads.high.w,
             0.0, 0.0, 0.0, 0.0,
         );
         var value = run_program(i32(mask.program.x), i32(mask.program.y), i32(mask.program.z), inputs);
@@ -345,10 +361,7 @@ fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
         }
         return pow(min(value, 1.0), mask.shape.z);
     }
-    var product = 1.0;
-    for (var read = 0; read < 8; read++) {
-        product *= computed_read(uv, globals.computed[index].reads[read], 1.0, doc);
-    }
+    var product = reads.product;
     product = clamp(product, 0.0, 1.0);
     if mask.shape.x > 0.5 {
         product = pow(product, 1.0 - product);
@@ -406,13 +419,18 @@ fn every_mask(values: array<f32, 8>) -> EveryMask {
 // The computed masks that are smoothed, one per target, before the blurs.
 @fragment
 fn computed_fragment(in: TileVertex) -> EveryMask {
-    var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // Each mask goes to its place with no write at a computed place: see
+    // `placed`.
+    var low = vec4f(0.0);
+    var high = vec4f(0.0);
     for (var index = 0; index < 8; index++) {
         if globals.computed[index].touch.z > 0.0 {
-            values[index] = computed_shape(index, in.uv, in.doc);
+            let value = computed_shape(index, in.uv, in.doc);
+            low = placed(low, index, value);
+            high = placed(high, index - 4, value);
         }
     }
-    return every_mask(values);
+    return every_mask(array<f32, 8>(low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w));
 }
 
 // One triangle over the whole target.
@@ -664,7 +682,11 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             // slot that holds its reads.
             var reads = array<f32, 8>();
             if step.kind.x > 12.5 && step.heal.x >= 0.0 {
-                reads = computed_reads(i32(step.heal.x), in.uv, in.doc);
+                let read = computed_reads(i32(step.heal.x), in.uv, in.doc);
+                reads = array<f32, 8>(
+                    read.low.x, read.low.y, read.low.z, read.low.w,
+                    read.high.x, read.high.y, read.high.z, read.high.w,
+                );
             }
             color = mix(color, step_with(color, step, reads), ranged);
             continue;
