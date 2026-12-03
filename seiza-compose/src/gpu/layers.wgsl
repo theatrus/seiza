@@ -610,8 +610,12 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         color = textureLoad(staged, pixel, 0).rgb;
         depth = i32(globals.outputs.y);
         flattened = i32(globals.outputs.z);
-        for (var level = 0; level < depth; level++) {
-            beneath[level] = textureLoad(staged_beneath, pixel, level, 0).rgb;
+        // Every level is visited and each is written by its own number,
+        // for Direct3D's FXC compiler: see `put` in the globals.
+        for (var level = 0; level < 5; level++) {
+            if level < depth {
+                beneath[level] = textureLoad(staged_beneath, pixel, level, 0).rgb;
+            }
         }
     }
     // The last band layer or group, which waits to be blended until its own
@@ -713,7 +717,15 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             if depth == 5 {
                 flattened += 1;
             } else {
-                beneath[depth] = color;
+                // Each level is written by its own number, for
+                // Direct3D's FXC compiler: see `put` in the globals.
+                switch depth {
+                    case 0 { beneath[0] = color; }
+                    case 1 { beneath[1] = color; }
+                    case 2 { beneath[2] = color; }
+                    case 3 { beneath[3] = color; }
+                    default { beneath[4] = color; }
+                }
                 depth += 1;
                 color = vec3f(0.0);
             }

@@ -774,6 +774,47 @@ fn program_midtones(m: f32, x: f32) -> f32 {
     return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
 }
 
+// Writes `value` at `place` of a pixel math stack. Each place is written
+// by its own number: Direct3D's FXC compiler unrolls a loop that writes
+// an array at a computed place, and cannot unroll a program's loop.
+fn put(stack: ptr<function, array<f32, 32>>, place: i32, value: f32) {
+    switch place {
+        case 0 { (*stack)[0] = value; }
+        case 1 { (*stack)[1] = value; }
+        case 2 { (*stack)[2] = value; }
+        case 3 { (*stack)[3] = value; }
+        case 4 { (*stack)[4] = value; }
+        case 5 { (*stack)[5] = value; }
+        case 6 { (*stack)[6] = value; }
+        case 7 { (*stack)[7] = value; }
+        case 8 { (*stack)[8] = value; }
+        case 9 { (*stack)[9] = value; }
+        case 10 { (*stack)[10] = value; }
+        case 11 { (*stack)[11] = value; }
+        case 12 { (*stack)[12] = value; }
+        case 13 { (*stack)[13] = value; }
+        case 14 { (*stack)[14] = value; }
+        case 15 { (*stack)[15] = value; }
+        case 16 { (*stack)[16] = value; }
+        case 17 { (*stack)[17] = value; }
+        case 18 { (*stack)[18] = value; }
+        case 19 { (*stack)[19] = value; }
+        case 20 { (*stack)[20] = value; }
+        case 21 { (*stack)[21] = value; }
+        case 22 { (*stack)[22] = value; }
+        case 23 { (*stack)[23] = value; }
+        case 24 { (*stack)[24] = value; }
+        case 25 { (*stack)[25] = value; }
+        case 26 { (*stack)[26] = value; }
+        case 27 { (*stack)[27] = value; }
+        case 28 { (*stack)[28] = value; }
+        case 29 { (*stack)[29] = value; }
+        case 30 { (*stack)[30] = value; }
+        case 31 { (*stack)[31] = value; }
+        default {}
+    }
+}
+
 // A pixel math program run on a pixel's inputs, as
 // `pixel_math::Expression::value` in Rust: `count` steps from `start` in
 // `globals.programs`, on a stack whose first `named` places are the
@@ -787,21 +828,21 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
         let code = i32(step.x);
         let carried = i32(step.y);
         if code == 0 {
-            stack[top] = step.y;
+            put(&stack, top, step.y);
             top += 1;
         } else if code == 1 {
             var sample = 0.0;
             if carried < 12 {
                 sample = given[carried];
             }
-            stack[top] = sample;
+            put(&stack, top, sample);
             top += 1;
         } else if code == 2 {
-            stack[top] = stack[carried];
+            put(&stack, top, stack[carried]);
             top += 1;
         } else if code == 3 {
             top -= 1;
-            stack[carried] = stack[top];
+            put(&stack, carried, stack[top]);
         } else if code >= 20 && code <= 23 {
             // The least, the greatest, the sum or the mean of the top
             // `carried` values.
@@ -820,7 +861,7 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
                 value /= f32(max(top - first, 1));
             }
             top = first;
-            stack[top] = value;
+            put(&stack, top, value);
             top += 1;
         } else if code >= 30 && code <= 32 {
             let c = stack[top - 1];
@@ -839,7 +880,7 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
             } else if c != b {
                 value = clamp((a - b) / (c - b), 0.0, 1.0);
             }
-            stack[top] = value;
+            put(&stack, top, value);
             top += 1;
         } else if (code >= 9 && code <= 11) || (code >= 24 && code <= 29) {
             let a = stack[top - 1];
@@ -855,7 +896,7 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
                 case 28 { value = log(a) / log(10.0); }
                 default { value = log2(a); }
             }
-            stack[top - 1] = value;
+            put(&stack, top - 1, value);
         } else {
             let b = stack[top - 1];
             let a = stack[top - 2];
@@ -877,7 +918,7 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
                 case 19 { value = truth(a != 0.0 || b != 0.0); }
                 default { value = program_midtones(a, b); }
             }
-            stack[top] = value;
+            put(&stack, top, value);
             top += 1;
         }
     }
