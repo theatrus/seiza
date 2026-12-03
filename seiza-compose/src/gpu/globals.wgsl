@@ -159,17 +159,14 @@ struct LayerHeal {
     matched_rows: vec4f,
 }
 
-// A mask computed at each pixel from up to four bands.
+// A mask computed at each pixel from up to eight bands.
 struct ComputedMask {
     // x: the band, or -1 for none. y: a second band blended into it before
     // the stretch, or -1. z: how much of the second. w: the row of the
     // stretch table that holds the band's stretch, plus 256 times one more
     // than the place of the band's layered stretch in `globals.layered`,
     // which the row then stops before.
-    first: vec4f,
-    second: vec4f,
-    third: vec4f,
-    fourth: vec4f,
+    reads: array<vec4f, 8>,
     // x: 1 to raise the product to the power of 1 minus itself. y: 1 for
     // 1 minus the result. z: the power the shaped product is raised to.
     shape: vec4f,
@@ -781,7 +778,7 @@ fn program_midtones(m: f32, x: f32) -> f32 {
 // `pixel_math::Expression::value` in Rust: `count` steps from `start` in
 // `globals.programs`, on a stack whose first `named` places are the
 // program's named values.
-fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 8>) -> f32 {
+fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f32 {
     var stack: array<f32, 32>;
     var given = inputs;
     var top = named;
@@ -794,7 +791,7 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 8>) -> f32
             top += 1;
         } else if code == 1 {
             var sample = 0.0;
-            if carried < 8 {
+            if carried < 12 {
                 sample = given[carried];
             }
             stack[top] = sample;
@@ -894,11 +891,16 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 8>) -> f32
 // blue from the step's three programs, whose inputs are `reads` in places 0
 // to 3, the picture beneath in places 4 to 6 and its luminance in place 7. A value that is not a
 // number is 0.
-fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 4>) -> vec3f {
-    let inputs = array<f32, 8>(
-        reads[0], reads[1], reads[2], reads[3], color.r, color.g, color.b,
-        dot(color, globals.luma.xyz),
-    );
+fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
+    // The reads, then the picture beneath and its luminance.
+    var inputs: array<f32, 12>;
+    for (var read = 0; read < 8; read++) {
+        inputs[read] = reads[read];
+    }
+    inputs[8] = color.r;
+    inputs[9] = color.g;
+    inputs[10] = color.b;
+    inputs[11] = dot(color, globals.luma.xyz);
     var out = vec3f(0.0);
     for (var channel = 0; channel < 3; channel++) {
         let program = step.color[channel];
@@ -920,7 +922,7 @@ fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 4>) -> vec3f {
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
     if step.kind.x > 12.5 {
         // Pixel math of the picture beneath alone.
-        return pixel_math(color, step, array<f32, 4>(0.0, 0.0, 0.0, 0.0));
+        return pixel_math(color, step, array<f32, 8>());
     }
     if step.kind.x > 11.5 {
         return roll_off(color, step);

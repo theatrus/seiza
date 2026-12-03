@@ -315,16 +315,11 @@ fn computed_read(uv: vec2f, read: vec4f, none: f32, doc: vec2f) -> f32 {
 fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
     let mask = globals.computed[index];
     if mask.program.y > 0.5 {
-        let inputs = array<f32, 8>(
-            computed_read(uv, mask.first, 0.0, doc),
-            computed_read(uv, mask.second, 0.0, doc),
-            computed_read(uv, mask.third, 0.0, doc),
-            computed_read(uv, mask.fourth, 0.0, doc),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        );
+        // A mask has no picture beneath: those inputs are 0.
+        var inputs: array<f32, 12>;
+        for (var read = 0; read < 8; read++) {
+            inputs[read] = computed_read(uv, globals.computed[index].reads[read], 0.0, doc);
+        }
         var value = run_program(i32(mask.program.x), i32(mask.program.y), i32(mask.program.z), inputs);
         // A value that is not a number is 0, as on the CPU.
         if !(value >= 0.0) {
@@ -333,8 +328,9 @@ fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
         return pow(min(value, 1.0), mask.shape.z);
     }
     var product = 1.0;
-    product *= computed_read(uv, mask.first, 1.0, doc) * computed_read(uv, mask.second, 1.0, doc);
-    product *= computed_read(uv, mask.third, 1.0, doc) * computed_read(uv, mask.fourth, 1.0, doc);
+    for (var read = 0; read < 8; read++) {
+        product *= computed_read(uv, globals.computed[index].reads[read], 1.0, doc);
+    }
     product = clamp(product, 0.0, 1.0);
     if mask.shape.x > 0.5 {
         product = pow(product, 1.0 - product);
@@ -645,13 +641,12 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             if step.kind.x > 12.5 && step.heal.x >= 0.0 {
                 // Pixel math that reads inputs, from the computed slot
                 // that holds its reads.
-                let reads = globals.computed[i32(step.heal.x)];
-                let worked = pixel_math(color, step, array<f32, 4>(
-                    computed_read(in.uv, reads.first, 0.0, in.doc),
-                    computed_read(in.uv, reads.second, 0.0, in.doc),
-                    computed_read(in.uv, reads.third, 0.0, in.doc),
-                    computed_read(in.uv, reads.fourth, 0.0, in.doc),
-                ));
+                let slot = i32(step.heal.x);
+                var reads: array<f32, 8>;
+                for (var read = 0; read < 8; read++) {
+                    reads[read] = computed_read(in.uv, globals.computed[slot].reads[read], 0.0, in.doc);
+                }
+                let worked = pixel_math(color, step, reads);
                 color = mix(color, worked, ranged);
                 continue;
             }

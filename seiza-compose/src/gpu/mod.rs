@@ -44,7 +44,7 @@ pub const MAX_HEALED_LAYERS: usize = 4;
 /// The most computed masks one draw holds.
 pub const MAX_COMPUTED_MASKS: usize = 8;
 /// The most inputs one computed mask reads.
-pub const MAX_COMPUTED_READS: usize = 4;
+pub const MAX_COMPUTED_READS: usize = 8;
 /// The floats of one computed mask: four for each read, then its shape,
 /// its touch-ups and its program.
 const COMPUTED_FLOATS: usize = 4 * MAX_COMPUTED_READS + 12;
@@ -1574,12 +1574,14 @@ impl GpuScene {
                                     let place = match sources.get(*input) {
                                         Some(crate::pixel_math::PixelSource::Read(read)) => *read,
                                         Some(crate::pixel_math::PixelSource::Beneath(channel)) => {
-                                            4 + channel
+                                            MAX_COMPUTED_READS + channel
                                         }
-                                        Some(crate::pixel_math::PixelSource::Luminance) => 7,
+                                        Some(crate::pixel_math::PixelSource::Luminance) => {
+                                            MAX_COMPUTED_READS + 3
+                                        }
                                         // A place the shader has no input at,
                                         // which reads as 0.
-                                        None => 8,
+                                        None => MAX_COMPUTED_READS + 4,
                                     };
                                     [1.0, place as f32]
                                 }

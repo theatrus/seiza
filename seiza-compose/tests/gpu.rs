@@ -986,6 +986,18 @@ fn pixel_math_masks_match_the_cpu() {
             })]),
         )
     };
+    // An input read with another curve, so a mask has more reads than the
+    // test has inputs.
+    let read_with = |input: usize, midtone: f64| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone,
+                highlights: 1.0,
+            })]),
+        )
+    };
     let masked = |computed: ComputedMask| Picture {
         layers: vec![
             Layer::added(read(1), [0.1, 0.5, 0.2]),
@@ -1016,6 +1028,21 @@ fn pixel_math_masks_match_the_cpu() {
             "range(sqrt(abs(a - b)) + 0.25 * (c >= 0.2 && !(a < 0.05)), 0, 1)",
             vec![read(0), read(1), read(2)],
             2.0,
+        ),
+        // Eight reads, the most a mask has.
+        (
+            "p = a * b * c; q = max(d, e, f); iif(g > h, p ^ ~q, mean(a, d, g, h)) + 0.1 * (e - f)",
+            vec![
+                read(0),
+                read(1),
+                read(2),
+                read_with(0, 0.1),
+                read_with(1, 0.1),
+                read_with(2, 0.1),
+                read_with(0, 0.4),
+                read_with(1, 0.5),
+            ],
+            0.0,
         ),
     ];
     for (at, (source, reads, smoothing)) in cases.into_iter().enumerate() {
