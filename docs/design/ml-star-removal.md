@@ -1434,8 +1434,41 @@ version 8's validation windows:
   are gone.
 - Sharpened: v10 is worse than version 8 in no window.
 
-X38 is X35's recipe on the version 10 banks, plain and sharpened, on one
-GPU.
+The four windows had two causes, found by rebuilding them with the halo
+step logged star by star:
+- **Stars on a nebula with no halo of their own.** The nebula stood 2 to
+  10 times the noise over the plane of the far sky. The strength test was
+  read before the sky past the halo was taken off, so these stars passed it
+  on the nebula alone. The step then took the nebula's small rise near them,
+  1 to 3 times the noise.
+- **Nebula on one side of a real halo.** A ring's light is the fitted mean
+  of its sectors, so the nebula's sectors raised it, by 1.8 times the noise
+  from 30 to 70 px.
+
+Two changes fix both:
+- The strength is read over the sky past the halo.
+- A ring's halo is at most its second faintest sector, plus 0.15 of the
+  noise and 1% of the light. Each sector is read over its own sky past the
+  halo, so a sky that bends near the edge cancels out. A steep halo's
+  sectors differ by about 0.2 of the noise, by how pixels fall in them;
+  the small allowance covers that.
+
+On 18 validation images rebuilt this way, with 3,052 stars bright enough to
+have a halo taken:
+- **Version 10 took a halo about 80 stars; the new step takes one about 3.**
+  Most of the 80 had no halo left at all, and version 10 took up to 5.7
+  times the noise near them.
+- **Around those 80 stars, from 30 to 200 px, the light left falls from
+  0.58 to 0.17 of the noise on average.** It is better about 40 stars and
+  worse about 13. The 13 are real halos now left in, such as one of 1.5
+  times the noise at 48 px. They are now under the strength bar of 3 times
+  the noise.
+- **Lowering the bar to 2 or 1.5 gains little.** The light left falls to
+  0.16 of the noise, but those bars take halos of 1 to 2 times the noise
+  about stars that have none. The bar stays at 3.
+
+The banks are cut again as version 11. X38 is X35's recipe on the version 11
+banks, plain and sharpened, on one GPU.
 
 ### Galaxies
 
