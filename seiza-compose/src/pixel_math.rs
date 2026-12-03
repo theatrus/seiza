@@ -566,10 +566,13 @@ impl PixelMath {
 }
 
 /// The expression of Foraxx's blend factor of `inputs`: their product
-/// raised to the power of 1 minus itself, which lifts faint signal.
+/// raised to the power of 1 minus itself, which lifts faint signal. With
+/// no inputs it is `1`, which a product of nothing raised so is.
 pub fn power_of_inverse(inputs: &[&str]) -> String {
     let product = inputs.join(" * ");
-    if inputs.len() == 1 {
+    if inputs.is_empty() {
+        "1".to_string()
+    } else if inputs.len() == 1 {
         format!("{product} ^ ~{product}")
     } else {
         format!("p = {product};\np ^ ~p")
@@ -1177,6 +1180,9 @@ mod tests {
     #[test]
     fn foraxx_s_blend_factor_is_an_expression() {
         let shaped = |product: f32| product.powf(1.0 - product);
+        // With no inputs it still reads, as 1.
+        let none = Expression::parse(&power_of_inverse(&[])).unwrap();
+        assert_eq!(none.value(&[], &mut Vec::new()), 1.0);
         let one = Expression::parse(&power_of_inverse(&["oiii"])).unwrap();
         let two = Expression::parse(&power_of_inverse(&["ha", "oiii"])).unwrap();
         assert_eq!(one.inputs(), ["oiii"]);

@@ -941,8 +941,8 @@ fn program_number(program: vec4f, inputs: array<f32, 12>) -> f32 {
 
 // A pixel math step, as `PixelMath::apply` in Rust: the new red, green and
 // blue from the step's three programs, whose inputs are `reads` in places 0
-// to 3, the picture beneath in places 4 to 6 and its luminance in place 7. A value that is not a
-// number is 0.
+// to 7, the picture beneath in places 8 to 10 and its luminance in place
+// 11. A value that is not a number is 0.
 fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     // The reads, then the picture beneath and its luminance. The inputs
     // and the three results are made whole, with no write at a computed

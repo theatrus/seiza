@@ -1539,8 +1539,9 @@ impl GpuScene {
                 self.math_reads = -1.0;
                 // Each channel's program: where it starts, how many steps
                 // it has and how many named values it keeps. A program's
-                // inputs are places 0 to 3 for the reads and 4 to 6 for the
-                // red, green and blue beneath.
+                // inputs are the reads in the first `MAX_COMPUTED_READS`
+                // places, then the red, green and blue beneath and their
+                // luminance.
                 let steps: usize = step
                     .channels
                     .iter()
