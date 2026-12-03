@@ -82,8 +82,10 @@ from .store import Store
 # as real ones (`HALO_BETA`). 9: the fit's estimate takes out bright stars'
 # halos as far as they are measured on the image (`starless_sky.haloed`).
 # 10: no halo taken where it is not round, nor about a star within a galaxy,
-# made (`HALO_FREE_GALAXY`) or catalogued.
-BANK_VERSION = 10
+# made (`HALO_FREE_GALAXY`) or catalogued. 11: a halo strong over the sky
+# past it, and no brighter than its faint sectors (a nebula about a star is
+# not its halo).
+BANK_VERSION = 11
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s

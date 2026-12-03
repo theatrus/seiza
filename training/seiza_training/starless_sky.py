@@ -228,6 +228,21 @@ WING_REACH = 512
 # either, cut discs up to 100 times the noise deep into 21 of the 560
 # validation windows, each a large made galaxy with a source on its
 # nucleus.)
+#
+# Nor is a nebula about a star its halo. A star must stand `HALO_STRONG`
+# times its noise on the ring `HALO_STRONG_AT` px out over the sky past its
+# halo, not only over the plane: on a nebula brighter than the sky far off,
+# a star with no halo of its own passed on the nebula alone. And a halo,
+# being round, holds no more in a ring than its faintest sector but
+# `HALO_ROUND_MISS`, each sector read over its own sky past the halo (so a
+# sky that bends lowers it there as much as in the halo), with
+# `HALO_LOW_SLACK` of the noise and `HALO_LOW_SHARE` of its light to spare
+# (a steep halo's sectors differ by that much, by which pixels fall in
+# them), wherever `HALO_LOW` sectors are read: what the other sectors hold
+# over it, a nebula on some sides of the star, is the sky's. (Version 10's
+# banks, without either, took real halos about the noise too deep beside
+# nebulae, and took a halo of up to 3 times the noise about stars on a
+# bright nebula that had none.)
 HALO_FLUX = 20000.0
 HALO_BINS = 24
 HALO_REACH = 768
@@ -245,6 +260,9 @@ HALO_FINE = 64.0
 HALO_ROUND = 0.5
 HALO_ROUND_MISS = 1
 HALO_ROUND_STRONG = 10.0
+HALO_LOW = GLOW_SECTORS // 2
+HALO_LOW_SLACK = 0.15
+HALO_LOW_SHARE = 0.01
 
 # The photon term is read from pixels where the stars' model is over this
 # many times the sky's noise, from `PHOTON_PIXELS` of them at least, in
@@ -503,12 +521,14 @@ def sector_cells(values: np.ndarray, dx: np.ndarray, dy: np.ndarray, edges: np.n
 
 
 def halo_rings(sky: np.ndarray, x: float, y: float, start: float,
-               edges: np.ndarray) -> tuple[np.ndarray, float, float, np.ndarray] | None:
+               edges: np.ndarray) -> tuple[np.ndarray, float, float, np.ndarray, np.ndarray] | None:
     """What is left about (x, y) in `sky` on the rings of `edges` (`HALO_*`):
     each ring's light over the plane fitted to the sky about it (NaN where
     nothing is read), the plane's level, how far it slopes across
-    `HALO_SKY`'s outer edge, and whether each ring is lopsided (not round);
-    None where the sky about it cannot be read."""
+    `HALO_SKY`'s outer edge, each lopsided (not round) ring's fitted light
+    (0 for a round one), and each ring's sectors' light over the plane
+    (rings by `GLOW_SECTORS`, NaN where none); None where the sky about it
+    cannot be read."""
     if not (0 < start < HALO_REACH):
         return None
     height, width = sky.shape
@@ -572,32 +592,62 @@ def halo_rings(sky: np.ndarray, x: float, y: float, start: float,
     # as many (a halo's sectors all hold about the same light; a galaxy's
     # along its axis far more than across it).
     over_plane = light_read - design[:, rings:] @ solved[rings:]
-    lopsided = np.zeros(rings, dtype=bool)
+    uneven = np.zeros(rings)
     for index in range(rings):
         values = np.sort(over_plane[ring == index])
-        if len(values) >= GLOW_SECTORS - HALO_ROUND_MISS:
+        if held[index] and len(values) >= GLOW_SECTORS - HALO_ROUND_MISS:
             high = values[-1 - HALO_ROUND_MISS]
-            lopsided[index] = high > 0 and values[HALO_ROUND_MISS] < HALO_ROUND * high
-    return light, solved[rings], float(np.hypot(solved[rings + 1], solved[rings + 2])), lopsided
+            if high > 0 and values[HALO_ROUND_MISS] < HALO_ROUND * high:
+                uneven[index] = light[index]
+    # Each sector's light over the plane, ring by ring (NaN where none).
+    sector = (((np.arctan2(down, along) + np.pi) / (2 * np.pi) * GLOW_SECTORS).astype(int)) % GLOW_SECTORS
+    sectors = np.full((rings, GLOW_SECTORS), np.nan)
+    inner = ring < rings
+    sectors[ring[inner], sector[inner]] = over_plane[inner]
+    return light, solved[rings], float(np.hypot(solved[rings + 1], solved[rings + 2])), uneven, sectors
 
 
 def halo_profile(sky: np.ndarray, x: float, y: float, start: float,
-                 edges: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+                 edges: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
     """The light left about (x, y) in `sky` on the rings of `edges` over the
     plane fitted to the sky about it (`HALO_*`), a ring nothing was read on
-    taking its neighbours' light, NaN past the last ring read, and whether
-    each ring is lopsided (`halo_rings`); None where the sky about it cannot
-    be read."""
+    taking its neighbours' light, NaN past the last ring read; each
+    lopsided ring's fitted light and each ring's sectors' light
+    (`halo_rings`); None where the sky about it cannot be read."""
     found = halo_rings(sky, x, y, start, edges)
     if found is None:
         return None
-    light, lopsided = found[0], found[3]
+    light, uneven, sectors = found[0], found[3], found[4]
     held = np.isfinite(light)
     if not held.any():
         return None
     read = np.nonzero(held)[0]
     light = np.interp(np.arange(len(light)), read, light[read])
-    return np.where(np.arange(len(light)) > read[-1], np.nan, light), lopsided & held
+    return np.where(np.arange(len(light)) > read[-1], np.nan, light), uneven, sectors
+
+
+def halo_bounded(raw: np.ndarray, sectors: np.ndarray, around: np.ndarray | None, floor: float) -> np.ndarray:
+    """A halo's light ring by ring: `raw` over the sky past the halo (the
+    median of the rings `around`), and no more than the faintest sector but
+    `HALO_ROUND_MISS` over that sector's own sky past the halo, with
+    `HALO_LOW_SLACK` of `floor` and `HALO_LOW_SHARE` of its light to spare,
+    where `HALO_LOW` sectors are read: a halo is round, so what the other
+    sectors hold over it is the sky's, and a sky that bends lowers a sector
+    past the halo as much as in it."""
+    if around is None or not around.any():
+        return raw.copy()
+    level = float(np.median(raw[around]))
+    sector_level = np.full(GLOW_SECTORS, level)
+    for index in range(GLOW_SECTORS):
+        past = sectors[around, index]
+        past = past[np.isfinite(past)]
+        if len(past):
+            sector_level[index] = float(np.median(past))
+    over = np.sort(sectors - sector_level[None, :], axis=1)
+    counted = np.isfinite(sectors).sum(axis=1)
+    faint = over[:, HALO_ROUND_MISS]
+    low = np.where(counted >= HALO_LOW, faint + HALO_LOW_SLACK * floor + HALO_LOW_SHARE * np.abs(faint), np.inf)
+    return np.minimum(raw - level, low)
 
 
 def halo_edges(start: float) -> np.ndarray:
@@ -651,22 +701,27 @@ def haloed(sky: np.ndarray, model: np.ndarray, fitted: Sequence[Any], field: Any
         floor = local_noise(noise, st.x, st.y, int(HALO_STRONG_AT))
         if profile is None:
             continue
-        raw, uneven = profile
+        raw, uneven, sectors = profile
         if not raw[strong_ring] >= HALO_STRONG * floor:
             continue
         # Not round: a strong ring whose sectors differ too much.
-        if np.any((np.nan_to_num(raw) > HALO_ROUND_STRONG * floor) & uneven):
+        if np.any(uneven > HALO_ROUND_STRONG * floor):
             continue
         # The sky under the halo: the light just past where it ends, found
         # in turn with where it ends.
-        level = 0.0
+        around = None
         for _ in range(HALO_ROUNDS):
-            light, over = halo_reach(raw - level, middles, floor)
-            around = (middles >= edges[over]) & (middles < HALO_AROUND * edges[over]) & np.isfinite(raw)
-            if not around.any():
+            light, over = halo_reach(halo_bounded(raw, sectors, around, floor), middles, floor)
+            now = (middles >= edges[over]) & (middles < HALO_AROUND * edges[over]) & np.isfinite(raw)
+            if not now.any():
                 break
-            level = float(np.median(raw[around]))
-        light, over = halo_reach(raw - level, middles, floor)
+            around = now
+        bounded = halo_bounded(raw, sectors, around, floor)
+        # Strong over that sky, not only over the plane: a star on a nebula
+        # brighter than the sky far off is not a halo.
+        if not bounded[strong_ring] >= HALO_STRONG * floor:
+            continue
+        light, over = halo_reach(bounded, middles, floor)
         if not over:
             continue
         reach = float(edges[over])
