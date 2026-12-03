@@ -26,6 +26,9 @@
 //! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
 //!   finishing steps too: Temperature and Tint, and a sharpening of the
 //!   luminance.
+//! - [`roll_off::RollOff`] is a finishing step that brings values above a
+//!   knee under the picture's peak with each pixel's color kept, where a
+//!   host would clip them.
 //! - [`picture::LinearGradient`] and [`picture::RadialGradient`] are parts
 //!   of a painted mask, beside brush strokes.
 //!
@@ -50,7 +53,9 @@ pub mod multiscale;
 mod narrowband_balance;
 mod osc;
 pub mod picture;
+pub mod pixel_math;
 pub mod render;
+pub mod roll_off;
 pub mod sharpen;
 pub mod space;
 pub mod spectral;
@@ -67,7 +72,7 @@ pub use seiza_stacking::{Error, LinearImage, ReferenceRegion};
 /// The release of this crate whose composition output a build reproduces.
 /// It moves to the next minor version when a change alters any output, and
 /// `tests/output_version.rs` holds it to recorded results.
-pub const OUTPUT_VERSION: &str = "0.3.0";
+pub const OUTPUT_VERSION: &str = "0.5.0";
 
 pub use color::{
     ColorComposition, ColorNormalization, ColorOptions, ColorTransfer, ForaxxOptions,
@@ -81,7 +86,7 @@ pub use color_calibration::{
     ColorReferenceStar, ColorStarMeasurement, GaiaColorSource, GaiaColors, GaiaSpectra,
     SOLAR_BP_RP, SPECTRUM_MATCH_ARCSEC, apply_color_gains, calibrate_and_stretch, calibrate_color,
     calibrate_color_image, identify_sources, neutralize_clipped, place_gaia_sources,
-    spectra_from_catalog, transform_wcs,
+    recolor_clipped, spectra_from_catalog, transform_wcs,
 };
 pub use crop::{
     ChannelCoverage, ChannelSamples, ColorCrop, CropReport, covered_region, crop_report,

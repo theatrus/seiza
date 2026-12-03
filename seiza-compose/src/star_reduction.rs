@@ -108,6 +108,17 @@ impl StarPatches {
         }
     }
 
+    /// Which star the sample at `at` belongs to, counted from 0 up to
+    /// [`Self::len`], or `None` for a sample of no star or past the plane.
+    /// A host reads it to treat a star as one thing, as when it gives a
+    /// star one colour.
+    pub fn star_at(&self, at: usize) -> Option<usize> {
+        match self.labels.get(at) {
+            Some(0) | None => None,
+            Some(label) => Some(*label as usize - 1),
+        }
+    }
+
     /// How many stars were found.
     pub fn len(&self) -> usize {
         self.patches.len()
@@ -219,6 +230,23 @@ fn star_floor(brightest: &[f32]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_at_names_the_star_of_each_sample() {
+        // Two stars on a dark plane, three samples apart.
+        let (width, height) = (9, 3);
+        let mut plane = vec![0.0_f32; width * height];
+        plane[width + 1] = 0.9;
+        plane[width + 2] = 0.5;
+        plane[width + 6] = 0.8;
+        let patches = StarPatches::find(&plane, width, height);
+        assert_eq!(patches.len(), 2);
+        let (first, second) = (patches.star_at(width + 1), patches.star_at(width + 6));
+        assert!(first.is_some() && second.is_some() && first != second);
+        assert_eq!(patches.star_at(width + 2), first);
+        assert_eq!(patches.star_at(0), None);
+        assert_eq!(patches.star_at(width * height), None);
+    }
 
     /// A round star of `peak` at (`cx`, `cy`) with a Gaussian profile of
     /// `sigma` pixels, added into `plane`.

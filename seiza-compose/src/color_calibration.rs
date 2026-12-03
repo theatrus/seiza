@@ -497,6 +497,138 @@ pub fn neutralize_clipped(image: &mut LinearImage, clipped: &LinearImage) -> Res
     Ok(())
 }
 
+/// Give the pixels a stack's clipped raw samples reached the colour of the
+/// unclipped light around them, where [`neutralize_clipped`] renders them
+/// neutral. Run it after calibration, on the calibrated image.
+///
+/// A clipped sample records only that the sky was at least that bright, so
+/// a clipped core has no colour of its own: the stack leaves it at a
+/// different level in each channel, which colour calibration's gains tint.
+/// Rendered neutral, every star bright enough to clip is white in the
+/// middle, whatever its colour. The star's own light just outside the core
+/// did not clip, and has the star's colour. So each clipped pixel looks
+/// outward in eight directions for the first pixel the map does not mark,
+/// up to [`CLIPPED_REACH`] map pixels away, and takes the mean of what it
+/// finds: each one's channels over its brightest. The pixel keeps its
+/// brightest channel's level and takes that colour, by the same smooth step
+/// of its feathered clipped fraction as [`neutralize_clipped`] uses.
+///
+/// A pixel that finds no unclipped light in any direction, as in the
+/// middle of a clipped area wider than the reach, is rendered neutral. So
+/// is one whose surroundings are not brighter than nothing. `clipped`, the
+/// pixels left alone and the errors are as for [`neutralize_clipped`].
+pub fn recolor_clipped(image: &mut LinearImage, clipped: &LinearImage) -> Result<()> {
+    if image.channels != 3 {
+        return Err(Error::Color(
+            "only an RGB image's clipped pixels can be given a colour".into(),
+        ));
+    }
+    if clipped.channels != 1
+        || clipped.width == 0
+        || clipped.height == 0
+        || !image.width.is_multiple_of(clipped.width)
+        || !image.height.is_multiple_of(clipped.height)
+    {
+        return Err(Error::Color(format!(
+            "a {}x{} clipped map does not fit a {}x{} image",
+            clipped.width, clipped.height, image.width, image.height
+        )));
+    }
+    let (x_scale, y_scale) = (image.width / clipped.width, image.height / clipped.height);
+    let (map_width, map_height) = (clipped.width, clipped.height);
+    let (start, end) = CLIPPED_FADE;
+    let feathered = feathered(clipped);
+    let weight_at = |at: usize| {
+        let t = ((feathered[at] - start) / (end - start)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // The image pixel in the middle of a map pixel, with every sample
+    // finite, or none.
+    let width = image.width;
+    let source = &image.data;
+    let sample = |map_x: usize, map_y: usize| -> Option<[f32; 3]> {
+        let (x, y) = (map_x * x_scale + x_scale / 2, map_y * y_scale + y_scale / 2);
+        let at = (y * width + x) * 3;
+        let pixel = [source[at], source[at + 1], source[at + 2]];
+        pixel.iter().all(|value| value.is_finite()).then_some(pixel)
+    };
+    // Each marked map pixel's colour: its channels as shares of its
+    // brightest, from the unclipped light around it. `None` is neutral.
+    const DIRECTIONS: [(isize, isize); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    // Few map pixels are marked, so their colours are worked out first,
+    // from the image as it was, and the image is changed afterwards.
+    let marked: Vec<(usize, f32, [f32; 3])> = (0..map_width * map_height)
+        .into_par_iter()
+        .filter_map(|at| {
+            let weight = weight_at(at);
+            if weight <= 0.0 || !clipped.data[at].is_finite() {
+                return None;
+            }
+            let (x, y) = ((at % map_width) as isize, (at / map_width) as isize);
+            let (mut sum, mut found) = ([0.0_f64; 3], 0_u32);
+            for (dx, dy) in DIRECTIONS {
+                for step in 1..=CLIPPED_REACH as isize {
+                    let (px, py) = (x + dx * step, y + dy * step);
+                    if px < 0 || py < 0 || px >= map_width as isize || py >= map_height as isize {
+                        break;
+                    }
+                    let other = py as usize * map_width + px as usize;
+                    if weight_at(other) > 0.0 {
+                        continue;
+                    }
+                    if let Some(pixel) = sample(px as usize, py as usize) {
+                        let top = pixel.iter().copied().fold(f32::MIN, f32::max);
+                        if top > 0.0 {
+                            for (sum, value) in sum.iter_mut().zip(pixel) {
+                                *sum += f64::from(value.max(0.0) / top);
+                            }
+                            found += 1;
+                        }
+                    }
+                    break;
+                }
+            }
+            let top = sum.iter().copied().fold(0.0_f64, f64::max);
+            let colour = if found > 0 && top > 0.0 {
+                sum.map(|share| (share / top) as f32)
+            } else {
+                [1.0; 3]
+            };
+            Some((at, weight, colour))
+        })
+        .collect();
+    for (at, weight, colour) in marked {
+        let (map_x, map_y) = (at % map_width, at / map_width);
+        for y in map_y * y_scale..(map_y + 1) * y_scale {
+            for x in map_x * x_scale..(map_x + 1) * x_scale {
+                let pixel = &mut image.data[(y * width + x) * 3..][..3];
+                if pixel.iter().any(|value| !value.is_finite()) {
+                    continue;
+                }
+                let top = pixel.iter().copied().fold(f32::MIN, f32::max);
+                for (value, share) in pixel.iter_mut().zip(colour) {
+                    *value += weight * (top * share - *value);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How far, in map pixels, [`recolor_clipped`] looks from a clipped pixel
+/// for unclipped light: wider than the clipped core of any but the
+/// brightest stars of a field.
+const CLIPPED_REACH: usize = 48;
+
 /// The clipped fractions over which [`neutralize_clipped`] fades a pixel to
 /// neutral: none at or below the first, all the way from the second. A
 /// clipped core reaches every frame; a pixel a few frames clipped in, at a
@@ -1110,7 +1242,7 @@ pub fn calibrate_and_stretch(
 ) -> Result<CalibratedStretch> {
     let calibration = calibrate_color_image(&mut image, wcs, gaia, options);
     if let Some(clipped) = clipped {
-        neutralize_clipped(&mut image, clipped)?;
+        recolor_clipped(&mut image, clipped)?;
     }
     let mut linked_stages = Vec::new();
     let relinked;
@@ -2049,6 +2181,73 @@ mod tests {
         let mut mono = LinearImage::new(1, 1, 1, vec![1.0]).unwrap();
         assert!(
             neutralize_clipped(&mut mono, &LinearImage::new(1, 1, 1, vec![1.0]).unwrap()).is_err()
+        );
+    }
+
+    /// A clipped core takes the colour of the unclipped light around it and
+    /// keeps its brightest channel's level; the light around it is left as
+    /// it was. A clipped area with nothing unclipped in reach is neutral.
+    #[test]
+    fn recolor_clipped_gives_a_core_the_colour_of_its_halo() {
+        let (width, height) = (41, 41);
+        // An orange star: a core clipped flat, tinted by gains, in a halo
+        // twice as red as it is blue.
+        let halo = [600.0_f32, 450.0, 300.0];
+        let core = [900.0_f32, 1000.0, 980.0];
+        let sky = [10.0_f32, 12.0, 11.0];
+        let mut data = Vec::with_capacity(width * height * 3);
+        let mut marks = vec![0.0_f32; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let distance = (x as f32 - 20.0).hypot(y as f32 - 20.0);
+                data.extend(if distance <= 3.0 {
+                    marks[y * width + x] = 1.0;
+                    core
+                } else if distance <= 12.0 {
+                    halo
+                } else {
+                    sky
+                });
+            }
+        }
+        let mut image = LinearImage::new(width, height, 3, data.clone()).unwrap();
+        let map = LinearImage::new(width, height, 1, marks).unwrap();
+        recolor_clipped(&mut image, &map).unwrap();
+        let at = |image: &LinearImage, x: usize, y: usize| {
+            let at = (y * width + x) * 3;
+            [image.data[at], image.data[at + 1], image.data[at + 2]]
+        };
+        // The core's middle: as bright as it was, in the halo's colour.
+        let middle = at(&image, 20, 20);
+        assert!((middle[0] - 1000.0).abs() < 1e-2, "{middle:?}");
+        assert!((middle[1] - 750.0).abs() < 1e-2, "{middle:?}");
+        assert!((middle[2] - 500.0).abs() < 1e-2, "{middle:?}");
+        // The halo beyond the feather and the sky are as they were.
+        assert_eq!(at(&image, 30, 20), halo);
+        assert_eq!(at(&image, 2, 2), sky);
+        // Neutral, the same core is white.
+        let mut neutral = LinearImage::new(width, height, 3, data).unwrap();
+        neutralize_clipped(&mut neutral, &map).unwrap();
+        assert_eq!(at(&neutral, 20, 20), [1000.0; 3]);
+
+        // Clipped from edge to edge: nothing unclipped to read, so neutral.
+        let mut image = LinearImage::new(4, 4, 3, core.repeat(16)).unwrap();
+        let map = LinearImage::new(4, 4, 1, vec![1.0; 16]).unwrap();
+        recolor_clipped(&mut image, &map).unwrap();
+        assert!(image.data.iter().all(|&value| value == 1000.0));
+
+        // The map must fit, and the image be RGB, as for the neutral one.
+        let mut image = LinearImage::new(3, 1, 3, vec![1.0; 9]).unwrap();
+        assert!(
+            recolor_clipped(
+                &mut image,
+                &LinearImage::new(2, 1, 1, vec![0.0; 2]).unwrap()
+            )
+            .is_err()
+        );
+        let mut mono = LinearImage::new(1, 1, 1, vec![1.0]).unwrap();
+        assert!(
+            recolor_clipped(&mut mono, &LinearImage::new(1, 1, 1, vec![1.0]).unwrap()).is_err()
         );
     }
 

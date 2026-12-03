@@ -62,7 +62,7 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
             );
         }
     }
-    if step.kind.x > 10.5 && step.local.z > 0.5 {
+    if step.kind.x > 10.5 && step.kind.x < 11.5 && step.local.z > 0.5 {
         let layer = i32(step.local.z) - 1;
         return unsharp(
             color,

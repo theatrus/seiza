@@ -447,6 +447,9 @@ core = "seiza-satellites::PixelSegment"
 "seiza-stacking::FileCalibration::*" = { none = "native coordinator methods are reached through seiza_calibration_files_json and bound directly by Python CalibrationFiles" }
 
 "seiza-compose::cross_erosion" = { none = "the erosion step of screen_rgb_stars_reduced, which C and Python reach through their reduced RGB star exports; public for Rust hosts that reduce stars on a canvas" }
+"seiza-compose::pixel_math::power_of_inverse" = { none = "writes the pixel math text of Foraxx's blend factor for a Rust host that builds a mask of it; C and Python hosts give a picture its pixel math as text" }
+"seiza-compose::pixel_math::spans" = { none = "splits pixel math text into colored spans for a Rust host's editor; C and Python hosts have no editor that reads it" }
+"seiza-compose::recolor_clipped" = { none = "the clipped-core step of calibrate_and_stretch, which C and Python reach through their color calibration exports; public for Rust hosts that calibrate a plane of their own" }
 "seiza-stacking::measure_flat_stability" = { none = "C and Python offer both file and cached-image measurement; this native hybrid accepts a loaded master and streams file sources through the same algorithm" }
 objects = [
     "seiza-download::OnnxRuntimeInstaller",

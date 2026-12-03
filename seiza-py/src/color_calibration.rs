@@ -733,8 +733,10 @@ fn calibrate_color_image<'py>(
 /// calibration cannot run, every stage runs as given, the image is still
 /// stretched, and the result's outcome says why. With `clipped`, the map
 /// `LiveStacker.clipped_fraction()` gives, the pixels a stack's clipped raw
-/// samples reached come out neutral rather than tinted, as
-/// `neutralize_clipped` renders them, before the stretch.
+/// samples reached take the colour of the unclipped light around them
+/// before the stretch, so a clipped star core keeps its star's colour. A
+/// clipped pixel with no unclipped light within reach comes out neutral,
+/// as `neutralize_clipped` renders it.
 #[pyfunction]
 #[pyo3(signature = (
     image,

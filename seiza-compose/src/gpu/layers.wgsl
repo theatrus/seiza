@@ -141,6 +141,13 @@ fn layered(value: f32, index: i32, doc: vec2f, uv: vec2f) -> f32 {
     if at < 0 {
         return value;
     }
+    return layered_at(value, at, doc, uv);
+}
+
+// The layered stretch at place `at` of `globals.layered`, of `value` at
+// picture position `doc` and tile position `uv`: a layer's, or that of an
+// input a computed mask or a pixel math step reads.
+fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     let step = globals.layered[at];
     // The luminance the stretch reads: a guide's, which the channel then
     // follows, or the sample's own.
@@ -285,17 +292,76 @@ fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
     return sample;
 }
 
-// A computed mask as its bands give it at a place in a tile: the product of
-// their stretched samples, shaped and raised to the mask's reach.
-fn computed_shape(index: i32, uv: vec2f) -> f32 {
-    let mask = globals.computed[index];
+// `list` with `value` at `place`, for a place from 0 to 3; any other place
+// leaves the list as it is. A list is filled this way in a loop, with no
+// write at a computed place: Direct3D's FXC compiler unrolls a loop that has
+// one, and then holds a copy of the loop's work for each time around.
+fn placed(list: vec4f, place: i32, value: f32) -> vec4f {
+    return select(list, vec4f(value), vec4<bool>(place == 0, place == 1, place == 2, place == 3));
+}
+
+// What a computed slot reads at a place in a tile.
+struct Reads {
+    // The first four reads, an unused read as 0.
+    low: vec4f,
+    // The last four.
+    high: vec4f,
+    // The product of the reads in use, 1 with none.
+    product: f32,
+}
+
+// The eight reads of the computed slot `slot` at a place in a tile: each
+// band stretched, by its row and then by its layered stretch when it has
+// one. One loop reads them all, so the shader holds the layered stretch
+// once for each place that reads a slot. FXC copies a function into every
+// place that calls it, and eight copies here made a shader it could not
+// compile correctly.
+fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> Reads {
+    var low = vec4f(0.0);
+    var high = vec4f(0.0);
     var product = 1.0;
-    if mask.first.x >= 0.0 {
-        product *= stretched(band_sample(uv, mask.first.x, mask.first.y, mask.first.z), mask.first.w);
+    for (var read = 0; read < 8; read++) {
+        let source = globals.computed[slot].reads[read];
+        if source.x < 0.0 {
+            continue;
+        }
+        // w holds the row of the band's stretch and, in the 256s, one more
+        // than the place of its layered stretch, which the row stops
+        // before.
+        let code = i32(source.w);
+        var value = stretched(band_sample(uv, source.x, source.y, source.z), f32(code % 256));
+        let at = code / 256 - 1;
+        if at >= 0 {
+            value = layered_at(value, at, doc, uv);
+        }
+        product *= value;
+        low = placed(low, read, value);
+        high = placed(high, read - 4, value);
     }
-    if mask.second.x >= 0.0 {
-        product *= stretched(band_sample(uv, mask.second.x, mask.second.y, mask.second.z), mask.second.w);
+    return Reads(low, high, product);
+}
+
+// A computed mask as its bands give it at a place in a tile: its pixel
+// math, or the product of their stretched samples, shaped; then raised to
+// the mask's reach.
+fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
+    let mask = globals.computed[index];
+    let reads = computed_reads(index, uv, doc);
+    if mask.program.y > 0.5 {
+        // A mask has no picture beneath: those inputs are 0.
+        let inputs = array<f32, 12>(
+            reads.low.x, reads.low.y, reads.low.z, reads.low.w,
+            reads.high.x, reads.high.y, reads.high.z, reads.high.w,
+            0.0, 0.0, 0.0, 0.0,
+        );
+        var value = run_program(i32(mask.program.x), i32(mask.program.y), i32(mask.program.z), inputs);
+        // A value that is not a number is 0, as on the CPU.
+        if !(value >= 0.0) {
+            value = 0.0;
+        }
+        return pow(min(value, 1.0), mask.shape.z);
     }
+    var product = reads.product;
     product = clamp(product, 0.0, 1.0);
     if mask.shape.x > 0.5 {
         product = pow(product, 1.0 - product);
@@ -312,7 +378,7 @@ fn computed_mask(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     if mask.touch.z > 0.0 {
         value = textureLoad(smoothed_masks, pixel, index, 0).r;
     } else {
-        value = computed_shape(index, uv);
+        value = computed_shape(index, uv, doc_of(pixel));
     }
     if mask.touch.x >= 0.0 {
         value = max(value, textureLoad(layer_masks, pixel, i32(mask.touch.x), 0).r);
@@ -353,13 +419,18 @@ fn every_mask(values: array<f32, 8>) -> EveryMask {
 // The computed masks that are smoothed, one per target, before the blurs.
 @fragment
 fn computed_fragment(in: TileVertex) -> EveryMask {
-    var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // Each mask goes to its place with no write at a computed place: see
+    // `placed`.
+    var low = vec4f(0.0);
+    var high = vec4f(0.0);
     for (var index = 0; index < 8; index++) {
         if globals.computed[index].touch.z > 0.0 {
-            values[index] = computed_shape(index, in.uv);
+            let value = computed_shape(index, in.uv, in.doc);
+            low = placed(low, index, value);
+            high = placed(high, index - 4, value);
         }
     }
-    return every_mask(values);
+    return every_mask(array<f32, 8>(low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w));
 }
 
 // One triangle over the whole target.
@@ -575,8 +646,12 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         color = textureLoad(staged, pixel, 0).rgb;
         depth = i32(globals.outputs.y);
         flattened = i32(globals.outputs.z);
-        for (var level = 0; level < depth; level++) {
-            beneath[level] = textureLoad(staged_beneath, pixel, level, 0).rgb;
+        // Every level is visited and each is written by its own number,
+        // for Direct3D's FXC compiler: see `run_program` in the globals.
+        for (var level = 0; level < 5; level++) {
+            if level < depth {
+                beneath[level] = textureLoad(staged_beneath, pixel, level, 0).rgb;
+            }
         }
     }
     // The last band layer or group, which waits to be blended until its own
@@ -603,7 +678,17 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             }
             let step = globals.finish[i32(layer.adjust.y)];
             let ranged = cover * layer_range(index, dot(color, globals.luma.xyz));
-            color = mix(color, step_alone(color, step), ranged);
+            // Pixel math that reads inputs takes them from the computed
+            // slot that holds its reads.
+            var reads = array<f32, 8>();
+            if step.kind.x > 12.5 && step.heal.x >= 0.0 {
+                let read = computed_reads(i32(step.heal.x), in.uv, in.doc);
+                reads = array<f32, 8>(
+                    read.low.x, read.low.y, read.low.z, read.low.w,
+                    read.high.x, read.high.y, read.high.z, read.high.w,
+                );
+            }
+            color = mix(color, step_with(color, step, reads), ranged);
             continue;
         }
         if kind > 0.5 && kind < 9.5 && layer.adjust.w > 0.5 {
@@ -666,7 +751,15 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             if depth == 5 {
                 flattened += 1;
             } else {
-                beneath[depth] = color;
+                // Each level is written by its own number, for
+                // Direct3D's FXC compiler: see `run_program` in the globals.
+                switch depth {
+                    case 0 { beneath[0] = color; }
+                    case 1 { beneath[1] = color; }
+                    case 2 { beneath[2] = color; }
+                    case 3 { beneath[3] = color; }
+                    default { beneath[4] = color; }
+                }
                 depth += 1;
                 color = vec3f(0.0);
             }

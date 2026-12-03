@@ -1438,9 +1438,11 @@ char *seiza_color_calibrate_and_stretch_json(float *data,
                                              char **error_out);
 
 /*
- [`seiza_color_calibrate_and_stretch_json`], rendering neutral before the
- stretch the pixels a stack's clipped raw samples reached, as
- [`seiza_color_neutralize_clipped`] does. `clipped` is the mono map
+ [`seiza_color_calibrate_and_stretch_json`], colouring before the stretch
+ the pixels a stack's clipped raw samples reached from the unclipped
+ light around them, so a clipped star core keeps its star's colour. A
+ clipped pixel with no unclipped light within reach is rendered neutral,
+ as [`seiza_color_neutralize_clipped`] renders it. `clipped` is the mono map
  [`seiza_live_stacker_clipped_fraction`] gives, `clipped_width` by
  `clipped_height` floats, on the image's grid or one it is a whole
  multiple of; null for none.

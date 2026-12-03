@@ -525,12 +525,17 @@ impl RangeMask {
     }
 }
 
-/// A mask computed at each pixel from one or two inputs: the product of
-/// their transferred samples, kept within 0 to 1, shaped, smoothed, with
-/// painted strokes added or taken away.
+/// A mask computed at each pixel from its inputs: the product of their
+/// transferred samples, or a pixel math expression of them, kept within 0
+/// to 1, shaped, smoothed, with painted strokes added or taken away.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedMask {
     pub reads: Vec<InputRead>,
+    /// A pixel math expression that is the mask before `reach`, in place
+    /// of the product and `power_of_inverse`. Its inputs are `reads`, in
+    /// the order of [`crate::pixel_math::Expression::inputs`]; a name with
+    /// no read is 0. A value that is not a number is 0.
+    pub expression: Option<std::sync::Arc<crate::pixel_math::Expression>>,
     /// Whether the product `p` becomes `p^(1-p)`, as Foraxx's blend factors
     /// are.
     pub power_of_inverse: bool,
@@ -550,10 +555,47 @@ pub struct ComputedMask {
 }
 
 impl ComputedMask {
+    /// The mask `expression` gives, with `reads` for its inputs in the
+    /// order it names them.
+    pub fn of_expression(
+        expression: crate::pixel_math::Expression,
+        reads: Vec<InputRead>,
+        smoothing: f32,
+    ) -> Self {
+        Self {
+            expression: Some(std::sync::Arc::new(expression)),
+            power_of_inverse: false,
+            ..Self::foraxx(reads, smoothing)
+        }
+    }
+
+    /// The mask's value before `reach` at a pixel where its reads give
+    /// `samples`. `work` is space for the expression.
+    pub(crate) fn shaped(&self, samples: &[f32], work: &mut Vec<f32>) -> f32 {
+        if let Some(expression) = &self.expression {
+            let value = expression.value(samples, work);
+            return if value.is_nan() {
+                0.0
+            } else {
+                value.clamp(0.0, 1.0)
+            };
+        }
+        let product = samples
+            .iter()
+            .fold(1.0_f32, |product, sample| product * sample)
+            .clamp(0.0, 1.0);
+        if self.power_of_inverse {
+            product.powf(1.0 - product)
+        } else {
+            product
+        }
+    }
+
     /// The mask of `reads`, shaped as Foraxx shapes a blend factor.
     pub fn foraxx(reads: Vec<InputRead>, smoothing: f32) -> Self {
         Self {
             reads,
+            expression: None,
             power_of_inverse: true,
             reach: 1.0,
             smoothing,
@@ -1287,6 +1329,13 @@ pub enum FinishKind {
     /// An unsharp mask of the luminance, with each pixel's color kept. It
     /// reads each pixel's surroundings.
     Unsharp(crate::sharpen::UnsharpMask),
+    /// Pixel math: the new red, green and blue as expressions of the
+    /// picture beneath and of inputs by name.
+    PixelMath(std::sync::Arc<crate::pixel_math::PixelMath>),
+    /// A roll-off of the highlights: values above a knee are brought under
+    /// the picture's peak, with each pixel's color kept. As a picture's
+    /// last step it takes the place of the clip at the peak.
+    RollOff(crate::roll_off::RollOff),
     /// Where the step's mask is painted, the picture from `offset` pixels
     /// away, with `shift` added, and with `matched`, an amount that varies
     /// over the stroke so the copy meets the place healed all along it.
@@ -1385,6 +1434,11 @@ impl Picture {
             {
                 1.0
             }
+            // A roll-off with a ceiling leaves nothing above it.
+            FinishKind::RollOff(step) if whole => step
+                .held()
+                .ceiling
+                .map_or(peak, |ceiling| peak.min(ceiling).max(1.0)),
             _ => peak,
         };
         // The steps in the stack, then the Finish steps. A step in a group
@@ -1431,6 +1485,21 @@ impl Picture {
             FinishKind::Multiscale(step) => {
                 FinishKind::Multiscale(crate::multiscale::Multiscale { peak, ..*step })
             }
+            FinishKind::RollOff(step) => {
+                FinishKind::RollOff(crate::roll_off::RollOff { peak, ..*step })
+            }
+            // A step that rescales its result does so up to the peak, and
+            // its luminance has the working space's weights.
+            FinishKind::PixelMath(step)
+                if step.luma != self.space.luma_weights()
+                    || (step.fit.is_some() && step.peak != peak) =>
+            {
+                FinishKind::PixelMath(std::sync::Arc::new(crate::pixel_math::PixelMath {
+                    peak,
+                    luma: self.space.luma_weights(),
+                    ..(**step).clone()
+                }))
+            }
             FinishKind::Tone(tone) if self.headroom > 0.0 => FinishKind::Tone(crate::tone::Tone {
                 hdr: true,
                 headroom: self.headroom,
@@ -1444,7 +1513,10 @@ impl Picture {
     /// [`Self::rendered_kind`] gives it, with its peak of `peaks`.
     pub(crate) fn finish_steps(&self, peaks: &StepPeaks) -> std::borrow::Cow<'_, [FinishStep]> {
         let changed = |kind: &FinishKind| match kind {
-            FinishKind::Multiscale(_) => true,
+            FinishKind::Multiscale(_) | FinishKind::RollOff(_) => true,
+            FinishKind::PixelMath(step) => {
+                step.fit.is_some() || step.luma != self.space.luma_weights()
+            }
             FinishKind::Tone(_) => self.headroom > 0.0,
             _ => false,
         };
@@ -1484,6 +1556,15 @@ impl Picture {
         }
         for mask in &self.computed {
             mask.reads.iter().for_each(&mut note);
+        }
+        let steps = self.layers.iter().filter_map(|layer| match &layer.kind {
+            LayerKind::Step(kind) => Some(kind),
+            _ => None,
+        });
+        for kind in steps.chain(self.finish.iter().map(|step| &step.kind)) {
+            if let FinishKind::PixelMath(step) = kind {
+                step.reads.iter().for_each(&mut note);
+            }
         }
         inputs.sort_unstable();
         inputs.dedup();

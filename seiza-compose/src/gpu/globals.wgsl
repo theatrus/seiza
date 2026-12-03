@@ -67,12 +67,14 @@ struct LayeredStep {
 struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
-    // 10 a white balance, 11 an unsharp mask.
+    // 10 a white balance, 11 an unsharp mask, 12 a roll-off, 13 pixel
+    // math.
     // y: amount; for tone and color, exposure; for a tone curve or a white
-    // balance, 1 when it changes nothing. z: the mask layer that limits the step, or -1
+    // balance, 1 when it changes nothing; for a roll-off, where it starts. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
     kind: vec4f,
     // xy: for a heal, where the replacement comes from, in surface pixels.
+    // For pixel math, x: the computed mask slot that holds its reads, or -1.
     // z: for a stretch, the first of its three rows of the stretch table.
     // w: for a stretch, 1 when it maps luminance. For tone and color:
     // contrast, highlights, shadows, whites. For a tone curve, z: its row
@@ -87,6 +89,7 @@ struct FinishStep {
     // value at SDR white, y: the slope it continues with above white. For
     // a multiscale step, x: the peak of the picture it works on. For a
     // white balance, rgb: the gains of the light of red, green and blue.
+    // For a roll-off, x: the peak it approaches.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation. z: for tone and color
     // and for a multiscale step or an unsharp mask, the step's layer in
@@ -114,6 +117,10 @@ struct FinishStep {
     // picture, xy the tint on OKLab's two color axes for a lightness of 1
     // and z the stops of light; then x the width of the ramp between tonal
     // ranges and y where a luminance of one half is placed among them.
+    // For pixel math, the first three: each channel's program, x: its first
+    // step in `globals.programs`, y: how many steps, z: its named values.
+    // The fourth, x: what the result is taken down by, y: what it is then
+    // multiplied by.
     color: array<vec4f, 6>,
 }
 
@@ -152,13 +159,14 @@ struct LayerHeal {
     matched_rows: vec4f,
 }
 
-// A mask computed at each pixel from one or two bands.
+// A mask computed at each pixel from up to eight bands.
 struct ComputedMask {
     // x: the band, or -1 for none. y: a second band blended into it before
     // the stretch, or -1. z: how much of the second. w: the row of the
-    // stretch table that holds the band's stretch.
-    first: vec4f,
-    second: vec4f,
+    // stretch table that holds the band's stretch, plus 256 times one more
+    // than the place of the band's layered stretch in `globals.layered`,
+    // which the row then stops before.
+    reads: array<vec4f, 8>,
     // x: 1 to raise the product to the power of 1 minus itself. y: 1 for
     // 1 minus the result. z: the power the shaped product is raised to.
     shape: vec4f,
@@ -167,6 +175,10 @@ struct ComputedMask {
     // smoothed before the strokes, as the standard deviation of a blur in
     // surface pixels; 0 is not at all.
     touch: vec4f,
+    // The mask's pixel math, in place of the product and its shape. x: its
+    // first step in `globals.programs`. y: how many steps it has, 0 for no
+    // pixel math. z: how many named values it keeps.
+    program: vec4f,
 }
 
 struct Globals {
@@ -217,6 +229,10 @@ struct Globals {
     // The viewport the passes draw in, in surface pixels: x, y, width and
     // height. `view` maps the picture to clip space within it.
     viewport: vec4f,
+    // The steps of every pixel math program, one after another. x: the
+    // step's number, as `pixel_math::Op::packed` in Rust gives it. y: the
+    // number, place or count it carries.
+    programs: array<vec4f, 256>,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -688,6 +704,20 @@ fn white_balance(color: vec3f, step: FinishStep) -> vec3f {
     return sign(color) * vec3f(curve_value(light.r), curve_value(light.g), curve_value(light.b));
 }
 
+// A roll-off of the highlights, as `RollOff::apply` in Rust: the pixel's
+// brightest channel above the start follows a curve toward the peak, and
+// the other two are scaled with it.
+fn roll_off(color: vec3f, step: FinishStep) -> vec3f {
+    let start = step.kind.y;
+    let brightest = max(color.r, max(color.g, color.b));
+    if !(brightest > start) {
+        return color;
+    }
+    let room = step.shift.x - start;
+    let rolled = start + room * (1.0 - exp(-(brightest - start) / room));
+    return color * (rolled / brightest);
+}
+
 // An unsharp mask with a pixel's surroundings, as
 // `ResolvedUnsharp::apply_around` in Rust. `measured` is the luminance the
 // surroundings were measured with at this pixel, `blurred` its Gaussian
@@ -726,11 +756,229 @@ fn alone(color: vec3f) -> array<vec4f, 2> {
     );
 }
 
+fn truth(holds: bool) -> f32 {
+    if holds {
+        return 1.0;
+    }
+    return 0.0;
+}
+
+// The midtones transfer function of `x` with its midtones at `m`.
+fn program_midtones(m: f32, x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
+}
+
+// A pixel math program run on a pixel's inputs, as
+// `pixel_math::Expression::value` in Rust: `count` steps from `start` in
+// `globals.programs`, on a stack whose first `named` places are the
+// program's named values.
+//
+// Each step works out one value and the one place it goes, and the stack is
+// written once, at the end of the step, by a switch with a case for each
+// place. Direct3D's FXC compiler unrolls a loop that writes an array at a
+// computed place and cannot unroll a program's loop; it also copies a
+// function into every place that calls it, so one write keeps the shader
+// small.
+fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f32 {
+    var stack: array<f32, 32>;
+    var given = inputs;
+    var top = named;
+    for (var at = start; at < start + count; at++) {
+        let step = globals.programs[at];
+        let code = i32(step.x);
+        let carried = i32(step.y);
+        // What the step writes, where, and the top of the stack after it.
+        var value = 0.0;
+        var place = top;
+        var next = top + 1;
+        if code == 0 {
+            value = step.y;
+        } else if code == 1 {
+            if carried < 12 {
+                value = given[carried];
+            }
+        } else if code == 2 {
+            value = stack[carried];
+        } else if code == 3 {
+            value = stack[top - 1];
+            place = carried;
+            next = top - 1;
+        } else if code >= 20 && code <= 23 {
+            // The least, the greatest, the sum or the mean of the top
+            // `carried` values.
+            let first = max(top - carried, named);
+            value = stack[first];
+            for (var each = first + 1; each < top; each++) {
+                if code == 20 {
+                    value = min(value, stack[each]);
+                } else if code == 21 {
+                    value = max(value, stack[each]);
+                } else {
+                    value += stack[each];
+                }
+            }
+            if code == 23 {
+                value /= f32(max(top - first, 1));
+            }
+            place = first;
+            next = first + 1;
+        } else if code >= 30 && code <= 32 {
+            let c = stack[top - 1];
+            let b = stack[top - 2];
+            let a = stack[top - 3];
+            if code == 30 {
+                if a != 0.0 {
+                    value = b;
+                } else {
+                    value = c;
+                }
+            } else if code == 31 {
+                value = min(max(a, b), c);
+            } else if c != b {
+                value = clamp((a - b) / (c - b), 0.0, 1.0);
+            }
+            place = top - 3;
+            next = top - 2;
+        } else if (code >= 9 && code <= 11) || (code >= 24 && code <= 29) {
+            let a = stack[top - 1];
+            switch code {
+                case 9 { value = -a; }
+                case 10 { value = 1.0 - a; }
+                case 11 { value = truth(a == 0.0); }
+                case 24 { value = abs(a); }
+                case 25 { value = sqrt(a); }
+                case 26 { value = exp(a); }
+                case 27 { value = log(a); }
+                case 28 { value = log(a) / log(10.0); }
+                default { value = log2(a); }
+            }
+            place = top - 1;
+            next = top;
+        } else {
+            let b = stack[top - 1];
+            let a = stack[top - 2];
+            switch code {
+                case 4 { value = a + b; }
+                case 5 { value = a - b; }
+                case 6 { value = a * b; }
+                case 7 { value = a / b; }
+                case 8 { value = pow(a, b); }
+                case 12 { value = truth(a < b); }
+                case 13 { value = truth(a <= b); }
+                case 14 { value = truth(a > b); }
+                case 15 { value = truth(a >= b); }
+                case 16 { value = truth(a == b); }
+                case 17 { value = truth(a != b); }
+                case 18 { value = truth(a != 0.0 && b != 0.0); }
+                case 19 { value = truth(a != 0.0 || b != 0.0); }
+                default { value = program_midtones(a, b); }
+            }
+            place = top - 2;
+            next = top - 1;
+        }
+        switch place {
+            case 0 { stack[0] = value; }
+            case 1 { stack[1] = value; }
+            case 2 { stack[2] = value; }
+            case 3 { stack[3] = value; }
+            case 4 { stack[4] = value; }
+            case 5 { stack[5] = value; }
+            case 6 { stack[6] = value; }
+            case 7 { stack[7] = value; }
+            case 8 { stack[8] = value; }
+            case 9 { stack[9] = value; }
+            case 10 { stack[10] = value; }
+            case 11 { stack[11] = value; }
+            case 12 { stack[12] = value; }
+            case 13 { stack[13] = value; }
+            case 14 { stack[14] = value; }
+            case 15 { stack[15] = value; }
+            case 16 { stack[16] = value; }
+            case 17 { stack[17] = value; }
+            case 18 { stack[18] = value; }
+            case 19 { stack[19] = value; }
+            case 20 { stack[20] = value; }
+            case 21 { stack[21] = value; }
+            case 22 { stack[22] = value; }
+            case 23 { stack[23] = value; }
+            case 24 { stack[24] = value; }
+            case 25 { stack[25] = value; }
+            case 26 { stack[26] = value; }
+            case 27 { stack[27] = value; }
+            case 28 { stack[28] = value; }
+            case 29 { stack[29] = value; }
+            case 30 { stack[30] = value; }
+            case 31 { stack[31] = value; }
+            default {}
+        }
+        top = next;
+    }
+    if top <= named {
+        return 0.0;
+    }
+    return stack[top - 1];
+}
+
+// One channel of a pixel math step: the value of `program` (where it
+// starts, its steps and its named values) on `inputs`. A value that is
+// not a number is 0.
+fn program_number(program: vec4f, inputs: array<f32, 12>) -> f32 {
+    let value = run_program(i32(program.x), i32(program.y), i32(program.z), inputs);
+    if value != value {
+        return 0.0;
+    }
+    return value;
+}
+
+// A pixel math step, as `PixelMath::apply` in Rust: the new red, green and
+// blue from the step's three programs, whose inputs are `reads` in places 0
+// to 7, the picture beneath in places 8 to 10 and its luminance in place
+// 11. A value that is not a number is 0.
+fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
+    // The reads, then the picture beneath and its luminance. The inputs
+    // and the three results are made whole, with no write at a computed
+    // place: see `run_program`.
+    let inputs = array<f32, 12>(
+        reads[0], reads[1], reads[2], reads[3], reads[4], reads[5], reads[6], reads[7],
+        color.r, color.g, color.b, dot(color, globals.luma.xyz),
+    );
+    // One channel after another, so the program's steps are in the shader
+    // once. Each result goes to its channel with no write at a computed
+    // place.
+    var out = vec3f(0.0);
+    for (var channel = 0; channel < 3; channel++) {
+        let value = program_number(step.color[channel], inputs);
+        out = select(out, vec3f(value), vec3<bool>(channel == 0, channel == 1, channel == 2));
+    }
+    // The rescale of a result that leaves the picture's range: 0 and 1
+    // when there is none.
+    return (out - vec3f(step.color[3].x)) * step.color[3].y;
+}
+
 // A step of the Finish stage that maps each pixel alone: a stretch, a
 // curve, a saturation, a color mixer, a color grading, a tone curve, or a
 // Tone step or a multiscale step with each pixel's own means. The Finish pass and a step in the stack of layers
 // both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    // Pixel math here is of the picture beneath alone.
+    return step_with(color, step, array<f32, 8>());
+}
+
+// A step on a pixel alone, as `step_alone`, where pixel math also has the
+// inputs it reads in `reads`.
+fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
+    if step.kind.x > 12.5 {
+        return pixel_math(color, step, reads);
+    }
+    if step.kind.x > 11.5 {
+        return roll_off(color, step);
+    }
     if step.kind.x > 10.5 {
         // An unsharp mask of a pixel alone changes nothing.
         return color;

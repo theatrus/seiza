@@ -964,6 +964,303 @@ fn steps_that_read_neighbors_match_the_cpu_in_the_stack() {
     );
 }
 
+/// Computed masks written as pixel math, of one input, of three, with
+/// named values, functions and comparisons, smoothed or not: the GPU runs
+/// each mask's program as the CPU does. The first is Foraxx's blend factor
+/// and matches the mask made the built-in way.
+#[test]
+fn pixel_math_masks_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{ComputedMask, InputRead, Layer, Transfer, TransferStage};
+    use seiza_compose::pixel_math::Expression;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    // An input read with another curve, so a mask has more reads than the
+    // test has inputs.
+    let read_with = |input: usize, midtone: f64| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let masked = |computed: ComputedMask| Picture {
+        layers: vec![
+            Layer::added(read(1), [0.1, 0.5, 0.2]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(read(0), [0.9, 0.3, 0.1])
+            },
+        ],
+        computed: vec![computed],
+        ..Picture::default()
+    };
+    let of = |source: &str, reads: Vec<InputRead>, smoothing: f32| {
+        let expression = Expression::parse(source).unwrap();
+        assert_eq!(expression.inputs().len(), reads.len(), "{source}");
+        masked(ComputedMask::of_expression(expression, reads, smoothing))
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let built_in = masked(ComputedMask::foraxx(vec![read(0), read(2)], 0.0));
+    let cases = [
+        ("p = a * c; p ^ ~p", vec![read(0), read(2)], 0.0),
+        ("a ^ ~a", vec![read(0)], 3.0),
+        (
+            "m = max(a, b, c); n = mean(a, b, c); iif(m > 0.3, rescale(n, 0.1, 0.6), mtf(0.2, min(a, b)) / 2)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
+        (
+            "range(sqrt(abs(a - b)) + 0.25 * (c >= 0.2 && !(a < 0.05)), 0, 1)",
+            vec![read(0), read(1), read(2)],
+            2.0,
+        ),
+        // Eight reads, the most a mask has.
+        (
+            "p = a * b * c; q = max(d, e, f); iif(g > h, p ^ ~q, mean(a, d, g, h)) + 0.1 * (e - f)",
+            vec![
+                read(0),
+                read(1),
+                read(2),
+                read_with(0, 0.1),
+                read_with(1, 0.1),
+                read_with(2, 0.1),
+                read_with(0, 0.4),
+                read_with(1, 0.5),
+            ],
+            0.0,
+        ),
+    ];
+    for (at, (source, reads, smoothing)) in cases.into_iter().enumerate() {
+        let picture = of(source, reads, smoothing);
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "{source}"
+        );
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{source}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{source}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        if at == 0 {
+            let (same, _) = both(&built_in, &images).unwrap();
+            let (mean, _, largest) = gap(&cpu, &same);
+            assert!(largest < 1e-6, "mean {mean:e}, max {largest:e}");
+        } else {
+            // The mask is not all 0 or all 1: it changes the picture.
+            let (plain, _) = both(&of("0 * a", vec![read(0)], 0.0), &images).unwrap();
+            let (moved, _, _) = gap(&cpu, &plain);
+            assert!(moved > 1e-3, "{source}: moved {moved:e}");
+        }
+    }
+}
+
+/// Pixel math steps in the stack: of the picture beneath alone, and of
+/// inputs by name beside it, under a mask and an opacity. The GPU runs the
+/// three programs with the same inputs the CPU hands them. A step that
+/// writes Foraxx's SHO mix from the inputs alone matches the same picture
+/// made of tinted layers behind computed masks.
+#[test]
+fn pixel_math_steps_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{
+        ComputedMask, FinishKind, InputRead, Layer, LayerKind, Transfer, TransferStage,
+    };
+    use seiza_compose::pixel_math::{Expression, PixelMath};
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let named = |name: &str| match name {
+        "sii" => Some(read(0)),
+        "ha" => Some(read(1)),
+        "oiii" => Some(read(2)),
+        _ => None,
+    };
+    let math = |channels: [&str; 3]| {
+        let step = PixelMath::new(
+            channels.map(|source| Expression::parse(source).unwrap()),
+            named,
+        )
+        .unwrap();
+        FinishKind::PixelMath(std::sync::Arc::new(step))
+    };
+    let beneath = vec![
+        Layer::added(read(0), [0.9, 0.2, 0.1]),
+        Layer::added(read(1), [0.1, 0.7, 0.2]),
+        Layer::added(read(2), [0.1, 0.2, 0.8]),
+    ];
+    let over = |step: Layer| Picture {
+        layers: beneath.iter().cloned().chain([step]).collect(),
+        masks: vec![common::stroke([60.0, 50.0], [300.0, 220.0], 40.0)],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let foraxx = [
+        "m = OIII ^ ~OIII; m * SII + ~m * Ha",
+        "p = Ha * OIII; m = p ^ ~p; m * Ha + ~m * OIII",
+        "OIII",
+    ];
+    let cases = [
+        // The picture beneath alone: a swap and a gain.
+        Layer::new(LayerKind::Step(math([
+            "b",
+            "max(r, g) * 0.8",
+            "~r * g + 0.1",
+        ]))),
+        // The luminance beneath: a saturation written out.
+        Layer::new(LayerKind::Step(math([
+            "max(l + (t - l) * 1.6, 0)",
+            "max(l + (t - l) * 1.6, 0)",
+            "max(l + (t - l) * 1.6, 0)",
+        ]))),
+        // Inputs beside the picture beneath, behind a mask at an opacity.
+        Layer {
+            mask: Some(0),
+            opacity: 0.7,
+            ..Layer::new(LayerKind::Step(math([
+                "iif(Ha > 0.3, r, SII)",
+                "mean(g, Ha, OIII)",
+                "rescale(b * ~SII, 0.05, 0.7)",
+            ])))
+        },
+        Layer::new(LayerKind::Step(math(foraxx))),
+    ];
+    let mut last = Vec::new();
+    for (at, step) in cases.into_iter().enumerate() {
+        let picture = over(step);
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "case {at}"
+        );
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("pixel math step {at}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "case {at}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        let (plain, _) = both(
+            &Picture {
+                layers: beneath.clone(),
+                ..Picture::default()
+            },
+            &images,
+        )
+        .unwrap();
+        let (moved, _, _) = gap(&cpu, &plain);
+        assert!(moved > 1e-3, "case {at}: moved {moved:e}");
+        last = cpu;
+    }
+    // A result that leaves the range, rescaled into it from its measured
+    // lowest and highest, in an SDR picture and in one with headroom.
+    for headroom in [0.0, 1.5] {
+        let mut step = PixelMath::new(
+            ["t * 4 - 0.9", "t * 4 - 0.9", "t * 4 - 0.9"]
+                .map(|source| Expression::parse(source).unwrap()),
+            named,
+        )
+        .unwrap();
+        let unscaled = Picture {
+            headroom,
+            ..over(Layer::new(LayerKind::Step(FinishKind::PixelMath(
+                std::sync::Arc::new(step.clone()),
+            ))))
+        };
+        let (raw, _) = both(&unscaled, &images).unwrap();
+        let finite = || raw.iter().copied().filter(|value| value.is_finite());
+        let (low, high) = (
+            finite().fold(f32::INFINITY, f32::min),
+            finite().fold(f32::NEG_INFINITY, f32::max),
+        );
+        let peak = unscaled.peak();
+        assert!(low < 0.0 && high > peak, "{low} to {high}, peak {peak}");
+        step.fit = Some([low, high]);
+        let fitted = Picture {
+            headroom,
+            ..over(Layer::new(LayerKind::Step(FinishKind::PixelMath(
+                std::sync::Arc::new(step),
+            ))))
+        };
+        let (cpu, gpu) = both(&fitted, &images).unwrap();
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "rescaled, headroom {headroom}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        let within = || cpu.iter().copied().filter(|value| value.is_finite());
+        let (least, most) = (
+            within().fold(f32::INFINITY, f32::min),
+            within().fold(f32::NEG_INFINITY, f32::max),
+        );
+        assert!(
+            least.abs() < 1e-5 && (most - peak).abs() < 1e-4,
+            "{least} to {most}, peak {peak}"
+        );
+    }
+    // The Foraxx mix as tinted layers behind computed masks.
+    let behind = |input: usize, tint: [f32; 3], mask: usize, inverted: bool| Layer {
+        computed: Some(mask + usize::from(inverted) * 2),
+        ..Layer::added(read(input), tint)
+    };
+    let weak = |mask: ComputedMask| ComputedMask {
+        inverted: true,
+        ..mask
+    };
+    let layered = Picture {
+        layers: vec![
+            behind(0, [1.0, 0.0, 0.0], 0, false),
+            behind(1, [1.0, 0.0, 0.0], 0, true),
+            behind(1, [0.0, 1.0, 0.0], 1, false),
+            behind(2, [0.0, 1.0, 0.0], 1, true),
+            Layer::added(read(2), [0.0, 0.0, 1.0]),
+        ],
+        computed: vec![
+            ComputedMask::foraxx(vec![read(2)], 0.0),
+            ComputedMask::foraxx(vec![read(1), read(2)], 0.0),
+            weak(ComputedMask::foraxx(vec![read(2)], 0.0)),
+            weak(ComputedMask::foraxx(vec![read(1), read(2)], 0.0)),
+        ],
+        ..Picture::default()
+    };
+    let (layers, _) = both(&layered, &images).unwrap();
+    let (mean, _, largest) = gap(&last, &layers);
+    assert!(largest < 1e-4, "mean {mean:e}, max {largest:e}");
+}
+
 /// Multiscale steps, in the Finish stage and in the stack, in an HDR
 /// picture: the GPU measures each one's wide and fine windows in its own
 /// layer of the local textures, with the step's own half-widths, and maps
@@ -1687,6 +1984,93 @@ fn core_compression_beside_layered_stretches_matches_the_cpu() {
     };
     let (mean, p99, largest) = gap(&cpu, &gpu);
     eprintln!("core beside layered: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
+/// A computed mask and a pixel math step that read inputs stretched with
+/// layered stretches: the GPU draws each input's whole stretch, with its
+/// maps, as the CPU does, and nothing is left out as drawn with its curve
+/// alone.
+#[test]
+fn masks_and_pixel_math_read_a_layered_stretch_in_full() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{
+        ComputedMask, FinishKind, InputRead, Layer, LayerKind, LayeredStage, Transfer,
+        TransferStage,
+    };
+    use seiza_compose::pixel_math::{Expression, PixelMath};
+    use seiza_stretch::{
+        ColorStrategy, LayeredParams, ResolvedCurve, StretchConfig, StretchModel, reduce_luminance,
+    };
+    use std::sync::Arc;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let layered_read = |input: usize| {
+        let image = &inputs[input];
+        let finite: Vec<f32> = image
+            .data
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        let config = StretchConfig {
+            model: StretchModel::Layered(LayeredParams::default()),
+            color_strategy: ColorStrategy::Linked,
+            max_analysis_samples: 200_000,
+        };
+        let plan = config.resolve_for(&finite, 1).unwrap();
+        let ResolvedCurve::Layered(layered) = plan.curves()[0] else {
+            panic!("not layered");
+        };
+        let (reduced, width, height) = reduce_luminance(&image.data, image.width, image.height);
+        let maps = Arc::new(layered.measure(&reduced, width, height));
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Layered(LayeredStage::new(layered, maps))]),
+        )
+    };
+    let reads = [layered_read(0), layered_read(1), layered_read(2)];
+    let math = PixelMath::new(
+        ["m = OIII ^ ~OIII; m * SII + ~m * r", "mean(g, Ha)", "b"]
+            .map(|source| Expression::parse(source).unwrap()),
+        |name| match name {
+            "sii" => Some(reads[0].clone()),
+            "ha" => Some(reads[1].clone()),
+            "oiii" => Some(reads[2].clone()),
+            _ => None,
+        },
+    )
+    .unwrap();
+    let picture = Picture {
+        layers: vec![
+            Layer::added(reads[1].clone(), [0.2, 0.8, 0.3]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(reads[0].clone(), [0.9, 0.2, 0.1])
+            },
+            Layer::new(LayerKind::Step(FinishKind::PixelMath(Arc::new(math)))),
+        ],
+        computed: vec![ComputedMask::of_expression(
+            Expression::parse("p = Ha * OIII; p ^ ~p").unwrap(),
+            vec![reads[1].clone(), reads[2].clone()],
+            0.0,
+        )],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    assert_eq!(
+        GpuScene::new(&picture, &places).left_out,
+        Vec::<String>::new()
+    );
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("layered reads: mean {mean:e}, p99 {p99:e}, max {largest:e}");
     assert!(
         mean < 2e-3 && p99 < 1e-2,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
@@ -2754,6 +3138,36 @@ fn a_white_balance_matches_the_cpu() {
         "white balance at 0",
         &FinishKind::WhiteBalance(WhiteBalance::default()),
         false,
+    );
+}
+
+/// A roll-off of the highlights in the same placements: the GPU scales a
+/// pixel whose brightest channel is above the knee as the CPU does, toward
+/// the peak of the picture the step works on.
+#[test]
+fn a_roll_off_matches_the_cpu() {
+    use seiza_compose::picture::FinishKind;
+    use seiza_compose::roll_off::RollOff;
+    // A low knee, which the test pictures reach in an HDR picture too.
+    check_placements(
+        "roll-off",
+        &FinishKind::RollOff(RollOff {
+            knee: 0.3,
+            peak: 1.0,
+            ceiling: None,
+        }),
+        true,
+    );
+    // With a ceiling, which compresses the range above a knee under a
+    // value the host chooses: here under SDR white's half.
+    check_placements(
+        "roll-off to a ceiling",
+        &FinishKind::RollOff(RollOff {
+            knee: 0.4,
+            peak: 1.0,
+            ceiling: Some(0.5),
+        }),
+        true,
     );
 }
 
