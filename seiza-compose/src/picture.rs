@@ -1434,6 +1434,11 @@ impl Picture {
             {
                 1.0
             }
+            // A roll-off with a ceiling leaves nothing above it.
+            FinishKind::RollOff(step) if whole => step
+                .held()
+                .ceiling
+                .map_or(peak, |ceiling| peak.min(ceiling).max(1.0)),
             _ => peak,
         };
         // The steps in the stack, then the Finish steps. A step in a group

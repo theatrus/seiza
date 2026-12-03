@@ -12,6 +12,12 @@
 //! The curve leaves the knee with slope 1 and approaches the peak without
 //! reaching it, so the brighter of two values stays the brighter however
 //! far above the peak they are. Values under the knee are not changed.
+//!
+//! With a [`RollOff::ceiling`] the step compresses a range a host chooses:
+//! the values above the knee are brought under the ceiling, which may be
+//! any value of the picture, in place of its peak. So the top of an HDR
+//! picture's range is brought down to a level under its peak, or a bright
+//! core under SDR white, and what is under the knee stays as it is.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,28 +33,49 @@ pub struct RollOff {
     /// picture. Not a control; a picture sets it when it renders the step,
     /// to the peak the steps before leave.
     pub peak: f32,
+    /// The value the roll-off brings the picture under, in place of the
+    /// peak: the knee is then a share of it, from 0 to [`MAX_KNEE_SHARE`].
+    /// `None` rolls off to the peak.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<f32>,
 }
 
 /// The knee's field name, its label, and its range.
 pub const KNEE: (&str, &str, f32, f32) = ("knee", "Knee", 0.3, 0.95);
 /// The knee of a step left as it is made.
 pub const DEFAULT_KNEE: f32 = 0.8;
+/// The highest knee of a step with a [`RollOff::ceiling`], as a share of
+/// the ceiling. Such a step's knee may be as low as 0, where every value
+/// is compressed.
+pub const MAX_KNEE_SHARE: f32 = 0.99;
+/// The lowest [`RollOff::ceiling`].
+pub const MIN_CEILING: f32 = 0.01;
 
 impl Default for RollOff {
     fn default() -> Self {
         Self {
             knee: DEFAULT_KNEE,
             peak: 1.0,
+            ceiling: None,
         }
     }
 }
 
 impl RollOff {
     /// The same settings with the knee held to its range and a peak of 1 or
-    /// more. A knee that is not a number is [`DEFAULT_KNEE`].
+    /// more. A knee that is not a number is [`DEFAULT_KNEE`]. A ceiling is
+    /// [`MIN_CEILING`] or more, and one that is not a number is none.
     pub fn held(self) -> Self {
-        let (_, _, low, high) = KNEE;
+        let ceiling = self
+            .ceiling
+            .filter(|ceiling| ceiling.is_finite())
+            .map(|ceiling| ceiling.max(MIN_CEILING));
+        let (low, high) = match ceiling {
+            Some(_) => (0.0, MAX_KNEE_SHARE),
+            None => (KNEE.2, KNEE.3),
+        };
         Self {
+            ceiling,
             knee: if self.knee.is_finite() {
                 self.knee.clamp(low, high)
             } else {
@@ -63,10 +90,12 @@ impl RollOff {
     }
 
     /// The step's numbers as the GPU's shader reads them: where the
-    /// roll-off starts and the peak.
+    /// roll-off starts, and the value it brings the picture under, which
+    /// is the ceiling or the peak.
     pub fn packed(self) -> [f32; 2] {
         let held = self.held();
-        [held.knee * held.peak, held.peak]
+        let top = held.ceiling.unwrap_or(held.peak);
+        [held.knee * top, top]
     }
 
     /// Where a value goes: itself up to the knee, and above it along the
@@ -117,7 +146,11 @@ mod tests {
     #[test]
     fn values_above_the_knee_stay_in_order_under_the_peak() {
         for peak in [1.0, 3.2] {
-            let step = RollOff { knee: 0.8, peak };
+            let step = RollOff {
+                knee: 0.8,
+                peak,
+                ceiling: None,
+            };
             let mut last = step.curve(0.8 * peak);
             for value in [0.9, 1.0, 1.5, 2.0, 2.5] {
                 let mapped = step.curve(value * peak);
@@ -147,13 +180,15 @@ mod tests {
         let step = RollOff {
             knee: f32::NAN,
             peak: 0.2,
+            ceiling: Some(f32::NAN),
         }
         .held();
         assert_eq!(step, RollOff::default());
         assert_eq!(
             RollOff {
                 knee: 2.0,
-                peak: 1.0
+                peak: 1.0,
+                ceiling: None,
             }
             .held()
             .knee,
@@ -161,6 +196,46 @@ mod tests {
         );
         let not_a_number = [f32::NAN, 0.5, 2.0];
         assert!(RollOff::default().apply(not_a_number)[0].is_nan());
+    }
+
+    /// A ceiling compresses a chosen range: an HDR picture's values above
+    /// the knee come under the ceiling, whatever the picture's peak, and
+    /// those under the knee stay.
+    #[test]
+    fn a_ceiling_brings_the_range_above_the_knee_under_it() {
+        let step = RollOff {
+            knee: 0.5,
+            peak: 4.0,
+            ceiling: Some(1.6),
+        };
+        assert_eq!(step.packed(), [0.8, 1.6]);
+        assert_eq!(step.curve(0.7), 0.7);
+        let mut last = step.curve(0.8);
+        for value in [1.0, 1.6, 2.5, 4.0, 9.0] {
+            let mapped = step.curve(value);
+            assert!(mapped > last && mapped < 1.6, "{value}: {mapped}");
+            last = mapped;
+        }
+        // A pixel keeps its color.
+        let rolled = step.apply([3.0, 1.5, 0.75]);
+        assert!(rolled[0] < 1.6, "{rolled:?}");
+        assert!((rolled[1] / rolled[0] - 0.5).abs() < 1e-5, "{rolled:?}");
+        // The knee may be 0, and a ceiling may be under white.
+        let under = RollOff {
+            knee: 0.0,
+            peak: 1.0,
+            ceiling: Some(0.5),
+        };
+        assert!(under.curve(1.0) < 0.5 && under.curve(0.1) < 0.1);
+        // The settings are written and read back; a step with no ceiling
+        // is written as it was before there was one.
+        let text = serde_json::to_string(&step).unwrap();
+        assert_eq!(serde_json::from_str::<RollOff>(&text).unwrap(), step);
+        assert!(
+            !serde_json::to_string(&RollOff::default())
+                .unwrap()
+                .contains("ceiling")
+        );
     }
 
     #[test]

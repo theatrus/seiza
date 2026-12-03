@@ -3154,6 +3154,18 @@ fn a_roll_off_matches_the_cpu() {
         &FinishKind::RollOff(RollOff {
             knee: 0.3,
             peak: 1.0,
+            ceiling: None,
+        }),
+        true,
+    );
+    // With a ceiling, which compresses the range above a knee under a
+    // value the host chooses: here under SDR white's half.
+    check_placements(
+        "roll-off to a ceiling",
+        &FinishKind::RollOff(RollOff {
+            knee: 0.4,
+            peak: 1.0,
+            ceiling: Some(0.5),
         }),
         true,
     );
