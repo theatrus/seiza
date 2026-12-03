@@ -444,3 +444,38 @@ def test_a_galaxy_beside_a_halo_is_not_dug_into():
     yy, xx = np.mgrid[0:size[0], 0:size[1]]
     across = (np.abs(xx - 1420) < 20) & (np.abs(yy - 1200) < 300)
     assert float(np.median((taken - halo)[across])) < 0.33
+
+
+def test_a_star_on_a_nebula_brighter_than_the_sky_far_off_has_no_halo_taken():
+    rng = np.random.default_rng(9)
+    size = (2400, 2400)
+    yy, xx = np.mgrid[0:size[0], 0:size[1]].astype(np.float64)
+    # A broad nebula 10 times the noise about the star, falling slowly: over
+    # the plane of the far sky, but no halo of the star's.
+    nebula = 10.0 * np.exp(-((xx - 1200.0) ** 2 + (yy - 1200.0) ** 2) / (2 * 300.0**2))
+    image = (100.0 + nebula + rng.standard_normal(size)).astype(np.float32)
+    star = SimpleNamespace(x=1200.0, y=1200.0, flux=(1e7,), saturated=False)
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], SimpleNamespace(stamp_size=33),
+                              np.ones(size, np.float32))
+    assert count == 0 and np.array_equal(out, image)
+
+
+def test_a_nebula_on_one_side_of_a_halo_is_not_taken_with_it():
+    rng = np.random.default_rng(10)
+    size = (2400, 2400)
+    image, halo, radius = halo_scene(rng, size, 1200.0, 1200.0, 70.0, np.full(size, 100.0))
+    yy, xx = np.mgrid[0:size[0], 0:size[1]].astype(np.float64)
+    # A nebula 3 times the noise by the star on its right, fading over 60 px.
+    nebula = np.where(xx > 1200.0, 3.0 * np.exp(-radius / 60.0), 0.0)
+    image = (image + nebula).astype(np.float32)
+    star = SimpleNamespace(x=1200.0, y=1200.0, flux=(1e7,), saturated=False)
+    out, _, count = ss.haloed(image, np.zeros(size, np.float32), [star], SimpleNamespace(stamp_size=33),
+                              np.ones(size, np.float32))
+    assert count == 1
+    taken = image - out
+    # The halo is taken, the nebula left: within a third of the noise on
+    # either side, 32 to 128 px out.
+    for side in (xx > 1200.0, xx < 1200.0):
+        for low, high in ((32, 64), (64, 128)):
+            ring = side & (radius >= low) & (radius < high)
+            assert abs(float(np.median((taken - halo)[ring]))) < 0.33, (low, high)
