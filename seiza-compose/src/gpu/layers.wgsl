@@ -311,7 +311,7 @@ fn computed_read(uv: vec2f, read: vec4f, none: f32, doc: vec2f) -> f32 {
 
 // The eight reads of the computed slot `slot` at a place in a tile, an
 // unused read as 0. The list is made whole, with no write at a computed
-// place: see `put` in the globals.
+// place: see `run_program` in the globals.
 fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> array<f32, 8> {
     let reads = globals.computed[slot].reads;
     return array<f32, 8>(
@@ -629,7 +629,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
         depth = i32(globals.outputs.y);
         flattened = i32(globals.outputs.z);
         // Every level is visited and each is written by its own number,
-        // for Direct3D's FXC compiler: see `put` in the globals.
+        // for Direct3D's FXC compiler: see `run_program` in the globals.
         for (var level = 0; level < 5; level++) {
             if level < depth {
                 beneath[level] = textureLoad(staged_beneath, pixel, level, 0).rgb;
@@ -660,15 +660,13 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             }
             let step = globals.finish[i32(layer.adjust.y)];
             let ranged = cover * layer_range(index, dot(color, globals.luma.xyz));
+            // Pixel math that reads inputs takes them from the computed
+            // slot that holds its reads.
+            var reads = array<f32, 8>();
             if step.kind.x > 12.5 && step.heal.x >= 0.0 {
-                // Pixel math that reads inputs, from the computed slot
-                // that holds its reads.
-                let slot = i32(step.heal.x);
-                let worked = pixel_math(color, step, computed_reads(slot, in.uv, in.doc));
-                color = mix(color, worked, ranged);
-                continue;
+                reads = computed_reads(i32(step.heal.x), in.uv, in.doc);
             }
-            color = mix(color, step_alone(color, step), ranged);
+            color = mix(color, step_with(color, step, reads), ranged);
             continue;
         }
         if kind > 0.5 && kind < 9.5 && layer.adjust.w > 0.5 {
@@ -732,7 +730,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
                 flattened += 1;
             } else {
                 // Each level is written by its own number, for
-                // Direct3D's FXC compiler: see `put` in the globals.
+                // Direct3D's FXC compiler: see `run_program` in the globals.
                 switch depth {
                     case 0 { beneath[0] = color; }
                     case 1 { beneath[1] = color; }

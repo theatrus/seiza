@@ -774,51 +774,17 @@ fn program_midtones(m: f32, x: f32) -> f32 {
     return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
 }
 
-// Writes `value` at `place` of a pixel math stack. Each place is written
-// by its own number: Direct3D's FXC compiler unrolls a loop that writes
-// an array at a computed place, and cannot unroll a program's loop.
-fn put(stack: ptr<function, array<f32, 32>>, place: i32, value: f32) {
-    switch place {
-        case 0 { (*stack)[0] = value; }
-        case 1 { (*stack)[1] = value; }
-        case 2 { (*stack)[2] = value; }
-        case 3 { (*stack)[3] = value; }
-        case 4 { (*stack)[4] = value; }
-        case 5 { (*stack)[5] = value; }
-        case 6 { (*stack)[6] = value; }
-        case 7 { (*stack)[7] = value; }
-        case 8 { (*stack)[8] = value; }
-        case 9 { (*stack)[9] = value; }
-        case 10 { (*stack)[10] = value; }
-        case 11 { (*stack)[11] = value; }
-        case 12 { (*stack)[12] = value; }
-        case 13 { (*stack)[13] = value; }
-        case 14 { (*stack)[14] = value; }
-        case 15 { (*stack)[15] = value; }
-        case 16 { (*stack)[16] = value; }
-        case 17 { (*stack)[17] = value; }
-        case 18 { (*stack)[18] = value; }
-        case 19 { (*stack)[19] = value; }
-        case 20 { (*stack)[20] = value; }
-        case 21 { (*stack)[21] = value; }
-        case 22 { (*stack)[22] = value; }
-        case 23 { (*stack)[23] = value; }
-        case 24 { (*stack)[24] = value; }
-        case 25 { (*stack)[25] = value; }
-        case 26 { (*stack)[26] = value; }
-        case 27 { (*stack)[27] = value; }
-        case 28 { (*stack)[28] = value; }
-        case 29 { (*stack)[29] = value; }
-        case 30 { (*stack)[30] = value; }
-        case 31 { (*stack)[31] = value; }
-        default {}
-    }
-}
-
 // A pixel math program run on a pixel's inputs, as
 // `pixel_math::Expression::value` in Rust: `count` steps from `start` in
 // `globals.programs`, on a stack whose first `named` places are the
 // program's named values.
+//
+// Each step works out one value and the one place it goes, and the stack is
+// written once, at the end of the step, by a switch with a case for each
+// place. Direct3D's FXC compiler unrolls a loop that writes an array at a
+// computed place and cannot unroll a program's loop; it also copies a
+// function into every place that calls it, so one write keeps the shader
+// small.
 fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f32 {
     var stack: array<f32, 32>;
     var given = inputs;
@@ -827,27 +793,27 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
         let step = globals.programs[at];
         let code = i32(step.x);
         let carried = i32(step.y);
+        // What the step writes, where, and the top of the stack after it.
+        var value = 0.0;
+        var place = top;
+        var next = top + 1;
         if code == 0 {
-            put(&stack, top, step.y);
-            top += 1;
+            value = step.y;
         } else if code == 1 {
-            var sample = 0.0;
             if carried < 12 {
-                sample = given[carried];
+                value = given[carried];
             }
-            put(&stack, top, sample);
-            top += 1;
         } else if code == 2 {
-            put(&stack, top, stack[carried]);
-            top += 1;
+            value = stack[carried];
         } else if code == 3 {
-            top -= 1;
-            put(&stack, carried, stack[top]);
+            value = stack[top - 1];
+            place = carried;
+            next = top - 1;
         } else if code >= 20 && code <= 23 {
             // The least, the greatest, the sum or the mean of the top
             // `carried` values.
             let first = max(top - carried, named);
-            var value = stack[first];
+            value = stack[first];
             for (var each = first + 1; each < top; each++) {
                 if code == 20 {
                     value = min(value, stack[each]);
@@ -860,15 +826,12 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
             if code == 23 {
                 value /= f32(max(top - first, 1));
             }
-            top = first;
-            put(&stack, top, value);
-            top += 1;
+            place = first;
+            next = first + 1;
         } else if code >= 30 && code <= 32 {
             let c = stack[top - 1];
             let b = stack[top - 2];
             let a = stack[top - 3];
-            top -= 3;
-            var value = 0.0;
             if code == 30 {
                 if a != 0.0 {
                     value = b;
@@ -880,11 +843,10 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
             } else if c != b {
                 value = clamp((a - b) / (c - b), 0.0, 1.0);
             }
-            put(&stack, top, value);
-            top += 1;
+            place = top - 3;
+            next = top - 2;
         } else if (code >= 9 && code <= 11) || (code >= 24 && code <= 29) {
             let a = stack[top - 1];
-            var value = 0.0;
             switch code {
                 case 9 { value = -a; }
                 case 10 { value = 1.0 - a; }
@@ -896,12 +858,11 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
                 case 28 { value = log(a) / log(10.0); }
                 default { value = log2(a); }
             }
-            put(&stack, top - 1, value);
+            place = top - 1;
+            next = top;
         } else {
             let b = stack[top - 1];
             let a = stack[top - 2];
-            top -= 2;
-            var value = 0.0;
             switch code {
                 case 4 { value = a + b; }
                 case 5 { value = a - b; }
@@ -918,9 +879,45 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
                 case 19 { value = truth(a != 0.0 || b != 0.0); }
                 default { value = program_midtones(a, b); }
             }
-            put(&stack, top, value);
-            top += 1;
+            place = top - 2;
+            next = top - 1;
         }
+        switch place {
+            case 0 { stack[0] = value; }
+            case 1 { stack[1] = value; }
+            case 2 { stack[2] = value; }
+            case 3 { stack[3] = value; }
+            case 4 { stack[4] = value; }
+            case 5 { stack[5] = value; }
+            case 6 { stack[6] = value; }
+            case 7 { stack[7] = value; }
+            case 8 { stack[8] = value; }
+            case 9 { stack[9] = value; }
+            case 10 { stack[10] = value; }
+            case 11 { stack[11] = value; }
+            case 12 { stack[12] = value; }
+            case 13 { stack[13] = value; }
+            case 14 { stack[14] = value; }
+            case 15 { stack[15] = value; }
+            case 16 { stack[16] = value; }
+            case 17 { stack[17] = value; }
+            case 18 { stack[18] = value; }
+            case 19 { stack[19] = value; }
+            case 20 { stack[20] = value; }
+            case 21 { stack[21] = value; }
+            case 22 { stack[22] = value; }
+            case 23 { stack[23] = value; }
+            case 24 { stack[24] = value; }
+            case 25 { stack[25] = value; }
+            case 26 { stack[26] = value; }
+            case 27 { stack[27] = value; }
+            case 28 { stack[28] = value; }
+            case 29 { stack[29] = value; }
+            case 30 { stack[30] = value; }
+            case 31 { stack[31] = value; }
+            default {}
+        }
+        top = next;
     }
     if top <= named {
         return 0.0;
@@ -946,16 +943,19 @@ fn program_number(program: vec4f, inputs: array<f32, 12>) -> f32 {
 fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     // The reads, then the picture beneath and its luminance. The inputs
     // and the three results are made whole, with no write at a computed
-    // place: see `put`.
+    // place: see `run_program`.
     let inputs = array<f32, 12>(
         reads[0], reads[1], reads[2], reads[3], reads[4], reads[5], reads[6], reads[7],
         color.r, color.g, color.b, dot(color, globals.luma.xyz),
     );
-    let out = vec3f(
-        program_number(step.color[0], inputs),
-        program_number(step.color[1], inputs),
-        program_number(step.color[2], inputs),
-    );
+    // One channel after another, so the program's steps are in the shader
+    // once. Each result goes to its channel with no write at a computed
+    // place.
+    var out = vec3f(0.0);
+    for (var channel = 0; channel < 3; channel++) {
+        let value = program_number(step.color[channel], inputs);
+        out = select(out, vec3f(value), vec3<bool>(channel == 0, channel == 1, channel == 2));
+    }
     // The rescale of a result that leaves the picture's range: 0 and 1
     // when there is none.
     return (out - vec3f(step.color[3].x)) * step.color[3].y;
@@ -966,9 +966,15 @@ fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
 // Tone step or a multiscale step with each pixel's own means. The Finish pass and a step in the stack of layers
 // both apply it.
 fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
+    // Pixel math here is of the picture beneath alone.
+    return step_with(color, step, array<f32, 8>());
+}
+
+// A step on a pixel alone, as `step_alone`, where pixel math also has the
+// inputs it reads in `reads`.
+fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     if step.kind.x > 12.5 {
-        // Pixel math of the picture beneath alone.
-        return pixel_math(color, step, array<f32, 8>());
+        return pixel_math(color, step, reads);
     }
     if step.kind.x > 11.5 {
         return roll_off(color, step);
