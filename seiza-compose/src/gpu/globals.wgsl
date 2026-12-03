@@ -928,29 +928,34 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
     return stack[top - 1];
 }
 
+// One channel of a pixel math step: the value of `program` (where it
+// starts, its steps and its named values) on `inputs`. A value that is
+// not a number is 0.
+fn program_number(program: vec4f, inputs: array<f32, 12>) -> f32 {
+    let value = run_program(i32(program.x), i32(program.y), i32(program.z), inputs);
+    if value != value {
+        return 0.0;
+    }
+    return value;
+}
+
 // A pixel math step, as `PixelMath::apply` in Rust: the new red, green and
 // blue from the step's three programs, whose inputs are `reads` in places 0
 // to 3, the picture beneath in places 4 to 6 and its luminance in place 7. A value that is not a
 // number is 0.
 fn pixel_math(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
-    // The reads, then the picture beneath and its luminance.
-    var inputs: array<f32, 12>;
-    for (var read = 0; read < 8; read++) {
-        inputs[read] = reads[read];
-    }
-    inputs[8] = color.r;
-    inputs[9] = color.g;
-    inputs[10] = color.b;
-    inputs[11] = dot(color, globals.luma.xyz);
-    var out = vec3f(0.0);
-    for (var channel = 0; channel < 3; channel++) {
-        let program = step.color[channel];
-        var value = run_program(i32(program.x), i32(program.y), i32(program.z), inputs);
-        if value != value {
-            value = 0.0;
-        }
-        out[channel] = value;
-    }
+    // The reads, then the picture beneath and its luminance. The inputs
+    // and the three results are made whole, with no write at a computed
+    // place: see `put`.
+    let inputs = array<f32, 12>(
+        reads[0], reads[1], reads[2], reads[3], reads[4], reads[5], reads[6], reads[7],
+        color.r, color.g, color.b, dot(color, globals.luma.xyz),
+    );
+    let out = vec3f(
+        program_number(step.color[0], inputs),
+        program_number(step.color[1], inputs),
+        program_number(step.color[2], inputs),
+    );
     // The rescale of a result that leaves the picture's range: 0 and 1
     // when there is none.
     return (out - vec3f(step.color[3].x)) * step.color[3].y;

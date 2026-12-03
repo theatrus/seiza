@@ -309,6 +309,23 @@ fn computed_read(uv: vec2f, read: vec4f, none: f32, doc: vec2f) -> f32 {
     return layered_at(value, at, doc, uv);
 }
 
+// The eight reads of the computed slot `slot` at a place in a tile, an
+// unused read as 0. The list is made whole, with no write at a computed
+// place: see `put` in the globals.
+fn computed_reads(slot: i32, uv: vec2f, doc: vec2f) -> array<f32, 8> {
+    let reads = globals.computed[slot].reads;
+    return array<f32, 8>(
+        computed_read(uv, reads[0], 0.0, doc),
+        computed_read(uv, reads[1], 0.0, doc),
+        computed_read(uv, reads[2], 0.0, doc),
+        computed_read(uv, reads[3], 0.0, doc),
+        computed_read(uv, reads[4], 0.0, doc),
+        computed_read(uv, reads[5], 0.0, doc),
+        computed_read(uv, reads[6], 0.0, doc),
+        computed_read(uv, reads[7], 0.0, doc),
+    );
+}
+
 // A computed mask as its bands give it at a place in a tile: its pixel
 // math, or the product of their stretched samples, shaped; then raised to
 // the mask's reach.
@@ -316,10 +333,11 @@ fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
     let mask = globals.computed[index];
     if mask.program.y > 0.5 {
         // A mask has no picture beneath: those inputs are 0.
-        var inputs: array<f32, 12>;
-        for (var read = 0; read < 8; read++) {
-            inputs[read] = computed_read(uv, globals.computed[index].reads[read], 0.0, doc);
-        }
+        let reads = computed_reads(index, uv, doc);
+        let inputs = array<f32, 12>(
+            reads[0], reads[1], reads[2], reads[3], reads[4], reads[5], reads[6], reads[7],
+            0.0, 0.0, 0.0, 0.0,
+        );
         var value = run_program(i32(mask.program.x), i32(mask.program.y), i32(mask.program.z), inputs);
         // A value that is not a number is 0, as on the CPU.
         if !(value >= 0.0) {
@@ -646,11 +664,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
                 // Pixel math that reads inputs, from the computed slot
                 // that holds its reads.
                 let slot = i32(step.heal.x);
-                var reads: array<f32, 8>;
-                for (var read = 0; read < 8; read++) {
-                    reads[read] = computed_read(in.uv, globals.computed[slot].reads[read], 0.0, in.doc);
-                }
-                let worked = pixel_math(color, step, reads);
+                let worked = pixel_math(color, step, computed_reads(slot, in.uv, in.doc));
                 color = mix(color, worked, ranged);
                 continue;
             }
