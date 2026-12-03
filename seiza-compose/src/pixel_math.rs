@@ -22,7 +22,10 @@
 //!   0 to 1, and `mtf(m, x)`, the midtones transfer function with its
 //!   midtones at `m`.
 //! - `name = expression;` before the result gives a value a name that the
-//!   lines after it read.
+//!   lines after it read. The end of the line ends it as the semicolon
+//!   does, so an expression can be written on several lines, one named
+//!   part to a line, with the result on the last. A line break anywhere
+//!   else is a space.
 //!
 //! As in PixelMath, the operators that take one value bind tightest, then
 //! `^`, then `*` and `/`, then `+` and `-`, then the comparisons, then
@@ -588,13 +591,16 @@ const MARKS: [&str; 20] = [
 ];
 
 /// `source` as tokens, each with the character it starts at, from 1.
-fn tokens(source: &str) -> Result<Vec<(Token, usize)>, PixelMathError> {
+fn tokens(source: &str) -> Result<Vec<(Token, usize, bool)>, PixelMathError> {
     let text: Vec<char> = source.chars().collect();
     let mut tokens = Vec::new();
     let mut at = 0;
+    // Whether a line ended since the token before.
+    let mut new_line = false;
     while at < text.len() {
         let character = text[at];
         if character.is_whitespace() {
+            new_line |= character == '\n' || character == '\r';
             at += 1;
             continue;
         }
@@ -622,7 +628,7 @@ fn tokens(source: &str) -> Result<Vec<(Token, usize)>, PixelMathError> {
                 at: start,
                 problem: format!("`{written}` is not a number."),
             })?;
-            tokens.push((Token::Number(number), start));
+            tokens.push((Token::Number(number), start, std::mem::take(&mut new_line)));
             continue;
         }
         // PixelMath writes the image an expression is run on as `$T`: the
@@ -641,7 +647,11 @@ fn tokens(source: &str) -> Result<Vec<(Token, usize)>, PixelMathError> {
                 at += 1;
             }
             let name: String = text[from..at].iter().collect();
-            tokens.push((Token::Name(name.to_lowercase()), start));
+            tokens.push((
+                Token::Name(name.to_lowercase()),
+                start,
+                std::mem::take(&mut new_line),
+            ));
             continue;
         }
         let rest: String = text[at..text.len().min(at + 2)].iter().collect();
@@ -651,14 +661,14 @@ fn tokens(source: &str) -> Result<Vec<(Token, usize)>, PixelMathError> {
                 problem: format!("`{character}` is not part of pixel math."),
             });
         };
-        tokens.push((Token::Mark(mark), start));
+        tokens.push((Token::Mark(mark), start, std::mem::take(&mut new_line)));
         at += mark.len();
     }
     Ok(tokens)
 }
 
 struct Parser<'a> {
-    tokens: &'a [(Token, usize)],
+    tokens: &'a [(Token, usize, bool)],
     at: usize,
     /// The place just after the text, for a problem at its end.
     end: usize,
@@ -689,12 +699,12 @@ const OF_MANY: [&str; 5] = ["min", "max", "sum", "mean", "avg"];
 
 impl Parser<'_> {
     fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.at).map(|(token, _)| token)
+        self.tokens.get(self.at).map(|(token, _, _)| token)
     }
 
     /// Where the next token starts, or the end of the text.
     fn place(&self) -> usize {
-        self.tokens.get(self.at).map_or(self.end, |(_, at)| *at)
+        self.tokens.get(self.at).map_or(self.end, |(_, at, _)| *at)
     }
 
     fn problem<T>(&self, problem: impl Into<String>) -> Result<T, PixelMathError> {
@@ -728,7 +738,7 @@ impl Parser<'_> {
         }
         loop {
             // `name = expression;`
-            if let (Some((Token::Name(name), at)), Some((Token::Mark("="), _))) =
+            if let (Some((Token::Name(name), at, _)), Some((Token::Mark("="), _, _))) =
                 (self.tokens.get(self.at), self.tokens.get(self.at + 1))
             {
                 let (name, at) = (name.clone(), *at);
@@ -742,7 +752,17 @@ impl Parser<'_> {
                 }
                 self.at += 2;
                 self.expression()?;
-                self.expect(";")?;
+                // A named part ends at a semicolon or at the end of its
+                // line.
+                let on_a_new_line = self
+                    .tokens
+                    .get(self.at)
+                    .is_some_and(|(_, _, new_line)| *new_line);
+                if !self.take(";") && !on_a_new_line {
+                    return self.problem(
+                        "`;` or a new line is expected here, after the value that is given a name.",
+                    );
+                }
                 let place = match self.names.iter().position(|known| *known == name) {
                     Some(place) => place,
                     None => {
@@ -1139,6 +1159,10 @@ mod tests {
             expression.value(&samples, &mut Vec::new()),
             p.powf(1.0 - p) + 0.2
         );
+        // A line's end ends a named part, as a semicolon does; a value may
+        // also go on over a line's end.
+        let lines = Expression::parse("p = OIII * Ha\nq = p +\n  1\n\np ^ ~p + q * 0").unwrap();
+        assert_eq!(lines.value(&samples, &mut Vec::new()), p.powf(1.0 - p));
         // A name set again takes the new value, and work space is reused.
         let mut work = Vec::new();
         let again = Expression::parse("a = 1; a = a + x; a * 2").unwrap();
@@ -1294,6 +1318,7 @@ mod tests {
         assert_eq!(extra.at, 4);
         assert!(extra.problem.contains("operator"), "{extra}");
         assert_eq!(problem("ha + * 2").at, 6);
+        assert!(problem("p = ha q = 2; p").problem.contains("new line"));
         assert_eq!(problem("ha # 2").at, 4);
         assert!(problem("mtf(1)").problem.contains("takes 2 values"));
         assert!(problem("blur(ha)").problem.contains("no function `blur`"));
