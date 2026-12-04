@@ -22,7 +22,10 @@
 //!    unclipped, isolated stars leave, each moved to its own centre and over
 //!    its flux, is the field's systematic miss, taken out of every unclipped
 //!    star by its flux ([`psf_miss`], [`without_miss`]). Each bright star is
-//!    then carried past its stamp by a smooth wing ([`winged`]).
+//!    then carried past its stamp by a smooth wing ([`winged`]), and the
+//!    brightest have their halos measured past the wing and taken out where
+//!    they are strong over the sky past them and round ([`haloed`]), but
+//!    for stars within a catalogue galaxy.
 //! 4. **The reach plane** ([`reach_plane`]), for a model that reads it: the
 //!    fit's starlight, spread far, over the whole image.
 
@@ -381,12 +384,15 @@ pub(crate) struct FitSummary {
 }
 
 /// `plane` with `stars` fitted and taken out, and the stars' model (the
-/// module's step 3); the estimate is NaN where `plane` is.
+/// module's step 3); the estimate is NaN where `plane` is. No halo is taken
+/// about a star within one of `galaxies`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fitted_sky(
     plane: &[f32],
     width: usize,
     height: usize,
     stars: &ShownStars,
+    galaxies: &[GalaxyEllipse],
     noise: &[f32],
     measured: &Measured,
     card: &StarlessFitCard,
@@ -459,6 +465,8 @@ pub(crate) fn fitted_sky(
         &fitted,
         measured.field.stamp_size(),
         noise,
+        galaxies,
+        card.galaxies.least_px,
         &card.wings,
         &card.halos,
     );
@@ -988,9 +996,22 @@ fn sector_cells(
         .collect()
 }
 
+/// What [`halo_rings`] reads about a star, ring by ring.
+struct HaloRings {
+    /// Each ring's light over the plane fitted to the sky about the star,
+    /// NaN where no sector of it is kept.
+    light: Vec<f64>,
+    /// Each lopsided (not round) ring's fitted light, 0 for a round one.
+    uneven: Vec<f64>,
+    /// Each ring's sectors' light over the plane, the reading's `sectors` to
+    /// a ring, NaN where none is read.
+    sectors: Vec<f64>,
+}
+
 /// What is left about `(x, y)` in `sky` on the halo rings between `edges`:
-/// each ring's light over a plane fitted to the sky about it, NaN where no
-/// sector of it is kept; None where the sky about it cannot be read.
+/// each ring's light over a plane fitted to the sky about it, whether each
+/// is lopsided, and each sector's light over the plane; None where the sky
+/// about it cannot be read.
 #[allow(clippy::too_many_arguments)]
 fn halo_rings(
     sky: &[f32],
@@ -1001,7 +1022,7 @@ fn halo_rings(
     start: f64,
     edges: &[f64],
     reading: &HaloReading,
-) -> Option<Vec<f64>> {
+) -> Option<HaloRings> {
     if !(0.0 < start && start < reading.reach_px) {
         return None;
     }
@@ -1145,11 +1166,59 @@ fn halo_rings(
     {
         held[cell.ring] = true;
     }
-    Some(
-        (0..rings)
-            .map(|ring| if held[ring] { solved[ring] } else { f64::NAN })
-            .collect(),
-    )
+    let light: Vec<f64> = (0..rings)
+        .map(|ring| if held[ring] { solved[ring] } else { f64::NAN })
+        .collect();
+    // Each cell's light over the plane, every cell's, kept or not.
+    let over_plane: Vec<f64> = design
+        .iter()
+        .zip(&cells)
+        .map(|(design, cell)| {
+            let plane: f64 = design[rings..]
+                .iter()
+                .zip(&solved[rings..])
+                .map(|(a, b)| a * b)
+                .sum();
+            cell.median - plane
+        })
+        .collect();
+    // Whether each ring is lopsided: of all its sectors, over the plane, the
+    // faintest but `round_miss` under `round` of the brightest but as many
+    // (a halo's sectors all hold about the same light; a galaxy's along its
+    // axis far more than across it).
+    let miss = reading.round_miss;
+    let mut uneven = vec![0.0; rings];
+    for (ring, uneven) in uneven.iter_mut().enumerate() {
+        let mut values: Vec<f64> = cells
+            .iter()
+            .zip(&over_plane)
+            .filter(|(cell, _)| cell.ring == ring)
+            .map(|(_, &value)| value)
+            .collect();
+        if held[ring] && values.len() + miss >= sectors {
+            values.sort_by(f64::total_cmp);
+            let high = values[values.len() - 1 - miss];
+            if high > 0.0 && values[miss] < reading.round * high {
+                *uneven = light[ring];
+            }
+        }
+    }
+    // Each sector's light over the plane, ring by ring, the sector found from
+    // the cell's mean offset as the trainer finds it.
+    let mut by_sector = vec![f64::NAN; rings * sectors];
+    for (cell, &value) in cells.iter().zip(&over_plane) {
+        if cell.ring < rings {
+            let turn =
+                (cell.down.atan2(cell.along) + std::f64::consts::PI) / (2.0 * std::f64::consts::PI);
+            let sector = ((turn * sectors as f64) as usize) % sectors;
+            by_sector[cell.ring * sectors + sector] = value;
+        }
+    }
+    Some(HaloRings {
+        light,
+        uneven,
+        sectors: by_sector,
+    })
 }
 
 /// The least-squares solution of the `kept` rows of `design`, each weighed by
@@ -1177,8 +1246,9 @@ fn least_squares(
         .unwrap_or_else(|_| vec![0.0; unknowns])
 }
 
-/// [`halo_rings`]' light, a ring nothing was kept on taking its neighbours'
-/// light, NaN past the last ring read; None where nothing is read.
+/// [`halo_rings`]' reading with its light made a profile: a ring nothing
+/// was kept on takes its neighbours' light, and the light is NaN past the
+/// last ring read; None where nothing is read.
 #[allow(clippy::too_many_arguments)]
 fn halo_profile(
     sky: &[f32],
@@ -1189,30 +1259,98 @@ fn halo_profile(
     start: f64,
     edges: &[f64],
     reading: &HaloReading,
-) -> Option<Vec<f64>> {
-    let light = halo_rings(sky, width, height, x, y, start, edges, reading)?;
+) -> Option<HaloRings> {
+    let rings = halo_rings(sky, width, height, x, y, start, edges, reading)?;
+    let light = &rings.light;
     let read: Vec<usize> = (0..light.len())
         .filter(|&ring| light[ring].is_finite())
         .collect();
     let (&first, &last) = (read.first()?, read.last()?);
-    Some(
-        (0..light.len())
-            .map(|ring| {
-                if ring > last {
-                    f64::NAN
-                } else if ring <= first {
-                    light[first]
-                } else if light[ring].is_finite() {
-                    light[ring]
-                } else {
-                    let after = read.partition_point(|&held| held < ring);
-                    let (low, high) = (read[after - 1], read[after]);
-                    let slope = (light[high] - light[low]) / (high - low) as f64;
-                    slope * (ring - low) as f64 + light[low]
-                }
-            })
-            .collect(),
-    )
+    let profile = (0..light.len())
+        .map(|ring| {
+            if ring > last {
+                f64::NAN
+            } else if ring <= first {
+                light[first]
+            } else if light[ring].is_finite() {
+                light[ring]
+            } else {
+                let after = read.partition_point(|&held| held < ring);
+                let (low, high) = (read[after - 1], read[after]);
+                let slope = (light[high] - light[low]) / (high - low) as f64;
+                slope * (ring - low) as f64 + light[low]
+            }
+        })
+        .collect();
+    Some(HaloRings {
+        light: profile,
+        ..rings
+    })
+}
+
+/// A halo's light ring by ring: `raw` over the sky past the halo (the median
+/// of the rings `around`), and no more than the faintest sector but
+/// `round_miss` over that sector's own sky past the halo, with `low_slack`
+/// of `floor` and `low_share` of its light to spare, where `low_sectors`
+/// sectors are read. A halo is round, so what the other sectors hold over it
+/// is the sky's, and a sky that bends lowers a sector past the halo as much
+/// as in it. `sectors` is [`HaloRings::sectors`]; with no ring `around`,
+/// `raw` as it is.
+fn halo_bounded(
+    raw: &[f64],
+    sectors: &[f64],
+    around: Option<&[bool]>,
+    floor: f64,
+    reading: &HaloReading,
+) -> Vec<f64> {
+    let Some(around) = around.filter(|around| around.contains(&true)) else {
+        return raw.to_vec();
+    };
+    let count = reading.sectors;
+    let mut past: Vec<f64> = raw
+        .iter()
+        .zip(around)
+        .filter(|&(_, &around)| around)
+        .map(|(&value, _)| value)
+        .collect();
+    let level = median_f64(&mut past).unwrap_or(f64::NAN);
+    let sector_level: Vec<f64> = (0..count)
+        .map(|sector| {
+            let mut past: Vec<f64> = around
+                .iter()
+                .enumerate()
+                .filter(|&(_, &around)| around)
+                .map(|(ring, _)| sectors[ring * count + sector])
+                .filter(|value| value.is_finite())
+                .collect();
+            median_f64(&mut past).unwrap_or(level)
+        })
+        .collect();
+    raw.iter()
+        .enumerate()
+        .map(|(ring, &value)| {
+            let mut over: Vec<f64> = sectors[ring * count..(ring + 1) * count]
+                .iter()
+                .zip(&sector_level)
+                .filter(|(value, _)| value.is_finite())
+                .map(|(value, level)| value - level)
+                .collect();
+            let low = if over.len() >= reading.low_sectors {
+                over.sort_by(f64::total_cmp);
+                let faint = over[reading.round_miss];
+                faint + reading.low_slack * floor + reading.low_share * faint.abs()
+            } else {
+                f64::INFINITY
+            };
+            // numpy's `minimum`, which keeps a NaN.
+            let less = value - level;
+            if less.is_nan() || low.is_nan() {
+                f64::NAN
+            } else {
+                less.min(low)
+            }
+        })
+        .collect()
 }
 
 /// A halo's profile made to fall outward only, cut where it stops falling as
@@ -1270,10 +1408,28 @@ fn interpolated(at: f64, points: &[f64], values: &[f64], right: f64) -> f64 {
     slope * (at - points[index]) + values[index]
 }
 
+/// Whether the pixel nearest `(x, y)` lies within one of `galaxies` (each
+/// semi-axis taken as `least` pixels at least): the trainer's
+/// `galaxy_mask` of the catalogue's galaxies, read at that pixel.
+fn within_known_galaxy(
+    galaxies: &[GalaxyEllipse],
+    least: f64,
+    width: usize,
+    height: usize,
+    x: f64,
+    y: f64,
+) -> bool {
+    let (column, row) = (nearest(x), nearest(y));
+    (0..height as isize).contains(&row)
+        && (0..width as isize).contains(&column)
+        && within_galaxies(galaxies, column as f64, row as f64, least) <= 1.0
+}
+
 /// `sky` with each bright star's halo, as far as its wing leaves it,
-/// measured on the image and taken out where it is strong; `model` with it
-/// put in. Stars are taken brightest first, each on what those before it
-/// leave. How many stars had one.
+/// measured on the image and taken out where it is strong and round; `model`
+/// with it put in. No halo is taken about a star within one of `galaxies`
+/// (each semi-axis `least` pixels at least). Stars are taken brightest
+/// first, each on what those before it leave. How many stars had one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn haloed(
     sky: &mut [f32],
@@ -1283,6 +1439,8 @@ pub(crate) fn haloed(
     fitted: &[FittedStar],
     stamp_size: usize,
     noise: &[f32],
+    galaxies: &[GalaxyEllipse],
+    least: f64,
     wings: &WingReading,
     reading: &HaloReading,
 ) -> usize {
@@ -1311,15 +1469,28 @@ pub(crate) fn haloed(
         })
         .collect();
     bright.sort_by(|a, b| b.flux[0].total_cmp(&a.flux[0]));
+    // No halo is taken about a star within a galaxy: a galaxy seen face-on
+    // is as round as a halo.
+    let free: Vec<bool> = bright
+        .iter()
+        .map(|star| within_known_galaxy(galaxies, least, width, height, star.x, star.y))
+        .collect();
     // Every star's halo is read at once on the sky as it is. Where a halo is
     // taken, the stars after it whose reading it changed are read again,
     // all together, when the first of them comes: so each is read on the
     // sky every star before it left, as when they are read one at a time.
-    let read = |sky: &[f32], star: &FittedStar| {
-        halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
+    let read = |sky: &[f32], at: usize| {
+        let star = bright[at];
+        if free[at] {
+            None
+        } else {
+            halo_profile(sky, width, height, star.x, star.y, start, &edges, reading)
+        }
     };
-    let mut profiles: Vec<Option<Vec<f64>>> =
-        bright.par_iter().map(|star| read(sky, star)).collect();
+    let mut profiles: Vec<Option<HaloRings>> = (0..bright.len())
+        .into_par_iter()
+        .map(|at| read(sky, at))
+        .collect();
     let mut stale = vec![false; bright.len()];
     let reads = reading.sky_px[2].ceil() as isize;
     let mut count = 0;
@@ -1327,15 +1498,19 @@ pub(crate) fn haloed(
         if stale[index] {
             let again: Vec<usize> = (index..bright.len()).filter(|&at| stale[at]).collect();
             let sky: &[f32] = sky;
-            let made: Vec<Option<Vec<f64>>> =
-                again.par_iter().map(|&at| read(sky, bright[at])).collect();
+            let made: Vec<Option<HaloRings>> = again.par_iter().map(|&at| read(sky, at)).collect();
             for (at, profile) in again.into_iter().zip(made) {
                 profiles[at] = profile;
                 stale[at] = false;
             }
         }
         let star = bright[index];
-        let Some(raw) = profiles[index].take() else {
+        let Some(HaloRings {
+            light: raw,
+            uneven,
+            sectors,
+        }) = profiles[index].take()
+        else {
             continue;
         };
         // The noise about the star, not on it, where its own light raises it.
@@ -1350,26 +1525,38 @@ pub(crate) fn haloed(
         if !(raw[strong_ring] >= reading.strong * floor) {
             continue;
         }
+        // Not round: a strong ring whose sectors differ too much.
+        if uneven
+            .iter()
+            .any(|&light| light > reading.round_strong * floor)
+        {
+            continue;
+        }
         // The sky under the halo: the light just past where it ends, found in
         // turn with where it ends.
-        let less = |level: f64| -> Vec<f64> { raw.iter().map(|value| value - level).collect() };
-        let mut level = 0.0;
+        let mut around: Option<Vec<bool>> = None;
         for _ in 0..reading.rounds {
-            let (_, over) = halo_reach(&less(level), &middles, floor, reading);
-            let mut around: Vec<f64> = (0..middles.len())
-                .filter(|&ring| {
+            let bounded = halo_bounded(&raw, &sectors, around.as_deref(), floor, reading);
+            let (_, over) = halo_reach(&bounded, &middles, floor, reading);
+            let now: Vec<bool> = (0..middles.len())
+                .map(|ring| {
                     middles[ring] >= edges[over]
                         && middles[ring] < reading.around * edges[over]
                         && raw[ring].is_finite()
                 })
-                .map(|ring| raw[ring])
                 .collect();
-            let Some(median) = median_f64(&mut around) else {
+            if !now.contains(&true) {
                 break;
-            };
-            level = median;
+            }
+            around = Some(now);
         }
-        let (light, over) = halo_reach(&less(level), &middles, floor, reading);
+        let bounded = halo_bounded(&raw, &sectors, around.as_deref(), floor, reading);
+        // Strong over that sky, not only over the plane: a star on a nebula
+        // brighter than the sky far off is not a halo.
+        if !(bounded[strong_ring] >= reading.strong * floor) {
+            continue;
+        }
+        let (light, over) = halo_reach(&bounded, &middles, floor, reading);
         if over == 0 {
             continue;
         }

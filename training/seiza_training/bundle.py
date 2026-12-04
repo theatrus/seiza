@@ -305,7 +305,9 @@ def starless_fit_card() -> dict[str, Any]:
                   "clip": sky.HALO_CLIP, "fade": sky.HALO_FADE, "strong": sky.HALO_STRONG,
                   "strong_at_px": sky.HALO_STRONG_AT, "fall": sky.HALO_FALL, "fall_ratio": sky.HALO_FALL_RATIO,
                   "around": sky.HALO_AROUND, "rounds": sky.HALO_ROUNDS, "block_px": sky.HALO_BLOCK,
-                  "fine_px": sky.HALO_FINE},
+                  "fine_px": sky.HALO_FINE, "round": sky.HALO_ROUND, "round_miss": sky.HALO_ROUND_MISS,
+                  "round_strong": sky.HALO_ROUND_STRONG, "low_sectors": sky.HALO_LOW,
+                  "low_slack": sky.HALO_LOW_SLACK, "low_share": sky.HALO_LOW_SHARE},
     }
 
 

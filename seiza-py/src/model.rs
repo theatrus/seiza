@@ -1450,7 +1450,8 @@ impl PyStarlessModel {
     /// catalogue lacks (the detector's alone where no catalogue star falls on
     /// the image), less the own sources of `galaxies`, the object catalogue's
     /// galaxies as (x, y, semi_major, semi_minor, angle_deg) in pixels, and a
-    /// model that heals a catalogue fit reads one the run makes. The whole
+    /// model that heals a catalogue fit reads one the run makes, taking no
+    /// halo about a star within one of `galaxies`. The whole
     /// image is read about one level and scale. An image with too few stars
     /// for a PSF raises `TooFewStarsError`.
     ///

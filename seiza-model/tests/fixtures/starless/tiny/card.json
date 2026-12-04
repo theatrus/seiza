@@ -123,7 +123,13 @@
         "around": 2.0,
         "rounds": 3,
         "block_px": 4,
-        "fine_px": 64.0
+        "fine_px": 64.0,
+        "round": 0.5,
+        "round_miss": 1,
+        "round_strong": 10.0,
+        "low_sectors": 4,
+        "low_slack": 0.15,
+        "low_share": 0.01
       }
     }
   }

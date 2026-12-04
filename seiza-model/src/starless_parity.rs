@@ -143,8 +143,10 @@ fn a_run_lists_and_fits_the_stars_as_the_trainer_does() {
     }
     assert_eq!(shown.refine, expected.refine);
 
-    let (sky, model, summary) =
-        fitted_sky(&image, width, height, &shown, &sigma, &measured, &fit).unwrap();
+    let (sky, model, summary) = fitted_sky(
+        &image, width, height, &shown, &galaxies, &sigma, &measured, &fit,
+    )
+    .unwrap();
     assert_eq!(summary.psf_miss, expected.psf_miss.is_some());
     assert_eq!(summary.winged, expected.winged);
     assert_eq!(summary.haloed, expected.haloed);
@@ -204,28 +206,89 @@ fn bright_stars_halos_are_measured_and_taken_out_as_the_trainer_does() {
     let size = expected["size"].as_u64().unwrap() as usize;
     let stride = expected["stride"].as_u64().unwrap() as usize;
     let fit = starless_fit();
+    let mut names = Vec::new();
     for (name, scene) in expected["scenes"].as_object().unwrap() {
+        names.push(name.as_str());
         let number = |key: &str| scene[key].as_f64().unwrap();
         let (x, y, amount) = (number("x"), number("y"), number("amount"));
         let seed = scene["seed"].as_u64().unwrap();
-        let sloping = scene["sky"] == "sloping";
+        let sky = scene["sky"].as_str().unwrap();
+        // A nebula about the star: `broad` (Gaussian) or on its right only.
+        let nebula = scene.get("nebula").map(|nebula| {
+            (
+                nebula["kind"] == "broad",
+                nebula["amount"].as_f64().unwrap(),
+                nebula["scale"].as_f64().unwrap(),
+            )
+        });
+        // A galaxy's light: its middle, amount, semi-axes' ratios and angle.
+        let galaxy = scene.get("galaxy").map(|galaxy| {
+            let value = |key: &str| galaxy[key].as_f64().unwrap();
+            let axes = &galaxy["axes"];
+            (
+                value("x"),
+                value("y"),
+                value("amount"),
+                axes[0].as_f64().unwrap(),
+                axes[1].as_f64().unwrap(),
+                value("angle").to_radians(),
+            )
+        });
+        let known: Vec<GalaxyEllipse> = scene
+            .get("galaxies")
+            .map(|known| {
+                serde_json::from_value::<Vec<[f64; 5]>>(known.clone())
+                    .unwrap()
+                    .into_iter()
+                    .map(|[x, y, semi_major, semi_minor, angle_deg]| GalaxyEllipse {
+                        x,
+                        y,
+                        semi_major,
+                        semi_minor,
+                        angle_deg,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut image: Vec<f32> = (0..size * size)
             .into_par_iter()
             .map(|index| {
                 let (column, row) = ((index % size) as f64, (index / size) as f64);
-                let sky = if sloping {
-                    100.0 + 0.002 * (column - 1200.0)
-                } else {
-                    let edge = ((400.0 - column) / 400.0).clamp(0.0, 1.0);
-                    100.0 - 6.0 * (edge * edge)
+                let sky = match sky {
+                    "sloping" => 100.0 + 0.002 * (column - 1200.0),
+                    "vignetted" => {
+                        let edge = ((400.0 - column) / 400.0).clamp(0.0, 1.0);
+                        100.0 - 6.0 * (edge * edge)
+                    }
+                    _ => 100.0,
                 };
                 let halo =
                     amount / (1.0 + ((column - x) * (column - x) + (row - y) * (row - y)) / 900.0);
+                let mut light = sky + halo;
+                match nebula {
+                    Some((true, nebula, scale)) => {
+                        let square = (column - x) * (column - x) + (row - y) * (row - y);
+                        light += nebula * (-square / (2.0 * (scale * scale))).exp();
+                    }
+                    Some((false, nebula, scale)) => {
+                        light += if column > x {
+                            nebula * (-(column - x).hypot(row - y) / scale).exp()
+                        } else {
+                            0.0
+                        };
+                    }
+                    None => {}
+                }
+                if let Some((gx, gy, galaxy, a, b, turn)) = galaxy {
+                    let along = (column - gx) * turn.cos() + (row - gy) * turn.sin();
+                    let across = -(column - gx) * turn.sin() + (row - gy) * turn.cos();
+                    light += galaxy * (-(along / a).hypot(across / b) / 40.0).exp();
+                }
                 let mut total = 0.0;
                 for k in 0..12 {
                     total += hashed(index as u64 * 12 + k, seed);
                 }
-                ((sky + halo) + (total - 6.0)) as f32
+                (light + (total - 6.0)) as f32
             })
             .collect();
         let before = image.clone();
@@ -248,6 +311,8 @@ fn bright_stars_halos_are_measured_and_taken_out_as_the_trainer_does() {
             &[star],
             expected["stamp_size"].as_u64().unwrap() as usize,
             &vec![1.0; size * size],
+            &known,
+            fit.galaxies.least_px,
             &fit.wings,
             &fit.halos,
         );
@@ -277,6 +342,22 @@ fn bright_stars_halos_are_measured_and_taken_out_as_the_trainer_does() {
             (taken - number("taken")).abs() <= 1e-4 * number("taken").abs().max(1.0),
             "{name}"
         );
+    }
+    // Each rule is held by a scene: the strength over the sky past the halo
+    // (a nebula), the bound of the faint sectors (a nebula on one side), the
+    // round test (a long galaxy) and the known galaxies (a round one).
+    for scene in [
+        "sloping",
+        "vignetted",
+        "faint",
+        "nebula",
+        "one-sided",
+        "lopsided",
+        "round-galaxy",
+        "known-galaxy",
+        "galaxy-beside",
+    ] {
+        assert!(names.contains(&scene), "no {scene} scene");
     }
 }
 
@@ -319,7 +400,17 @@ fn a_halo_taken_before_another_star_s_is_read_by_it_as_one_star_at_a_time_reads_
     let noise = vec![1.0_f32; size * size];
     let run = |stars: &[seiza_stars::FittedStar], sky: &mut [f32], model: &mut [f32]| {
         haloed(
-            sky, model, size, size, stars, 33, &noise, &fit.wings, &fit.halos,
+            sky,
+            model,
+            size,
+            size,
+            stars,
+            33,
+            &noise,
+            &[],
+            fit.galaxies.least_px,
+            &fit.wings,
+            &fit.halos,
         )
     };
     let (mut together, mut together_model) = (image.clone(), vec![0.0; size * size]);
