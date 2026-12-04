@@ -8,8 +8,9 @@ builds one set at a time, which reads each frame over the network once.
 `cut-sharpen` cuts the sharpening banks from them; both only read the
 manifest. `train-sharpen` trains the PSF model on those banks and
 `evaluate-sharpen` measures one, reading the manifest, when there is
-one, only for the sets' names. `status` prints what the manifest holds;
-`decide` records a review decision.
+one, only for the sets' names. `clean-sky` takes each stack's stars out at
+their catalogue places for the starless model, reading the manifest only.
+`status` prints what the manifest holds; `decide` records a review decision.
 """
 
 from __future__ import annotations
@@ -23,10 +24,11 @@ from .manifest import Manifest
 from .store import Store, versions
 
 # The commands that only read the manifest and record no pass in it.
-READ_ONLY = ("psf-fields", "cut-sharpen", "sheet-sharpen")
+READ_ONLY = ("psf-fields", "clean-sky", "cut-starless", "cut-sharpen", "sheet-sharpen")
 # The commands that read the sharpening banks, and the manifest, if at
 # all, only for the sets' names.
-BANKS_ONLY = ("train-sharpen", "evaluate-sharpen", "clean-sharpen", "cut-external", "bundle-sharpen")
+BANKS_ONLY = ("train-sharpen", "evaluate-sharpen", "clean-sharpen", "cut-external", "bundle-sharpen",
+              "train-starless", "evaluate-starless")
 
 
 def numbers(text: str) -> tuple[float, ...]:
@@ -205,6 +207,97 @@ def main(argv: list[str] | None = None) -> int:
                        help="add this many dark spots (clusters 30 to 5,000 times the typical noise deep) per "
                             "256 × 256 pixels to both halves of every tile alike, so the model keeps them, as a "
                             "stack's over-subtracted hot or dead pixels, and does not fill or ring them")
+
+    sky = commands.add_parser("clean-sky", help="take each stack's stars out with its own PSF field at their "
+                                                "catalogue places, for the starless model, and keep the clean sky, "
+                                                "its mask and the stars under starless/ (reads the manifest only)")
+    sky.add_argument("--set", action="append", dest="sets", help="only this set id")
+    sky.add_argument("--kind", action="append", dest="kinds", choices=("deep", "multi-night"),
+                     help="only products of this kind (default: both)")
+    sky.add_argument("--split", action="append", dest="splits", choices=("train", "validation", "test", "held-out"),
+                     help="only sets of this split (default: train and validation)")
+    sky.add_argument("--product", action="append", dest="products",
+                     help="only this product id, of any kind or split (in place of --set, --kind and --split)")
+    sky.add_argument("--catalog", help="the star catalogue to list stars from, such as Seiza's deep Gaia "
+                                       "catalogue to G 20 (default: the installed one)")
+    sky.add_argument("--workers", type=int, default=2, help="clean this many products at once")
+    sky.add_argument("--limit", type=int, help="at most this many products not yet cleaned")
+    sky.add_argument("--again", action="store_true", help="clean products already cleaned")
+
+    trains = commands.add_parser("train-starless", help="train the starless model on a starless bank, by one of "
+                                                        "its ways: healing the catalogue fit's estimate, or from "
+                                                        "the image alone")
+    trains.add_argument("--name", required=True, help="the run, under STORE/models/starless/")
+    trains.add_argument("--bank", type=Path, required=True, help="the train bank's directory")
+    trains.add_argument("--more-bank", type=Path, action="append", dest="more_banks", default=[],
+                        help="another train bank whose windows are drawn as the first's (a sharpened one, "
+                        "say); repeatable")
+    trains.add_argument("--validation-bank", type=Path, help="a validation bank's directory")
+    trains.add_argument("--way", choices=("fit", "image"), default="fit")
+    trains.add_argument("--tile", type=int, default=256)
+    trains.add_argument("--width", type=int, default=32)
+    trains.add_argument("--levels", type=int, default=5)
+    trains.add_argument("--layers", action="store_true", help="also give the stars' halos and their "
+                        "diffraction spikes as layers of their own")
+    trains.add_argument("--spike-quadratic", type=float, help="with --layers, the spike layer's penalty is "
+                        "quadratic up to this error (compressed; by default every part's)")
+    trains.add_argument("--spike-weight", type=float, help="with --layers, the spike layer's penalty weighs "
+                        "this many times the starless image's (by default as the halos')")
+    trains.add_argument("--spike-share", type=float, default=0.0, help="with --layers, draw this share of "
+                        "every batch from the windows whose spikes top the noise")
+    trains.add_argument("--spikeless-share", type=float, default=0.0, help="with --layers, draw this share "
+                        "of every batch from the windows with bright stars and no spikes")
+    trains.add_argument("--level-jitter", action="store_true", help="read each tile about a level and noise "
+                        "moved from its own, as a whole image's are, so a runtime can read an image about one")
+    trains.add_argument("--galaxies", action="store_true", help="with --layers, also give the galaxies' light, "
+                        "kept within the starless image, as a layer (a bank of version 5)")
+    trains.add_argument("--galaxy-quadratic", type=float, help="with --galaxies, the galaxies' layer's "
+                        "penalty is quadratic up to this error (compressed; by default every part's)")
+    trains.add_argument("--galaxy-weight", type=float, help="with --galaxies, the galaxies' layer's penalty "
+                        "weighs this many times the starless image's (by default as the halos')")
+    trains.add_argument("--galaxy-share", type=float, default=0.0, help="with --galaxies, draw this share of "
+                        "every batch from the windows whose made galaxies top the noise")
+    trains.add_argument("--marks", action="store_true", help="also read where the points plane marks any star")
+    trains.add_argument("--reach", action="store_true", help="also read the fit's starlight about each pixel "
+                        "from further off than the network reaches, so a bright star's far halo is taken out")
+    trains.add_argument("--compressed-noise", action="store_true", help="read the noise map through asinh, as "
+                        "the other planes are compressed, so a bright star's raised noise cannot throw the network")
+    trains.add_argument("--skip-peak", type=float, default=0.0, help="draw no window whose stars' light peaks "
+                        "past this many times its noise (banks before version 7 hold a few made too bright)")
+    trains.add_argument("--structure-weight", type=float, default=1.0, help="weigh the sky's sharp structure "
+                        "(a nebula's edges) away from stars and galaxies this many times in the loss")
+    trains.add_argument("--steps", type=int, default=10_000)
+    trains.add_argument("--batch", type=int, default=8)
+    trains.add_argument("--learning-rate", type=float, default=3e-4)
+    trains.add_argument("--seed", type=int, default=0)
+    trains.add_argument("--init-from", help="start from this starless run's weights")
+
+    judges = commands.add_parser("evaluate-starless", help="measure a starless run beside its baseline on a "
+                                                           "bank's windows, and draw a sheet of them")
+    judges.add_argument("--name", required=True, help="the run, under STORE/models/starless/")
+    judges.add_argument("--bank", type=Path, required=True, help="a starless bank's directory")
+    judges.add_argument("--count", type=int, default=64, help="windows to measure, spread over the bank")
+    judges.add_argument("--sheet-rows", type=int, default=6, help="windows drawn on the sheet")
+
+    starless = commands.add_parser("cut-starless", help="cut a bank of known-truth composites for the starless "
+                                                        "model from the stacks the clean-sky pass has cleaned "
+                                                        "(reads the manifest only)")
+    starless.add_argument("--work", type=Path, required=True, help="the directory the bank goes under")
+    starless.add_argument("--product", action="append", dest="products", help="only this product id")
+    starless.add_argument("--split", action="append", dest="splits", choices=("train", "validation"),
+                          help="only stacks of this split (default: train)")
+    starless.add_argument("--draws", type=int, default=2, help="composites of each stack")
+    starless.add_argument("--windows", type=int, default=8, help="windows of each composite")
+    starless.add_argument("--side", type=int, default=512, help="a window's side in pixels")
+    starless.add_argument("--seed", type=int, default=0)
+    starless.add_argument("--workers", type=int, default=2, help="prepare this many stacks at once")
+    starless.add_argument("--limit", type=int, help="at most this many stacks")
+    starless.add_argument("--sharpened", type=float, default=0.0,
+                          help="sharpen this share of the composites, input and truths alike, before fitting them "
+                               "(default 0)")
+    starless.add_argument("--sharpener", action="append", dest="sharpeners",
+                          help="a sharpener a sharpened composite may be given, drawn evenly: deconvolve, or "
+                               "module:function (default: deconvolve)")
 
     psf = commands.add_parser("psf-fields", help="measure each sharpening source's PSF field once and keep it in "
                                                  "the store, under psf/ (reads the manifest only)")
@@ -761,6 +854,29 @@ def run(arguments: argparse.Namespace, manifest: Manifest, store: Store, only: s
             weight_map=arguments.weight_map, holes=arguments.holes, bank_workers=arguments.bank_workers, **extra,
         )
         return {**record, "sheets": render_saved(store, manifest, arguments.name)}
+    if command == "cut-starless":
+        from . import starless_bank, starless_sky
+
+        if arguments.products:
+            products = starless_sky.annotated(manifest, arguments.products)
+        else:
+            products = starless_sky.eligible(manifest, splits=arguments.splits or ("train",), sets=only)
+        products = [product for product in products if starless_sky.recorded(store, product["id"])]
+        products = products[:arguments.limit] if arguments.limit else products
+        return starless_bank.cut(store, products, work=arguments.work, draws=arguments.draws,
+                                 windows=arguments.windows, side=arguments.side, seed=arguments.seed,
+                                 workers=arguments.workers, sharpened=arguments.sharpened,
+                                 sharpeners=tuple(arguments.sharpeners or ("deconvolve",)))
+    if command == "clean-sky":
+        from . import starless_sky
+
+        if arguments.products:
+            products = starless_sky.annotated(manifest, arguments.products)
+        else:
+            products = starless_sky.eligible(manifest, kinds=arguments.kinds or starless_sky.SOURCE_KINDS,
+                                             splits=arguments.splits or starless_sky.SPLITS, sets=only)
+        return starless_sky.run(store, products, catalog_path=arguments.catalog, workers=arguments.workers,
+                                again=arguments.again, limit=arguments.limit)
     if command == "psf-fields":
         from . import psf_fields
 
@@ -868,6 +984,35 @@ def run(arguments: argparse.Namespace, manifest: Manifest, store: Store, only: s
 def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
     """`train-sharpen` and `evaluate-sharpen`."""
     from . import sharpen_model
+
+    if arguments.command == "train-starless":
+        from . import starless_model
+
+        spike = {key: value for key, value in (("spike_quadratic", arguments.spike_quadratic),
+                                               ("spike_weight", arguments.spike_weight),
+                                               ("galaxy_quadratic", arguments.galaxy_quadratic),
+                                               ("galaxy_weight", arguments.galaxy_weight)) if value is not None}
+        settings = starless_model.Settings(way=arguments.way, tile=arguments.tile, width=arguments.width,
+                                           levels=arguments.levels, layers=arguments.layers,
+                                           level_jitter=arguments.level_jitter, galaxies=arguments.galaxies,
+                                           marks=arguments.marks, compressed_noise=arguments.compressed_noise,
+                                           structure_weight=arguments.structure_weight, reach=arguments.reach,
+                                           **spike)
+        record = starless_model.train(store, name=arguments.name, bank=arguments.bank,
+                                      validation_bank=arguments.validation_bank, settings=settings,
+                                      steps=arguments.steps, batch=arguments.batch,
+                                      learning_rate=arguments.learning_rate, seed=arguments.seed,
+                                      init_from=arguments.init_from, spike_share=arguments.spike_share,
+                                      spikeless_share=arguments.spikeless_share,
+                                      galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak,
+                                      more_banks=tuple(arguments.more_banks))
+        return {"name": arguments.name, "last": record["history"][-1] if record["history"] else None}
+
+    if arguments.command == "evaluate-starless":
+        from . import starless_model
+
+        return starless_model.evaluate(store, arguments.name, arguments.bank, count=arguments.count,
+                                       sheet_rows=arguments.sheet_rows)
 
     if arguments.command == "bundle-sharpen":
         from .bundle import write_sharpen_bundle

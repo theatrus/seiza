@@ -1,0 +1,880 @@
+"""Known-truth composites for the starless model, and their bank
+(`docs/design/ml-star-removal.md`).
+
+A composite is a stack's clean sky (`starless_sky`) with stars put back:
+
+- as many as the clean-sky pass took out of it, up to half again or down to
+  half, at random places, their magnitudes drawn from those it took out and
+  their light from the stack's own magnitude scale, so the field's crowding
+  and brightnesses are its own;
+- all of one telescope's shape: the stack's own PSF field (its recorded or
+  measured stamps), or a pupil's (`starless_stars`) of random vanes,
+  obstruction and spikes, blurred to the stack's stars' width;
+- the brightest with halos: wide wings holding a share of their light, and
+  some an off-centre reflection ring;
+- clipped where the stack clips, and with their own photon noise, at the
+  stack's photon term.
+
+And galaxies, which are not stars and are kept: a disc and a bulge each
+(`starless_stars.galaxy_stamp`), blurred by the telescope as its stars are
+(a pupil's without its vanes), the smallest as small as the stars, at the
+stack's stars' brightnesses or fainter (`made_galaxies`). Some carry a
+catalogue source at their middle, as a catalogue lists compact galaxies
+and galaxies' nuclei among its stars: those are fitted as stars and marked
+on the points plane, so that a network learns to give back what the fit
+takes out of a galaxy.
+
+Its truth: the starless image is the clean sky with the galaxies (their
+light and its photon noise), the stars layer the composite less it (the
+stars' light as the image shows it, clipped, with their photon noise), so
+the two add back to the input exactly. The sky noise stays with the
+starless image. The galaxies' own light, noise-free, is kept apart as the
+halos' and spikes' are (`galaxies`), and where the clean sky's own
+catalogue galaxies are (`galaxy_mask`), whose light is not known apart
+from the sky's.
+
+A share of the composites is sharpened, as a user sharpens a stack before
+taking its stars out (`sharpened`): the input and each truth by the same
+sharpening, so that the layers still add back to the sharpened input, and
+the composite fitted after it.
+
+So that a network can be trained to heal what the catalogue fit leaves, each
+composite is also fitted as the runtime fits an image: its stars, listed at
+the places they were put (as a catalogue lists them), fitted with the PSF
+field measured on the composite itself and taken out (`starless_sky
+.clean_sky`). The fit's starless estimate and stars model are kept beside
+the truth, and a plane marking where the stars are, so both ways the plan
+compares can be trained from one bank: a network that heals the fit's
+estimate, and one that reads the image and the places alone.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import importlib
+import json
+import math
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from . import starless_sky
+from . import starless_stars as stars
+from .store import Store
+
+# Raised with the bank's layout or what it holds, so a bank of another is cut
+# anew. 3: the fit's estimate carries bright stars past their stamps, fainter
+# made halos and rings, the halos' and spikes' own light, on clean skies of
+# version 3. 4: stars are moved into place by Lanczos-3, not by Fourier
+# transform (`add_star`). 5: made galaxies, kept in the starless truth, and
+# the clean sky's galaxies' ellipses, on clean skies of version 4 (galaxies'
+# sources not taken out). 6: a quarter of the made galaxies thin discs seen
+# edge-on, each sampled finer wherever its disc is thin. 7: large made
+# galaxies, one in some windows, their bulges up to bright stars' peaks; no
+# made star brighter than its stack allows (`PEAK_OVER_CLIP`). 8: halos
+# drawn as far as their light reaches (`halo_reach`), with tails as shallow
+# as real ones (`HALO_BETA`). 9: the fit's estimate takes out bright stars'
+# halos as far as they are measured on the image (`starless_sky.haloed`).
+# 10: no halo taken where it is not round, nor about a star within a galaxy,
+# made (`HALO_FREE_GALAXY`) or catalogued. 11: a halo strong over the sky
+# past it, and no brighter than its faint sectors (a nebula about a star is
+# not its halo). 12: a composite is fitted as the runtime fits an image
+# (`fitted`): the catalogue's sources a first fit at their places shows,
+# with the detector's stars it lacks, refined by the first fit's flux, so a
+# faint star on a galaxy's or a nebula's light is refined as the runtime
+# refines it; and some listed galaxies carry more sources about their
+# middle (`GALAXY_MORE_SHARE`), as a catalogue splits a nucleus.
+BANK_VERSION = 12
+# The fit takes no halo about a star where the made galaxies' light is over
+# this many times the noise, nor within a catalogue galaxy's ellipse: as the
+# runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
+# `halo_free`).
+HALO_FREE_GALAXY = 1.0
+# A bank's planes, a window each: the composite; its starless truth; the
+# catalogue fit's starless estimate and its stars' model; the noise map a
+# network reads, made from the input alone (`image_sigma`); where the loss
+# may look (finite, and outside the clean sky's mask); the stars' places; and
+# of the stars' light, noise-free, what their halos and rings hold and what
+# their diffraction spikes do (a pupil's PSF less the same optics' without
+# vanes or hexagon; 0 for a stack's own field, of refractors and SCTs with no
+# spider), so that halos can be kept in part and spikes given a layer of
+# their own: the stars layer less these is the stars' cores and wings. Then
+# the made galaxies' light, noise-free, which the starless truth holds, and
+# where the clean sky's own catalogue galaxies lie (1 inside an ellipse).
+PLANES = ("input", "starless", "fit_starless", "fit_model", "noise", "valid", "points", "halos", "spikes",
+          "galaxies", "galaxy_mask")
+# Planes kept as bytes.
+MASKS = ("valid", "galaxy_mask")
+# A window is kept where at least this share of it is valid.
+VALID_SHARE = 0.8
+# Stacks are cut this many times the workers ahead of the one being stored,
+# so one large stack does not leave the other workers idle.
+AHEAD = 8
+
+# A composite holds between these shares of the stars the clean-sky pass
+# took out of its stack.
+DENSITY = (0.5, 1.5)
+# A made star's peak, before clipping, is at most this many times the clip
+# level where its stack clips (a saturated star's core runs past it), and
+# where it does not, at most the stack's own brightest pixel. Some stacks
+# that do not clip list stars of magnitude -5 to -7 against a median of 17,
+# measured from their wings: drawn as they are, such a star peaked at 10^8
+# times the noise, where the stack itself reaches 10^4, and the fit's hole
+# under it threw a training run (2026-11-29).
+PEAK_OVER_CLIP = 100.0
+# The share of composites whose stars are a pupil's, with spikes, rather
+# than the stack's own PSF field.
+PUPIL_SHARE = 0.5
+# A pupil composite's vanes, as `starless_stars.Pupil.vanes` counts them
+# (radial bars: 4 is two crossed vanes), and how often each is drawn.
+VANES = (0, 2, 3, 4)
+# A star's stamp reaches as far as its light stays above `FADE` of the
+# noise (`Telescope.reach`), and fades out in a circle from there to
+# `FADE_BAND` times as far, so no star ends in a square edge however bright;
+# it reaches `CORE_REACH` star widths at least and is at most `WIDE_STAMP`
+# px across.
+FADE = 0.05
+FADE_BAND = 1.33
+CORE_REACH = 2.0
+WIDE_STAMP = 255
+# A field's stamps end a few star widths out, their edges noisy: past
+# `FIELD_TRUSTED` of a stamp's half side it gives way to a Moffat wing
+# (`winged`), its β drawn from `WING_BETA` for each composite and its level
+# matched to the stamp's light there, which runs on as far as the star's
+# light reaches.
+FIELD_TRUSTED = 0.6
+WING_BETA = (1.8, 3.0)
+# The brightest share of stars carry halos: wings holding between these
+# shares of their light, drawn evenly in their logarithm, wide `HALO_WIDTH`
+# star widths, and a reflection ring for `RING_SHARE` of them. Bright stars
+# on our stacks leave 1 to 2.5% of their light past 20 px (2026-11-26), so
+# halos are drawn from a half percent up, the faint ones as common as the
+# strong.
+HALO_STARS = 0.005
+HALO_LIGHT = (0.005, 0.15)
+HALO_WIDTH = (3.0, 8.0)
+# A halo's tail falls as a Moffat of `HALO_BETA`: real ones fall as r^-2 to
+# r^-2.5 past a few star widths (β 1 to 1.25). Its stamp reaches as far as
+# its light stays over `HALO_FADE` of the noise, `HALO_REACH` px at most: on
+# a 254-frame stack of 2.1 px stars, a G 4 star's halo stands 45 times the
+# noise at 20 px, 10 at 36 and 2 to 3 at 60 to 80 px (2026-11-29). Stamps of
+# 6 × 8 star widths ended such halos at 50 px, and runs left a bright ring
+# there and a dark disc inside it.
+HALO_BETA = (1.1, 2.0)
+HALO_FADE = 0.05
+HALO_REACH = 511
+RING_SHARE = 0.3
+# The built-in sharpening of a sharpened draw (`deconvolving`): the stars'
+# width brought down to between these shares of their own, by a Gaussian
+# deconvolution that raises no frequency more than between these gains.
+DECONVOLVE_RATIO = (0.5, 0.85)
+DECONVOLVE_GAIN = (2.0, 8.0)
+RING_LIGHT = (0.002, 0.02)
+RING_RADIUS = (6.0, 20.0)
+# Made galaxies: so many a million pixels, drawn evenly in the logarithm;
+# a disc of half-light radius `GALAXY_DISC` star widths (evenly in the
+# logarithm, the smallest under a star's width), a bulge `GALAXY_BULGE` of
+# the disc's, holding any share of the light; the disc's axis ratio
+# `GALAXY_RATIO`, the bulge's `GALAXY_BULGE_RATIO`. `GALAXY_THIN` of them
+# are thin discs seen edge-on, of axis ratio `GALAXY_THIN_RATIO` (evenly in
+# the logarithm) and a bulge of at most `GALAXY_THIN_BULGE` of the light,
+# as a thin edge-on disc's is small; magnitudes drawn from
+# the stack's stars' and `GALAXY_FAINTER` fainter. `GALAXY_LISTED` of them
+# carry a catalogue source at their middle, `GALAXY_CORE` magnitudes fainter
+# than the galaxy, fitted as a star and marked on the points plane;
+# `GALAXY_MORE_SHARE` of those carry `GALAXY_MORE` more, `GALAXY_MORE_SPREAD`
+# star widths from the middle and `GALAXY_MORE_FAINTER` magnitudes fainter
+# than its source. A
+# galaxy's stamp reaches `GALAXY_REACH` disc radii, and the telescope's
+# blur `GALAXY_BLUR` star widths, and is sampled `starless_stars
+# .OVERSAMPLE` times finer where its disc is under `GALAXY_FINE` px across
+# its minor axis's half-light radius.
+GALAXY_DENSITY = (5.0, 60.0)
+GALAXY_DISC = (0.25, 6.0)
+GALAXY_BULGE = (0.1, 0.5)
+GALAXY_RATIO = (0.15, 1.0)
+GALAXY_THIN = 0.25
+GALAXY_THIN_RATIO = (0.05, 0.2)
+GALAXY_THIN_BULGE = 0.3
+GALAXY_BULGE_RATIO = (0.6, 1.0)
+GALAXY_FAINTER = (0.0, 2.0)
+GALAXY_LISTED = 0.3
+GALAXY_CORE = (0.5, 2.0)
+GALAXY_MORE_SHARE = 0.5
+GALAXY_MORE = (1, 2)
+GALAXY_MORE_SPREAD = (0.3, 1.5)
+GALAXY_MORE_FAINTER = (0.0, 3.0)
+GALAXY_REACH = 6.0
+GALAXY_BLUR = 3.0
+GALAXY_FINE = 2.0
+# Large galaxies, as a near one fills a window and its bulge looks like a
+# bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
+# within the window's middle `LARGE_MIDDLE` of its side, its disc of
+# half-light radius `LARGE_DISC` px and axis ratio `LARGE_RATIO`, its bulge
+# `LARGE_BULGE` star widths (at most half the disc's) of axis ratio
+# `GALAXY_BULGE_RATIO`, and `LARGE_ARMED` of them wound into two arms of
+# `LARGE_ARMS` of the disc's light, pitched `LARGE_PITCH` degrees
+# (`starless_stars.large_galaxy_parts`). The disc's middle is `LARGE_LIGHT`
+# times the noise, and the bulge's, blurred, `LARGE_BULGE_PEAK` times the
+# disc's (each evenly in the logarithm): up to a bright star's peak, and
+# past where the stack clips. `GALAXY_LISTED` of them carry a catalogue
+# source at their middle, the light of its blurred galaxy within a star's
+# width of it times `LARGE_CORE`. Its stamp reaches `LARGE_REACH` disc
+# radii, and at most `LARGE_STAMP` px across.
+LARGE_SHARE = 0.2
+LARGE_MIDDLE = 0.75
+LARGE_DISC = (15.0, 150.0)
+LARGE_RATIO = (0.3, 1.0)
+LARGE_BULGE = (1.0, 12.0)
+LARGE_ARMED = 0.6
+LARGE_ARMS = (0.2, 0.8)
+LARGE_PITCH = (10.0, 30.0)
+LARGE_LIGHT = (2.0, 300.0)
+LARGE_BULGE_PEAK = (1.0, 100.0)
+LARGE_CORE = (0.5, 1.5)
+LARGE_REACH = 5.0
+LARGE_STAMP = 2047
+
+
+def log_uniform(rng: np.random.Generator, bounds: tuple[float, float]) -> float:
+    """A draw between `bounds`, even in its logarithm."""
+    return float(math.exp(rng.uniform(math.log(bounds[0]), math.log(bounds[1]))))
+
+
+def radii(size: int) -> np.ndarray:
+    """Each pixel's distance from a size × size grid's middle."""
+    half = (size - 1) / 2.0
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float64) - half
+    return np.hypot(xx, yy)
+
+
+def rounded(stamp: np.ndarray, inner: float = 1.0 / FADE_BAND) -> np.ndarray:
+    """`stamp` faded by a raised cosine from `inner` of its half side to
+    nothing at its half side, so that it ends in a circle."""
+    half = (stamp.shape[0] - 1) / 2.0
+    if half <= 0:
+        return stamp
+    t = np.clip((radii(stamp.shape[0]) / half - inner) / (1.0 - inner), 0.0, 1.0)
+    return stamp * (0.5 * (1.0 + np.cos(np.pi * t)))
+
+
+def cropped(stamp: np.ndarray, size: int) -> np.ndarray:
+    """The middle size × size of `stamp` (both odd), padded with zeros where
+    `stamp` is smaller."""
+    full = stamp.shape[0]
+    if size == full:
+        return stamp
+    if size < full:
+        start = (full - size) // 2
+        return stamp[start:start + size, start:start + size]
+    out = np.zeros((size, size), dtype=stamp.dtype)
+    start = (size - full) // 2
+    out[start:start + full, start:start + full] = stamp
+    return out
+
+
+def outer_light(stamp: np.ndarray) -> np.ndarray:
+    """For each whole radius R from a stamp's middle, the most light (by
+    size) of any of its pixels R px out or further."""
+    ring = np.floor(radii(stamp.shape[0])).astype(int)
+    most = np.zeros(ring.max() + 1)
+    np.maximum.at(most, ring.ravel(), np.abs(stamp).ravel())
+    return np.maximum.accumulate(most[::-1])[::-1]
+
+
+def winged(source: np.ndarray, size: int, fwhm: float, beta: float) -> np.ndarray:
+    """A field's stamp on a size × size grid, carried on by a Moffat wing of
+    `fwhm` and `beta`: the stamp to `FIELD_TRUSTED` of its half side, the
+    wing from nine tenths of it, blended between, the wing's level matched
+    to the stamp's mean light in a ring where the blend starts (none where
+    that is not above zero)."""
+    half = source.shape[0] // 2
+    placed = cropped(np.asarray(source, dtype=np.float64), size)
+    distance = radii(size)
+    start, end = FIELD_TRUSTED * half, 0.9 * half
+    alpha = fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / beta) - 1.0))
+    moffat = (1.0 + (distance / alpha) ** 2) ** -beta
+    ring = np.abs(distance - start) <= 1.0
+    level = max(0.0, float(placed[ring].mean())) / float(moffat[ring].mean()) if ring.any() else 0.0
+    t = np.clip((distance - start) / (end - start), 0.0, 1.0)
+    keep = 0.5 * (1.0 + np.cos(np.pi * t))
+    return keep * placed + (1.0 - keep) * level * moffat
+
+
+@dataclass
+class Telescope:
+    """The shape every star of a composite takes: the stack's own field
+    (`field`), carried on by a wing of `wing_beta`, or a pupil's PSF
+    (`stamp`, `WIDE_STAMP` across), at the stack's star width `fwhm`."""
+
+    field: Any | None = None
+    stamp: np.ndarray | None = None
+    description: str = ""
+    fwhm: float = 3.0
+    wing_beta: float = 2.5
+    # A pupil's PSF without its vanes or hexagon, where it has them: the
+    # stamp less this is the spikes.
+    plain: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.field is None:
+            envelope = np.asarray(self.stamp, dtype=np.float64)
+        else:
+            stamps = getattr(self.field, "arrays", {}).get("stamps")
+            # The most light any of the field's stamps holds, carried on: a
+            # star's reach is judged by the widest of them.
+            envelope = winged(np.abs(np.asarray(stamps, dtype=np.float64)).max(axis=(0, 1)) if stamps is not None
+                              else np.asarray(self.field.stamp_at(0.0, 0.0), dtype=np.float64),
+                              WIDE_STAMP, self.fwhm, self.wing_beta)
+        self.outer = outer_light(envelope)
+
+    def reach(self, flux: float, floor: float) -> float:
+        """How far out, in px, a star of `flux` stays above `FADE` × `floor`
+        (the noise): `CORE_REACH` star widths at least."""
+        above = np.nonzero(flux * self.outer >= FADE * floor)[0]
+        found = float(above[-1] + 1) if above.size else 0.0
+        return max(found, CORE_REACH * self.fwhm)
+
+    def stamp_for(self, x: float, y: float, flux: float, floor: float) -> np.ndarray:
+        """The stamp a star of `flux` at (x, y) is drawn on over the noise
+        `floor`: as far as it reaches and `FADE_BAND` times on, faded out in
+        a circle (`rounded`), its light per unit of `flux`."""
+        return self.stamps_for(x, y, flux, floor)[0]
+
+    def stamps_for(self, x: float, y: float, flux: float, floor: float) -> tuple[np.ndarray, np.ndarray | None]:
+        """`stamp_for`'s stamp, and its diffraction spikes drawn alike (the
+        stamp less `plain`), None where the telescope throws none."""
+        outer = min(WIDE_STAMP // 2, int(math.ceil(self.reach(flux, floor) * FADE_BAND)))
+        size = 2 * outer + 1
+        if self.field is None:
+            source = np.asarray(self.stamp, dtype=np.float64)
+        else:
+            source = np.asarray(self.field.stamp_at(x, y), dtype=np.float64)
+            if outer > FIELD_TRUSTED * (source.shape[0] // 2):
+                source = winged(source, size, self.fwhm, self.wing_beta)
+        drawn = rounded(cropped(source, size))
+        if self.plain is None:
+            return drawn, None
+        return drawn, rounded(cropped(source - np.asarray(self.plain, dtype=np.float64), size))
+
+
+def magnitude_light(table: np.ndarray) -> tuple[float, float] | None:
+    """The instrumental magnitude as `slope` × magnitude + `zero`, from a
+    clean-sky star table's unclipped, kept stars; None with too few."""
+    col = {name: index for index, name in enumerate(starless_sky.STAR_COLUMNS)}
+    good = (table[:, col["flux"]] > 0) & (table[:, col["clipped"]] == 0) & (table[:, col["reasons"]] == 0) \
+        & (table[:, col["flux"]] > starless_sky.SCALE_SNR * table[:, col["flux_error"]])
+    if good.sum() < starless_sky.SCALE_STARS:
+        return None
+    slope, zero = np.polyfit(table[good, col["magnitude"]], -2.5 * np.log10(table[good, col["flux"]]), 1)
+    return float(slope), float(zero)
+
+
+def pupil_telescope(rng: np.random.Generator, fwhm: float) -> Telescope:
+    """A telescope of random vanes and obstruction, its stars `fwhm` px wide
+    as the stack's are (the seeing blur makes up the width diffraction does
+    not)."""
+    vanes = int(rng.choice(VANES))
+    pupil = stars.Pupil(obstruction=float(rng.uniform(0.15, 0.45)) if vanes or rng.random() < 0.5 else 0.0,
+                        vanes=vanes, vane_width=float(rng.uniform(0.006, 0.025)),
+                        angle=float(rng.uniform(0.0, 180.0)))
+    diffraction = float(rng.uniform(0.5, max(0.6, 0.6 * fwhm)))
+    seeing = max(0.8, math.sqrt(max(fwhm**2 - (1.03 * diffraction) ** 2, 0.64)))
+    optics = stars.Optics(diffraction_px=diffraction, broad=bool(rng.random() < 0.5), seeing_fwhm=seeing,
+                          pupil=pupil)
+    stamp = stars.pupil_psf(optics, WIDE_STAMP)
+    plain = None
+    if pupil.vanes or pupil.hexagon:
+        bare = stars.Pupil(obstruction=pupil.obstruction)
+        plain = stars.pupil_psf(stars.Optics(diffraction_px=optics.diffraction_px, broad=optics.broad,
+                                             seeing_fwhm=optics.seeing_fwhm, seeing_beta=optics.seeing_beta,
+                                             pupil=bare), WIDE_STAMP)
+    return Telescope(stamp=stamp, fwhm=fwhm, plain=plain,
+                     description=f"pupil vanes {vanes} obstruction {pupil.obstruction:.2f} "
+                                 f"diffraction {diffraction:.2f} px seeing {seeing:.2f} px")
+
+
+def blur_for(telescope: Telescope, x: float, y: float) -> np.ndarray:
+    """The telescope's blur at (x, y) for a galaxy, of unit light: a field's
+    stamp there, or a pupil's PSF without its vanes (a galaxy's spikes are
+    faint and not the spikes' plane's)."""
+    if telescope.field is not None:
+        source = np.asarray(telescope.field.stamp_at(x, y), dtype=np.float64)
+    else:
+        source = np.asarray(telescope.plain if telescope.plain is not None else telescope.stamp, dtype=np.float64)
+    source = np.clip(source, 0.0, None)
+    return source / source.sum()
+
+
+def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.ndarray, scale: tuple[float, float],
+                  telescope: Telescope, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Galaxies for a composite of `shape` (the module's `GALAXY_*`): their
+    light, noise-free, and the catalogue sources some carry, as (x, y,
+    magnitude, flux)."""
+    height, width = shape
+    light = np.zeros(shape, dtype=np.float64)
+    listed: list[tuple[float, float, float, float]] = []
+    if GALAXY_DENSITY[1] <= 0.0 or not len(magnitudes):
+        return light, np.zeros((0, 4))
+    slope, zero = scale
+    fwhm = telescope.fwhm
+    count = int(round(height * width / 1e6 * log_uniform(rng, GALAXY_DENSITY)))
+    for _ in range(count):
+        x, y = rng.uniform(0, width - 1), rng.uniform(0, height - 1)
+        magnitude = float(rng.choice(magnitudes)) + rng.uniform(*GALAXY_FAINTER)
+        disc = fwhm * log_uniform(rng, GALAXY_DISC)
+        bulge = disc * rng.uniform(*GALAXY_BULGE)
+        thin = rng.random() < GALAXY_THIN
+        ratio = log_uniform(rng, GALAXY_THIN_RATIO) if thin else rng.uniform(*GALAXY_RATIO)
+        shares = (rng.uniform(0.0, GALAXY_THIN_BULGE if thin else 1.0), ratio, rng.uniform(*GALAXY_BULGE_RATIO),
+                  rng.uniform(0.0, 180.0))
+        is_listed = rng.random() < GALAXY_LISTED
+        core = magnitude + rng.uniform(*GALAXY_CORE)
+        if not finite[int(round(y)), int(round(x))]:
+            continue
+        half = min(WIDE_STAMP // 2, int(math.ceil(GALAXY_REACH * disc + GALAXY_BLUR * fwhm)))
+        size = 2 * max(half, 7) + 1
+        shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
+                                         oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
+        blurred = np.clip(stars.convolved(shape_light, cropped(blur_for(telescope, x, y), size)), 0.0, None)
+        flux = 10 ** (-0.4 * (slope * magnitude + zero))
+        add_star(light, blurred / blurred.sum(), x, y, flux)
+        if is_listed:
+            listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
+            if rng.random() < GALAXY_MORE_SHARE:
+                for _ in range(int(rng.integers(GALAXY_MORE[0], GALAXY_MORE[1] + 1))):
+                    reach, angle = fwhm * rng.uniform(*GALAXY_MORE_SPREAD), rng.uniform(0.0, 2.0 * math.pi)
+                    more = core + rng.uniform(*GALAXY_MORE_FAINTER)
+                    listed.append((x + reach * math.cos(angle), y + reach * math.sin(angle), more,
+                                   10 ** (-0.4 * (slope * more + zero))))
+    return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
+
+
+def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], scale: tuple[float, float],
+                   telescope: Telescope, floor: float, rng: np.random.Generator,
+                   most: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """A large galaxy at each of `places` (the module's `LARGE_*`) for a
+    composite of `shape` whose noise is `floor`, its disc's and bulge's
+    peaks at most `most`: their light, noise-free, and the catalogue
+    sources some carry, as (x, y, magnitude, flux)."""
+    light = np.zeros(shape, dtype=np.float64)
+    listed: list[tuple[float, float, float, float]] = []
+    slope, zero = scale
+    fwhm = telescope.fwhm
+    for x, y in places:
+        disc = log_uniform(rng, LARGE_DISC)
+        bulge = min(fwhm * log_uniform(rng, LARGE_BULGE), 0.5 * disc)
+        ratio, bulge_ratio = rng.uniform(*LARGE_RATIO), rng.uniform(*GALAXY_BULGE_RATIO)
+        armed = rng.random() < LARGE_ARMED
+        arms = rng.uniform(*LARGE_ARMS) if armed else 0.0
+        pitch, phase, angle = rng.uniform(*LARGE_PITCH), rng.uniform(0.0, 2.0 * math.pi), rng.uniform(0.0, 180.0)
+        middle = log_uniform(rng, LARGE_LIGHT) * floor
+        peak = log_uniform(rng, LARGE_BULGE_PEAK) * middle
+        if most:
+            middle, peak = min(middle, most), min(peak, most)
+        is_listed = rng.random() < GALAXY_LISTED
+        core = rng.uniform(*LARGE_CORE)
+        half = min(LARGE_STAMP // 2, int(math.ceil(LARGE_REACH * disc + GALAXY_BLUR * fwhm)))
+        size = 2 * half + 1
+        blur = cropped(blur_for(telescope, x, y), size)
+        disc_light, bulge_light = stars.large_galaxy_parts(size, disc, bulge, ratio, bulge_ratio, angle, arms,
+                                                           pitch, phase)
+        disc_light = rounded(disc_light, inner=0.8)
+        # The disc's middle before the blur (its arms fade in toward it).
+        disc_flux = middle / float(disc_light[half, half])
+        bulge_blurred = np.clip(stars.convolved(bulge_light, blur), 0.0, None)
+        blurred = (disc_flux * np.clip(stars.convolved(disc_light, blur), 0.0, None)
+                   + peak / float(bulge_blurred.max()) * bulge_blurred)
+        flux = float(blurred.sum())
+        add_star(light, blurred / flux, x, y, flux)
+        if is_listed:
+            within = blurred[radii(size) <= fwhm].sum() * core
+            magnitude = (-2.5 * math.log10(within) - zero) / slope
+            listed.append((x, y, magnitude, within))
+    return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
+
+
+def large_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray,
+                 rng: np.random.Generator) -> list[tuple[float, float]]:
+    """Where a composite's large galaxies go: in `LARGE_SHARE` of its
+    windows (top left `corners`, `side` across), one each, within the
+    window's middle `LARGE_MIDDLE`, where the sky is finite."""
+    margin = side * (1.0 - LARGE_MIDDLE) / 2.0
+    places = []
+    for top, left in corners:
+        if rng.random() >= LARGE_SHARE:
+            continue
+        x, y = left + rng.uniform(margin, side - margin), top + rng.uniform(margin, side - margin)
+        if finite[int(round(y)), int(round(x))]:
+            places.append((x, y))
+    return places
+
+
+def halo_reach(light: float, fwhm: float, beta: float, floor: float) -> float:
+    """How far a halo of `light`, a Moffat profile of `fwhm` and `beta` (over
+    1), stays over `HALO_FADE` of the noise `floor`: `HALO_REACH` px at most,
+    and two of its widths at least."""
+    alpha = fwhm / (2.0 * math.sqrt(2.0 ** (1.0 / beta) - 1.0))
+    middle = light * (beta - 1.0) / (math.pi * alpha**2)
+    over = middle / (HALO_FADE * floor) if floor > 0 else math.inf
+    reach = alpha * math.sqrt(over ** (1.0 / beta) - 1.0) if over > 1.0 else 0.0
+    return float(min(max(reach, 2.0 * fwhm), HALO_REACH))
+
+
+Sharpening = Callable[[np.ndarray], np.ndarray]
+
+
+def deconvolving(rng: np.random.Generator, fwhm: float) -> tuple[Sharpening, dict[str, Any]]:
+    """A linear sharpening of stars `fwhm` px wide, drawn: a Gaussian
+    deconvolution that brings them down to `DECONVOLVE_RATIO` of their width,
+    no frequency raised by more than `DECONVOLVE_GAIN`, the image's level
+    kept. Where the image is not finite it stays so, and its median stands in
+    for it meanwhile. Answers the sharpening and what it is."""
+    ratio, gain = float(rng.uniform(*DECONVOLVE_RATIO)), float(rng.uniform(*DECONVOLVE_GAIN))
+    taken = (fwhm / 2.3548) ** 2 * (1.0 - ratio**2)
+
+    def sharpen(image: np.ndarray) -> np.ndarray:
+        image = np.asarray(image, dtype=np.float64)
+        finite = np.isfinite(image)
+        filled = np.where(finite, image, float(np.median(image[finite])) if finite.any() else 0.0)
+        height, width = filled.shape
+        frequency = (2.0 * np.pi) ** 2 * (np.fft.fftfreq(height)[:, None] ** 2 + np.fft.rfftfreq(width)[None, :] ** 2)
+        boost = np.minimum(np.exp(0.5 * taken * frequency), gain)
+        out = np.fft.irfft2(np.fft.rfft2(filled) * boost, s=(height, width))
+        return np.where(finite, out, np.nan).astype(np.float32)
+
+    return sharpen, {"sharpener": "deconvolve", "ratio": round(ratio, 3), "gain": round(gain, 2)}
+
+
+SHARPENERS = {"deconvolve": deconvolving}
+
+
+def sharpener(name: str) -> Callable[[np.random.Generator, float], tuple[Sharpening, dict[str, Any]]]:
+    """The sharpener `name`: one of `SHARPENERS`, or `module:function`, a
+    function of a random generator and the stars' width that answers a
+    sharpening (an image to an image of its shape) and what it is."""
+    if name in SHARPENERS:
+        return SHARPENERS[name]
+    module, _, function = name.partition(":")
+    if not function:
+        raise ValueError(f"unknown sharpener {name!r}: not one of {sorted(SHARPENERS)} nor module:function")
+    return getattr(importlib.import_module(module), function)
+
+
+def sharpened(made: dict[str, Any], sharpen: Sharpening) -> dict[str, Any]:
+    """`made` (a `composite`) as a user sharpens a stack before taking its
+    stars out: the input sharpened, and the starless truth its own clean
+    sky and galaxies sharpened, so the stars layer is what sharpening the
+    composite adds to them and the two still add back to the input. The
+    halos' and spikes' light is what sharpening adds with each over the
+    starless truth, and the galaxies' what it takes away without them (the
+    starless truth holds them). Places, lists and the rest are kept."""
+    out = dict(made)
+    starless = np.asarray(made["starless"], dtype=np.float32)
+    out["starless"] = sharpen(starless)
+    out["input"] = sharpen(np.asarray(made["input"], dtype=np.float32))
+    for name in ("halos", "spikes"):
+        out[name] = sharpen(starless + np.asarray(made[name], dtype=np.float32)) - out["starless"]
+    if np.any(made["galaxies"]):
+        out["galaxies"] = out["starless"] - sharpen(starless - np.asarray(made["galaxies"], dtype=np.float32))
+    return out
+
+
+def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: float) -> None:
+    """Add `flux` × `stamp`, centred at (x, y), to `light`, clipped at its
+    edges: moved within its pixel by Lanczos-3, as the fit draws a star
+    (`starless_sky.lanczos_shifted`). A shift by Fourier transform rings
+    along the row and the column through a core narrower than its
+    sampling, a dotted cross no telescope makes, many times the noise
+    beside a bright star."""
+    half = stamp.shape[0] // 2
+    column, row = int(round(x)), int(round(y))
+    moved = starless_sky.lanczos_shifted(stamp, x - column, y - row) * flux
+    height, width = light.shape
+    top, left = row - half, column - half
+    a0, b0 = max(0, top), max(0, left)
+    a1, b1 = min(height, top + stamp.shape[0]), min(width, left + stamp.shape[1])
+    if a0 >= a1 or b0 >= b1:
+        return
+    light[a0:a1, b0:b1] += moved[a0 - top:a1 - top, b0 - left:b1 - left]
+
+
+def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
+              rng: np.random.Generator, noise: np.ndarray,
+              large_at: list[tuple[float, float]] | None = None, brightest: float | None = None
+              ) -> dict[str, Any]:
+    """`sky` with stars and galaxies put back (the module's list), a large
+    galaxy at each of `large_at` (`large_galaxies`), no star's peak past
+    `PEAK_OVER_CLIP` times the stack's clip level or, where it has none,
+    past its `brightest` pixel (none, unbounded): the input,
+    both truths, the stars' noise-free light and, of it, the halos' and
+    rings' (`halos`) and the diffraction spikes' (`spikes`), the stars as (x,
+    y, magnitude, flux) in the order they were put, the galaxies' light
+    (`galaxies`, in the starless truth) and the catalogue sources some carry
+    (`listed`, as the stars)."""
+    height, width = sky.shape
+    col = {name: index for index, name in enumerate(starless_sky.STAR_COLUMNS)}
+    scale = magnitude_light(table)
+    if scale is None:
+        raise ValueError("too few well-measured stars to scale magnitudes to light")
+    slope, zero = scale
+    magnitudes = table[np.isfinite(table[:, col["magnitude"]]), col["magnitude"]]
+    count = int(round(len(magnitudes) * rng.uniform(*DENSITY)))
+    drawn = rng.choice(magnitudes, size=count) + rng.normal(0.0, 0.15, size=count)
+    finite = np.isfinite(sky)
+    light = np.zeros((height, width), dtype=np.float64)
+    # Of that light, the halos' and rings', and the spikes'.
+    halo_light = np.zeros((height, width), dtype=np.float64)
+    spike_light = np.zeros((height, width), dtype=np.float64)
+    fwhm = float(summary.get("fwhm_px") or 3.0)
+    floor = float(np.nanmedian(noise))
+    placed = []
+    # The brightest `HALO_STARS` of them, by count, carry halos (none at 0).
+    halos = int(round(HALO_STARS * count))
+    halo_cut = float(np.sort(drawn)[halos - 1]) if halos else -np.inf
+    clip = summary.get("clip_level")
+    most = PEAK_OVER_CLIP * float(clip) if clip else brightest
+    for magnitude in drawn:
+        x, y = rng.uniform(0, width - 1), rng.uniform(0, height - 1)
+        if not finite[int(round(y)), int(round(x))]:
+            continue
+        flux = 10 ** (-0.4 * (slope * magnitude + zero))
+        stamp, spikes = telescope.stamps_for(x, y, flux, floor)
+        listed_as = float(magnitude)
+        if most and flux * float(stamp.max()) > most:
+            # No brighter than the stack allows, and listed at its light.
+            stamp, spikes = telescope.stamps_for(x, y, most / float(stamp.max()), floor)
+            flux = most / float(stamp.max())
+            listed_as = (-2.5 * math.log10(flux) - zero) / slope
+        add_star(light, stamp, x, y, flux)
+        if spikes is not None:
+            add_star(spike_light, spikes, x, y, flux)
+        if magnitude <= halo_cut:
+            share = log_uniform(rng, HALO_LIGHT)
+            wide, beta = rng.uniform(*HALO_WIDTH) * fwhm, rng.uniform(*HALO_BETA)
+            size = 2 * math.ceil(halo_reach(flux * share, wide, beta, floor)) + 1
+            halo = rounded(stars.halo_wings(size, wide, beta))
+            for target in (light, halo_light):
+                add_star(target, halo, x, y, flux * share)
+            if rng.random() < RING_SHARE:
+                radius = rng.uniform(*RING_RADIUS) * fwhm
+                ring_size = 2 * int(min(height, width, 2.6 * radius + 20) // 2) - 1
+                ring = rounded(stars.reflection_ring(ring_size, radius, radius / rng.uniform(4.0, 8.0),
+                                                     x=rng.normal(0, 0.05 * radius), y=rng.normal(0, 0.05 * radius)))
+                ring_flux = flux * log_uniform(rng, RING_LIGHT)
+                for target in (light, halo_light):
+                    add_star(target, ring, x, y, ring_flux)
+        placed.append((x, y, listed_as, flux))
+    galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng)
+    if large_at:
+        large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng, most)
+        galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
+    photon = float(summary.get("photon_term") or 0.0)
+    shot = rng.standard_normal((height, width)) * np.sqrt(photon * np.clip(light, 0, None))
+    starless = sky.astype(np.float64)
+    if galaxies.any():
+        starless = starless + galaxies + rng.standard_normal((height, width)) * np.sqrt(
+            photon * np.clip(galaxies, 0, None))
+    image = starless + light + shot
+    if clip:
+        image = np.minimum(image, float(clip))
+        starless = np.minimum(starless, float(clip))
+    image = np.where(finite, image, np.nan).astype(np.float32)
+    starless = starless.astype(np.float32)
+    return {"input": image, "starless": starless, "stars": (image - starless).astype(np.float32),
+            "light": light.astype(np.float32), "halos": halo_light.astype(np.float32),
+            "spikes": spike_light.astype(np.float32), "placed": np.array(placed, dtype=np.float64).reshape(-1, 4),
+            "galaxies": galaxies.astype(np.float32), "listed": listed}
+
+
+def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None = None,
+           galaxy_mask: np.ndarray | None = None) -> dict[str, Any]:
+    """The catalogue fit of a composite, as the runtime fits an image
+    (`starless_sky.runtime_fit`): of the catalogue's sources, its stars at
+    the places they were put and the galaxies' listed sources, those a
+    first fit at their places shows, less the catalogue `galaxies`' own,
+    and the detector's stars the catalogue lacks; refined where the first
+    fit's flux (not the light a star was put with) reaches
+    `starless_sky.REFINE_SNR` over a Gaussian's footprint; with the field
+    and clip level measured on the composite and bright stars carried on
+    past their stamps. No halo is taken about a star within a galaxy, made
+    (`HALO_FREE_GALAXY`) or in `galaxy_mask` and `galaxies`. The stars
+    taken are `taken`, as (x, y, magnitude)."""
+    sources = catalogued(made)
+    listed = [(float(x), float(y), float(m)) for x, y, m, _ in sources]
+    halo_free = np.nan_to_num(made["galaxies"]) > HALO_FREE_GALAXY * noise
+    if galaxy_mask is not None:
+        halo_free |= galaxy_mask.astype(bool)
+    return starless_sky.runtime_fit(made["input"], listed, noise=noise, galaxies=galaxies, halo_free=halo_free)
+
+
+def catalogued(made: dict[str, Any]) -> np.ndarray:
+    """A composite's sources as a catalogue lists them, (x, y, magnitude,
+    flux): its stars, then the galaxies' sources."""
+    return np.concatenate([made["placed"], made.get("listed", np.zeros((0, 4)))]).reshape(-1, 4)
+
+
+def points_plane(placed: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """A plane marking each star's place with its magnitude's light share:
+    1 at the brightest, falling with magnitude, as the sharpening model's
+    point plane marks sources."""
+    plane = np.zeros(shape, dtype=np.float32)
+    if not len(placed):
+        return plane
+    brightest = float(placed[:, 2].min())
+    for x, y, magnitude, _ in placed:
+        row, column = int(round(y)), int(round(x))
+        if 0 <= row < shape[0] and 0 <= column < shape[1]:
+            plane[row, column] = max(plane[row, column], 10 ** (-0.4 * (magnitude - brightest)))
+    return plane
+
+
+def window_corners(valid: np.ndarray, side: int, count: int, rng: np.random.Generator) -> list[tuple[int, int]]:
+    """Up to `count` windows' top left corners, drawn from a grid half a
+    window apart, each `VALID_SHARE` valid at least."""
+    height, width = valid.shape
+    corners = [(top, left) for top in range(0, height - side + 1, side // 2)
+               for left in range(0, width - side + 1, side // 2)
+               if valid[top:top + side, left:left + side].mean() >= VALID_SHARE]
+    if not corners:
+        return []
+    chosen = rng.choice(len(corners), size=min(count, len(corners)), replace=False)
+    return [corners[index] for index in sorted(chosen)]
+
+
+def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Generator, fwhm: float) -> Telescope:
+    """A composite's telescope: a pupil's (`PUPIL_SHARE` of the time) or the
+    stack's own PSF field, recorded or measured on the stack."""
+    if rng.random() < PUPIL_SHARE:
+        return pupil_telescope(rng, fwhm)
+    from . import psf_fields
+
+    try:
+        field = psf_fields.Field(store, product["id"])
+        if not field.usable:
+            raise FileNotFoundError(product["id"])
+    except (FileNotFoundError, KeyError):
+        field = psf_fields.Field.measured_from(psf_fields.load_image(store, product))
+    beta = float(rng.uniform(*WING_BETA))
+    return Telescope(field=field, fwhm=fwhm, wing_beta=beta, description=f"the stack's own PSF field, wing β {beta:.2f}")
+
+
+def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, draws: int, windows: int,
+             side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",)
+             ) -> dict[str, Any]:
+    """`draws` composites of one cleaned product, `share` of them sharpened
+    by one of `sharpeners` (`sharpened`), each fitted, and up to `windows`
+    windows of each: their planes (`PLANES`) and records. In a process of
+    its own; an error comes back as the product's record."""
+    from . import psf_fields
+    from .noise_model import image_sigma
+
+    store = Store(store_root, scratch)
+    try:
+        here = starless_sky.directory(store, product["id"])
+        sky = np.load(here / "sky.npy")
+        mask = np.load(here / "mask.npy")
+        table = np.load(here / "stars.npz")["stars"]
+        summary = json.loads((here / "sky.json").read_text())
+        fwhm = float(summary.get("fwhm_px") or 3.0)
+        clip = summary.get("clip_level")
+        # Where the stack does not clip, no made star outshines it.
+        brightest = None if clip else float(np.nanmax(psf_fields.load_image(store, product)))
+        known = starless_sky.galaxies_of(here)
+        galaxy_mask = starless_sky.galaxy_mask(known, sky.shape)
+        found = []
+        noise_sky = image_sigma(sky).astype(np.float32)
+        # Only the clean sky's own mask is kept out of the loss, where its
+        # truth is not to be trusted; where the fit fails is where healing is
+        # learned. A composite is finite where its sky is.
+        valid = np.isfinite(sky) & ~mask
+        for draw in range(draws):
+            rng = np.random.default_rng([seed, int(hashlib.sha256(product["id"].encode()).hexdigest()[:8], 16), draw])
+            # The windows first, so that large galaxies can be put in some.
+            corners = window_corners(valid, side, windows, rng)
+            telescope = source_telescope(store, product, rng, fwhm)
+            made = composite(sky, table, summary, telescope, rng, noise_sky,
+                             large_places(corners, side, np.isfinite(sky), rng), brightest)
+            sharpening = None
+            if share and rng.random() < share:
+                sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
+                made = sharpened(made, sharpen)
+            noise = image_sigma(made["input"]).astype(np.float32)
+            fit = fitted(made, noise, known, galaxy_mask)
+            taken = np.array([(x, y, m, 0.0) for x, y, m in fit["taken"]], dtype=np.float64).reshape(-1, 4)
+            plane = points_plane(taken, sky.shape)
+            full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
+                    "fit_model": fit["model"], "noise": noise, "valid": valid.astype(np.uint8), "points": plane,
+                    "halos": made["halos"], "spikes": made["spikes"], "galaxies": made["galaxies"],
+                    "galaxy_mask": galaxy_mask.astype(np.uint8)}
+            for top, left in corners:
+                cut = (slice(top, top + side), slice(left, left + side))
+                found.append({"planes": {name: np.nan_to_num(full[name][cut]) for name in PLANES},
+                              "record": {"product": product["id"], "draw": draw, "top": top, "left": left,
+                                         "telescope": telescope.description, "fwhm_px": fwhm,
+                                         "stars": int(len(made["placed"])), "telescope_kind":
+                                             "pupil" if telescope.field is None else "field",
+                                         "sharpened": sharpening}})
+        return {"status": "cut", "product": product["id"], "windows": found}
+    except Exception as error:  # noqa: BLE001 - reported in the summary
+        return {"status": "dropped", "product": product["id"], "error": f"{type(error).__name__}: {error}",
+                "windows": []}
+
+
+def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int = 2, windows: int = 8,
+        side: int = 512, seed: int = 0, workers: int = 2, sharpened: float = 0.0,
+        sharpeners: tuple[str, ...] = ("deconvolve",)) -> dict[str, Any]:
+    """Cut a bank of composites of `products` (cleaned by the clean-sky
+    pass) under `work`, named by a hash of what went into it: `draws`
+    composites a product, up to `windows` windows of `side` a composite.
+    Windows go into memory-mapped planes; `sources.json` names each
+    window's product, draw, place, telescope and sharpening, and
+    `done.json`, written last, the count. `sharpened` of the composites are
+    sharpened, each by one of `sharpeners` drawn (`sharpener`). A finished
+    bank is not cut again."""
+    parts = [BANK_VERSION, seed, draws, windows, side, [product["id"] for product in products]]
+    if sharpened:
+        parts += [sharpened, list(sharpeners)]
+    name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+    directory = work / name
+    if (directory / "done.json").exists():
+        return json.loads((directory / "done.json").read_text())
+    directory.mkdir(parents=True, exist_ok=True)
+    capacity = max(1, len(products) * draws * windows)
+    arrays = {plane: np.lib.format.open_memmap(directory / f"{plane}.npy", mode="w+",
+                                               dtype=np.uint8 if plane in MASKS else np.float32,
+                                               shape=(capacity, side, side)) for plane in PLANES}
+    records, dropped, count = [], [], 0
+    task = functools.partial(prepared, str(store.root), str(store.scratch), draws=draws, windows=windows, side=side,
+                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners))
+    from .noise_model import in_order
+
+    began = time.monotonic()
+    for done, result in enumerate(in_order(task, products, workers, ahead=AHEAD), start=1):
+        if result["status"] != "cut":
+            dropped.append({"product": result["product"], "error": result.get("error")})
+        for window in result["windows"]:
+            for plane in PLANES:
+                arrays[plane][count] = window["planes"][plane]
+            records.append(window["record"])
+            count += 1
+        print(json.dumps({"bank": name, "done": done, "of": len(products), "product": result["product"],
+                          "status": result["status"], "windows": count, "error": result.get("error"),
+                          "elapsed": round(time.monotonic() - began)}), file=sys.stderr, flush=True)
+    for array in arrays.values():
+        array.flush()
+    (directory / "sources.json").write_text(json.dumps(records))
+    summary = {"version": BANK_VERSION, "name": name, "windows": count, "capacity": capacity, "side": side,
+               "draws": draws, "per_draw": windows, "seed": seed, "products": len(products), "dropped": dropped,
+               "planes": list(PLANES), "sharpened": sharpened, "sharpeners": list(sharpeners) if sharpened else [],
+               "sharpened_windows": sum(1 for record in records if record.get("sharpened")),
+               "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
+                              for kind in ("field", "pupil")}}
+    (directory / "done.json").write_text(json.dumps(summary, indent=2))
+    return summary
