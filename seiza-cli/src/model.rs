@@ -187,7 +187,9 @@ struct StarlessArgs {
     /// magnitude in pixels from 0 (default: the installed catalogue's, over
     /// the astrometric solution in the image's headers; with neither, the
     /// stars the image's own detector finds). The stars the image shows are
-    /// taken out of them.
+    /// taken out of them, so give the catalogue's whole list down to its
+    /// faint end, not stars already chosen: a first fit chooses again, and
+    /// with fewer faint stars beside them it drops more.
     #[arg(long, value_name = "CSV")]
     star_list: Option<PathBuf>,
     /// The star catalogue listed over the image's solution (default: the

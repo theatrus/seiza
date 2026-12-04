@@ -1617,8 +1617,10 @@ else is a fixed operation on the image, as for every shipped model:
   catalogue over a TAN solution in the headers (every source within the
   field's half diagonal and a twentieth more that falls on the image, as
   `starless_sky.listed_stars` does) and the object catalogue's galaxies;
-  `--star-list` takes a CSV instead; with neither, the detector's stars
-  alone are taken out.
+  `--star-list` takes a CSV instead, which must be the catalogue's whole
+  list, not stars already chosen: the first fit chooses again, and with
+  fewer faint stars beside them it drops more; with neither, the
+  detector's stars alone are taken out.
 - **The fit** (fit-first models) is `clean_sky(image, stars, noise=...,
   clip=..., refine=..., wings=True)`'s starless sky and model.
 - **The reach plane** (models that read it) is made from the fit's model

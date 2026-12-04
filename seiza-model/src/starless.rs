@@ -730,10 +730,12 @@ impl StarlessModel {
     /// `options.galaxies`' own sources) and the detector's stars the
     /// catalogue lacks, and, for a model that reads it, fits them to make
     /// the catalogue fit; with no catalogue star on the image, the
-    /// detector's stars alone. Each channel of a colour image runs alone,
-    /// with a level, scale, noise map, stars and fit of its own. A caller's
-    /// `options.fit` takes the place of the run's, with `stars` as the stars
-    /// it took out.
+    /// detector's stars alone. `stars` is the catalogue's whole list, not
+    /// stars already chosen: the first fit chooses again, and with fewer
+    /// faint stars beside them it drops more. Each channel of a colour image
+    /// runs alone, with a level, scale, noise map, stars and fit of its own.
+    /// A caller's `options.fit` takes the place of the run's, with `stars` as
+    /// the stars it took out.
     ///
     /// An image whose PSF cannot be measured, with too few stars, is refused
     /// with [`ModelError::PsfField`].
