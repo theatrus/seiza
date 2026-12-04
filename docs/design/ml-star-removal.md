@@ -1520,6 +1520,107 @@ halo about 3 stars in 3,000, and X38 learns what X35 did. Next, X36's reach
 on the version 11 banks, since reach gave the lowest structure error and
 the fewest heavy blocks on Coma.
 
+### Nineteenth run: reach on the version 11 banks (2026-12-04)
+
+X39 is X36's recipe, reach included, on the version 11 banks. It trained in
+8 hours with no collapse, but its validation loss ends at .145, against
+X36's .120 and X38's .123. It trails X36 from the first readings (.225
+against .185 at 40,000 steps), most of it in the galaxy layer (.018
+against .012 at the end). The validation banks are the same as version 8's
+in every plane but the fit, which differs in 2 of 560 windows. X38 tracked
+X35 within .002 on the same banks. So reach runs vary more from run to run
+than runs without it.
+
+| | structure | stars | sky | cores | light left | halos found | galaxies found |
+|---|---|---|---|---|---|---|---|
+| X36, plain | .105 | .397 | .050 | .044 | .0028 | .84 | .77 |
+| X38, plain | .173 | .394 | .052 | .030 | .0013 | .82 | .78 |
+| X39, plain | .090 | .405 | .058 | .024 | .0023 | .77 | .62 |
+| X36, sharpened | .101 | .516 | .057 | .098 | .0029 | .60 | .80 |
+| X38, sharpened | .133 | .502 | .062 | .079 | .0040 | .58 | .71 |
+| X39, sharpened | .136 | .524 | .066 | .072 | .0039 | .55 | .65 |
+
+X39 has the lowest structure error yet on the plain bank, but finds fewer
+halos and galaxies, and its mean galaxy error is a third higher than X38's
+(2.17 against 1.61).
+
+On the test stacks:
+
+- **Coma's heavy blocks are the fewest of any run.** After sharpening, 17
+  blocks have over 300 noise-pixels, against X38's 87 and X36's 49; raw,
+  132 against 171. On a68180, 1 against 13.
+- **But bright stars keep a ring.** About Coma's two bright stars, X39
+  leaves 2 to 3.4 times the noise from 16 to 60 px out, raw and sharpened,
+  where X38 leaves 0.3 to 1. The square test shows the same: X39 takes out
+  about two thirds of what X38 does at 48 px raw, and a fifth after
+  sharpening. X36 also left more light close in than the runs without
+  reach.
+- **Small galaxies lose more.** PGC 168945 keeps .10 of its light (X38
+  .15), and PGC 1715692 keeps .57 after sharpening (X38 .81). Coma's large
+  galaxies are kept at .98 to 1.0, as before.
+- **Unlisted light and the ridge are about X38's.** Unlisted shares are
+  within .16 points of X38's on every stack view: lower after sharpening on
+  four stacks of six, higher raw on four. The bright ridge loses .068, .062 and .075
+  of its light, against X38's .051, .060 and .067.
+
+Reach trades the heavy blocks on Coma for a ring about bright stars and
+weaker galaxies, and this run is weaker than X36 besides. X38 stays the
+candidate.
+
+### X38 through the runtime (2026-12-04)
+
+X38, written as a bundle (f32, held to PyTorch within 1e-6), ran through
+`seiza model starless` from the runtime branch on the CPU over the six
+test stacks, each written as FITS with its plate solution in the headers.
+The release build took 37 to 160 s a stack, the fit included. Its layers
+add back to the input within .002 of the noise everywhere.
+
+- **The runtime is the trainer's.** The trainer's own account of the
+  runtime (`runtime_fit`, then the network tiled as the renders tile it)
+  chooses the same stars, refines the same places, and gives the same
+  starless image to .025 to .08 of the noise at the 99.9th percentile on
+  every stack. More than 1 noise apart: at most 6 pixels in 100,000.
+- **With the stars it lists itself**, from the deep catalogue, the
+  runtime shows the clean-sky pass's stars: 8131 of 14,015 and 5 found by
+  the detector on a C925 stack, as recorded; 164,843 of 298,538 on an
+  Ultracat stack, against 164,833. Against the Python renders, which fit
+  the clean-sky pass's own table, the starless images differ by .49 and
+  .53 of the noise at the 99.9th percentile, half of what X38 and X39
+  differ by. The differences go both ways: 118 stars of 165,000 are left
+  at a signal to noise of 3 or more that the render took, 64 taken that
+  it left. The worst are a bright nebula's rim and a galaxy's nucleus,
+  where the two fits' small differences (places solved again, to .2 to
+  .3 px, and refined stars chosen by a first fit's flux) move the network
+  most.
+- **A list already chosen is chosen again.** Given the clean-sky table
+  itself as its list, the runtime fits a shorter list than the catalogue's,
+  so faint stars' first fits change, and 5 to 15% of them fall under the
+  signal-to-noise cut. The network then leaves them: 3800 to 13,000 stars
+  at a signal to noise of 3 or more on the Ultracat stacks. A list given
+  with `--star-list` should be the catalogue's, not stars already chosen.
+- **The other two, from the catalogue too.** The densest Ultracat stack
+  shows 587,174 of 988,703 catalogue stars and 12 detected, against the
+  record's 587,185; the Coma stack 14,493 of 16,470 and 14 detected (210
+  left as galaxies' own), against 14,504. Against the renders: .93 and
+  .15 of the noise at the 99.9th percentile; 555 of 586,530 stars left at
+  a signal to noise of 3 or more, 317 taken, on the dense stack, most of
+  them at magnitude 17 to 21; 22 and 26 of 14,493 on Coma. The saturated
+  star centred on the dense stack's top row, left whole when the runtime
+  was given the table, goes as in the render.
+- **A galaxy the object catalogue lacks.** On an Ultracat stack, a small
+  galaxy no object catalogue entry covers carries three catalogue
+  "stars" on its nucleus (magnitudes 12.3, 12.7 and 18.2). Both fits take
+  them out and leave the core near the sky: 136 over its middle 5 by 5
+  pixels in the render's fit, 62 in the runtime's, which refines all three
+  by its first fit's flux. From the render's fit the network gives the
+  nucleus back as a galaxy (846 at its peak, against 938 in the input);
+  from the runtime's deeper fit it does not (234). The network's galaxy
+  call there hangs on the fit's depth; only an object catalogue entry
+  keeps it safely.
+- **Open.** Two soft 14th-magnitude stars on a C925 stack, flagged as
+  holes in the clean-sky pass, are left by both ways, more so by the
+  runtime; and the galaxy above.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
