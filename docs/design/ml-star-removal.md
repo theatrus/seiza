@@ -1567,6 +1567,43 @@ Reach trades the heavy blocks on Coma for a ring about bright stars and
 weaker galaxies, and this run is weaker than X36 besides. X38 stays the
 candidate.
 
+### X38 through the runtime (2026-12-04)
+
+X38, written as a bundle (f32, held to PyTorch within 1e-6), ran through
+`seiza model starless` from the runtime branch on the CPU over the six
+test stacks, each written as FITS with its plate solution in the headers.
+The release build took 37 to 160 s a stack, the fit included. Its layers
+add back to the input within .002 of the noise everywhere.
+
+- **The runtime is the trainer's.** The trainer's own account of the
+  runtime (`runtime_fit`, then the network tiled as the renders tile it)
+  chooses the same stars, refines the same places, and gives the same
+  starless image to .025 to .08 of the noise at the 99.9th percentile on
+  every stack. More than 1 noise apart: at most 6 pixels in 100,000.
+- **With the stars it lists itself**, from the deep catalogue, the
+  runtime shows the clean-sky pass's stars: 8131 of 14,015 and 5 found by
+  the detector on a C925 stack, as recorded; 164,843 of 298,538 on an
+  Ultracat stack, against 164,833. Against the Python renders, which fit
+  the clean-sky pass's own table, the starless images differ by .49 and
+  .53 of the noise at the 99.9th percentile, half of what X38 and X39
+  differ by. The differences go both ways: 118 stars of 165,000 are left
+  at a signal to noise of 3 or more that the render took, 64 taken that
+  it left. The worst are a bright nebula's rim and a galaxy's nucleus,
+  where the two fits' small differences (places solved again, to .2 to
+  .3 px, and refined stars chosen by a first fit's flux) move the network
+  most.
+- **A list already chosen is chosen again.** Given the clean-sky table
+  itself as its list, the runtime fits a shorter list than the catalogue's,
+  so faint stars' first fits change, and 5 to 15% of them fall under the
+  signal-to-noise cut. The network then leaves them: 3800 to 13,000 stars
+  at a signal to noise of 3 or more on the Ultracat stacks. A list given
+  with `--star-list` should be the catalogue's, not stars already chosen.
+- **Open.** A saturated star centred on an image's top row stays whole in
+  the runtime given the table, and not in the render (not yet run with the
+  catalogue), and two soft 14th-magnitude stars on
+  a C925 stack, flagged as holes in the clean-sky pass, are left by both
+  ways, more so by the runtime.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
