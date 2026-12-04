@@ -1710,7 +1710,268 @@ The plan:
 3. The corpus pairs on the train split.
 4. The measures and the sheets.
 5. First runs: X1 and X2, above.
-6. A `star-removal` task in `seiza-model` beside `denoise` and `sharpen`,
+6. A `starless` task in `seiza-model` beside `denoise` and `sharpen`,
    mono and RGB: the starless image and the stars layer, written as files
    `seiza color star-stretch` and `screen-star-layer` take, through the C
-   ABI, Python and the CLI.
+   ABI, Python and the CLI. Begun (2026-12-01): see Runtime below. The
+   network's run, its card and the outputs are built; the catalogue fit
+   is not yet ported.
+
+## Runtime
+
+Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
+fit in `starless_fit.rs`), with `seiza model starless`, the C ABI and
+Python. A run needs the image alone: it lists the stars, fits them and makes
+the reach plane itself, as the trainer does (`starless_sky.runtime_fit`).
+
+### What a run takes and gives
+
+A run takes an image from any stacker and, to start its list of stars from,
+the star catalogue's stars over it (places in its pixels with a magnitude
+each), or none, and the object catalogue's galaxies over it. Everything
+else is a fixed operation on the image, as for every shipped model:
+
+- **The noise map** is the image map the other two models read
+  (`noise_model.image_sigma`, revision 2: 32 px blocks, the map's level
+  1.13, raised as the image's noise correlation exceeds 1.24), from the
+  card's `reading`.
+- **The stars** are the ones the stack shows, as the clean-sky pass and the
+  whole-image examples list them (below). `seiza model starless` lists the
+  catalogue over a TAN solution in the headers (every source within the
+  field's half diagonal and a twentieth more that falls on the image, as
+  `starless_sky.listed_stars` does) and the object catalogue's galaxies;
+  `--star-list` takes a CSV instead, which must be the catalogue's whole
+  list, not stars already chosen: the first fit chooses again, and with
+  fewer faint stars beside them it drops more; with neither, the
+  detector's stars alone are taken out.
+- **The fit** (fit-first models) is `clean_sky(image, stars, noise=...,
+  clip=..., refine=..., wings=True)`'s starless sky and model.
+- **The reach plane** (models that read it) is made from the fit's model
+  over the whole image before it is tiled.
+
+It gives four outputs, laid out as the image, which add back to it to
+float precision: the starless image; the stars (their cores and wings,
+with their photon noise, and the share of the halos not kept); the
+diffraction spikes; and the share of the galaxies not kept. The network's
+layers are held, so the shares are chosen after the run with no second
+inference (`Starless::kept`, as a noise run's `Denoised::blend`).
+
+| | Rust (`seiza-model`) | C ABI | Python |
+|---|---|---|---|
+| open | `StarlessModel::open(bundle, backend, options)` | `seiza_starless_model_open` | `StarlessModel(model, backend, ...)` |
+| run | `remove_stars(image, &[CatalogueStar], &StarlessOptions { galaxies, fit, progress, cancel })` | `seiza_starless_model_remove_stars` (stars as `SeizaPsfCatalogueStar`, galaxies as `SeizaGalaxyEllipse`, a fit as two nullable planes laid out as the image) | `remove_stars(image, stars, galaxies=, fit_starless=, fit_model=)` |
+| outputs | `Starless::kept(&KeptShares { halos, galaxies })` → `StarlessLayers` | `seiza_starless_kept` (JSON `{halos, galaxies}`, four nullable buffers) | `Starless.kept(halos=, galaxies=)` → `StarlessLayers` |
+| report | `Starless::report`, each channel's `fit: Option<StarlessFitReport>` | `seiza_starless_report_json` (`channels[].fit`) | `Starless.report` (`channels[i].fit`) |
+| files | `RestorationImage::remove_stars`, `FileStarless::write_linear(&StarlessFiles, &KeptShares)` | none yet | none yet |
+| CLI | `seiza model starless IN -o STARLESS [--stars-output] [--spikes-output] [--galaxies-output] [--halos-kept] [--galaxies-kept] [--star-list] [--data] [--objects]` | | |
+
+A host that made a fit itself may give it, with the stars it took out as
+`stars`, which are then marked as given; the report's `fit` is then none.
+An image with too few stars for a PSF is refused (`ModelError::PsfField`,
+`TooFewStarsError` in Python). An installed model lists its baseline, its
+layers and the shares it keeps unless told (`InstalledModel.starless`, the
+C listing's `starless`).
+
+### Listing the stars
+
+As `starless_sky.measure` lists a stack's stars, each channel:
+
+1. The clip level from the brightest objects' peaks, and the detector's
+   stars, as `psf_fields.detections` finds them (`psf::detections`, shared
+   with sharpening: both structure removals, the clipped cores).
+2. The PSF field with stars saturating at the clip, one PSF for the whole
+   image where too few stars give a varying one.
+3. A first fit at the catalogue's places (those on the image): a star it
+   measures at SNR 3 or more, or finds saturated, is taken out, unless it
+   lies in a galaxy's ellipse and fits poorly as a star (reduced χ² over 2)
+   or lies within 0.15 of the way out from the galaxy's middle.
+4. The detector's stars with no catalogue star within 3 px, off the
+   galaxies, with magnitudes on the catalogue's scale (a line fitted to the
+   catalogue stars measured over SNR 20, 20 at least; none added without
+   it). With no catalogue star on the image, the detector's stars alone,
+   by their instrumental magnitudes: a run from the image alone.
+5. A star is refined when its flux (the first fit's, or the detector's)
+   reaches 5 times the noise over a Gaussian's effective area for the
+   field's FWHM at the middle, as the bank refines a composite's stars by
+   their known flux (`starless_bank.fitted`) and the whole-image examples
+   by the clean-sky pass's.
+
+The places plane marks the stars so listed (shown, then detected).
+
+### The fit
+
+`clean_sky(..., wings=True)` less what is the clean-sky pass's own (the
+photon term, the mask, the glow rings, the core and dipole tests and the
+star table): the refined stars fitted first (`StarPositions::Refined`, 1 px
+at most), the rest at their places on what they leave, both against the
+image map and saturating at the clip; the field's systematic miss
+(`psf_miss`, `without_miss`, the Fourier shifts done as a direct transform
+of the cut, whose kernel is real for an odd side); the wings (`winged`,
+with the trainer's Lanczos-3 shift ported); then the halos (`haloed`): each
+star over 20000 times its noise whose halo stands over 3 times the noise on
+the 48 px ring has it read in 24 rings to 768 px and two sky rings to
+1024 px, 8 sectors each (past 64 px from 4 px blocks' means), fitted as a
+light per ring over a sloping plane by least squares of least norm
+(sectors off the fit by 4 times the median miss dropped, three rounds), the
+sky past where it ends taken off, and drawn while it falls at least as
+r^−0.75; brightest first, each on what those before leave. A star is left
+without one where a ring over 10 times the noise is not round (its
+faintest sector but one under half its brightest but one), where it lies
+within one of the catalogue galaxies the run is given (the trainer's
+`galaxy_mask` at the star's pixel), or where the halo is not 3 times the
+noise at 48 px over the sky past it; each ring holds no more than its
+faintest sector but one over that sector's own sky past the halo, with
+0.15 of the noise and 1% of its light to spare, where 4 sectors are read.
+NaN where the image is.
+
+Every constant is in the card's `starless.fit` section (the field's
+options, the detector's, `shown_snr`, `refine_snr`, `max_shift_px`,
+`same_star_px`, `scale_snr`, `scale_stars`, `galaxies`, `psf_miss`, `wings`,
+`halos`), which the bundle writer fills from the trainer's constants, so a
+change to the fit changes the card and its hash.
+
+The port is held to the trainer by fixtures its Python records
+(`make_starless_fit_fixtures.py`, `starless_parity.rs`): on a 288 × 224
+star field with clipped stars, a galaxy and faint stars, the same stars,
+refine flags and counts, the starless estimate and model within two float
+steps (10⁻³ of a pixel of up to 6000), and the reach plane exactly; the
+halo step on the trainer's own test scenes (a halo over a sloping sky and
+by a vignetted edge, a faint one, a star on a broad nebula, a halo with a
+nebula on one side, a long galaxy about a source on its nucleus, a round
+one unknown and known, and a halo with a long galaxy across its outer
+rings; `make_starless_halo_fixtures.py`, the noise drawn from a hash of
+each pixel so the scenes need not be committed) changes the same pixels by
+the same amounts.
+
+### Reading a whole image about one level
+
+The trainer reads a window about its own level and scale
+(`starless_model.network_reads`); with `level_jitter`, which every run
+since X13 has, it learns to read one about another, as a whole image read
+about one does. So the runtime reads each channel of the whole image about
+one level and one scale, and every tile reads a pixel exactly as every
+other tile does:
+
+- `level` is the median of the channel, `scale` the median of its noise
+  map (1 where that is 0), each over every pixel with NaN read as 0, as
+  the bank's windows hold them (`np.nan_to_num`) and the trainer took them.
+- Every plane is read with NaN as 0, as the banks hold them. The image and
+  the fit's starless estimate are read as `asinh((x − level) / (scale ·
+  asinh))`, with `asinh` the card's 5; the fit's model the same about 0;
+  the noise map as `σ / scale`, or its asinh where the card's
+  `reading.noise_plane` is `asinh` (`Settings.compressed_noise`); the
+  stars' places as they are; the marks as 1 where a place is marked; and
+  the reach plane as `asinh(spread / (scale · 1000))`. Each step is single
+  precision, in the trainer's order, and each divisor is rounded once, as
+  numpy divides by it. The planes are made a row at a time as each tile
+  reads them, so none is held whole.
+- The network's first plane is a residual on the compressed baseline (the
+  fit's estimate, or the image), its others are read about 0: the starless
+  image is `sinh(baseline + r₀) · scale · asinh + level`, each layer
+  `sinh(rₖ) · scale · asinh`. The stars are `(image − starless) − (halos +
+  spikes)`; the galaxies lie within the starless image.
+- `kept` with shares `h` and `g`: starless `starless + h · halos − (1 − g) ·
+  galaxies`, stars `stars + (1 − h) · halos`, spikes as they are, galaxies
+  `(1 − g) · galaxies`.
+- Every output is NaN where the image is not finite.
+
+The stars' places mark each star at the pixel its place rounds to, half to
+even as Python rounds, with `10^(−0.4 (m − m₀))` for `m₀` the brightest
+listed, the larger where two meet (`starless_bank.points_plane`).
+
+### Tiling
+
+A pixel's output depends on the input within the network's reach and no
+further: measured on X35's and X36's exported graphs by the gradient of one
+output pixel, 109 px (five levels). So a tile's output past that from its
+inner edges is exactly what a whole-image pass gives, and the card's
+`starless.reach_px` must not exceed its tiling's `margin`, or the card is
+refused. Tiles start on multiples of 16 (2⁴ for five levels). The bundle
+writer gives a 512 px tile, the reach rounded up to 8 as the margin (112)
+and the rest of a 256 px overlap as the ramp (32). Past the margin the
+blend's weights only mix outputs that agree, so it neither shows nor
+matters where tiles meet; the network's planes are blended before they are
+released. A GPU backend's 1024 px tile gives the same answer, faster.
+
+`tiles::infer_planes` blends any number of output planes through the same
+weights, keeping its f64 sums for one band of rows a tile tall and
+finishing the rows above each row of tiles before moving on; the noise and
+sharpening runs go through it with one plane, and their fixtures pass
+unchanged.
+
+### The card
+
+```json
+"task": "starless",
+"inputs": [{"tensor": "planes",
+            "planes": ["image", "fit-starless", "fit-model", "noise", "star-places", "star-marks",
+                       "reach"]}],
+"output": "output",
+"reading": {"noise_map": "image", "noise_plane": "asinh", "sky": "global", "sky_block": 32,
+            "flat_block": 256, "image_map_scale": 1.13, "noise_correlation": 1.24},
+"tiling": {"tile": 512, "margin": 112, "ramp": 32, "multiple": 16},
+"starless": {"baseline": "fit-starless", "layers": ["halos", "spikes", "galaxies"],
+             "asinh": 5.0, "reach_px": 109, "kept": {"halos": 0.0, "galaxies": 1.0},
+             "fit": {"field": {...}, "points": {...}, "shown_snr": 3.0, "refine_snr": 5.0, ...},
+             "reach": {"cell_px": 8, "core_px": 16.0, "radius_px": 512, "soft": 1000.0}}
+```
+
+The planes are named as the trainer's `READS` with its `marks` and
+`reach`, the points plane as `star-places` (a sharpening model's `points`
+are rendered sources) and the marks as `star-marks`. The check refuses: a
+fit estimate without its model or the other way round; a baseline that is
+not the image or the fit's estimate, or not read; layers other than none,
+halos and spikes, or those and the galaxies, in that order; no noise or
+stars' places; a reach plane without a `reach` section or the fit, or a
+section without the plane; a sharpening model's planes; a margin short of
+`reach_px`; shares outside 0 to 1; fit constants out of range; a flattened
+sky, a constant noise map or a hole guard; and any field it does not know,
+so a card that needs more than a build has is never half run. Denoise and
+sharpening cards refuse the starless planes and section.
+
+`bundle.write_starless_bundle(store, run, directory, name=...)` writes it:
+the graph traced with its height and width free, one per precision, the
+single-precision one held to PyTorch on ONNX Runtime's CPU provider (10⁻⁶
+of its output for X35 and X36); `reach_px` measured on the graph; the fit's
+constants from `starless_sky` (`starless_fit_card`). A run without
+`level_jitter` is refused: the runtime reads a whole image about one level.
+
+### The reach plane
+
+The fit model's positive light summed in 8 px cells, convolved with `(1 +
+(r / 16 px)²)⁻¹` out to 512 px (by an FFT, as the trainer's), brought back
+up bilinearly as PyTorch does with corners not aligned, over the whole
+image before tiling: it matches the trainer's to the float on the fixture.
+
+### Output versions
+
+A star removal's output is `seiza_model::OUTPUT_VERSION`'s, which hosts key
+cached results on with the card's hash, the backend and the precision, and
+here also the stars, galaxies and fit given. The noise and sharpening
+fixtures (`tests/runtime.rs`, `tests/sharpen.rs`) pass unchanged through the
+banded blend and the halo step's later rules, and no star removal has
+shipped, so the version stays. The
+tiny starless bundle (`tests/fixtures/starless/tiny`, a 1 × 1 convolution
+from six planes to four) holds the reading, the release, the tiling and the
+outputs, from Rust, C and Python, on a fit given and on the fit fixture's
+star field with the run's own. A change to the fit or the reading is a
+change to what models were trained on: the trainer makes it too, the
+fixtures are recorded from its Python, and `OUTPUT_VERSION` moves.
+
+### Open questions
+
+- **Colour.** The trainer is mono; the runtime runs each channel alone,
+  with its own list, field and fit. The plan wants one set of positions and
+  shapes for the three channels.
+- **The halos' default share**, chosen by eye on the sheets, and whether
+  the galaxies' default stays all kept.
+- **File calls in the C ABI and Python** (`seiza_starless_model_remove_stars_file`,
+  `StarlessModel.remove_stars_file`), as the other two models have, once
+  hosts want them; and whether the catalogue and object listing moves into
+  a core crate so both bindings list stars as the CLI does.
+- **The detector's cost.** Most of a run's fit is the detector's two passes
+  over the image (17 of 20 s on a 6388 × 9576 stack), which also set its
+  peak memory (5.2 GB, against 2.5 to 3.2 GB while the network runs).
+  Running the two passes at once halves the time and adds 2 GB.
+- **Image-alone lists.** With no catalogue, the detector's stars are listed
+  by their instrumental magnitudes; the trainer has never seen such a list.

@@ -3,10 +3,12 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use seiza_model::{
-    Backend, BackendOptions, DenoiseOptions, FileError, ModelBundle, ModelError, ModelStore,
-    NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage,
-    SharpenModel, SharpenOptions, Task, runtime_info,
+    Backend, BackendOptions, DenoiseOptions, FileError, GalaxyEllipse, KeptShares, ModelBundle,
+    ModelError, ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published,
+    RestorationArea, RestorationImage, SharpenModel, SharpenOptions, StarlessFiles, StarlessLayer,
+    StarlessModel, StarlessOptions, Task, runtime_info,
 };
+use seiza_stars::CatalogueStar;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -24,6 +26,10 @@ enum ModelCommand {
     /// Sharpen a linear FITS image: bring its stars, and everything else, to
     /// a share of their width
     Sharpen(Box<SharpenArgs>),
+    /// Take the stars out of a linear FITS image: the starless image, and
+    /// its stars, diffraction spikes and galaxies as layers that add back to
+    /// it
+    Starless(Box<StarlessArgs>),
     /// Show which backends run here, and why the others do not
     Backends(RuntimeArgs),
     /// List the installed models
@@ -151,10 +157,76 @@ struct SharpenArgs {
     runtime: RuntimeArgs,
 }
 
+#[derive(Args)]
+struct StarlessArgs {
+    /// Calibrated, stacked linear mono or RGB FITS or XISF input, from any
+    /// stacker
+    input: PathBuf,
+    /// The starless image, as linear 32-bit floating-point FITS
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Also write the stars: their cores and wings, and the share of their
+    /// halos not kept in the starless image
+    #[arg(long, value_name = "PATH")]
+    stars_output: Option<PathBuf>,
+    /// Also write the stars' diffraction spikes
+    #[arg(long, value_name = "PATH")]
+    spikes_output: Option<PathBuf>,
+    /// Also write the share of the galaxies not kept in the starless image
+    #[arg(long, value_name = "PATH")]
+    galaxies_output: Option<PathBuf>,
+    /// The share of the stars' halos kept in the starless image, 0 to 1
+    /// (default: the model's)
+    #[arg(long, value_name = "SHARE")]
+    halos_kept: Option<f32>,
+    /// The share of the galaxies kept in the starless image, 0 to 1; the
+    /// rest goes to --galaxies-output (default: the model's)
+    #[arg(long, value_name = "SHARE")]
+    galaxies_kept: Option<f32>,
+    /// A star catalogue's stars over the image, as CSV rows of x, y and
+    /// magnitude in pixels from 0 (default: the installed catalogue's, over
+    /// the astrometric solution in the image's headers; with neither, the
+    /// stars the image's own detector finds). The stars the image shows are
+    /// taken out of them, so give the catalogue's whole list down to its
+    /// faint end, not stars already chosen: a first fit chooses again, and
+    /// with fewer faint stars beside them it drops more.
+    #[arg(long, value_name = "CSV")]
+    star_list: Option<PathBuf>,
+    /// The star catalogue listed over the image's solution (default: the
+    /// installed one)
+    #[arg(long, value_name = "PATH")]
+    data: Option<PathBuf>,
+    /// The object catalogue whose galaxies keep their own sources in the
+    /// starless image (default: the installed one, over the image's
+    /// solution)
+    #[arg(long, value_name = "PATH")]
+    objects: Option<PathBuf>,
+    /// An installed model's name, or a bundle's directory (default: the one
+    /// installed starless model)
+    #[arg(long, value_name = "NAME|PATH")]
+    model: Option<String>,
+    /// What runs the model (default: the best this machine has)
+    #[arg(long)]
+    backend: Option<Backend>,
+    /// A tile's side in pixels (default: the backend's); it does not change
+    /// the result
+    #[arg(long)]
+    tile: Option<usize>,
+    /// The graph's precision (default: the backend's)
+    #[arg(long)]
+    precision: Option<Precision>,
+    /// DXGI adapter index for DirectML.
+    #[arg(long, value_name = "INDEX")]
+    device_id: Option<i32>,
+    #[command(flatten)]
+    runtime: RuntimeArgs,
+}
+
 pub(crate) fn run(args: ModelArgs) -> Result<()> {
     match args.command {
         ModelCommand::Denoise(args) => denoise(*args),
         ModelCommand::Sharpen(args) => sharpen(*args),
+        ModelCommand::Starless(args) => starless(*args),
         ModelCommand::Backends(args) => backends(&args),
         ModelCommand::List => list(),
         ModelCommand::Install { model } => install(model.as_deref()),
@@ -360,6 +432,301 @@ fn sharpen(args: SharpenArgs) -> Result<()> {
     Ok(())
 }
 
+fn starless(args: StarlessArgs) -> Result<()> {
+    let mut roles = vec![
+        ("model input".to_string(), args.input.as_path()),
+        ("starless output".to_string(), args.output.as_path()),
+    ];
+    for (role, path) in [
+        ("stars output", &args.stars_output),
+        ("spikes output", &args.spikes_output),
+        ("galaxies output", &args.galaxies_output),
+    ] {
+        if let Some(path) = path {
+            roles.push((role.to_string(), path.as_path()));
+        }
+    }
+    crate::provenance::validate_path_roles(roles)?;
+    let options = BackendOptions {
+        library: args.runtime.onnxruntime.clone(),
+        tile: args.tile,
+        precision: args.precision,
+        device_id: args.device_id,
+        ..Default::default()
+    };
+
+    let input = RestorationImage::open(&args.input, RestorationArea::Full)?;
+    let (width, height) = (input.width(), input.height());
+    let wcs = headers_wcs(&input);
+    let stars = match (&args.star_list, &wcs) {
+        (Some(path), _) => read_star_list(path)?,
+        (None, Some(wcs)) => catalogue_stars(wcs, width, height, args.data.as_deref())?,
+        (None, None) => {
+            eprintln!(
+                "the input has no TAN astrometric solution in its headers, so its stars are the \
+                 ones its detector finds; plate-solve it, or give --star-list, for the catalogue's"
+            );
+            Vec::new()
+        }
+    };
+    let galaxies = match &wcs {
+        Some(wcs) => galaxies_over(wcs, width, height, args.objects.as_deref()),
+        None => Vec::new(),
+    };
+    // No starless model is published, so none is fetched.
+    let bundle = ModelStore::default_store()?
+        .resolve(args.model.as_deref(), Task::Starless)
+        .context("give --model, or install a starless bundle with `seiza model install DIR`")?;
+    let card = bundle
+        .card()
+        .starless
+        .clone()
+        .context("not a starless model")?;
+    let shares = KeptShares {
+        halos: args.halos_kept.unwrap_or(card.kept.halos),
+        galaxies: args.galaxies_kept.unwrap_or(card.kept.galaxies),
+    };
+    shares.validate()?;
+    for (path, layer, name) in [
+        (
+            &args.spikes_output,
+            StarlessLayer::Spikes,
+            "--spikes-output",
+        ),
+        (
+            &args.galaxies_output,
+            StarlessLayer::Galaxies,
+            "--galaxies-output",
+        ),
+    ] {
+        if path.is_some() && !card.layers.contains(&layer) {
+            eprintln!(
+                "{} gives no {layer} layer, so {name} is all zero",
+                bundle.card().name
+            );
+        }
+    }
+    let backend = match args.backend {
+        Some(backend) => backend,
+        None => Backend::detect(&bundle, &options)?,
+    };
+
+    let opening = Instant::now();
+    eprintln!("opening {} on {backend}", bundle.card().name);
+    let mut model = StarlessModel::open(&bundle, backend, &options)
+        .with_context(|| format!("could not open {} on {backend}", bundle.card().name))?;
+    eprintln!("opened in {:.1} s", opening.elapsed().as_secs_f64());
+
+    crate::interrupt::install();
+    let running = Instant::now();
+    let progress = |step: Progress| {
+        eprint!(
+            "\rchannel {}/{}: tile {}/{}",
+            step.channel + 1,
+            step.channels,
+            step.tile,
+            step.tiles
+        );
+        let _ = std::io::stderr().flush();
+    };
+    let result = input.remove_stars(
+        &mut model,
+        &stars,
+        &StarlessOptions {
+            galaxies: &galaxies,
+            fit: None,
+            progress: Some(&progress),
+            cancel: Some(&crate::interrupt::interrupted),
+        },
+    );
+    eprintln!();
+    if matches!(
+        result,
+        Err(FileError::Model(seiza_model::ModelError::Cancelled))
+    ) {
+        std::process::exit(crate::interrupt::INTERRUPTED_EXIT_CODE);
+    }
+    let result = result.context("could not run the model")?;
+    let seconds = running.elapsed().as_secs_f64();
+
+    result
+        .write_linear(
+            &StarlessFiles {
+                starless: &args.output,
+                stars: args.stars_output.as_deref(),
+                spikes: args.spikes_output.as_deref(),
+                galaxies: args.galaxies_output.as_deref(),
+            },
+            &shares,
+        )
+        .context("could not write the outputs")?;
+    let report = result.report();
+    crate::common::wrote(
+        &args.output,
+        format_args!(
+            "{} on {backend}, {}, tile {}, in {seconds:.1} s, keeping {:.0}% of the halos and {:.0}% of the galaxies",
+            report.model,
+            report.precision,
+            report.tile,
+            shares.halos * 100.0,
+            shares.galaxies * 100.0,
+        ),
+    );
+    for (channel, read) in report.channels.iter().enumerate() {
+        println!(
+            "channel {}: {} stars taken out, read about {:.6} in units of {:.6}",
+            channel + 1,
+            read.stars,
+            read.level,
+            read.scale
+        );
+        if let Some(fit) = &read.fit {
+            println!(
+                "  {} of {} catalogue stars shown, {} left as galaxies' own, {} found by the \
+                 detector; PSF {:.2} px{}{}; {} places refined, {} stars winged, {} haloed{}",
+                fit.shown,
+                fit.listed,
+                fit.galaxy_sources,
+                fit.detected,
+                fit.fwhm_px,
+                if fit.global_field {
+                    " (one for the whole image)"
+                } else {
+                    ""
+                },
+                match fit.clip_level {
+                    Some(level) => format!(", clipping at {level}"),
+                    None => String::new(),
+                },
+                fit.refined,
+                fit.winged,
+                fit.haloed,
+                if fit.psf_miss {
+                    ", the field's miss taken out"
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Stars as CSV rows of x, y and magnitude, in pixels from 0. A first row
+/// that is not three numbers is a header; blank lines and lines starting
+/// with `#` are passed over.
+fn read_star_list(path: &Path) -> Result<Vec<CatalogueStar>> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    parse_star_list(&text).with_context(|| format!("{} is not a star list", path.display()))
+}
+
+fn parse_star_list(text: &str) -> Result<Vec<CatalogueStar>> {
+    let mut stars = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let values: Vec<Option<f64>> = line
+            .split(',')
+            .map(|value| value.trim().parse::<f64>().ok())
+            .collect();
+        match values.as_slice() {
+            [Some(x), Some(y), Some(magnitude)] => stars.push(CatalogueStar {
+                x: *x,
+                y: *y,
+                magnitude: *magnitude,
+            }),
+            _ if stars.is_empty() && number == 0 => {}
+            _ => anyhow::bail!("line {} is not x, y and magnitude", number + 1),
+        }
+    }
+    Ok(stars)
+}
+
+/// The TAN astrometric solution in the image's headers, if it has one.
+fn headers_wcs(input: &RestorationImage) -> Option<seiza::Wcs> {
+    let headers = input.headers().unwrap_or_default();
+    let header = |key: &str| {
+        headers
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    seiza::Wcs::from_fits_values(
+        |key| header(key).and_then(seiza_fits::HeaderValue::as_f64),
+        |key| header(key).and_then(|value| value.as_str().map(str::to_owned)),
+    )
+}
+
+/// The object catalogue's galaxies over an image of `width` × `height` that
+/// `wcs` solves, as ellipses in its pixels; none, with a note, where no
+/// object catalogue is found.
+fn galaxies_over(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    objects: Option<&Path>,
+) -> Vec<GalaxyEllipse> {
+    let dimensions = (
+        u32::try_from(width).unwrap_or(u32::MAX),
+        u32::try_from(height).unwrap_or(u32::MAX),
+    );
+    let found = seiza::field_objects::field_objects(objects, wcs, dimensions, None);
+    if let Some(error) = &found.object_catalog_error {
+        eprintln!("no galaxies are kept apart from the stars: {error}");
+    }
+    found
+        .objects
+        .iter()
+        .filter(|object| object.kind == "galaxy")
+        .map(|object| GalaxyEllipse {
+            x: object.x,
+            y: object.y,
+            semi_major: object.semi_major_px,
+            semi_minor: object.semi_minor_px,
+            angle_deg: object.angle_deg.unwrap_or(0.0),
+        })
+        .collect()
+}
+
+/// The star catalogue's stars over an image of `width` × `height` that
+/// `wcs` solves, at their places in its pixels: every star within the
+/// field's half diagonal, and a twentieth more, that falls on it, as the
+/// models were trained with. The run takes out those the image shows.
+fn catalogue_stars(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    data: Option<&Path>,
+) -> Result<Vec<CatalogueStar>> {
+    use seiza::catalog::{StarCatalog, TileCatalog};
+
+    let data = seiza::data_paths::star_data(data)
+        .context("no star catalogue is installed; give --data or --star-list")?;
+    let catalog =
+        TileCatalog::open(&data).with_context(|| format!("failed to open {}", data.display()))?;
+    let middle = ((width as f64 - 1.0) / 2.0, (height as f64 - 1.0) / 2.0);
+    let (ra, dec) = wcs.pixel_to_world(middle.0, middle.1);
+    let radius =
+        0.5 * (width as f64).hypot(height as f64) * wcs.scale_arcsec_per_px() / 3600.0 * 1.05;
+    Ok(catalog
+        .cone_search(ra, dec, radius, 5_000_000)
+        .into_iter()
+        .filter_map(|star| {
+            let (x, y) = wcs.world_to_pixel(star.ra, star.dec)?;
+            (x >= 0.0 && y >= 0.0 && x < width as f64 && y < height as f64).then_some(
+                CatalogueStar {
+                    x,
+                    y,
+                    magnitude: f64::from(star.mag),
+                },
+            )
+        })
+        .collect())
+}
+
 /// The model `denoise` runs. A model named with `--model` always wins, and is
 /// never fetched. Without one, the one installed noise model runs, with no
 /// network at all; with none installed, the latest published noise model is
@@ -433,8 +800,25 @@ fn list() -> Result<()> {
             .iter()
             .map(|graph| graph.precision.to_string())
             .collect();
-        let reads = match &card.sharpen {
-            Some(sharpen) => format!(
+        let reads = match (&card.sharpen, &card.starless) {
+            (_, Some(starless)) => format!(
+                "starless on {}, gives {}, keeps {:.0}% of the halos and {:.0}% of the galaxies \
+                 unless told",
+                starless.baseline,
+                if starless.layers.is_empty() {
+                    "no layers".to_string()
+                } else {
+                    starless
+                        .layers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+                starless.kept.halos * 100.0,
+                starless.kept.galaxies * 100.0,
+            ),
+            (Some(sharpen), None) => format!(
                 "stars to {:.0}% of their width and the rest to {:.0}% unless told, no star under {} px{}",
                 sharpen.strengths.stars * 100.0,
                 sharpen.strengths.rest * 100.0,
@@ -448,7 +832,7 @@ fn list() -> Result<()> {
                     None => String::new(),
                 }
             ),
-            None => format!(
+            (None, None) => format!(
                 "reads {} noise{}",
                 card.reading.noise_map,
                 if card.reading.holes.is_some() {
@@ -642,6 +1026,58 @@ mod tests {
         };
         assert_eq!(args.binned_rest, Some(0.4));
         assert!(args.full_size_only);
+    }
+
+    #[test]
+    fn starless_takes_its_outputs_and_shares_and_no_fit() {
+        let parsed = Harness::try_parse_from([
+            "model",
+            "starless",
+            "in.fits",
+            "-o",
+            "starless.fits",
+            "--stars-output",
+            "stars.fits",
+            "--halos-kept",
+            "0.25",
+            "--star-list",
+            "stars.csv",
+        ])
+        .unwrap();
+        let ModelCommand::Starless(args) = parsed.command else {
+            panic!("not starless")
+        };
+        assert_eq!(args.stars_output.as_deref(), Some(Path::new("stars.fits")));
+        assert_eq!(args.spikes_output, None);
+        assert_eq!(args.halos_kept, Some(0.25));
+        assert_eq!(args.galaxies_kept, None, "the model's own, unless told");
+        assert_eq!(args.objects, None);
+        assert!(
+            Harness::try_parse_from([
+                "model",
+                "starless",
+                "in.fits",
+                "-o",
+                "out.fits",
+                "--fit-starless",
+                "fit.fits",
+            ])
+            .is_err(),
+            "the run fits the stars itself"
+        );
+    }
+
+    #[test]
+    fn a_star_list_reads_rows_of_place_and_magnitude_past_a_header() {
+        let stars =
+            parse_star_list("x,y,magnitude\n# a comment\n10.5, 3, 12.1\n\n0,0,9\n").unwrap();
+        assert_eq!(stars.len(), 2);
+        assert_eq!(
+            (stars[0].x, stars[0].y, stars[0].magnitude),
+            (10.5, 3.0, 12.1)
+        );
+        assert!(parse_star_list("1,2,3\n1,2\n").is_err());
+        assert!(parse_star_list("").unwrap().is_empty());
     }
 
     #[test]
