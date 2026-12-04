@@ -1617,6 +1617,28 @@ add back to the input within .002 of the noise everywhere.
   from the runtime's deeper fit it does not (234). The network's galaxy
   call there hangs on the fit's depth; only an object catalogue entry
   keeps it safely.
+- **Why the runtime's fit is deeper there.** Crossing the two fits' star
+  lists and refine marks pins it on the marks: the runtime's list with the
+  render's marks gives the render's core, and the render's list with the
+  runtime's marks the runtime's. Four 19th to 20th magnitude stars 17 to
+  27 px out sit on the galaxy's outer light; fitted at their listed places,
+  the first fit reads that light as theirs and marks them for refining,
+  where the clean-sky table's flux, like a bank's true flux, leaves them
+  fixed. Refined beside the nucleus they draw its fitted background down
+  (132 to 122) and the core with it. Elsewhere the marks agree: every star
+  brighter than about magnitude 16 is marked alike on all four stacks, and
+  1 to 3% of the marked faint ones differ.
+- **Marks from the magnitude.** Marking a catalogue star by the flux its
+  magnitude predicts (the first fit's magnitude scale), alone or as well as
+  by its first fit's flux, keeps the nucleus (703 at its peak, against the
+  render's 753), changes nothing on Coma and the C925 stack, and leaves the
+  rest a little further from the render: on the densest stack 803 and 826
+  stars left at a signal to noise of 3 or more where the unchanged runtime
+  leaves 774 (of 987,000), on the other Ultracat stack 176 to 179 taken
+  where it takes 149. By the magnitude alone, the densest stack marks
+  58,000 faint stars more than the table, by the magnitude scale's spread.
+  Neither is taken into the runtime: one galaxy kept for a small loss
+  everywhere else.
 - **Open.** Two soft 14th-magnitude stars on a C925 stack, flagged as
   holes in the clean-sky pass, are left by both ways, more so by the
   runtime; and the galaxy above.
