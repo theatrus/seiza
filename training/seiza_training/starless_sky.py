@@ -994,9 +994,9 @@ def runtime_stars(image: np.ndarray, listed: Sequence[tuple[float, float, float]
     (the catalogue's `listed` that a first fit at their places shows at
     `TAKE_OUT_SNR`, less `galaxies`' own sources, and the detector's stars
     in `found` the catalogue lacks, on its scale), each marked for refining
-    as `starless_bank.fitted` marks a composite's (its flux, the first fit's
-    or the detector's, at `REFINE_SNR` times the noise over a Gaussian's
-    effective area for the field's FWHM). With no catalogue star on the
+    by its flux, the first fit's or the detector's, at `REFINE_SNR` times
+    the noise over a Gaussian's effective area for the field's FWHM (a
+    bank's composites are fitted so too, `starless_bank.fitted`). With no catalogue star on the
     image, the detector's stars alone, by their instrumental magnitudes.
     Seiza's `seiza-model` makes the same."""
     import seiza
@@ -1038,14 +1038,15 @@ def runtime_stars(image: np.ndarray, listed: Sequence[tuple[float, float, float]
 
 
 def runtime_fit(image: np.ndarray, listed: Sequence[tuple[float, float, float]], *, noise: np.ndarray,
-                galaxies: np.ndarray | None = None) -> dict[str, Any]:
+                galaxies: np.ndarray | None = None, halo_free: np.ndarray | None = None) -> dict[str, Any]:
     """The fit a runtime makes of `image` from the catalogue's `listed`
     stars over it, (x, y, magnitude) in its pixels, and the object
     catalogue's `galaxies` (`GALAXY_COLUMNS`, axes at least `GALAXY_LEAST`):
     the clip level and detections the PSF pass reads, the stars of
     `runtime_stars`, and `clean_sky` of them with wings, no halo taken
-    within the galaxies (`galaxy_mask`), with the list as `taken` and
-    `runtime_stars`' counts beside."""
+    within the galaxies (`galaxy_mask`) or where `halo_free` is set (a
+    bank's made galaxies, which no catalogue lists), with the list as
+    `taken` and `runtime_stars`' counts beside."""
     from . import psf_fields
 
     galaxies = np.zeros((0, len(GALAXY_COLUMNS))) if galaxies is None else galaxies
@@ -1053,8 +1054,11 @@ def runtime_fit(image: np.ndarray, listed: Sequence[tuple[float, float, float]],
     found, clip, _ = psf_fields.detections(image)
     field = measured_field(image, clip)
     chosen = runtime_stars(image, listed, noise=noise, galaxies=galaxies, found=found, clip=clip, field=field)
+    free = galaxy_mask(galaxies, image.shape)
+    if halo_free is not None:
+        free |= halo_free.astype(bool)
     made = clean_sky(image, chosen["stars"], noise=noise, clip=clip, refine=chosen["refine"], wings=True,
-                     halo_free=galaxy_mask(galaxies, image.shape))
+                     halo_free=free)
     counts = {name: chosen[name] for name in ("listed", "shown", "galaxy_sources", "detected")}
     return {**made, **counts, "taken": chosen["stars"], "refine": chosen["refine"], "clip": clip,
             "global": bool(field.is_global)}

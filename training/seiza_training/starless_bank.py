@@ -84,8 +84,13 @@ from .store import Store
 # 10: no halo taken where it is not round, nor about a star within a galaxy,
 # made (`HALO_FREE_GALAXY`) or catalogued. 11: a halo strong over the sky
 # past it, and no brighter than its faint sectors (a nebula about a star is
-# not its halo).
-BANK_VERSION = 11
+# not its halo). 12: a composite is fitted as the runtime fits an image
+# (`fitted`): the catalogue's sources a first fit at their places shows,
+# with the detector's stars it lacks, refined by the first fit's flux, so a
+# faint star on a galaxy's or a nebula's light is refined as the runtime
+# refines it; and some listed galaxies carry more sources about their
+# middle (`GALAXY_MORE_SHARE`), as a catalogue splits a nucleus.
+BANK_VERSION = 12
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -182,7 +187,10 @@ RING_RADIUS = (6.0, 20.0)
 # as a thin edge-on disc's is small; magnitudes drawn from
 # the stack's stars' and `GALAXY_FAINTER` fainter. `GALAXY_LISTED` of them
 # carry a catalogue source at their middle, `GALAXY_CORE` magnitudes fainter
-# than the galaxy, fitted as a star and marked on the points plane. A
+# than the galaxy, fitted as a star and marked on the points plane;
+# `GALAXY_MORE_SHARE` of those carry `GALAXY_MORE` more, `GALAXY_MORE_SPREAD`
+# star widths from the middle and `GALAXY_MORE_FAINTER` magnitudes fainter
+# than its source. A
 # galaxy's stamp reaches `GALAXY_REACH` disc radii, and the telescope's
 # blur `GALAXY_BLUR` star widths, and is sampled `starless_stars
 # .OVERSAMPLE` times finer where its disc is under `GALAXY_FINE` px across
@@ -198,6 +206,10 @@ GALAXY_BULGE_RATIO = (0.6, 1.0)
 GALAXY_FAINTER = (0.0, 2.0)
 GALAXY_LISTED = 0.3
 GALAXY_CORE = (0.5, 2.0)
+GALAXY_MORE_SHARE = 0.5
+GALAXY_MORE = (1, 2)
+GALAXY_MORE_SPREAD = (0.3, 1.5)
+GALAXY_MORE_FAINTER = (0.0, 3.0)
 GALAXY_REACH = 6.0
 GALAXY_BLUR = 3.0
 GALAXY_FINE = 2.0
@@ -435,6 +447,12 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         add_star(light, blurred / blurred.sum(), x, y, flux)
         if is_listed:
             listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
+            if rng.random() < GALAXY_MORE_SHARE:
+                for _ in range(int(rng.integers(GALAXY_MORE[0], GALAXY_MORE[1] + 1))):
+                    reach, angle = fwhm * rng.uniform(*GALAXY_MORE_SPREAD), rng.uniform(0.0, 2.0 * math.pi)
+                    more = core + rng.uniform(*GALAXY_MORE_FAINTER)
+                    listed.append((x + reach * math.cos(angle), y + reach * math.sin(angle), more,
+                                   10 ** (-0.4 * (slope * more + zero))))
     return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
 
 
@@ -568,14 +586,6 @@ def sharpened(made: dict[str, Any], sharpen: Sharpening) -> dict[str, Any]:
     return out
 
 
-def clip_after(image: np.ndarray, clip: float | None) -> float | None:
-    """The clip level a fit of `image` is given: the stack's, unless a
-    sharpening has lifted the image past it."""
-    if clip and float(np.nanmax(image)) > 1.0001 * float(clip):
-        return None
-    return clip
-
-
 def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: float) -> None:
     """Add `flux` × `stamp`, centred at (x, y), to `light`, clipped at its
     edges: moved within its pixel by Lanczos-3, as the fit draws a star
@@ -683,27 +693,25 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
             "galaxies": galaxies.astype(np.float32), "listed": listed}
 
 
-def fitted(made: dict[str, Any], noise: np.ndarray, clip: float | None, fwhm: float,
+def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None = None,
            galaxy_mask: np.ndarray | None = None) -> dict[str, Any]:
-    """The catalogue fit of a composite, as the runtime fits an image: its
-    stars at the places they were put, with their places refined where their
-    signal to noise reaches `starless_sky.REFINE_SNR` (a star's light over
-    the noise of a Gaussian's effective area, 4π σ², for its `fwhm`), with
-    the field measured on it and bright stars carried on past its stamps,
-    so no square edge is left in the estimate (`starless_sky.clean_sky`,
-    `wings`). The galaxies' catalogue sources are fitted with them, as a
-    catalogue lists them among its stars; no halo is taken about a star
-    within a galaxy, made or in `galaxy_mask` (`HALO_FREE_GALAXY`)."""
+    """The catalogue fit of a composite, as the runtime fits an image
+    (`starless_sky.runtime_fit`): of the catalogue's sources, its stars at
+    the places they were put and the galaxies' listed sources, those a
+    first fit at their places shows, less the catalogue `galaxies`' own,
+    and the detector's stars the catalogue lacks; refined where the first
+    fit's flux (not the light a star was put with) reaches
+    `starless_sky.REFINE_SNR` over a Gaussian's footprint; with the field
+    and clip level measured on the composite and bright stars carried on
+    past their stamps. No halo is taken about a star within a galaxy, made
+    (`HALO_FREE_GALAXY`) or in `galaxy_mask` and `galaxies`. The stars
+    taken are `taken`, as (x, y, magnitude)."""
     sources = catalogued(made)
     listed = [(float(x), float(y), float(m)) for x, y, m, _ in sources]
-    fluxes = sources[:, 3] if listed else np.zeros(0)
-    footprint = float(np.nanmedian(noise)) * math.sqrt(4.0 * math.pi) * fwhm / 2.3548
-    refine = [bool(flux >= starless_sky.REFINE_SNR * footprint) for flux in fluxes]
     halo_free = np.nan_to_num(made["galaxies"]) > HALO_FREE_GALAXY * noise
     if galaxy_mask is not None:
         halo_free |= galaxy_mask.astype(bool)
-    return starless_sky.clean_sky(made["input"], listed, noise=noise, clip=clip, refine=refine, wings=True,
-                                  halo_free=halo_free)
+    return starless_sky.runtime_fit(made["input"], listed, noise=noise, galaxies=galaxies, halo_free=halo_free)
 
 
 def catalogued(made: dict[str, Any]) -> np.ndarray:
@@ -778,7 +786,8 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
         clip = summary.get("clip_level")
         # Where the stack does not clip, no made star outshines it.
         brightest = None if clip else float(np.nanmax(psf_fields.load_image(store, product)))
-        galaxy_mask = starless_sky.galaxy_mask(starless_sky.galaxies_of(here), sky.shape)
+        known = starless_sky.galaxies_of(here)
+        galaxy_mask = starless_sky.galaxy_mask(known, sky.shape)
         found = []
         noise_sky = image_sigma(sky).astype(np.float32)
         # Only the clean sky's own mask is kept out of the loss, where its
@@ -797,8 +806,9 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                 sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
                 made = sharpened(made, sharpen)
             noise = image_sigma(made["input"]).astype(np.float32)
-            fit = fitted(made, noise, clip_after(made["input"], clip), fwhm, galaxy_mask)
-            plane = points_plane(catalogued(made), sky.shape)
+            fit = fitted(made, noise, known, galaxy_mask)
+            taken = np.array([(x, y, m, 0.0) for x, y, m in fit["taken"]], dtype=np.float64).reshape(-1, 4)
+            plane = points_plane(taken, sky.shape)
             full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
                     "fit_model": fit["model"], "noise": noise, "valid": valid.astype(np.uint8), "points": plane,
                     "halos": made["halos"], "spikes": made["spikes"], "galaxies": made["galaxies"],

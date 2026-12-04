@@ -245,18 +245,44 @@ def test_bright_cores_clip_where_the_stack_clips():
     np.testing.assert_allclose(made["starless"] + made["stars"], made["input"], atol=1e-3)
 
 
-def test_a_composite_is_fitted_at_the_places_its_stars_were_put():
+def test_a_composite_is_fitted_as_the_runtime_fits_an_image():
     rng = np.random.default_rng(7)
     sky, table, summary, noise = clean_sky_case(rng, size=(500, 500), count=260, faintest=17.0)
     telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
     made = bank.composite(sky, table, summary, telescope, rng, noise)
-    fit = bank.fitted(made, noise, summary["clip_level"], 4.0)
-    assert fit["stars"].shape[0] == len(made["placed"]) + len(made["listed"])
+    fit = bank.fitted(made, noise)
+    # The runtime's own fit of the composite from the catalogue's sources.
+    listed = [(x, y, m) for x, y, m, _ in bank.catalogued(made)]
+    free = np.nan_to_num(made["galaxies"]) > bank.HALO_FREE_GALAXY * noise
+    twin = ss.runtime_fit(made["input"], listed, noise=noise, halo_free=free)
+    np.testing.assert_array_equal(fit["sky"], twin["sky"])
+    assert fit["taken"] == twin["taken"] and fit["refine"] == twin["refine"]
+    # The stars the composite shows: most of those put, not the faintest.
+    assert 0.5 * len(listed) < fit["shown"] <= len(listed)
     kept = ~fit["mask"][20:-20, 20:-20]
     left = (fit["sky"] - made["starless"])[20:-20, 20:-20][kept]
     # The fit takes most of the stars out: what is left is near the noise.
     assert abs(float(np.nanmean(left))) < 0.5
     assert float(np.nanstd(left)) < 1.6 * float(np.median(noise))
+
+
+def test_a_listed_galaxy_may_carry_more_sources_about_its_middle(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (60.0, 60.0))
+    monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_MORE_SHARE", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_MORE", (2, 2))
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    finite = np.ones((400, 400), bool)
+    _, listed = bank.made_galaxies(finite.shape, finite, np.array([14.0, 15.0, 16.0]), (1.0, -25.0),
+                                   telescope, np.random.default_rng(5))
+    # Each galaxy's middle, then two more sources about it, fainter.
+    assert len(listed) == 3 * round(400 * 400 / 1e6 * 60.0)
+    for core, *more in listed.reshape(-1, 3, 4):
+        for row in more:
+            reach = math.hypot(row[0] - core[0], row[1] - core[1])
+            assert bank.GALAXY_MORE_SPREAD[0] * 4.0 - 1e-9 <= reach <= bank.GALAXY_MORE_SPREAD[1] * 4.0 + 1e-9
+            assert core[2] <= row[2] <= core[2] + bank.GALAXY_MORE_FAINTER[1]
+            assert row[3] == pytest.approx(10 ** (-0.4 * (row[2] - 25.0)))
 
 
 def test_a_points_plane_marks_each_star_by_its_light_share():
@@ -436,7 +462,8 @@ def test_a_composite_keeps_its_galaxies_in_the_starless_truth(monkeypatch):
     assert float(np.abs(made["stars"][away]).max()) < 1e-5 * float(np.abs(made["input"][away]).max()) + 1e-3
     # Some of them carry a catalogue source, fitted and marked as a star.
     count = int(round(400 * 400 / 1e6 * 1500.0))
-    assert 0.15 * count < len(made["listed"]) < 0.45 * count
+    # (with more sources about some of their middles).
+    assert 0.15 * count < len(made["listed"]) < 0.45 * count * (1 + bank.GALAXY_MORE_SHARE * bank.GALAXY_MORE[1])
     assert bank.catalogued(made).shape == (len(made["placed"]) + len(made["listed"]), 4)
     plane = bank.points_plane(bank.catalogued(made), sky.shape)
     x, y = made["listed"][0, :2]
@@ -566,7 +593,3 @@ def test_a_sharpened_composite_s_layers_still_add_back_to_its_input(monkeypatch)
     assert bank.sharpener("seiza_training.starless_bank:deconvolving") is bank.deconvolving
     with pytest.raises(ValueError):
         bank.sharpener("nothing")
-    # The clip level is kept for the fit unless the sharpening lifted the
-    # image past it.
-    assert bank.clip_after(np.array([[1.0, 5.0]]), 5.0) == 5.0
-    assert bank.clip_after(np.array([[1.0, 6.0]]), 5.0) is None
