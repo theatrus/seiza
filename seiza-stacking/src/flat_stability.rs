@@ -500,6 +500,10 @@ pub struct FlatStabilityFileRequest {
     pub dark: Option<PathBuf>,
     pub dark_exposure_seconds: Option<f64>,
     pub normalized_full_scale: Option<f32>,
+    /// Trim and level each raw flat as the master's inputs were; see
+    /// [`measure_flat_stability_with_overscan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overscan: Option<crate::Overscan>,
 }
 /// Load the master and optional calibration, then run the same bounded check.
 pub fn measure_flat_stability_files(
@@ -527,12 +531,13 @@ pub fn measure_flat_stability_files(
         None,
         request.dark_exposure_seconds,
     )?;
-    Ok(measure_flat_stability(
+    Ok(measure_flat_stability_with_overscan(
         &request.inputs,
         &master.image,
         master.bayer,
         Some(&calibration),
         request.normalized_full_scale,
+        request.overscan.as_ref(),
     ))
 }
 

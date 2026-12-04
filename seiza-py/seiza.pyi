@@ -2440,6 +2440,7 @@ def build_bias(
     sigma_low: float = 3.0,
     sigma_high: float = 3.0,
     cancel: Callable[[], bool] | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult: ...
 def build_dark(
     images: Sequence[str | Path],
@@ -2451,6 +2452,7 @@ def build_dark(
     sigma_high: float = 3.0,
     cancel: Callable[[], bool] | None = None,
     dark_level_screening: float | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult:
     """Build a dark with temporal median/MAD clipping, caching frames when memory permits."""
     ...
@@ -2474,6 +2476,7 @@ def build_flat(
     spatial_sigma: float | None = None,
     spatial_minimum_relative_excess: float | None = None,
     spatial_noise_floor_adu: float | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult: ...
 def integrate_registered_frames(
     images: Sequence[str | Path],
@@ -2690,6 +2693,23 @@ SOLAR_BP_RP: float
 SPECTRAL_CURVE_NAMES: list[str]
 
 def spectral_star_temperature(bp_rp: float) -> float: ...
+
+class SensorRegion(TypedDict):
+    # A rectangle of a raw frame's photosites, zero-based, rows as stored.
+    x: int
+    y: int
+    width: int
+    height: int
+
+class Overscan(TypedDict):
+    # One sensor readout's overscan. A raw frame of exactly this size is
+    # trimmed to "image" and has the level of the "bias" regions subtracted
+    # before calibration; any other frame is left as it is.
+    sensor_width: int
+    sensor_height: int
+    image: SensorRegion
+    bias: NotRequired[list[SensorRegion]]
+    level: NotRequired[Literal["frame", "row", "column"]]
 
 class SpectralPassband(TypedDict):
     # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
@@ -3311,6 +3331,7 @@ def master_flat_stability(
     dark: str | None = None,
     dark_exposure_seconds: float | None = None,
     normalized_full_scale: float | None = None,
+    overscan: Overscan | None = None,
 ) -> FlatSetStability: ...
 
 def master_flat_stability_images(

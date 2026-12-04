@@ -23,6 +23,7 @@ use seiza_fits::HeaderValue;
 use serde::{Deserialize, Serialize};
 
 /// A rectangle of a raw frame's photosites, zero-based, in stored order.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SensorRegion {
     /// First column.
@@ -98,6 +99,7 @@ impl SensorRegion {
 }
 
 /// How the overscan level is measured and subtracted.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OverscanLevel {
@@ -115,6 +117,7 @@ pub enum OverscanLevel {
 }
 
 /// One sensor readout's overscan geometry.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Overscan {
     /// Width of the raw frame, overscan included.

@@ -212,6 +212,23 @@ class FlatStabilityImageMetadata(TypedDict, total=False):
     bayer: FlatStabilityBayer | None
     skipped: bool
 
+class SensorRegion(TypedDict):
+    # A rectangle of a raw frame's photosites, zero-based, rows as stored.
+    x: int
+    y: int
+    width: int
+    height: int
+
+class Overscan(TypedDict):
+    # One sensor readout's overscan. A raw frame of exactly this size is
+    # trimmed to "image" and has the level of the "bias" regions subtracted
+    # before calibration; any other frame is left as it is.
+    sensor_width: int
+    sensor_height: int
+    image: SensorRegion
+    bias: NotRequired[list[SensorRegion]]
+    level: NotRequired[Literal["frame", "row", "column"]]
+
 class SpectralPassband(TypedDict):
     # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
     filter: str | Sequence[tuple[float, float]]
@@ -240,6 +257,8 @@ class SpectralModel(TypedDict):
     xp_spectra: NotRequired[Sequence[XpSpectrum]]
 
 _calibration_exports = [
+    'SensorRegion',
+    'Overscan',
     'SpectralPassband',
     'XpSpectrum',
     'SpectralModel',

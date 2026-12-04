@@ -748,6 +748,34 @@ def test_build_dark_screens_darks_that_caught_stray_light(tmp_path):
         seiza.build_dark(paths, tmp_path / "bad.fits", dark_level_screening=0.0)
 
 
+def test_master_builds_trim_overscan_and_subtract_its_level(tmp_path):
+    # 40x16 raw darks: columns 0..4 are overscan at each frame's bias level,
+    # the rest that level plus a dark signal.
+    paths = []
+    for index in range(3):
+        level = 500.0 + 9.0 * index
+        frame = np.full((16, 40), level + 20.0, dtype=np.float32)
+        frame[:, :4] = level
+        path = tmp_path / f"dark-{index}.fits"
+        fits.writeto(path, frame)
+        paths.append(path)
+    overscan = {
+        "sensor_width": 40,
+        "sensor_height": 16,
+        "image": {"x": 4, "y": 0, "width": 36, "height": 16},
+        "bias": [{"x": 0, "y": 0, "width": 4, "height": 16}],
+    }
+    output = tmp_path / "master-dark.fits"
+    seiza.build_dark(paths, output, overscan=overscan)
+    master = fits.getdata(output)
+    assert master.shape == (16, 36)
+    np.testing.assert_allclose(master, 20.0)
+    whole = seiza.build_bias(paths, tmp_path / "whole.fits")
+    assert whole.width == 40
+    with pytest.raises(ValueError, match="overscan"):
+        seiza.build_bias(paths, tmp_path / "bad.fits", overscan={"sensor_width": 40})
+
+
 def test_prepared_stack_reports_noise_weights_and_mappings(tmp_path):
     image = synthetic_star_field()
     prepared = tmp_path / "prepared.fits"
