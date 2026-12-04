@@ -173,7 +173,9 @@ struct ComputedMask {
     // x: the mask layer of strokes that set the mask to 1, or -1. y: the
     // mask layer of strokes that set it to 0, or -1. z: how far the mask is
     // smoothed before the strokes, as the standard deviation of a blur in
-    // surface pixels; 0 is not at all.
+    // surface pixels; 0 is not at all. w: how many surface pixels one pixel
+    // of the smoothed mask covers, each way: 1, or 2 for a mask smoothed
+    // at half the drawn size.
     touch: vec4f,
     // The mask's pixel math, in place of the product and its shape. x: its
     // first step in `globals.programs`. y: how many steps it has, 0 for no

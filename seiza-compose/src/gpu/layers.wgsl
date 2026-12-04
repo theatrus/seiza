@@ -369,6 +369,16 @@ fn computed_shape(index: i32, uv: vec2f, doc: vec2f) -> f32 {
     return pow(product, mask.shape.z);
 }
 
+// The centres of the first and the last pixels of the smoothed masks that
+// a draw fills, for masks smoothed at one pixel to `scale` drawn pixels.
+fn smoothed_low(scale: f32) -> vec2f {
+    return ceil(globals.viewport.xy / scale) + 0.5;
+}
+
+fn smoothed_high(scale: f32) -> vec2f {
+    return floor((globals.viewport.xy + globals.viewport.zw) / scale) - 0.5;
+}
+
 // A computed mask as a layer uses it: smoothed when it asks for that, so
 // the bands' noise does not become speckle, then touched up by strokes that
 // set it to 1 or to 0, then inverted or not.
@@ -376,7 +386,16 @@ fn computed_mask(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let mask = globals.computed[index];
     var value = 0.0;
     if mask.touch.z > 0.0 {
-        value = textureLoad(smoothed_masks, pixel, index, 0).r;
+        let scale = mask.touch.w;
+        if scale > 1.5 {
+            // Smoothed at a part of the drawn size: read between the
+            // mask's pixels, and never past those the draw filled.
+            let size = vec2f(textureDimensions(smoothed_masks).xy);
+            let at = clamp((vec2f(pixel) + 0.5) / scale, smoothed_low(scale), smoothed_high(scale));
+            value = textureSampleLevel(smoothed_masks, linear_sampler, at / size, index, 0.0).r;
+        } else {
+            value = textureLoad(smoothed_masks, pixel, index, 0).r;
+        }
     } else {
         value = computed_shape(index, uv, doc_of(pixel));
     }
@@ -442,22 +461,27 @@ fn whole_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 
 // One direction of a Gaussian blur of each smoothed mask. A blur reads the
 // masks through the tile binding. Thirty-three samples cover three standard
-// deviations to each side; a wide blur spaces them further apart.
+// deviations to each side; a wide blur spaces them further apart. A sample
+// past the pixels the draw filled reads the pixel at their edge.
 fn blurred(position: vec2f, direction: vec2f) -> EveryMask {
     let size = vec2f(textureDimensions(tile).xy);
     var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     for (var index = 0; index < 8; index++) {
-        let sigma = globals.computed[index].touch.z;
+        let scale = max(globals.computed[index].touch.w, 1.0);
+        // In the masks' own pixels.
+        let sigma = globals.computed[index].touch.z / scale;
         if sigma <= 0.0 {
             continue;
         }
+        let low = smoothed_low(scale);
+        let high = smoothed_high(scale);
         let spacing = sigma * 3.0 / 16.0;
         var sum = 0.0;
         var weights = 0.0;
         for (var tap = -16; tap <= 16; tap++) {
             let offset = f32(tap) * spacing;
             let weight = exp(-offset * offset / (2.0 * sigma * sigma));
-            let at = (position + direction * offset) / size;
+            let at = clamp(position + direction * offset, low, high) / size;
             sum += weight * textureSampleLevel(tile, linear_sampler, at, index, 0.0).r;
             weights += weight;
         }

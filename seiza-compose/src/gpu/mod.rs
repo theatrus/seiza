@@ -5,7 +5,9 @@
 //! wgpu for a canvas that redraws as a person edits, and for hosts that want
 //! speed over the last bits: its inputs and stretch tables are half floats,
 //! a computed mask's smoothing is a 33-tap Gaussian clamped at the drawn
-//! area's edge, and an uncovered pixel draws as black rather than `NaN`.
+//! area's edge, at half the drawn size when a host asks for that
+//! ([`GpuCompositor::smooth_masks_coarsely`]), and an uncovered pixel draws
+//! as black rather than `NaN`.
 //! `tests/gpu.rs` holds the two renders together.
 //!
 //! A host owns the device, the input textures and where the picture goes:
@@ -1895,7 +1897,15 @@ pub struct GpuCompositor {
     overlay: StrokeBuffer,
     tables_version: Option<u64>,
     masks_version: Option<u64>,
+    /// Whether smoothed masks may be worked out at half the drawn size:
+    /// see [`GpuCompositor::smooth_masks_coarsely`].
+    coarse_smoothing: bool,
 }
+
+/// The narrowest blur, as its standard deviation in drawn pixels, of a
+/// mask smoothed at half the drawn size. A blur this wide leaves nothing a
+/// pixel of two drawn pixels cannot hold.
+const COARSE_SMOOTHING_FROM: f64 = 2.0;
 
 impl GpuCompositor {
     /// The compositor on `device`, leaving finished pictures in textures of
@@ -2339,6 +2349,37 @@ impl GpuCompositor {
             overlay_runs: Vec::new(),
             tables_version: None,
             masks_version: None,
+            coarse_smoothing: false,
+        }
+    }
+
+    /// Lets the draws that follow work out smoothed masks at half the
+    /// drawn size, for a canvas that redraws as a person edits. A draw does
+    /// so only when every smoothed mask's blur is at least two drawn pixels
+    /// wide, and then spends a quarter of the work on the masks and their
+    /// blur. The masks differ a little from those smoothed at full size,
+    /// which a render for a file keeps: this is off until asked for.
+    pub fn smooth_masks_coarsely(&mut self, coarsely: bool) {
+        self.coarse_smoothing = coarsely;
+    }
+
+    /// How many drawn pixels one pixel of `scene`'s smoothed masks covers,
+    /// each way, at `zoom` drawn pixels per picture pixel: 2 when the masks
+    /// are smoothed at half the drawn size, 1 otherwise.
+    fn smoothed_scale(&self, scene: &GpuScene, zoom: f64) -> u32 {
+        let mut smoothed = scene
+            .computed
+            .iter()
+            .map(|(_, smoothing)| f64::from(*smoothing) * zoom)
+            .filter(|sigma| *sigma > 0.0)
+            .peekable();
+        if self.coarse_smoothing
+            && smoothed.peek().is_some()
+            && smoothed.all(|sigma| sigma >= COARSE_SMOOTHING_FROM)
+        {
+            2
+        } else {
+            1
         }
     }
 
@@ -2752,10 +2793,12 @@ impl GpuCompositor {
         for (slot, layer) in globals.layers.iter_mut().zip(&scene.layers) {
             *slot = *layer;
         }
+        let smoothed_scale = self.smoothed_scale(scene, view.zoom);
         for (slot, (mask, smoothing)) in globals.computed.iter_mut().zip(&scene.computed) {
             *slot = *mask;
             // The blur's reach in drawn pixels.
             slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(*smoothing) * view.zoom) as f32;
+            slot[4 * MAX_COMPUTED_READS + 7] = smoothed_scale as f32;
         }
         for (slot, step) in globals.programs.iter_mut().zip(&scene.programs) {
             *slot = [step[0], step[1], 0.0, 0.0];
@@ -3081,6 +3124,27 @@ impl GpuCompositor {
             );
             pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
         };
+        // The same area in the smoothed masks, which may be at half the
+        // drawn size, from the targets' corner.
+        let smoothed_scale = self.smoothed_scale(scene, self.zoom);
+        let within_smoothed = |pass: &mut wgpu::RenderPass| {
+            let scale = smoothed_scale as f32;
+            pass.set_viewport(
+                rect[0] as f32 / scale,
+                rect[1] as f32 / scale,
+                rect[2] as f32 / scale,
+                rect[3] as f32 / scale,
+                0.0,
+                1.0,
+            );
+            let (x, y) = (scissor[0] / smoothed_scale, scissor[1] / smoothed_scale);
+            pass.set_scissor_rect(
+                x,
+                y,
+                (scissor[0] + scissor[2]).div_ceil(smoothed_scale) - x,
+                (scissor[1] + scissor[3]).div_ceil(smoothed_scale) - y,
+            );
+        };
         let clear = |view| wgpu::RenderPassColorAttachment {
             view,
             depth_slice: None,
@@ -3153,7 +3217,7 @@ impl GpuCompositor {
                     color_attachments: &attachments,
                     ..Default::default()
                 });
-                within(&mut pass);
+                within_smoothed(&mut pass);
                 pass.set_pipeline(&self.smoothed_pipeline);
                 pass.set_bind_group(0, &self.common, &[]);
                 draw_tiles(&mut pass);
@@ -3168,7 +3232,7 @@ impl GpuCompositor {
                     color_attachments: &attachments,
                     ..Default::default()
                 });
-                within(&mut pass);
+                within_smoothed(&mut pass);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.common, &[]);
                 pass.set_bind_group(1, &targets.smoothed_sources[blur], &[]);
