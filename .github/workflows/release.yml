@@ -37,8 +37,16 @@ jobs:
   rpm:
     strategy:
       matrix:
-        fedora: [43, 44]
-    runs-on: ubuntu-latest
+        fedora: [43, 44, 45]
+        runner: [ubuntu-latest]
+        arch: [x86_64]
+        include:
+          # cargo-generate-rpm names the rpm for the machine that builds it,
+          # so an aarch64 rpm is built on an arm64 runner.
+          - fedora: 45
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
     container: fedora:${{ matrix.fedora }}
     steps:
       - name: Install build dependencies
@@ -62,7 +70,7 @@ jobs:
           files: dist/*.rpm
       - uses: actions/upload-artifact@v7
         with:
-          name: rpm-fc${{ matrix.fedora }}
+          name: rpm-fc${{ matrix.fedora }}-${{ matrix.arch }}
           path: dist/*.rpm
 
   windows:
