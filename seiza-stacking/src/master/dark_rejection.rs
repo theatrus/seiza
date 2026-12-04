@@ -8,9 +8,10 @@ use super::{
     InputSignature, MasterBuildOptions, MasterBuildStage, MasterInputStatistics, check_cancelled,
     flat_rejection, report_progress,
 };
-use crate::{Error, FitsFrame, LinearImage, Result};
+use crate::{Error, FitsFrame, LinearImage, OverscanCorrection, Result};
 use rayon::prelude::*;
 use seiza_image_io::ImageWindow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Tile payload, excluding the output image and one decoded input/window.
@@ -133,18 +134,23 @@ struct Tile {
     height: usize,
 }
 
+/// `overscan` holds what [`MasterBuildOptions::overscan`] did to each input
+/// when it was first read: a window is read from the raw file at the same
+/// place in the optical area, and has the same level subtracted.
 pub(super) fn integrate(
     paths: &[&PathBuf],
     shape: &InputSignature,
     options: &MasterBuildOptions,
+    overscan: &HashMap<PathBuf, OverscanCorrection>,
 ) -> Result<IntegratedDark> {
-    integrate_with_budget(paths, shape, options, TILE_BYTES)
+    integrate_with_budget(paths, shape, options, overscan, TILE_BYTES)
 }
 
 fn integrate_with_budget(
     paths: &[&PathBuf],
     shape: &InputSignature,
     options: &MasterBuildOptions,
+    overscan: &HashMap<PathBuf, OverscanCorrection>,
     budget: usize,
 ) -> Result<IntegratedDark> {
     let frames = paths.len();
@@ -201,10 +207,13 @@ fn integrate_with_budget(
                 let windows = paths
                     .par_iter()
                     .map(|path| {
+                        let origin = overscan.get(*path).map_or((0, 0), |correction| {
+                            (correction.image.x, correction.image.y)
+                        });
                         seiza_image_io::read_window(
                             path,
-                            tile.x,
-                            tile.y,
+                            tile.x + origin.0,
+                            tile.y + origin.1,
                             tile.width,
                             tile.height,
                             None,
@@ -218,7 +227,8 @@ fn integrate_with_budget(
                     .zip(values.chunks_exact_mut(frame_samples))
                 {
                     check_cancelled(options)?;
-                    let window = finish_window(path, shape, tile, window)?;
+                    let window =
+                        finish_window(path, shape, tile, window, overscan.get(*path), options)?;
                     prepare_window(&window, shape, tile, options.bias.as_ref(), values)?;
                 }
                 check_cancelled(options)?;
@@ -254,12 +264,15 @@ fn finish_window(
     shape: &InputSignature,
     tile: Tile,
     window: Option<ImageWindow>,
+    overscan: Option<&OverscanCorrection>,
+    options: &MasterBuildOptions,
 ) -> Result<ImageWindow> {
-    let window = match window {
-        Some(window) => window,
+    let window = match (window, overscan) {
+        (Some(window), Some(correction)) => trim_window(window, correction),
+        (Some(window), None) => window,
         // Compressed/embedded XISF has no window reader. Decode only one
         // full frame at a time, on the caller, after the window-read batch.
-        None => read_full_window(path, shape, tile)?,
+        (None, _) => read_full_window(path, shape, tile, options)?,
     };
     if (
         window.image_width,
@@ -329,8 +342,44 @@ fn size_error() -> Error {
     Error::Calibration("dark temporal tile cannot hold one pixel across all inputs".into())
 }
 
-fn read_full_window(path: &Path, shape: &InputSignature, tile: Tile) -> Result<ImageWindow> {
-    let frame = FitsFrame::open(path)?;
+/// A window read from a raw file, moved into the optical area's coordinates
+/// with its overscan level subtracted. A window of a file whose size no longer
+/// matches keeps its raw coordinates, which the geometry check then refuses.
+fn trim_window(mut window: ImageWindow, correction: &OverscanCorrection) -> ImageWindow {
+    let region = correction.image;
+    if (window.image_width, window.image_height)
+        != (correction.sensor_width, correction.sensor_height)
+        || window.x < region.x
+        || window.y < region.y
+    {
+        return window;
+    }
+    window.x -= region.x;
+    window.y -= region.y;
+    window.image_width = region.width;
+    window.image_height = region.height;
+    let pixels = window.width * window.height;
+    for (index, value) in window.values.iter_mut().enumerate() {
+        let (channel, pixel) = (index / pixels, index % pixels);
+        *value -= correction.level_at(
+            window.x + pixel % window.width,
+            window.y + pixel / window.width,
+            channel,
+        );
+    }
+    window
+}
+
+fn read_full_window(
+    path: &Path,
+    shape: &InputSignature,
+    tile: Tile,
+    options: &MasterBuildOptions,
+) -> Result<ImageWindow> {
+    let mut frame = FitsFrame::open(path)?;
+    if let Some(overscan) = &options.overscan {
+        frame.apply_overscan(overscan)?;
+    }
     if (frame.image.width, frame.image.height, frame.image.channels)
         != (shape.width, shape.height, shape.channels)
     {
@@ -428,6 +477,100 @@ mod tests {
     }
 
     #[test]
+    fn tiled_overscan_darks_match_pretrimmed_darks() {
+        // An 8x5 readout: columns 0..6 are optical, 6..8 overscan. Each
+        // frame reads with its own bias level, which the overscan follows.
+        let overscan = crate::Overscan {
+            sensor_width: 8,
+            sensor_height: 5,
+            image: crate::SensorRegion {
+                x: 0,
+                y: 0,
+                width: 6,
+                height: 5,
+            },
+            bias: vec![crate::SensorRegion {
+                x: 6,
+                y: 0,
+                width: 2,
+                height: 5,
+            }],
+            level: crate::OverscanLevel::Frame,
+        };
+        for extension in ["fits", "xisf"] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut raw = Vec::new();
+            let mut trimmed = Vec::new();
+            for frame in 0..9 {
+                let level = 500.0 + frame as f32 * 7.0;
+                let signal = |x: usize, y: usize| 20.0 + (x + 6 * y) as f32 + (frame % 3) as f32;
+                let mut raw_data = Vec::new();
+                let mut trimmed_data = Vec::new();
+                for y in 0..5 {
+                    for x in 0..8 {
+                        if x < 6 {
+                            raw_data.push(signal(x, y) + level);
+                            trimmed_data.push(signal(x, y));
+                        } else {
+                            raw_data.push(level);
+                        }
+                    }
+                }
+                for (data, width, name, list) in [
+                    (raw_data, 8, "raw", &mut raw),
+                    (trimmed_data, 6, "trimmed", &mut trimmed),
+                ] {
+                    let path = directory.path().join(format!("{name}-{frame}.{extension}"));
+                    write_processed_image_fits_f32(
+                        &path,
+                        &LinearImage::new(width, 5, 1, data).unwrap(),
+                        &[],
+                        &[],
+                    )
+                    .unwrap();
+                    list.push(path);
+                }
+            }
+            let plain = MasterBuildOptions::default();
+            let options = MasterBuildOptions {
+                overscan: Some(overscan.clone()),
+                ..Default::default()
+            };
+            let calibration = CalibrationMasters::default();
+            let mut corrections = HashMap::new();
+            let mut shape = None;
+            for path in &raw {
+                let prepared = super::super::prepare_input(
+                    path,
+                    FitsFrame::open(path),
+                    MasterFrameKind::Dark,
+                    &options,
+                    &calibration,
+                    shape.as_ref(),
+                    None,
+                )
+                .unwrap();
+                assert_eq!((prepared.image.width, prepared.image.height), (6, 5));
+                if shape.is_none() {
+                    shape = Some(InputSignature::from_frame(&prepared, MasterFrameKind::Dark));
+                }
+                corrections.insert(path.clone(), prepared.overscan.unwrap());
+            }
+            let shape = shape.unwrap();
+            // Several tiles, so windows start away from the origin.
+            let budget = raw.len() * 4 * 4;
+            let raw = raw.iter().collect::<Vec<_>>();
+            let trimmed = trimmed.iter().collect::<Vec<_>>();
+            let from_raw =
+                integrate_with_budget(&raw, &shape, &options, &corrections, budget).unwrap();
+            let from_trimmed =
+                integrate_with_budget(&trimmed, &shape, &plain, &HashMap::new(), budget).unwrap();
+            assert_eq!(from_raw.samples, from_trimmed.samples, "{extension}");
+            assert_eq!(from_raw.samples.len(), 30);
+        }
+    }
+
+    #[test]
     fn rgb_bias_calibration_and_counts_do_not_depend_on_tile_boundaries() {
         for extension in ["fits", "xisf"] {
             let directory = tempfile::tempdir().unwrap();
@@ -507,8 +650,11 @@ mod tests {
             }
             let paths = paths.iter().collect::<Vec<_>>();
             let budget = paths.len() * shape.channels * 4;
-            let small = integrate_with_budget(&paths, &shape, &options, budget).unwrap();
-            let large = integrate_with_budget(&paths, &shape, &options, TILE_BYTES).unwrap();
+            let small =
+                integrate_with_budget(&paths, &shape, &options, &HashMap::new(), budget).unwrap();
+            let large =
+                integrate_with_budget(&paths, &shape, &options, &HashMap::new(), TILE_BYTES)
+                    .unwrap();
             let available = (paths.len() * expected.len() * 8) as u64;
             assert!(
                 MemoryFrames::with_available(paths.len(), expected.len(), available - 1).is_none()
@@ -541,7 +687,8 @@ mod tests {
             // Level screening can remove admitted frames after caching.
             let subset = paths.iter().step_by(2).copied().collect::<Vec<_>>();
             let cached = memory.integrate(&subset, &options).unwrap();
-            let windowed = integrate_with_budget(&subset, &shape, &options, budget).unwrap();
+            let windowed =
+                integrate_with_budget(&subset, &shape, &options, &HashMap::new(), budget).unwrap();
             assert_eq!(cached.samples, windowed.samples);
             assert_eq!(cached.rejected_samples, windowed.rejected_samples);
             assert_eq!(small.samples, expected);
@@ -557,7 +704,10 @@ mod tests {
                     .collect::<Vec<_>>(),
                 vec![0, 0, 0, 0, 0, 0, 2, 2, 2]
             );
-            assert!(integrate_with_budget(&paths, &shape, &options, budget - 1).is_err());
+            assert!(
+                integrate_with_budget(&paths, &shape, &options, &HashMap::new(), budget - 1)
+                    .is_err()
+            );
             let tile = Tile {
                 x: 1,
                 y: 1,
@@ -574,7 +724,7 @@ mod tests {
                     None
                 )
                 .unwrap(),
-                finish_window(paths[0], &shape, tile, None).unwrap()
+                finish_window(paths[0], &shape, tile, None, None, &options).unwrap()
             );
             let stopped = Arc::new(AtomicBool::new(false));
             let cancel = stopped.clone();
@@ -588,7 +738,7 @@ mod tests {
                 }
             }));
             assert!(matches!(
-                integrate_with_budget(&paths, &shape, &cancelled, budget),
+                integrate_with_budget(&paths, &shape, &cancelled, &HashMap::new(), budget),
                 Err(Error::Cancelled)
             ));
         }

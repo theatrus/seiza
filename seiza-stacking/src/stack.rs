@@ -279,6 +279,16 @@ pub struct StackOptions {
     /// existing options and contexts keep their exact bytes.
     #[serde(default, skip_serializing_if = "crate::GpuOptions::is_default")]
     pub gpu: crate::GpuOptions,
+    /// Trim each raw frame of this sensor readout to its optical area and
+    /// subtract its overscan level as it is read, before clipping is
+    /// detected and before calibration: the reference and every pushed and
+    /// replayed light. The masters the lights are calibrated with must come
+    /// from trimmed inputs too (see [`crate::MasterBuildOptions::overscan`]).
+    /// A frame of another size is left as it is. See [`crate::Overscan`].
+    /// The default, `None`, is not serialized, so existing options,
+    /// fingerprints and contexts keep their exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overscan: Option<crate::Overscan>,
 }
 
 impl Default for StackOptions {
@@ -299,6 +309,7 @@ impl Default for StackOptions {
             match_tolerances: seiza_calibration::MatchTolerances::default(),
             bin_factor: native_bin_factor(),
             gpu: crate::GpuOptions::default(),
+            overscan: None,
         }
     }
 }
@@ -350,10 +361,23 @@ impl CfaIntegration {
 }
 
 impl StackOptions {
+    /// Trim a raw frame of [`Self::overscan`]'s readout and subtract its
+    /// overscan level. A frame of another size, an already trimmed one
+    /// among them, is left as it is.
+    pub(crate) fn trim_overscan(&self, frame: &mut FitsFrame) -> Result<()> {
+        if let Some(overscan) = &self.overscan {
+            frame.apply_overscan(overscan)?;
+        }
+        Ok(())
+    }
+
     /// Validate registration, normalization, rejection, weighting, and
     /// admission bounds.
     pub fn validate(&self) -> Result<()> {
         self.registration.validate()?;
+        if let Some(overscan) = &self.overscan {
+            overscan.validate()?;
+        }
         self.weighting.validate()?;
         if matches!(
             self.normalization,
@@ -848,6 +872,8 @@ impl LiveStacker {
         calibration: CalibrationMasters,
         options: StackOptions,
     ) -> Result<Self> {
+        let mut reference = reference;
+        options.trim_overscan(&mut reference)?;
         let source = crate::replay::FrameSource::of(&reference);
         let reference_metadata = reference.metadata();
         let clipped = options
@@ -2168,6 +2194,8 @@ impl LiveStacker {
         if let Some(scale) = self.select_file_session(frame.source.as_deref())? {
             frame.rescale_declared_unit_bounds(scale);
         }
+        // Before the clip mask, so the mask covers the pixels that are kept.
+        self.options.trim_overscan(&mut frame)?;
         let source = crate::replay::FrameSource::of(&frame);
         let acquisition = frame.acquisition();
         let clipped = self
@@ -2798,6 +2826,9 @@ pub(crate) fn calibrate_light(
     tolerances: &seiza_calibration::MatchTolerances,
     options: &StackOptions,
 ) -> std::result::Result<(), LightFailure> {
+    options
+        .trim_overscan(frame)
+        .map_err(LightFailure::Calibration)?;
     calibration
         .validate_light_frame_with(frame, tolerances)
         .map_err(LightFailure::Calibration)?;

@@ -1004,7 +1004,13 @@ saturated patches out of each sky flat before it is normalized; its fields
 `saturationLevel`, `minimumCleanSamples`) are optional, and `{}` takes every
 default. `darkLevelScreening`, for darks only, sets aside darks whose level
 sits more than `maxExcessSigma` (default 1) times the quietest dark's pixel
-noise above it, the mark of stray light. `scratchDirectory`, an existing
+noise above it, the mark of stray light. `overscan` trims each raw input of
+one sensor readout to its optical area and subtracts its overscan level first:
+`sensorWidth` and `sensorHeight` give the raw frame's size, `image` the
+optical area and `bias` the overscan regions (empty to trim only), each
+`{"x", "y", "width", "height"}` zero-based in stored rows, and `level` is
+`frame` (default), `row` or `column`. An input of another size is left as it
+is, and `bias` and `dark` must then be trimmed masters. `scratchDirectory`, an existing
 directory, holds a flat build's temporary pixels in place of the system's
 temporary directory. Response schema 2 reports dimensions, all
 integration/rejection tallies, calibration state, exposure, and this input

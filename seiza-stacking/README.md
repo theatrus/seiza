@@ -967,6 +967,33 @@ The format-level float writer lives in `seiza-fits`. This crate only selects
 stack- and master-specific typed header cards before passing its interleaved
 linear image to that generic atomic writer.
 
+### Overscan
+
+Some cameras read out columns or rows that no light reaches. Their level
+follows the bias of the frame they were read with, so subtracting it removes
+bias drift that a master bias cannot. An `Overscan` describes one readout: the
+raw frame size, the optical area to keep, up to any number of overscan
+regions, and how the level is measured (`OverscanLevel::Frame`, one median per
+frame as PixInsight's ImageCalibration does; `Row` or `Column`, a median per
+line as astropy's `subtract_overscan` does, falling back to the frame median
+for a line with no overscan sample). `Overscan::from_headers` reads the IRAF
+`TRIMSEC` (or `DATASEC`) and `BIASSEC` cards.
+
+Set `StackOptions::overscan` and `MasterBuildOptions::overscan` to the same
+geometry. Each raw frame of that size is trimmed and levelled as it is read:
+before clipping is detected and before calibration, for the reference, every
+pushed, pipelined, replayed or expanded light, and every master input,
+including the tiled dark combine, which reads each raw window at the same place
+in the optical area. `measure_flat_stability_with_overscan` does the same for
+the flat stability check. A frame of any other size, such as a master already
+built from trimmed inputs, is left as it is, so applying the geometry twice
+does nothing. `FitsFrame::apply_overscan` moves `CRPIX`, `LTV` and the Bayer
+offsets with the origin, lowers `SATURATE` by the largest level subtracted so
+clipped pixels are still found, and removes the section cards. The option is
+not serialized when unset, so existing fingerprints and contexts are
+unchanged. Masters from other software must already be trimmed to the same
+optical area.
+
 Registration uses every retained detection for a bounded translation seed,
 complemented by bright-star triangles for rotation and scale. The expected
 center displacement is the larger of

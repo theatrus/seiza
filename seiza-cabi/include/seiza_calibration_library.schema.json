@@ -3623,6 +3623,17 @@
             "number",
             "null"
           ]
+        },
+        "overscan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Overscan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Trim and level each raw flat as the master's inputs were; see\n[`measure_flat_stability_with_overscan`]."
         }
       },
       "required": [
@@ -5602,6 +5613,66 @@
         }
       ]
     },
+    "Overscan": {
+      "description": "One sensor readout's overscan geometry.",
+      "properties": {
+        "bias": {
+          "default": [],
+          "description": "Regions whose level is subtracted from the optical area. Empty trims\nthe frame without subtracting anything.",
+          "items": {
+            "$ref": "#/$defs/SensorRegion"
+          },
+          "type": "array"
+        },
+        "image": {
+          "$ref": "#/$defs/SensorRegion",
+          "description": "The optical area kept for calibration and stacking."
+        },
+        "level": {
+          "$ref": "#/$defs/OverscanLevel",
+          "default": "frame",
+          "description": "How the level is measured."
+        },
+        "sensorHeight": {
+          "description": "Height of the raw frame, overscan included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sensorWidth": {
+          "description": "Width of the raw frame, overscan included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sensorWidth",
+        "sensorHeight",
+        "image"
+      ],
+      "type": "object"
+    },
+    "OverscanLevel": {
+      "description": "How the overscan level is measured and subtracted.",
+      "oneOf": [
+        {
+          "const": "frame",
+          "description": "One median of every overscan sample, subtracted from the whole\noptical area. PixInsight's ImageCalibration does this.",
+          "type": "string"
+        },
+        {
+          "const": "row",
+          "description": "The median of each row's overscan samples, subtracted from that row,\nfor a sensor whose bias drifts down the readout. A row with no\noverscan sample takes the frame median.",
+          "type": "string"
+        },
+        {
+          "const": "column",
+          "description": "The median of each column's overscan samples, subtracted from that\ncolumn. A column with no overscan sample takes the frame median.",
+          "type": "string"
+        }
+      ]
+    },
     "PairFit": {
       "description": "How the background fared between two candidates.",
       "properties": {
@@ -6862,6 +6933,42 @@
         "flatHeldBack",
         "flatChoices",
         "ruleNotes"
+      ],
+      "type": "object"
+    },
+    "SensorRegion": {
+      "description": "A rectangle of a raw frame's photosites, zero-based, in stored order.",
+      "properties": {
+        "height": {
+          "description": "Rows.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "Columns.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "First column.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "description": "First row, counted in the order the file stores rows.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
       ],
       "type": "object"
     },

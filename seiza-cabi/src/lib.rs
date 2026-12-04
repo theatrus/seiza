@@ -1238,6 +1238,34 @@ impl Default for ExperimentalFlatPreprocessingRequest {
     }
 }
 
+/// One sensor readout's overscan: the raw frame size, the optical area kept,
+/// the regions whose level is subtracted and how that level is measured
+/// (`frame`, `row` or `column`). Regions are `{x, y, width, height}`,
+/// zero-based, in stored rows.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverscanRequest {
+    sensor_width: usize,
+    sensor_height: usize,
+    image: seiza_stacking::SensorRegion,
+    #[serde(default)]
+    bias: Vec<seiza_stacking::SensorRegion>,
+    #[serde(default)]
+    level: seiza_stacking::OverscanLevel,
+}
+
+impl From<OverscanRequest> for seiza_stacking::Overscan {
+    fn from(request: OverscanRequest) -> Self {
+        Self {
+            sensor_width: request.sensor_width,
+            sensor_height: request.sensor_height,
+            image: request.image,
+            bias: request.bias,
+            level: request.level,
+        }
+    }
+}
+
 /// Dark level screening; a field left out keeps the core's default.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -1277,6 +1305,9 @@ struct MasterBuildRequest {
     flat_star_masking: Option<FlatStarMaskingRequest>,
     #[serde(default)]
     dark_level_screening: Option<DarkLevelScreeningRequest>,
+    /// Trim and level each raw input to this readout's optical area.
+    #[serde(default)]
+    overscan: Option<OverscanRequest>,
     /// An existing directory for a flat build's temporary pixels, in place
     /// of the system's temporary directory.
     #[serde(default)]
@@ -10738,6 +10769,7 @@ fn build_master_request(
             .map(|screening| DarkLevelScreening {
                 max_excess_sigma: screening.max_excess_sigma,
             }),
+        overscan: request.overscan.map(seiza_stacking::Overscan::from),
     };
     let master = match &request.scratch_directory {
         Some(directory) => {
@@ -17442,6 +17474,64 @@ mod tests {
     }
 
     #[test]
+    fn master_builder_trims_overscan_and_subtracts_its_level() {
+        let directory = tempfile::tempdir().unwrap();
+        // 10x4 raw bias frames: columns 0..2 are overscan at each frame's
+        // level, the rest that level plus 7.
+        let paths = (0..3)
+            .map(|index| {
+                let path = directory.path().join(format!("bias-{index}.fits"));
+                let level = 300.0 + 5.0 * index as f32;
+                let data = (0..40)
+                    .map(|pixel| if pixel % 10 < 2 { level } else { level + 7.0 })
+                    .collect();
+                seiza_stacking::write_processed_image_fits_f32(
+                    &path,
+                    &LinearImage::new(10, 4, 1, data).unwrap(),
+                    &[],
+                    &[],
+                )
+                .unwrap();
+                path
+            })
+            .collect::<Vec<_>>();
+        let output = directory.path().join("master-bias.fits");
+        let report = build_master_report(json!({
+            "kind": "bias",
+            "inputs": &paths,
+            "output": &output,
+            "overscan": {
+                "sensorWidth": 10,
+                "sensorHeight": 4,
+                "image": {"x": 2, "y": 0, "width": 8, "height": 4},
+                "bias": [{"x": 0, "y": 0, "width": 2, "height": 4}],
+                "level": "row",
+            },
+        }))
+        .unwrap();
+        assert_eq!(
+            (report["width"].as_u64(), report["height"].as_u64()),
+            (Some(8), Some(4))
+        );
+        let master = FitsFrame::open(&output).unwrap();
+        assert!(
+            master
+                .image
+                .data
+                .iter()
+                .all(|value| (*value - 7.0).abs() < 1e-4)
+        );
+        let error = build_master_report(json!({
+            "kind": "bias",
+            "inputs": &paths,
+            "output": directory.path().join("bad.fits"),
+            "overscan": {"sensorWidth": 10, "sensorHeight": 4, "image": {"x": 0, "y": 0, "width": 11, "height": 4}},
+        }))
+        .unwrap_err();
+        assert!(error.contains("does not fit"), "{error}");
+    }
+
+    #[test]
     fn master_builder_reports_a_skipped_middle_input_without_mislabeling_tallies() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("flat-001.fits");
@@ -20552,7 +20642,8 @@ pub unsafe extern "C" fn seiza_calibration_plan_json(
 /// optional fields are `bias`, `dark`, `darkExposureSeconds`,
 /// `exposureSeconds`, `rejection` (`lowSigma`, `highSigma`),
 /// `defectSuppression` (`lowSigma`, `highSigma`), `flatStarMasking`,
-/// `experimentalFlatPreprocessing`, `darkLevelScreening` and `scratchDirectory`.
+/// `experimentalFlatPreprocessing`, `darkLevelScreening`, `overscan` and
+/// `scratchDirectory`.
 /// `dark` is a dark-flat when
 /// building a flat. Defect suppression is accepted only for flats, because a
 /// dark master must retain the hot pixels it is meant to subtract.
@@ -20575,6 +20666,13 @@ pub unsafe extern "C" fn seiza_calibration_plan_json(
 /// `darkLevelScreening` (darks only) sets aside darks whose level sits more
 /// than `maxExcessSigma` (default 1) times the quietest dark's pixel noise
 /// above it, the mark of stray light; they appear in `skippedInputs`.
+/// `overscan` trims each raw input of one sensor readout to its optical area
+/// and subtracts its overscan level before calibration: `sensorWidth` and
+/// `sensorHeight` (the raw frame's size), `image` (the optical area) and
+/// `bias` (the overscan regions, empty to trim only), each region
+/// `{x, y, width, height}` zero-based in stored rows, and `level`:
+/// `frame` (default), `row` or `column`. An input of another size is left as
+/// it is; `bias` and `dark` must then be trimmed masters.
 /// `scratchDirectory`, an existing directory, holds a flat build's temporary
 /// pixels in place of the system's temporary directory; bias and dark
 /// builds need none.

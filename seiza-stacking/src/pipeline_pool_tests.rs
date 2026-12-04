@@ -788,3 +788,107 @@ fn an_ordinary_stack_costs_its_frames_at_the_reference_size() {
         )
     );
 }
+
+/// Lights read with overscan stack exactly as the same lights trimmed and
+/// levelled beforehand, through the reference, a pushed frame, the
+/// pipelined pool and the sequential pool.
+#[test]
+fn overscan_lights_stack_as_their_trimmed_frames() {
+    let (directory, paths) = frame_set(5);
+    let overscan = crate::Overscan {
+        sensor_width: 196,
+        sensor_height: 162,
+        image: crate::SensorRegion {
+            x: 2,
+            y: 1,
+            width: 192,
+            height: 160,
+        },
+        bias: vec![crate::SensorRegion {
+            x: 194,
+            y: 0,
+            width: 2,
+            height: 162,
+        }],
+        level: crate::OverscanLevel::Row,
+    };
+    let mut raw = Vec::new();
+    let mut trimmed = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let frame = FitsFrame::open(path).unwrap();
+        let mut data = Vec::with_capacity(196 * 162);
+        for y in 0..162 {
+            let level = 300.0 + 11.0 * index as f32 + (y % 5) as f32;
+            for x in 0..196 {
+                let optical = (2..194).contains(&x) && (1..161).contains(&y);
+                data.push(if optical {
+                    frame.image.data[(y - 1) * 192 + x - 2] + level
+                } else {
+                    level
+                });
+            }
+        }
+        let raw_path = directory.path().join(format!("raw-{index}.fits"));
+        crate::write_processed_image_fits_f32(
+            &raw_path,
+            &LinearImage::new(196, 162, 1, data).unwrap(),
+            &frame.headers,
+            &[],
+        )
+        .unwrap();
+        let mut levelled = FitsFrame::open(&raw_path).unwrap();
+        levelled.apply_overscan(&overscan).unwrap().unwrap();
+        let trimmed_path = directory.path().join(format!("trimmed-{index}.fits"));
+        crate::write_processed_image_fits_f32(
+            &trimmed_path,
+            &levelled.image,
+            &levelled.headers,
+            &[],
+        )
+        .unwrap();
+        raw.push(raw_path);
+        trimmed.push(trimmed_path);
+    }
+    let options = StackOptions {
+        overscan: Some(overscan),
+        ..Default::default()
+    };
+    let pool = pool(2);
+    let start = |reference: &Path, options: &StackOptions| {
+        pool.install(|| {
+            LiveStacker::new(
+                FitsFrame::open(reference).unwrap(),
+                CalibrationMasters::default(),
+                options.clone(),
+            )
+            .unwrap()
+        })
+    };
+    let mut expected = start(&trimmed[0], &StackOptions::default());
+    for path in &trimmed[1..] {
+        pool.install(|| expected.push_fits(path)).unwrap();
+    }
+    let same = |actual: &LiveStacker| {
+        let (actual, expected) = (actual.snapshot().unwrap(), expected.snapshot().unwrap());
+        assert_eq!((actual.image.width, actual.image.height), (192, 160));
+        assert_eq!(bits(&actual.image.data), bits(&expected.image.data));
+        assert_eq!(actual.accepted_frames, expected.accepted_frames);
+    };
+    let mut pushed = start(&raw[0], &options);
+    for path in &raw[1..] {
+        pool.install(|| pushed.push_fits(path)).unwrap();
+    }
+    same(&pushed);
+    let mut pipelined = start(&raw[0], &options);
+    let report = pipelined
+        .push_fits_pipelined_with_pool(&raw[1..], &concurrent(2), &pool, |_, _| Continue::Yes)
+        .unwrap();
+    assert_eq!(report.frames.integrated, 4);
+    same(&pipelined);
+    let mut serial = start(&raw[0], &options);
+    let report = serial
+        .push_fits_sequential_with_pool(&raw[1..], None, &pool, |_, _| Continue::Yes)
+        .unwrap();
+    assert_eq!(report.frames.integrated, 4);
+    same(&serial);
+}

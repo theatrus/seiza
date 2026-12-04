@@ -3440,7 +3440,8 @@ fn py_choose_reference(
 }
 
 #[pyfunction]
-#[pyo3(signature = (images, output, *, sigma_low=3.0, sigma_high=3.0, cancel=None))]
+#[pyo3(signature = (images, output, *, sigma_low=3.0, sigma_high=3.0, cancel=None, overscan=None))]
+#[allow(clippy::too_many_arguments)]
 fn build_bias(
     py: Python<'_>,
     images: Vec<PathBuf>,
@@ -3448,6 +3449,7 @@ fn build_bias(
     sigma_low: f32,
     sigma_high: f32,
     cancel: Option<Py<PyAny>>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     build_master(
         py,
@@ -3461,8 +3463,21 @@ fn build_bias(
         sigma_low,
         sigma_high,
         cancel,
-        MasterExtras::default(),
+        MasterExtras {
+            overscan: overscan_option(overscan.as_ref())?,
+            ..MasterExtras::default()
+        },
     )
+}
+
+/// An `overscan` mapping as Seiza's `Overscan`: `sensor_width`,
+/// `sensor_height`, `image` and `bias` regions as `{x, y, width, height}`,
+/// and `level` (`"frame"`, `"row"` or `"column"`).
+fn overscan_option(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<seiza_stacking::Overscan>> {
+    value
+        .filter(|value| !value.is_none())
+        .map(|value| crate::convert::from_python(value, "overscan"))
+        .transpose()
 }
 
 /// Build a dark using temporal median/MAD rejection for three or more inputs.
@@ -3480,7 +3495,8 @@ fn build_bias(
     sigma_low=3.0,
     sigma_high=3.0,
     cancel=None,
-    dark_level_screening=None
+    dark_level_screening=None,
+    overscan=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn build_dark(
@@ -3493,6 +3509,7 @@ fn build_dark(
     sigma_high: f32,
     cancel: Option<Py<PyAny>>,
     dark_level_screening: Option<f32>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     build_master(
         py,
@@ -3509,6 +3526,7 @@ fn build_dark(
         MasterExtras {
             dark_level_screening: dark_level_screening
                 .map(|max_excess_sigma| DarkLevelScreening { max_excess_sigma }),
+            overscan: overscan_option(overscan.as_ref())?,
             ..MasterExtras::default()
         },
     )
@@ -3534,7 +3552,8 @@ fn build_dark(
     experimental_flat_preprocessing=false,
     spatial_sigma=None,
     spatial_minimum_relative_excess=None,
-    spatial_noise_floor_adu=None
+    spatial_noise_floor_adu=None,
+    overscan=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn build_flat(
@@ -3557,6 +3576,7 @@ fn build_flat(
     spatial_sigma: Option<f32>,
     spatial_minimum_relative_excess: Option<f32>,
     spatial_noise_floor_adu: Option<f32>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     if !experimental_flat_preprocessing
         && (spatial_sigma.is_some()
@@ -3598,6 +3618,7 @@ fn build_flat(
             scratch_directory,
             defect_suppression,
             experimental_flat_preprocessing,
+            overscan: overscan_option(overscan.as_ref())?,
             ..MasterExtras::default()
         },
     )
@@ -3636,6 +3657,7 @@ fn defect_filter(
 /// Master build options only some kinds take.
 #[derive(Default)]
 struct MasterExtras {
+    overscan: Option<seiza_stacking::Overscan>,
     flat_star_masking: Option<FlatStarMaskingOptions>,
     dark_level_screening: Option<DarkLevelScreening>,
     scratch_directory: Option<PathBuf>,
@@ -3862,6 +3884,7 @@ fn build_master(
             experimental_flat_preprocessing: extras.experimental_flat_preprocessing,
             flat_star_masking: extras.flat_star_masking,
             dark_level_screening: extras.dark_level_screening,
+            overscan: extras.overscan.clone(),
         };
         let master = match &extras.scratch_directory {
             Some(directory) => {
