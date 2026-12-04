@@ -1689,8 +1689,15 @@ the 48 px ring has it read in 24 rings to 768 px and two sky rings to
 light per ring over a sloping plane by least squares of least norm
 (sectors off the fit by 4 times the median miss dropped, three rounds), the
 sky past where it ends taken off, and drawn while it falls at least as
-r^−0.75; brightest first, each on what those before leave. NaN where the
-image is.
+r^−0.75; brightest first, each on what those before leave. A star is left
+without one where a ring over 10 times the noise is not round (its
+faintest sector but one under half its brightest but one), where it lies
+within one of the catalogue galaxies the run is given (the trainer's
+`galaxy_mask` at the star's pixel), or where the halo is not 3 times the
+noise at 48 px over the sky past it; each ring holds no more than its
+faintest sector but one over that sector's own sky past the halo, with
+0.15 of the noise and 1% of its light to spare, where 4 sectors are read.
+NaN where the image is.
 
 Every constant is in the card's `starless.fit` section (the field's
 options, the detector's, `shown_snr`, `refine_snr`, `max_shift_px`,
@@ -1703,10 +1710,13 @@ The port is held to the trainer by fixtures its Python records
 star field with clipped stars, a galaxy and faint stars, the same stars,
 refine flags and counts, the starless estimate and model within two float
 steps (10⁻³ of a pixel of up to 6000), and the reach plane exactly; the
-halo step on the trainer's own two test scenes and a faint halo
-(`make_starless_halo_fixtures.py`, the noise drawn from a hash of each
-pixel so the scenes need not be committed) changes the same pixels by the
-same amounts.
+halo step on the trainer's own test scenes (a halo over a sloping sky and
+by a vignetted edge, a faint one, a star on a broad nebula, a halo with a
+nebula on one side, a long galaxy about a source on its nucleus, a round
+one unknown and known, and a halo with a long galaxy across its outer
+rings; `make_starless_halo_fixtures.py`, the noise drawn from a hash of
+each pixel so the scenes need not be committed) changes the same pixels by
+the same amounts.
 
 ### Reading a whole image about one level
 
@@ -1814,7 +1824,8 @@ A star removal's output is `seiza_model::OUTPUT_VERSION`'s, which hosts key
 cached results on with the card's hash, the backend and the precision, and
 here also the stars, galaxies and fit given. The noise and sharpening
 fixtures (`tests/runtime.rs`, `tests/sharpen.rs`) pass unchanged through the
-banded blend, and no star removal has shipped, so the version stays. The
+banded blend and the halo step's later rules, and no star removal has
+shipped, so the version stays. The
 tiny starless bundle (`tests/fixtures/starless/tiny`, a 1 × 1 convolution
 from six planes to four) holds the reading, the release, the tiling and the
 outputs, from Rust, C and Python, on a fit given and on the fit fixture's

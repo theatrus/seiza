@@ -884,7 +884,8 @@ semi_major, semi_minor, angle_deg). Each channel's PSF field is measured; the
 catalogue stars a first fit shows are taken out, with the stars its detector
 finds that the catalogue lacks (the detector's alone with no catalogue), less
 the galaxies' own sources; and a model that heals a fit of them reads one the
-run makes. `report.channels[i].fit` says how (`StarlessFitReport`). An image
+run makes, which takes no halo about a star within a galaxy.
+`report.channels[i].fit` says how (`StarlessFitReport`). An image
 with too few stars for a PSF raises `TooFewStarsError`. The whole image is read
 about one level and scale, so tiles do not show where they meet:
 

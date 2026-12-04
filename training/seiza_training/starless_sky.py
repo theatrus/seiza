@@ -1043,8 +1043,9 @@ def runtime_fit(image: np.ndarray, listed: Sequence[tuple[float, float, float]],
     stars over it, (x, y, magnitude) in its pixels, and the object
     catalogue's `galaxies` (`GALAXY_COLUMNS`, axes at least `GALAXY_LEAST`):
     the clip level and detections the PSF pass reads, the stars of
-    `runtime_stars`, and `clean_sky` of them with wings, with the list as
-    `taken` and `runtime_stars`' counts beside."""
+    `runtime_stars`, and `clean_sky` of them with wings, no halo taken
+    within the galaxies (`galaxy_mask`), with the list as `taken` and
+    `runtime_stars`' counts beside."""
     from . import psf_fields
 
     galaxies = np.zeros((0, len(GALAXY_COLUMNS))) if galaxies is None else galaxies
@@ -1052,7 +1053,8 @@ def runtime_fit(image: np.ndarray, listed: Sequence[tuple[float, float, float]],
     found, clip, _ = psf_fields.detections(image)
     field = measured_field(image, clip)
     chosen = runtime_stars(image, listed, noise=noise, galaxies=galaxies, found=found, clip=clip, field=field)
-    made = clean_sky(image, chosen["stars"], noise=noise, clip=clip, refine=chosen["refine"], wings=True)
+    made = clean_sky(image, chosen["stars"], noise=noise, clip=clip, refine=chosen["refine"], wings=True,
+                     halo_free=galaxy_mask(galaxies, image.shape))
     counts = {name: chosen[name] for name in ("listed", "shown", "galaxy_sources", "detected")}
     return {**made, **counts, "taken": chosen["stars"], "refine": chosen["refine"], "clip": clip,
             "global": bool(field.is_global)}

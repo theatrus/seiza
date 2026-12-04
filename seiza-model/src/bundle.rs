@@ -659,6 +659,18 @@ pub struct StarlessFitCard {
 /// of the noise and falls, at least as `r^−fall` to `fall_ratio` times as
 /// far. Past `fine_px` the rings are read from the means of blocks
 /// `block_px` across.
+///
+/// A halo is round. A ring whose light stands over `round_strong` times the
+/// noise is round only while its faintest sector but `round_miss`, over the
+/// plane, holds `round` of its brightest but as many; a star with a strong
+/// ring that is not round (most often a galaxy about a source on its
+/// nucleus) has no halo taken at all. Nor has a star within one of the
+/// object catalogue's galaxies. The halo must also stand over `strong`
+/// times the noise over the sky past it, not only over the plane, and holds
+/// no more in a ring than its faintest sector but `round_miss`, each sector
+/// read over its own sky past the halo, with `low_slack` of the noise and
+/// `low_share` of its light to spare, wherever `low_sectors` sectors are
+/// read: a nebula on some sides of the star is the sky's.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HaloReading {
@@ -692,6 +704,20 @@ pub struct HaloReading {
     pub block_px: usize,
     /// Rings starting within this many pixels are read pixel by pixel.
     pub fine_px: f64,
+    /// A strong ring is round while its faintest sector but `round_miss`
+    /// holds this share of its brightest but as many...
+    pub round: f64,
+    /// ...the sectors left out at each end...
+    pub round_miss: usize,
+    /// ...where its light stands over this many times the noise.
+    pub round_strong: f64,
+    /// A ring's light is bounded by its faint sectors where this many of
+    /// its sectors are read...
+    pub low_sectors: usize,
+    /// ...with this share of the noise to spare...
+    pub low_slack: f64,
+    /// ...and this share of the faint sector's own light.
+    pub low_share: f64,
 }
 
 /// How a star-removal run's PSF field is measured:
@@ -923,7 +949,17 @@ impl StarlessFitCard {
             && halos.around.is_finite()
             && halos.rounds > 0
             && halos.block_px > 0
-            && positive(halos.fine_px))
+            && positive(halos.fine_px)
+            && positive(halos.round)
+            && halos.round <= 1.0
+            && 2 * halos.round_miss < halos.sectors
+            && positive(halos.round_strong)
+            && halos.round_miss < halos.low_sectors
+            && halos.low_sectors <= halos.sectors
+            && halos.low_slack >= 0.0
+            && halos.low_slack.is_finite()
+            && halos.low_share >= 0.0
+            && halos.low_share.is_finite())
         {
             return refuse(format!("measures halos by {halos:?}"));
         }
@@ -1525,7 +1561,9 @@ pub(crate) mod tests {
         "halos": {"flux": 20000.0, "bins": 24, "reach_px": 768.0,
                   "sky_px": [768.0, 896.0, 1024.0], "sectors": 8, "clip": 4.0, "fade": 0.25,
                   "strong": 3.0, "strong_at_px": 48.0, "fall": 0.75, "fall_ratio": 1.6,
-                  "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0}
+                  "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0,
+                  "round": 0.5, "round_miss": 1, "round_strong": 10.0, "low_sectors": 4,
+                  "low_slack": 0.15, "low_share": 0.01}
     }"#;
 
     /// [`STARLESS_FIT`], read.

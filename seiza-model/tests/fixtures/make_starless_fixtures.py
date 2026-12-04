@@ -44,7 +44,8 @@ FIT = {
     "wings": {"trusted": 0.6, "blended": 0.9, "fade": 0.05, "beta": [1.5, 4.0], "reach_px": 512.0},
     "halos": {"flux": 20000.0, "bins": 24, "reach_px": 768.0, "sky_px": [768.0, 896.0, 1024.0], "sectors": 8,
               "clip": 4.0, "fade": 0.25, "strong": 3.0, "strong_at_px": 48.0, "fall": 0.75, "fall_ratio": 1.6,
-              "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0},
+              "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0, "round": 0.5, "round_miss": 1,
+              "round_strong": 10.0, "low_sectors": 4, "low_slack": 0.15, "low_share": 0.01},
 }
 
 

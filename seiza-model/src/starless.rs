@@ -81,7 +81,8 @@ pub struct StarlessOptions<'a> {
     /// The object catalogue's galaxies over the image. A catalogue star
     /// within one that is the galaxy's own source, poorly fitted as a star or
     /// near its middle, is left in the starless image with it, and so is a
-    /// detected star within one.
+    /// detected star within one. The run's own fit takes no halo about a
+    /// star within one.
     pub galaxies: &'a [GalaxyEllipse],
     /// The catalogue fit of each channel, in order, made by the caller: the
     /// stars given are then the ones it took out, and are marked as they are
@@ -941,6 +942,7 @@ fn channel_stars(
             width,
             height,
             &shown,
+            galaxies,
             sigma,
             &measured,
             &starless.fit,

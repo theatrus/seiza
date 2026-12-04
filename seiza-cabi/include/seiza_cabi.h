@@ -638,7 +638,8 @@ typedef struct {
 /*
  A galaxy of an object catalogue over the image, as an ellipse in its
  pixels (from 0): a catalogue star within one that is the galaxy's own
- source stays in the starless image with it.
+ source stays in the starless image with it, and the run's own fit takes
+ no halo about a star within one.
  */
 typedef struct {
   double x;
@@ -6144,7 +6145,8 @@ size_t seiza_starless_model_tile(const SeizaStarlessModel *model);
  fit shows are taken out with the detector's stars the catalogue lacks (the
  detector's alone where no catalogue star falls on the image), less the
  sources of `galaxies` that are their own, and a model that heals a
- catalogue fit reads one the run makes of them. The whole image is read
+ catalogue fit reads one the run makes of them (no halo taken about a star
+ within one of `galaxies`). The whole image is read
  about one level and scale, its median and its noise map's, so tiles do
  not show where they meet. An image with too few stars to measure a PSF is
  refused.
