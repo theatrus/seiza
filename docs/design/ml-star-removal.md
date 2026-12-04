@@ -1470,6 +1470,56 @@ have a halo taken:
 The banks are cut again as version 11. X38 is X35's recipe on the version 11
 banks, plain and sharpened, on one GPU.
 
+### Eighteenth run: halos that are round, the result (2026-12-03)
+
+The version 11 validation banks passed the check against version 8: no
+window worse by over 0.05 of the noise, plain or sharpened, and one better
+in each. X38 trained in 6.5 hours with no collapse. Its validation loss
+ends at .123, as X37's did.
+
+The step now takes so few halos that the fit's own starless estimate on the
+validation banks is the same as version 8's. X38 is close to X35 trained
+again, and the numbers show it (all windows, run, median):
+
+| | structure | stars | sky | cores | light left | halos found | galaxies found |
+|---|---|---|---|---|---|---|---|
+| X35, plain | .164 | .393 | .051 | .028 | .0015 | .82 | .75 |
+| X36, plain | .105 | .397 | .050 | .044 | .0028 | .84 | .77 |
+| X37, plain | .235 | .399 | .051 | .031 | .0021 | .72 | .64 |
+| X38, plain | .173 | .394 | .052 | .030 | .0013 | .82 | .78 |
+| X35, sharpened | .125 | .518 | .061 | .069 | .0037 | .60 | .73 |
+| X36, sharpened | .101 | .516 | .057 | .098 | .0029 | .60 | .80 |
+| X37, sharpened | .134 | .511 | .060 | .091 | .0036 | .52 | .72 |
+| X38, sharpened | .133 | .502 | .062 | .079 | .0040 | .58 | .71 |
+
+X37's losses are gone: halos and galaxies are found as often as X35 found
+them. X38 leaves the least light on the plain bank and has the lowest star
+error on the sharpened one. X36's reach still gives the lowest structure
+error.
+
+On the test stacks:
+
+- **The ridge is carved least of any run.** a68180's bright ridge loses
+  .051, .060 and .067 of its light (raw, s50, s70), against X37's .064,
+  .103 and .113 and X35's .090, .108 and .118. The faint ridge is within
+  .02 of its light in every view.
+- **Unlisted light is about X37's.** Around .13 to .3% on four stacks, .56
+  to .76% on M51's, and 1.15 to 1.52% on Coma's.
+- **Coma has the most heavy blocks of any run.** Raw, 171 blocks have over
+  300 noise-pixels (X37 133); after sharpening, 87 (X37 71, X36 49). On
+  a68180, 13 (X37 18, X36 10).
+- **Coma's brightest star is left brighter in close.** Within 16 px, X38
+  leaves 1.5 to 2 times the noise raw, and 4 to 7 after sharpening, against
+  X37's 0.1 and 3.6 to 4.9. Its second bright star is cleaner: about 1
+  noise from 30 to 150 px out, where X37 put back up to 1.7.
+- **Galaxies are kept** as before: Coma's at .97 to 1.0 of their light.
+- **The taken-out light is round** and ends by 112 px.
+
+The halo step is now safe, but it adds little: on real images it takes a
+halo about 3 stars in 3,000, and X38 learns what X35 did. Next, X36's reach
+on the version 11 banks, since reach gave the lowest structure error and
+the fewest heavy blocks on Coma.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
