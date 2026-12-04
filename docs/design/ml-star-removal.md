@@ -1598,11 +1598,28 @@ add back to the input within .002 of the noise everywhere.
   signal-to-noise cut. The network then leaves them: 3800 to 13,000 stars
   at a signal to noise of 3 or more on the Ultracat stacks. A list given
   with `--star-list` should be the catalogue's, not stars already chosen.
-- **Open.** A saturated star centred on an image's top row stays whole in
-  the runtime given the table, and not in the render (not yet run with the
-  catalogue), and two soft 14th-magnitude stars on
-  a C925 stack, flagged as holes in the clean-sky pass, are left by both
-  ways, more so by the runtime.
+- **The other two, from the catalogue too.** The densest Ultracat stack
+  shows 587,174 of 988,703 catalogue stars and 12 detected, against the
+  record's 587,185; the Coma stack 14,493 of 16,470 and 14 detected (210
+  left as galaxies' own), against 14,504. Against the renders: .93 and
+  .15 of the noise at the 99.9th percentile; 555 of 586,530 stars left at
+  a signal to noise of 3 or more, 317 taken, on the dense stack, most of
+  them at magnitude 17 to 21; 22 and 26 of 14,493 on Coma. The saturated
+  star centred on the dense stack's top row, left whole when the runtime
+  was given the table, goes as in the render.
+- **A galaxy the object catalogue lacks.** On an Ultracat stack, a small
+  galaxy no object catalogue entry covers carries three catalogue
+  "stars" on its nucleus (magnitudes 12.3, 12.7 and 18.2). Both fits take
+  them out and leave the core near the sky: 136 over its middle 5 by 5
+  pixels in the render's fit, 62 in the runtime's, which refines all three
+  by its first fit's flux. From the render's fit the network gives the
+  nucleus back as a galaxy (846 at its peak, against 938 in the input);
+  from the runtime's deeper fit it does not (234). The network's galaxy
+  call there hangs on the fit's depth; only an object catalogue entry
+  keeps it safely.
+- **Open.** Two soft 14th-magnitude stars on a C925 stack, flagged as
+  holes in the clean-sky pass, are left by both ways, more so by the
+  runtime; and the galaxy above.
 
 ### Galaxies
 
