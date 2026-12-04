@@ -48,8 +48,13 @@ jobs:
           bash packaging/test-bundled-runtime.sh /usr/bin/seiza /usr/lib/seiza/libonnxruntime.so
 
   rpm:
-    runs-on: ubuntu-latest
-    container: fedora:44
+    strategy:
+      matrix:
+        include:
+          - { fedora: 44, runner: ubuntu-latest, arch: x86_64 }
+          - { fedora: 45, runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    container: fedora:${{ matrix.fedora }}
     steps:
       - name: Install build dependencies
         run: dnf install -y curl gcc rpm-build git tar gzip
@@ -61,18 +66,23 @@ jobs:
       - run: ~/.cargo/bin/cargo-generate-rpm -p seiza-cli --payload-compress zstd
       - uses: actions/upload-artifact@v7
         with:
-          name: packaged-rpm
+          name: packaged-rpm-${{ matrix.arch }}
           path: target/generate-rpm/*.rpm
 
   rpm-clean:
     needs: rpm
-    runs-on: ubuntu-latest
-    container: fedora:44
+    strategy:
+      matrix:
+        include:
+          - { fedora: 44, runner: ubuntu-latest, arch: x86_64 }
+          - { fedora: 45, runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    container: fedora:${{ matrix.fedora }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8
         with:
-          name: packaged-rpm
+          name: packaged-rpm-${{ matrix.arch }}
       - name: Install the package and run a model
         run: |
           dnf install -y ./*.rpm

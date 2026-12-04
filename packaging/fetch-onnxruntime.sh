@@ -19,6 +19,14 @@ case "$(uname -s)-$(uname -m)" in
     source_library=libonnxruntime.so.$version
     extras=(libonnxruntime_providers_shared.so)
     ;;
+  Linux-aarch64)
+    name=onnxruntime-linux-aarch64-$version
+    archive=$name.tgz
+    sum=$ONNXRUNTIME_SHA256_LINUX_AARCH64
+    library=libonnxruntime.so
+    source_library=libonnxruntime.so.$version
+    extras=(libonnxruntime_providers_shared.so)
+    ;;
   MINGW*-x86_64 | MSYS*-x86_64)
     name=onnxruntime-win-x64-$version
     archive=$name.zip

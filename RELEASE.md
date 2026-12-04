@@ -132,8 +132,9 @@ cargo publish -p <crate> --locked      # for each changed crate, in the order ab
 ## 4. Tag the OS-package release: `v<version>`
 
 Pushing a `v*` tag triggers `release.yml`, which builds and attaches to the
-GitHub Release: the Ubuntu `.deb` (`cargo-deb`), Fedora `.rpm` for fc43 + fc44
-(`cargo-generate-rpm`), and the Windows `.zip` + `.msi`.
+GitHub Release: the Ubuntu `.deb` (`cargo-deb`), Fedora `.rpm`
+(`cargo-generate-rpm`) for x86_64 on fc43, fc44 and fc45 and for aarch64 on
+fc45, and the Windows `.zip` + `.msi`.
 
 ```bash
 git tag -a v<version> -m "Seiza <version>"
