@@ -205,6 +205,11 @@ struct Globals {
     // both in surface pixels. w: for an unsharp mask, the standard
     // deviation of its Gaussian in surface pixels, whose half-width is y.
     local: vec4f,
+    // How many surface pixels one pixel of a window's means covers, each
+    // way, while the local passes measure them: x for the first window, y
+    // for the second. 1, or more for means worked out at a part of the
+    // drawn size; `local.y` and `local.z` are then in those pixels.
+    reduced: vec4f,
     // The part of the targets this draw fills: x, y, width and height. A
     // window reads only pixels inside it.
     area: vec4f,
@@ -231,6 +236,10 @@ struct Globals {
     // The viewport the passes draw in, in surface pixels: x, y, width and
     // height. `view` maps the picture to clip space within it.
     viewport: vec4f,
+    // Per local step, by its layer of the local textures: how many surface
+    // pixels one pixel of its means covers, x for its first window and y
+    // for its second, as `reduced` was while they were measured.
+    local_scales: array<vec4f, 4>,
     // The steps of every pixel math program, one after another. x: the
     // step's number, as `pixel_math::Op::packed` in Rust gives it. y: the
     // number, place or count it carries.

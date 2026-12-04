@@ -75,7 +75,7 @@ pub fn render_gpu(
 /// targets that much larger on every side, as a canvas draws a picture in
 /// part of its window. With `coarsely`, the smoothed masks may be worked
 /// out at half the drawn size, as a canvas asks
-/// ([`GpuCompositor::smooth_masks_coarsely`]).
+/// ([`GpuCompositor::draw_coarsely`]).
 #[allow(clippy::too_many_arguments)]
 fn render_gpu_inset(
     picture: &Picture,
@@ -147,7 +147,7 @@ fn render_gpu_inset(
         &context.queue,
         wgpu::TextureFormat::Rgba32Float,
     );
-    compositor.smooth_masks_coarsely(coarsely);
+    compositor.draw_coarsely(coarsely);
     let tile = options.tile.max(16);
     let tiles: Vec<ReferenceRegion> = (0..region.height.div_ceil(tile))
         .flat_map(|row| {
@@ -587,5 +587,120 @@ mod tests {
         }
         let narrow = picture(1.5);
         assert_eq!(drawn(&narrow, 0, false), drawn(&narrow, 0, true));
+    }
+
+    /// The means over a local step's wide window, worked out at a part of
+    /// the drawn size, stay close to those at full size and to the CPU
+    /// render: a Tone step with Clarity and Dehaze, and a multiscale step,
+    /// with the viewport at an even place, at an odd one and across tiles.
+    #[test]
+    fn wide_windows_measured_coarsely_stay_close_to_those_at_full_size() {
+        use crate::multiscale::Multiscale;
+        use crate::tone::Tone;
+        let Some(context) = GpuContext::new() else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (width, height) = (333, 251);
+        let mut data: Vec<f32> = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as f32, (index / width) as f32);
+                let noise = ((x * 12.9898 + y * 78.233).sin() * 43_758.547).fract();
+                let glow = (-((x - 160.0).powi(2) + (y - 120.0).powi(2)) / 3000.0).exp();
+                0.15 + 0.5 * glow + 0.1 * (x * 0.05).sin() * (y * 0.04).cos() + 0.03 * noise
+            })
+            .collect();
+        data[0] = 1.0;
+        let image = LinearImage::new(width, height, 1, data).unwrap();
+        let read = InputRead::new(0, Transfer::identity());
+        let picture = |kind: FinishKind| Picture {
+            layers: vec![Layer::added(read.clone(), [1.0, 0.8, 0.6])],
+            computed: Vec::new(),
+            masks: Vec::new(),
+            heals: Vec::new(),
+            finish: vec![FinishStep {
+                kind,
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            space: crate::space::WorkingSpace::default(),
+            headroom: 0.0,
+        };
+        let source = ImageSource::new(vec![&image]).unwrap();
+        let region = ReferenceRegion {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let options = RenderOptions {
+            tile: 128,
+            ..RenderOptions::default()
+        };
+        let gap = |a: &[f32], b: &[f32]| {
+            let mut gaps: Vec<f32> = a.iter().zip(b).map(|(a, b)| (a - b).abs()).collect();
+            gaps.sort_by(f32::total_cmp);
+            (
+                gaps.iter().sum::<f32>() / gaps.len() as f32,
+                gaps[(gaps.len() - 1) * 99 / 100],
+                gaps[gaps.len() - 1],
+            )
+        };
+        let steps = [
+            (
+                "Tone",
+                FinishKind::Tone(Tone {
+                    clarity: 0.6,
+                    dehaze: 0.4,
+                    shadows: 0.3,
+                    ..Tone::default()
+                }),
+            ),
+            (
+                "Multiscale",
+                FinishKind::Multiscale(Multiscale {
+                    amount: 1.0,
+                    starts_at: 0.2,
+                    detail: 0.5,
+                    ..Multiscale::hdr()
+                }),
+            ),
+        ];
+        for (name, kind) in steps {
+            let picture = picture(kind);
+            let cpu = render_image(&picture, &source, region, &options)
+                .unwrap()
+                .data;
+            for inset in [0, 37] {
+                let drawn = |coarsely: bool| {
+                    let sink = ImageSink::new(region);
+                    render_gpu_inset(
+                        &picture, &source, region, &sink, &context, &options, inset, coarsely,
+                    )
+                    .unwrap();
+                    sink.into_image().unwrap().data
+                };
+                let (full, coarse) = (drawn(false), drawn(true));
+                let (mean, p99, largest) = gap(&full, &coarse);
+                eprintln!(
+                    "{name}, coarse and full, inset {inset}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+                );
+                assert!(
+                    mean > 0.0 && mean < 1e-3 && p99 < 5e-3,
+                    "{name}, inset {inset}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+                );
+                let (mean, p99, largest) = gap(&cpu, &coarse);
+                eprintln!(
+                    "{name}, coarse and the CPU, inset {inset}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+                );
+                let (full_mean, full_p99, _) = gap(&cpu, &full);
+                eprintln!("{name}, full and the CPU: mean {full_mean:e}, p99 {full_p99:e}");
+                assert!(
+                    mean < 2e-3 && p99 < 1e-2,
+                    "{name}, inset {inset}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+                );
+            }
+        }
     }
 }

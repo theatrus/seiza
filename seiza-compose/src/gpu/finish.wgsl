@@ -24,6 +24,81 @@ fn finish_vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f 
     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// The picture's pixels the draw fills, first and last: a window reads no
+// pixel outside them.
+fn area_low() -> vec2i {
+    return vec2i(globals.area.xy);
+}
+
+fn area_high() -> vec2i {
+    return vec2i(globals.area.xy) + vec2i(globals.area.zw) - vec2i(1);
+}
+
+// Where means worked out at one pixel to `scale` drawn pixels are read
+// for a drawn pixel: the two pixels of the means it lies between, each
+// way, never past those the draw filled, and how far it is from the first
+// to the second.
+struct Between {
+    a: vec2i,
+    b: vec2i,
+    part: vec2f,
+}
+
+fn between(pixel: vec2i, scale: i32) -> Between {
+    let low = area_low() / scale;
+    let high = area_high() / scale;
+    let at = (vec2f(pixel) + 0.5) / f32(scale) - 0.5;
+    let first = vec2i(floor(at));
+    return Between(clamp(first, low, high), clamp(first + vec2i(1), low, high), at - vec2f(first));
+}
+
+// The means over the first window of the local step of `layer`, at a
+// pixel: a Tone step's local window, a multiscale step's wide one. Means
+// worked out at a part of the drawn size are read between their pixels.
+fn wide_means(pixel: vec2i, layer: i32) -> vec4f {
+    let scale = i32(globals.local_scales[layer].x);
+    if scale <= 1 {
+        return textureLoad(local_means, pixel, layer, 0);
+    }
+    let at = between(pixel, scale);
+    return mix(
+        mix(
+            textureLoad(local_means, at.a, layer, 0),
+            textureLoad(local_means, vec2i(at.b.x, at.a.y), layer, 0),
+            at.part.x,
+        ),
+        mix(
+            textureLoad(local_means, vec2i(at.a.x, at.b.y), layer, 0),
+            textureLoad(local_means, at.b, layer, 0),
+            at.part.x,
+        ),
+        at.part.y,
+    );
+}
+
+// The same of the step's second window: a Tone step's detail window, a
+// multiscale step's fine one.
+fn fine_means(pixel: vec2i, layer: i32) -> vec4f {
+    let scale = i32(globals.local_scales[layer].y);
+    if scale <= 1 {
+        return textureLoad(detail_means, pixel, layer, 0);
+    }
+    let at = between(pixel, scale);
+    return mix(
+        mix(
+            textureLoad(detail_means, at.a, layer, 0),
+            textureLoad(detail_means, vec2i(at.b.x, at.a.y), layer, 0),
+            at.part.x,
+        ),
+        mix(
+            textureLoad(detail_means, vec2i(at.a.x, at.b.y), layer, 0),
+            textureLoad(detail_means, at.b, layer, 0),
+            at.part.x,
+        ),
+        at.part.y,
+    );
+}
+
 // How much of a step applies at a pixel.
 fn coverage(pixel: vec2i, mask_layer: f32) -> f32 {
     if mask_layer < 0.0 {
@@ -56,8 +131,8 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
             return tone(
                 color,
                 textureLoad(local_measured, pixel, layer, 0).x,
-                textureLoad(local_means, pixel, layer, 0),
-                textureLoad(detail_means, pixel, layer, 0).xy,
+                wide_means(pixel, layer),
+                fine_means(pixel, layer).xy,
                 step,
             );
         }
@@ -67,7 +142,7 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
         return unsharp(
             color,
             textureLoad(local_measured, pixel, layer, 0).x,
-            textureLoad(local_means, pixel, layer, 0).x,
+            wide_means(pixel, layer).x,
             textureLoad(detail_means, pixel, layer, 0),
             step,
         );
@@ -77,8 +152,8 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
         return multiscale(
             color,
             textureLoad(local_measured, pixel, layer, 0).x,
-            textureLoad(local_means, pixel, layer, 0).xy,
-            textureLoad(detail_means, pixel, layer, 0).xy,
+            wide_means(pixel, layer).xy,
+            fine_means(pixel, layer).xy,
             step,
         );
     }
@@ -107,11 +182,42 @@ fn local_measure_fragment(@builtin(position) position: vec4f) -> @location(0) ve
     return alone(color)[0];
 }
 
+// The measurements at a part of the drawn size, for a window worked out
+// there: each pixel the mean of the `scale` by `scale` drawn pixels it
+// covers, of those the draw fills.
+fn reduced_measurements(pixel: vec2i, scale: i32) -> vec4f {
+    let low = area_low();
+    let high = area_high();
+    let origin = pixel * scale;
+    var sum = vec4f(0.0);
+    var count = 0.0;
+    for (var y = 0; y < scale; y++) {
+        for (var x = 0; x < scale; x++) {
+            let at = origin + vec2i(x, y);
+            if all(at >= low) && all(at <= high) {
+                sum += textureLoad(local_source, at, 0);
+                count += 1.0;
+            }
+        }
+    }
+    return sum / max(count, 1.0);
+}
+
+// For the first window, then for the second.
+@fragment
+fn local_reduce_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return reduced_measurements(vec2i(position.xy), max(i32(globals.reduced.x), 1));
+}
+
+@fragment
+fn detail_reduce_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return reduced_measurements(vec2i(position.xy), max(i32(globals.reduced.y), 1));
+}
+
 // The mean of `local_source` over `radius` pixels either side of `pixel`,
-// across or down, the window cut at the edge of the picture drawn.
-fn window_mean(pixel: vec2i, across: bool, radius: i32) -> vec4f {
-    let low = vec2i(globals.area.xy);
-    let high = low + vec2i(globals.area.zw) - vec2i(1);
+// across or down, the window cut at `low` and `high`, the edge of the
+// picture drawn.
+fn window_mean(pixel: vec2i, across: bool, radius: i32, low: vec2i, high: vec2i) -> vec4f {
     var sum = vec4f(0.0);
     var count = 0.0;
     for (var step = -radius; step <= radius; step++) {
@@ -129,22 +235,54 @@ fn window_mean(pixel: vec2i, across: bool, radius: i32) -> vec4f {
 
 @fragment
 fn local_across_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return window_mean(vec2i(position.xy), true, i32(globals.local.y));
+    // The window may be worked out at a part of the drawn size, its
+    // half-width and the picture's edge in those pixels.
+    let scale = max(i32(globals.reduced.x), 1);
+    return window_mean(
+        vec2i(position.xy),
+        true,
+        i32(globals.local.y),
+        area_low() / scale,
+        area_high() / scale,
+    );
 }
 
 @fragment
 fn local_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return window_mean(vec2i(position.xy), false, i32(globals.local.y));
+    // The window may be worked out at a part of the drawn size, its
+    // half-width and the picture's edge in those pixels.
+    let scale = max(i32(globals.reduced.x), 1);
+    return window_mean(
+        vec2i(position.xy),
+        false,
+        i32(globals.local.y),
+        area_low() / scale,
+        area_high() / scale,
+    );
 }
 
 @fragment
 fn detail_across_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return window_mean(vec2i(position.xy), true, i32(globals.local.z));
+    let scale = max(i32(globals.reduced.y), 1);
+    return window_mean(
+        vec2i(position.xy),
+        true,
+        i32(globals.local.z),
+        area_low() / scale,
+        area_high() / scale,
+    );
 }
 
 @fragment
 fn detail_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    return window_mean(vec2i(position.xy), false, i32(globals.local.z));
+    let scale = max(i32(globals.reduced.y), 1);
+    return window_mean(
+        vec2i(position.xy),
+        false,
+        i32(globals.local.z),
+        area_low() / scale,
+        area_high() / scale,
+    );
 }
 
 // An unsharp mask's Gaussian of `local_source` around `pixel`, across or
