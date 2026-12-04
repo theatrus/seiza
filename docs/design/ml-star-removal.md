@@ -1520,6 +1520,53 @@ halo about 3 stars in 3,000, and X38 learns what X35 did. Next, X36's reach
 on the version 11 banks, since reach gave the lowest structure error and
 the fewest heavy blocks on Coma.
 
+### Nineteenth run: reach on the version 11 banks (2026-12-04)
+
+X39 is X36's recipe, reach included, on the version 11 banks. It trained in
+8 hours with no collapse, but its validation loss ends at .145, against
+X36's .120 and X38's .123. It trails X36 from the first readings (.225
+against .185 at 40,000 steps), most of it in the galaxy layer (.018
+against .012 at the end). The validation banks are the same as version 8's
+in every plane but the fit, which differs in 2 of 560 windows. X38 tracked
+X35 within .002 on the same banks. So reach runs vary more from run to run
+than runs without it.
+
+| | structure | stars | sky | cores | light left | halos found | galaxies found |
+|---|---|---|---|---|---|---|---|
+| X36, plain | .105 | .397 | .050 | .044 | .0028 | .84 | .77 |
+| X38, plain | .173 | .394 | .052 | .030 | .0013 | .82 | .78 |
+| X39, plain | .090 | .405 | .058 | .024 | .0023 | .77 | .62 |
+| X36, sharpened | .101 | .516 | .057 | .098 | .0029 | .60 | .80 |
+| X38, sharpened | .133 | .502 | .062 | .079 | .0040 | .58 | .71 |
+| X39, sharpened | .136 | .524 | .066 | .072 | .0039 | .55 | .65 |
+
+X39 has the lowest structure error yet on the plain bank, but finds fewer
+halos and galaxies, and its mean galaxy error is a third higher than X38's
+(2.17 against 1.61).
+
+On the test stacks:
+
+- **Coma's heavy blocks are the fewest of any run.** After sharpening, 17
+  blocks have over 300 noise-pixels, against X38's 87 and X36's 49; raw,
+  132 against 171. On a68180, 1 against 13.
+- **But bright stars keep a ring.** About Coma's two bright stars, X39
+  leaves 2 to 3.4 times the noise from 16 to 60 px out, raw and sharpened,
+  where X38 leaves 0.3 to 1. The square test shows the same: X39 takes out
+  about two thirds of what X38 does at 48 px raw, and a fifth after
+  sharpening. X36 also left more light close in than the runs without
+  reach.
+- **Small galaxies lose more.** PGC 168945 keeps .10 of its light (X38
+  .15), and PGC 1715692 keeps .57 after sharpening (X38 .81). Coma's large
+  galaxies are kept at .98 to 1.0, as before.
+- **Unlisted light and the ridge are about X38's.** Unlisted shares are
+  within .16 points of X38's on every stack view: lower after sharpening on
+  four stacks of six, higher raw on four. The bright ridge loses .068, .062 and .075
+  of its light, against X38's .051, .060 and .067.
+
+Reach trades the heavy blocks on Coma for a ring about bright stars and
+weaker galaxies, and this run is weaker than X36 besides. X38 stays the
+candidate.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
