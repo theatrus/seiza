@@ -3473,9 +3473,7 @@ fn build_bias(
 /// An `overscan` mapping as Seiza's `Overscan`: `sensor_width`,
 /// `sensor_height`, `image` and `bias` regions as `{x, y, width, height}`,
 /// and `level` (`"frame"`, `"row"` or `"column"`).
-fn overscan_option(
-    value: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Option<seiza_stacking::Overscan>> {
+fn overscan_option(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<seiza_stacking::Overscan>> {
     value
         .filter(|value| !value.is_none())
         .map(|value| crate::convert::from_python(value, "overscan"))
