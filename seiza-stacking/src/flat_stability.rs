@@ -146,6 +146,28 @@ pub fn measure_flat_stability(
     calibration: Option<&crate::CalibrationMasters>,
     normalized_full_scale: Option<f32>,
 ) -> FlatSetStability {
+    measure_flat_stability_with_overscan(
+        frames,
+        master,
+        bayer,
+        calibration,
+        normalized_full_scale,
+        None,
+    )
+}
+
+/// [`measure_flat_stability`] for flats read with overscan: each source is
+/// trimmed and levelled by `overscan` as it is read, as the master's inputs
+/// were (see [`crate::MasterBuildOptions::overscan`]). A source of another
+/// size is left as it is.
+pub fn measure_flat_stability_with_overscan(
+    frames: &[FlatStabilityInput],
+    master: &crate::LinearImage,
+    bayer: Option<crate::BayerLayout>,
+    calibration: Option<&crate::CalibrationMasters>,
+    normalized_full_scale: Option<f32>,
+    overscan: Option<&crate::Overscan>,
+) -> FlatSetStability {
     measure_with_loader(frames.len(), master, bayer, calibration, |index| {
         let frame = &frames[index];
         if frame.skipped {
@@ -154,6 +176,9 @@ pub fn measure_flat_stability(
         let mut opened = crate::FitsFrame::open(&frame.path)?;
         if let Some(scale) = normalized_full_scale {
             opened.rescale_declared_unit_bounds(scale);
+        }
+        if let Some(overscan) = overscan {
+            opened.apply_overscan(overscan)?;
         }
         Ok(Some(StabilityFrame {
             exposure_seconds: frame.exposure_seconds.or(opened.exposure_seconds),

@@ -3862,6 +3862,7 @@ fn build_master(
             experimental_flat_preprocessing: extras.experimental_flat_preprocessing,
             flat_star_masking: extras.flat_star_masking,
             dark_level_screening: extras.dark_level_screening,
+            overscan: None,
         };
         let master = match &extras.scratch_directory {
             Some(directory) => {

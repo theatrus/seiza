@@ -204,6 +204,12 @@ pub struct MasterBuildOptions {
     /// Set aside dark inputs whose level rose above the quietest input, the
     /// mark of stray light. Off by default; invalid for bias/flat.
     pub dark_level_screening: Option<DarkLevelScreening>,
+    /// Trim each raw input of this sensor readout to its optical area and
+    /// subtract its overscan level before it is calibrated, so the master
+    /// matches lights stacked with the same [`crate::StackOptions::overscan`].
+    /// An input of another size is left as it is. `bias` and `dark` must
+    /// then be trimmed masters.
+    pub overscan: Option<crate::Overscan>,
 }
 
 /// Set aside dark frames that caught stray light.
@@ -579,6 +585,9 @@ fn build_master(
     let mut unknown_saturation_inputs = 0_usize;
     let mut levels: Vec<DarkLevel> = Vec::new();
     let mut memory_frames = None;
+    // What each dark's overscan trim did, so the tiled combine can repeat it
+    // on windows of the raw file.
+    let mut overscan_corrections = std::collections::HashMap::new();
 
     with_read_ahead(paths, |frames| -> Result<()> {
         for (index, path) in paths.iter().enumerate() {
@@ -625,6 +634,11 @@ fn build_master(
                 }
             }
             accepted.push(path);
+            if kind == MasterFrameKind::Dark
+                && let Some(correction) = prepared.overscan.clone()
+            {
+                overscan_corrections.insert(path.clone(), correction);
+            }
             if options.dark_level_screening.is_some() {
                 levels.push(DarkLevel::measure(&prepared.image.data));
             }
@@ -772,7 +786,12 @@ fn build_master(
         let result = if let Some(memory) = memory_frames {
             memory.integrate(&accepted, options)?
         } else {
-            dark_rejection::integrate(&accepted, reference_signature.as_ref().unwrap(), options)?
+            dark_rejection::integrate(
+                &accepted,
+                reference_signature.as_ref().unwrap(),
+                options,
+                &overscan_corrections,
+            )?
         };
         integrated = result.samples;
         input_statistics = result.input_statistics;
@@ -957,6 +976,9 @@ fn validate_options(
             "at least two calibration frames are required".into(),
         ));
     }
+    if let Some(overscan) = &options.overscan {
+        overscan.validate()?;
+    }
     if let Some(screening) = &options.dark_level_screening {
         if kind != MasterFrameKind::Dark {
             return Err(Error::Calibration(
@@ -1049,6 +1071,8 @@ struct PreparedInput {
     experimental_flat_samples_replaced: u64,
     unmasked_saturation_samples: u64,
     unknown_saturation: bool,
+    /// The overscan trim and level applied before calibration, if any.
+    overscan: Option<crate::OverscanCorrection>,
 }
 
 /// Validate and calibrate the frame read from `path`.
@@ -1062,6 +1086,10 @@ fn prepare_input(
     dark_exposure: Option<f64>,
 ) -> Result<PreparedInput> {
     let mut frame = frame?;
+    let overscan = match &options.overscan {
+        Some(overscan) => frame.apply_overscan(overscan)?,
+        None => None,
+    };
     let metadata = frame.metadata();
     validate_raw_master_input(&metadata, kind, path)?;
     if let Some(reference) = reference {
@@ -1155,6 +1183,7 @@ fn prepare_input(
         experimental_flat_samples_replaced,
         unmasked_saturation_samples,
         unknown_saturation,
+        overscan,
     })
 }
 

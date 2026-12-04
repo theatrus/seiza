@@ -1023,6 +1023,8 @@ fn prepare_decoded(
     if let Some(full_scale) = normalized_full_scale {
         frame.rescale_declared_unit_bounds(full_scale);
     }
+    // Before the clip mask, so the mask covers the pixels that are kept.
+    half.options.trim_overscan(&mut frame)?;
     // Recorded after the rescale, which a replay repeats.
     let source = crate::replay::FrameSource::of(&frame);
     let acquisition = frame.acquisition();

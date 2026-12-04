@@ -10738,6 +10738,7 @@ fn build_master_request(
             .map(|screening| DarkLevelScreening {
                 max_excess_sigma: screening.max_excess_sigma,
             }),
+        overscan: None,
     };
     let master = match &request.scratch_directory {
         Some(directory) => {
