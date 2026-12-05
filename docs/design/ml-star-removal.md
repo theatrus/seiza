@@ -1804,6 +1804,44 @@ The plan:
    ABI, Python and the CLI. Begun (2026-12-01): see Runtime below. The
    network's run, its card and the outputs are built; the catalogue fit
    is not yet ported.
+7. Comets, after X41 (below).
+
+### Comets (after X41)
+
+A comet is stacked twice (`seiza stack --comet`): on the stars, where the
+comet smears along its path, and on the comet, where each star is a dash
+along the comet's motion, most of it rejected. `seiza color comet` joins
+the comet stack's starless image to the star stack's star layer. A first
+look on C/2025 A6 (Lemmon), 110 raw frames, with X38 against the
+competitor model (2026-12-05):
+
+- **The star stack works now.** From the catalogue, X38 keeps the smeared
+  comet in the starless image: its star layer holds about 1% of the light
+  in a band along the path, about the stars there, where the competitor
+  model's holds over 90% and draws each filter's comet head as a star.
+  Composed with no protection along the path, X38's star layer leaves no
+  coloured smear and keeps the stars up to the coma, which the default
+  protection leaves out.
+- **The comet stack is refused.** Its stars are dashes, so the runtime
+  finds too few round stars for a PSF field (1 of 3) and stops. The
+  network has never seen a trailed star.
+- **Colour specks.** Each channel lists and fits its own stars, so a faint
+  star taken in one channel only leaves a single-colour speck in the star
+  layer (the colour open question below).
+
+The work, in order:
+
+1. Let `seiza color comet` take its star layer from the starless model,
+   with no path protection when it does.
+2. Run on a comet stack with the PSF field and star list of its star stack
+   (same grid), each star listed as its dash: the catalogue place moved
+   along the comet's track over the stack's exposures, as the stack's
+   headers give it.
+3. Bank windows with trailed stars: stars drawn as dashes along a track
+   with the gaps a reintegration leaves, marked as segments on the points
+   plane, the comet's own light kept in the goal, and the fit made from
+   the dash list as the runtime would make it.
+4. One star list for the three channels.
 
 ## Runtime
 
