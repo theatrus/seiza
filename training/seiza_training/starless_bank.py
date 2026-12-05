@@ -92,8 +92,11 @@ from .store import Store
 # middle (`GALAXY_MORE_SHARE`), as a catalogue splits a nucleus. 13: as 12,
 # with no galaxy carrying more sources (`GALAXY_MORE_SHARE` 0): X40, trained
 # on 12, learnt to keep light at listed sources and through the runtime adds
-# it at bright stars.
-BANK_VERSION = 13
+# it at bright stars. 14: some draws of a plain bank are a comet stack's
+# (`TRAILED_SHARE`, `trailed_window`): each star a dash along the comet's
+# track, what a stack's rejection leaves of it, marked as a segment and not
+# fitted.
+BANK_VERSION = 14
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -131,6 +134,26 @@ DENSITY = (0.5, 1.5)
 # times the noise, where the stack itself reaches 10^4, and the fit's hole
 # under it threw a training run (2026-11-29).
 PEAK_OVER_CLIP = 100.0
+# A comet stack holds the comet still and lets the stars trail: each frame
+# is moved by the comet's motion since the reference frame, and a rejection
+# takes out most of each star's trail, leaving dashes where a star covers the
+# same pixels in many frames and faint streaks where it is faint. Of a plain
+# bank's draws (never a sharpened bank's), `TRAILED_SHARE` are made so, a
+# window at a time (`trailed_window`): `TRAILED_FRAMES` frames in
+# `TRAILED_BLOCKS` runs with gaps between them (other filters' turns), the
+# comet moving `TRAILED_LENGTH` px over the whole stack (evenly in the
+# logarithm) in a direction drawn evenly, the reference a frame drawn from
+# them; each frame's stars with the stack's noise times the square root of
+# the frame count, rejected per pixel beyond `TRAILED_KAPPA` times the
+# frames' robust spread about their median. No galaxies, halos or rings are
+# made in such a window, and nothing is fitted: the runtime fits no PSF to
+# dashes. Each star is marked along its whole track, as the runtime knows
+# it from the stack's path.
+TRAILED_SHARE = 0.15
+TRAILED_FRAMES = (20, 60)
+TRAILED_BLOCKS = (1, 4)
+TRAILED_LENGTH = (10.0, 400.0)
+TRAILED_KAPPA = (2.5, 3.5)
 # The share of composites whose stars are a pupil's, with spikes, rather
 # than the stack's own PSF field.
 PUPIL_SHARE = 0.5
@@ -696,6 +719,148 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
             "galaxies": galaxies.astype(np.float32), "listed": listed}
 
 
+def drawn_track(rng: np.random.Generator) -> dict[str, Any]:
+    """A comet stack's frames (`TRAILED_FRAMES`, `TRAILED_BLOCKS`,
+    `TRAILED_LENGTH`): each frame's move from the reference frame's place,
+    `moves` (frames × (dx, dy)), which a star fixed on the sky is drawn
+    less; and the moves at the stack's first and last moments, `ends`, the
+    two ends of the path the runtime reads (a star at s is marked from
+    s − ends[0] to s − ends[1])."""
+    frames = int(rng.integers(TRAILED_FRAMES[0], TRAILED_FRAMES[1] + 1))
+    blocks = int(rng.integers(TRAILED_BLOCKS[0], TRAILED_BLOCKS[1] + 1))
+    blocks = min(blocks, frames // 5)
+    spans = rng.uniform(0.5, 1.0, size=blocks)
+    gaps = rng.uniform(0.0, 1.5, size=max(blocks - 1, 0)) * float(spans.mean())
+    total = float(spans.sum() + gaps.sum())
+    counts = np.full(blocks, frames // blocks)
+    counts[:frames % blocks] += 1
+    times, start = [], 0.0
+    for index, (span, count) in enumerate(zip(spans, counts)):
+        times.extend(start + span * (np.arange(count) + 0.5) / count)
+        start += span + (gaps[index] if index < len(gaps) else 0.0)
+    times = np.array(times) / total
+    length = log_uniform(rng, TRAILED_LENGTH)
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    direction = np.array([math.cos(angle), math.sin(angle)])
+    reference = float(times[int(rng.integers(len(times)))])
+    moves = length * (times - reference)[:, None] * direction[None, :]
+    ends = length * np.array([0.0 - reference, 1.0 - reference])[:, None] * direction[None, :]
+    return {"moves": moves, "ends": ends, "frames": frames, "blocks": blocks, "length": length,
+            "angle": angle, "kappa": float(rng.uniform(*TRAILED_KAPPA))}
+
+
+def segments_plane(placed: np.ndarray, ends: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """`points_plane` for a comet stack: each star marked with its light
+    share at every pixel of its track, from s − ends[0] to s − ends[1]."""
+    plane = np.zeros(shape, dtype=np.float32)
+    if not len(placed):
+        return plane
+    brightest = float(placed[:, 2].min())
+    steps = max(2, int(math.ceil(2.0 * float(np.hypot(*(ends[1] - ends[0]))))) + 1)
+    along = np.linspace(0.0, 1.0, steps)[:, None]
+    path = ends[0][None, :] + along * (ends[1] - ends[0])[None, :]
+    for x, y, magnitude, _ in placed:
+        share = 10 ** (-0.4 * (magnitude - brightest))
+        columns = np.round(x - path[:, 0]).astype(int)
+        rows = np.round(y - path[:, 1]).astype(int)
+        inside = (rows >= 0) & (rows < shape[0]) & (columns >= 0) & (columns < shape[1])
+        if inside.any():
+            np.maximum.at(plane, (rows[inside], columns[inside]), share)
+    return plane
+
+
+def frame_of(canvas: np.ndarray, margin: int, side: int, move: np.ndarray) -> np.ndarray:
+    """One frame of a comet stack over a window: `canvas` (the window and
+    `margin` px about it, the stars where the reference frame has them)
+    sampled at each window pixel u plus `move`, by Lanczos-3, so a star at
+    s on the canvas shows at s − move."""
+    whole = np.round(move).astype(int)
+    rest = move - whole
+    edge = 4
+    top, left = margin + int(whole[1]) - edge, margin + int(whole[0]) - edge
+    size = side + 2 * edge
+    cut = canvas[top:top + size, left:left + size]
+    return starless_sky.lanczos_shifted(cut, -float(rest[0]), -float(rest[1]))[edge:edge + side, edge:edge + side]
+
+
+def trailed_window(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
+                   rng: np.random.Generator, noise: np.ndarray, top: int, left: int, side: int,
+                   brightest: float | None = None) -> dict[str, Any]:
+    """One window of `sky` as a comet stack shows it (`drawn_track`): the
+    module's stars drawn about it at `composite`'s density, each frame's
+    with its noise, the frames rejected per pixel and averaged; with no
+    galaxies, halos or rings. The planes a window holds (`PLANES`), with
+    nothing fitted (the fit's starless estimate the input, its model 0) and
+    the stars marked along their tracks (`segments_plane`); and the track."""
+    col = {name: index for index, name in enumerate(starless_sky.STAR_COLUMNS)}
+    scale = magnitude_light(table)
+    if scale is None:
+        raise ValueError("too few well-measured stars to scale magnitudes to light")
+    slope, zero = scale
+    magnitudes = table[np.isfinite(table[:, col["magnitude"]]), col["magnitude"]]
+    track = drawn_track(rng)
+    moves = track["moves"]
+    reach = WIDE_STAMP // 2 + 1
+    margin = int(math.ceil(float(np.abs(moves).max()))) + reach + 8
+    height, width = sky.shape
+    span = side + 2 * margin
+    area = span * span / float(height * width)
+    count = int(round(len(magnitudes) * rng.uniform(*DENSITY) * area))
+    drawn = rng.choice(magnitudes, size=count) + rng.normal(0.0, 0.15, size=count)
+    floor = float(np.nanmedian(noise))
+    clip = summary.get("clip_level")
+    most = PEAK_OVER_CLIP * float(clip) if clip else brightest
+    canvas = np.zeros((span, span), dtype=np.float64)
+    placed = []
+    for magnitude in drawn:
+        x, y = rng.uniform(0, span - 1), rng.uniform(0, span - 1)
+        # The telescope's field is read where the star would lie on the stack.
+        sx, sy = min(max(left - margin + x, 0.0), width - 1.0), min(max(top - margin + y, 0.0), height - 1.0)
+        flux = 10 ** (-0.4 * (slope * magnitude + zero))
+        stamp, spikes = telescope.stamps_for(sx, sy, flux, floor)
+        listed_as = float(magnitude)
+        if most and flux * float(stamp.max()) > most:
+            stamp, spikes = telescope.stamps_for(sx, sy, most / float(stamp.max()), floor)
+            flux = most / float(stamp.max())
+            listed_as = (-2.5 * math.log10(flux) - zero) / slope
+        add_star(canvas, stamp, x, y, flux)
+        if spikes is not None:
+            add_star(canvas, spikes, x, y, flux)
+        placed.append((x - margin, y - margin, listed_as, flux))
+    cut = (slice(top, top + side), slice(left, left + side))
+    window_sky = sky[cut].astype(np.float64)
+    finite = np.isfinite(window_sky)
+    frame_noise = np.nan_to_num(noise[cut].astype(np.float64), nan=floor) * math.sqrt(len(moves))
+    values = np.empty((len(moves), side, side), dtype=np.float32)
+    drawn_noise = np.empty_like(values)
+    for index, move in enumerate(moves):
+        drawn_noise[index] = rng.standard_normal((side, side)) * frame_noise
+        values[index] = frame_of(canvas, margin, side, move) + drawn_noise[index]
+    middle = np.median(values, axis=0)
+    spread = 1.4826 * np.median(np.abs(values - middle), axis=0)
+    kept = np.abs(values - middle) <= track["kappa"] * np.maximum(spread, 1e-12)
+    held = np.maximum(kept.sum(axis=0), 1)
+    # What the rejection leaves of the stars: the kept frames' mean less the
+    # mean of the noise drawn (so where nothing is rejected the window's own
+    # noise is all there is).
+    left_light = (np.where(kept, values, 0.0).sum(axis=0) / held - drawn_noise.mean(axis=0)).astype(np.float64)
+    del values, drawn_noise, kept
+    photon = float(summary.get("photon_term") or 0.0)
+    shot = rng.standard_normal((side, side)) * np.sqrt(photon * np.clip(left_light, 0, None))
+    image = window_sky + left_light + shot
+    starless = window_sky
+    if clip:
+        image = np.minimum(image, float(clip))
+        starless = np.minimum(starless, float(clip))
+    image = np.where(finite, image, np.nan).astype(np.float32)
+    zeros = np.zeros((side, side), dtype=np.float32)
+    placed = np.array(placed, dtype=np.float64).reshape(-1, 4)
+    return {"input": image, "starless": starless.astype(np.float32), "fit_starless": image,
+            "fit_model": zeros, "points": segments_plane(placed, track["ends"], (side, side)),
+            "halos": zeros, "spikes": zeros, "galaxies": zeros, "placed": placed,
+            "track": {key: track[key] for key in ("frames", "blocks", "length", "angle", "kappa")}}
+
+
 def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None = None,
            galaxy_mask: np.ndarray | None = None) -> dict[str, Any]:
     """The catalogue fit of a composite, as the runtime fits an image
@@ -802,6 +967,22 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
             # The windows first, so that large galaxies can be put in some.
             corners = window_corners(valid, side, windows, rng)
             telescope = source_telescope(store, product, rng, fwhm)
+            if not share and rng.random() < TRAILED_SHARE:
+                # A comet stack's draw, a window at a time.
+                for top, left in corners:
+                    window = trailed_window(sky, table, summary, telescope, rng, noise_sky, top, left, side,
+                                            brightest)
+                    cut = (slice(top, top + side), slice(left, left + side))
+                    window.update({"noise": image_sigma(window["input"]).astype(np.float32),
+                                   "valid": valid[cut].astype(np.uint8),
+                                   "galaxy_mask": galaxy_mask[cut].astype(np.uint8)})
+                    found.append({"planes": {name: np.nan_to_num(window[name]) for name in PLANES},
+                                  "record": {"product": product["id"], "draw": draw, "top": top, "left": left,
+                                             "telescope": telescope.description, "fwhm_px": fwhm,
+                                             "stars": int(len(window["placed"])), "telescope_kind":
+                                                 "pupil" if telescope.field is None else "field",
+                                             "sharpened": None, "trailed": window["track"]}})
+                continue
             made = composite(sky, table, summary, telescope, rng, noise_sky,
                              large_places(corners, side, np.isfinite(sky), rng), brightest)
             sharpening = None
@@ -823,7 +1004,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                                          "telescope": telescope.description, "fwhm_px": fwhm,
                                          "stars": int(len(made["placed"])), "telescope_kind":
                                              "pupil" if telescope.field is None else "field",
-                                         "sharpened": sharpening}})
+                                         "sharpened": sharpening, "trailed": None}})
         return {"status": "cut", "product": product["id"], "windows": found}
     except Exception as error:  # noqa: BLE001 - reported in the summary
         return {"status": "dropped", "product": product["id"], "error": f"{type(error).__name__}: {error}",
@@ -877,6 +1058,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "draws": draws, "per_draw": windows, "seed": seed, "products": len(products), "dropped": dropped,
                "planes": list(PLANES), "sharpened": sharpened, "sharpeners": list(sharpeners) if sharpened else [],
                "sharpened_windows": sum(1 for record in records if record.get("sharpened")),
+               "trailed_windows": sum(1 for record in records if record.get("trailed")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
