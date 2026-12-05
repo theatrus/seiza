@@ -1668,6 +1668,38 @@ catalogue splits a nucleus into stars.
 - **X40** is X38's recipe (structure weight 10, no galaxy share, 160,000
   steps, width 32) on them, the plain and sharpened train banks together.
 
+### Twentieth run: the result (2026-12-05)
+
+On the validation banks X40 is ahead of X38 on the version 12 windows and
+level on the version 11 ones: medians on plain v12 sky .063 against .068,
+structure .146 against .185, galaxies kept .968 against .961; on sharpened
+v12 galaxies kept .970 against .925. It leaves more light in star cores
+(.072 against .048 on sharpened v12, .040 against .030 on plain v11).
+
+Through the runtime, from the catalogue, on the six test stacks, it fails:
+
+- **The nucleus is not kept.** The Ultracat galaxy's core comes out at 379
+  against X38's 377 and the render's 753; the version 12 banks did not
+  teach the network to give it back from the runtime's fit.
+- **It adds light at some bright stars.** On the same stack,
+  isolated 11th-magnitude stars the fit takes out with a dipole left
+  (+320 and -200 over the sky, as with X38) come out of X40 brighter than
+  the input: 4,379 at a star whose input peak is 1,680, with as much again
+  in the galaxy layer when galaxies are not kept. PyTorch on the same fit
+  gives the same (4,550 and 5,787 at two of them, X38 3), so it is the
+  network, not the port. Light added where the starless image is above the
+  input by 10 noise or more: 25,700 noise-pixels on that stack against
+  X38's 5,000, 5,800 against 500 on a third Ultracat stack, 9,200 against
+  3,100 on the C925 stack with 8,000 stars; less than X38 on the densest
+  stack and Coma (740 against 2,100, 720 against 4,000).
+
+X40 is not a candidate. The added light is unbounded extrapolation: no
+bank window has a goal above its input, and X38 handles the same fit
+residuals. The likeliest cause is the split nuclei, where a listed source
+the fit takes out poorly sits on light the goal keeps.
+
+### Galaxies
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
