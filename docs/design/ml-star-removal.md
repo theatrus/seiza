@@ -1812,13 +1812,11 @@ A comet is stacked twice (`seiza stack --comet`): on the stars, where the
 comet smears along its path, and on the comet, where each star is a dash
 along the comet's motion, most of it rejected. `seiza color comet` joins
 the comet stack's starless image to the star stack's star layer. A first
-look on C/2025 A6 (Lemmon), 110 raw frames, with X38 against the
-competitor model (2026-12-05):
+look on C/2025 A6 (Lemmon), 110 raw frames, with X38 (2026-12-05):
 
 - **The star stack works now.** From the catalogue, X38 keeps the smeared
   comet in the starless image: its star layer holds about 1% of the light
-  in a band along the path, about the stars there, where the competitor
-  model's holds over 90% and draws each filter's comet head as a star.
+  in a band along the path, about the stars there.
   Composed with no protection along the path, X38's star layer leaves no
   coloured smear and keeps the stars up to the coma, which the default
   protection leaves out.
@@ -1860,6 +1858,14 @@ the input and its model zero, as a runtime that fits no PSF to dashes would
 give), and its stars marked along their whole tracks
 (`starless_bank.segments_plane`). Sharpened banks have none, so X42 trains
 on the plain version 14 banks and the sharpened version 13 one.
+
+The check for X42 is the trainer's twin of such a run on the Lemmon red
+comet stack: the deep catalogue over its solution, each star marked along
+the track the stack's path cards give, nothing fitted. Along the tracks of
+the 300 brightest stars away from the comet (within 3 px), the comet stack
+holds 223,000 noise-pixels over the sky (99.9th percentile 32 times the
+noise). X38 there takes light out along every marked track, dark streaks
+over the whole field: −619,000.
 
 ## Runtime
 
