@@ -328,6 +328,8 @@ pub(crate) struct StackArgs {
     pipeline_memory_mib: usize,
     #[command(flatten)]
     gpu: crate::common::GpuArgs,
+    #[command(flatten)]
+    comet: crate::comet::CometArgs,
 }
 
 #[derive(Serialize)]
@@ -908,6 +910,11 @@ fn stack(options: StackArgs) -> Result<()> {
         .map(|_| file_identity(options.reference_canvas.as_ref().unwrap_or(&reference_path)))
         .transpose()?;
     let reference = crate::common::open_frame(&reference_path, "reference frame")?;
+    if options.comet.is_set() && expand {
+        anyhow::bail!("a comet stack cannot expand its canvas; choose another --reference");
+    }
+    stack_options.comet = options.comet.track(&reference, &reference_path)?;
+    let mut comet_frames = Vec::new();
     let effective_maximum_drift_pixels = stack_options
         .registration
         .effective_maximum_drift_pixels(reference.image.width, reference.image.height);
@@ -1199,14 +1206,20 @@ fn stack(options: StackArgs) -> Result<()> {
             }
             Ok(FrameDisposition::Accepted(diagnostics)) => {
                 println!(
-                    "accepted   {}: {} stars, {:.3}px RMS, {:.1}px drift, {:+.3}deg, {:.1}% samples",
+                    "accepted   {}: {} stars, {:.3}px RMS, {:.1}px drift, {:+.3}deg, {:.1}% samples{}",
                     path.display(),
                     diagnostics.matched_stars,
                     diagnostics.registration_rms_pixels,
                     diagnostics.registration_drift_pixels,
                     diagnostics.transform.rotation_radians.to_degrees(),
                     diagnostics.integrated_fraction * 100.0,
+                    diagnostics
+                        .comet
+                        .as_ref()
+                        .map(crate::comet::describe)
+                        .unwrap_or_default(),
                 );
+                comet_frames.extend(diagnostics.comet);
                 if let Some(source) = source_identity {
                     admission_records.push(AdmissionRecord {
                         source,
@@ -1257,6 +1270,9 @@ fn stack(options: StackArgs) -> Result<()> {
 
     if stacker.view().accepted_frames == 0 {
         anyhow::bail!("no light frames were accepted against the reference image");
+    }
+    if options.comet.is_set() {
+        crate::comet::summarize(&comet_frames);
     }
 
     if let Some(path) = &options.save_canvas {

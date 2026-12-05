@@ -1028,6 +1028,11 @@ fn prepare_decoded(
     // Recorded after the rescale, which a replay repeats.
     let source = crate::replay::FrameSource::of(&frame);
     let acquisition = frame.acquisition();
+    let comet = match half.comet.map(|comet| comet.place(&frame)) {
+        Some(Err(reason)) => return Ok(PreparedFrame::Rejected(reason)),
+        Some(Ok(shift)) => half.comet.map(|comet| comet.placement(shift)),
+        None => None,
+    };
     let clipped = half
         .options
         .track_clipping
@@ -1055,6 +1060,7 @@ fn prepare_decoded(
                 half.planned_registrations,
                 frame.source.as_ref(),
             )?,
+            comet,
             photometry: half.reference_photometry,
             #[cfg(feature = "gpu")]
             fit_tiles: half.fit_tiles,

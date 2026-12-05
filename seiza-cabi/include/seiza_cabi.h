@@ -2213,6 +2213,35 @@ char *seiza_noise_at_scale_json(const float *data,
                                 char **error_out);
 
 /*
+ Finds the centre of a comet's coma in a linear image, within `radius`
+ pixels of (`near_x`, `near_y`): its nucleus, as nearly as an image shows
+ one. A host marks a comet with it, or checks a comet stack's track.
+
+ `channels` is 1 for mono or 3 for interleaved RGB. The peak is sought
+ under a blur four pixels wide, which keeps a coma and flattens a star, so
+ a star in the coma is passed over unless it outshines the coma several
+ times over.
+
+ Returns owned JSON `{"x", "y"}` in the image's pixels, or `null` when no
+ peak stands above the sky there. Free the result, or an `error_out`
+ string, with [`seiza_string_free`].
+
+ # Safety
+ `image` must point to `length` readable floats, `width * height *
+ channels` of them. When non-null, `error_out` must point to writable
+ storage for one pointer.
+ */
+char *seiza_locate_nucleus_json(const float *image,
+                                size_t length,
+                                size_t width,
+                                size_t height,
+                                size_t channels,
+                                double near_x,
+                                double near_y,
+                                double radius,
+                                char **error_out);
+
+/*
  Fits the gain and offset that put a linear image on a reference's scale,
  `reference = gain * image + offset`, for comparing finished masters.
 

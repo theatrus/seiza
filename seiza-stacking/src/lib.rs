@@ -45,6 +45,8 @@ mod affine_resample;
 mod batch;
 mod binning;
 mod calibration;
+mod comet;
+pub use comet::{CometFrame, CometPosition, CometTrack, ObservingSite, locate_nucleus};
 pub mod calibration_files;
 pub use calibration_files::FileCalibration;
 mod calibration_plan;

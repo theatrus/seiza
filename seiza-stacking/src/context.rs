@@ -54,6 +54,9 @@ pub(crate) struct ContextWriteState<'a> {
     pub expanded_panel_stars: Vec<Vec<seiza::DetectedStar>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
     pub expanded_lens: Option<crate::lens::LensDistortion>,
+    /// How far a comet stack moved its own reference onto a separate
+    /// reference image, in working pixels.
+    pub comet_reference_shift: Option<(f64, f64)>,
     /// Per-pixel sums of integrated frames' clipped shares.
     pub clipped: Option<&'a [f32]>,
 }
@@ -85,6 +88,7 @@ pub(crate) struct RestoredContext {
     pub expanded_panel_stars: Option<Vec<Vec<seiza::DetectedStar>>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
     pub expanded_lens: Option<crate::lens::LensDistortion>,
+    pub comet_reference_shift: Option<(f64, f64)>,
     /// `None` for a context saved before stacks recorded clipping, or of a
     /// stack no clipped frame reached.
     pub clipped: Option<Vec<f32>>,
@@ -144,6 +148,11 @@ struct ContextMetadata {
     /// onto the canvas with distorted stars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expanded_lens: Option<crate::lens::LensDistortion>,
+    /// How far a comet stack moved its own reference onto a separate
+    /// reference image. Readers that predate it refuse the field rather
+    /// than normalize new frames against stars that are not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comet_reference_shift: Option<(f64, f64)>,
     /// Whether a section of each panel's matching stars ends the payload,
     /// so frames added after reopening register against the stars planning
     /// matched rather than the canvas beneath each panel, which also holds
@@ -744,6 +753,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
         expanded_panel_stars,
         expanded_panel_projections: metadata.expanded_panel_projections,
         expanded_lens: metadata.expanded_lens,
+        comet_reference_shift: metadata.comet_reference_shift,
         clipped,
     })
 }
@@ -809,6 +819,7 @@ impl ContextMetadata {
             },
             expanded_panels: state.expanded_panels.to_vec(),
             expanded_lens: state.expanded_lens,
+            comet_reference_shift: state.comet_reference_shift,
             expanded_panel_stars: !state.expanded_panel_stars.is_empty(),
             expanded_panel_projections: state.expanded_panel_projections.clone(),
             clipped: state.clipped.is_some(),

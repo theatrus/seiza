@@ -724,7 +724,10 @@ class StackOptions:
         interpolation: str = "bilinear",
         track_clipping: bool = True,
         match_mosaic_backgrounds: bool = False,
+        comet: CometTrack | None = None,
     ) -> None: ...
+    @property
+    def comet(self) -> CometTrack | None: ...
 
 class FrameDisposition:
     source: Path | None
@@ -745,6 +748,8 @@ class FrameDisposition:
     rejected_samples: int | None
     noise: list[float] | None
     weight: list[float] | None
+    comet_shift: tuple[float, float] | None
+    comet_nucleus_offset: tuple[float, float] | None
     @property
     def mapping(self) -> dict[str, Any] | None: ...
     def resample(
@@ -2494,6 +2499,9 @@ def frame_noise(image: npt.NDArray[np.float32]) -> list[float] | None: ...
 def noise_at_scale(
     image: npt.NDArray[np.float32], block: int
 ) -> list[float] | None: ...
+def locate_nucleus(
+    image: npt.NDArray[np.float32], x: float, y: float, radius: float
+) -> tuple[float, float] | None: ...
 def match_linear(
     image: npt.NDArray[np.float32],
     reference: npt.NDArray[np.float32],
@@ -2710,6 +2718,17 @@ class Overscan(TypedDict):
     image: SensorRegion
     bias: NotRequired[list[SensorRegion]]
     level: NotRequired[Literal["frame", "row", "column"]]
+
+class CometPosition(TypedDict):
+    # Where a comet's nucleus lies on the reference's grid at one moment:
+    # a Julian date in UTC, and the sensor's pixels.
+    julian_date: float
+    x: float
+    y: float
+
+class CometTrack(TypedDict):
+    # A comet's path across the reference: two positions or more.
+    positions: list[CometPosition]
 
 class SpectralPassband(TypedDict):
     # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.

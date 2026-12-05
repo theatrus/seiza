@@ -798,6 +798,25 @@ struct StackDiagnosticsResponse {
     noise: Vec<f32>,
     /// Each channel's weight in the stack mean; empty under equal weighting.
     weight: Vec<f32>,
+    /// How a comet stack placed the frame; absent unless the stack's options
+    /// carry a `comet` track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comet: Option<CometFrameResponse>,
+}
+
+/// A comet stack's placement of one frame, in the sensor's pixels.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CometFrameResponse {
+    /// How far the frame was moved after its stars were registered.
+    shift_x: f64,
+    shift_y: f64,
+    /// Where its nucleus then lay, less where the reference's does; absent
+    /// when either could not be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nucleus_offset_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nucleus_offset_y: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -5619,6 +5638,47 @@ struct ChannelMatchJson {
     gain_error: f64,
     blocks: usize,
     rejected: usize,
+}
+
+#[unsafe(no_mangle)]
+/// Finds the centre of a comet's coma in a linear image, within `radius`
+/// pixels of (`near_x`, `near_y`): its nucleus, as nearly as an image shows
+/// one. A host marks a comet with it, or checks a comet stack's track.
+///
+/// `channels` is 1 for mono or 3 for interleaved RGB. The peak is sought
+/// under a blur four pixels wide, which keeps a coma and flattens a star, so
+/// a star in the coma is passed over unless it outshines the coma several
+/// times over.
+///
+/// Returns owned JSON `{"x", "y"}` in the image's pixels, or `null` when no
+/// peak stands above the sky there. Free the result, or an `error_out`
+/// string, with [`seiza_string_free`].
+///
+/// # Safety
+/// `image` must point to `length` readable floats, `width * height *
+/// channels` of them. When non-null, `error_out` must point to writable
+/// storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_locate_nucleus_json(
+    image: *const f32,
+    length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    near_x: f64,
+    near_y: f64,
+    radius: f64,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let image =
+            unsafe { linear_image_from_ffi(image, length, width, height, channels, "image")? };
+        let nucleus = seiza_stacking::locate_nucleus(&image, (near_x, near_y), radius)
+            .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+        owned_json(&nucleus)
+    })
+    .unwrap_or(ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -10585,6 +10645,12 @@ fn stack_diagnostics_response(diagnostics: FrameDiagnostics) -> StackDiagnostics
         mapping: diagnostics.mapping,
         noise: diagnostics.noise,
         weight: diagnostics.weight,
+        comet: diagnostics.comet.map(|comet| CometFrameResponse {
+            shift_x: comet.shift.0,
+            shift_y: comet.shift.1,
+            nucleus_offset_x: comet.nucleus_offset.map(|offset| offset.0),
+            nucleus_offset_y: comet.nucleus_offset.map(|offset| offset.1),
+        }),
     }
 }
 
@@ -18632,6 +18698,38 @@ mod tests {
                 )
             }
         };
+        // A coma on a flat sky is found where it lies; flat sky has none.
+        let coma = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as f64, (index / width) as f64);
+                let r = (x - 150.25).hypot(y - 120.5);
+                (100.0 + ((index * 7) % 5) as f64 + 400.0 / (1.0 + (r / 5.0).powi(2))) as f32
+            })
+            .collect::<Vec<_>>();
+        let locate = |near_x: f64, error: &mut *mut c_char| unsafe {
+            seiza_locate_nucleus_json(
+                coma.as_ptr(),
+                coma.len(),
+                width,
+                height,
+                1,
+                near_x,
+                118.0,
+                20.0,
+                error,
+            )
+        };
+        let nucleus = owned_json_value(locate(145.0, &mut error));
+        assert!(
+            (nucleus["x"].as_f64().unwrap() - 150.25).abs() < 0.2,
+            "{nucleus}"
+        );
+        assert!(
+            (nucleus["y"].as_f64().unwrap() - 120.5).abs() < 0.2,
+            "{nucleus}"
+        );
+        assert_eq!(owned_json_value(locate(40.0, &mut error)), Value::Null);
+
         let whole = owned_json_value(fit(&[], "{}", &mut error));
         assert!((whole[0]["gain"].as_f64().unwrap() - 2.0).abs() < 0.02);
         assert!((whole[0]["offset"].as_f64().unwrap() - 30.0).abs() < 1.0);

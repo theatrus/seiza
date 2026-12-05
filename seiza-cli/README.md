@@ -859,6 +859,41 @@ WBPP's whole run with 2x drizzle took 7 min 5 s for 1.77px. Seiza's times are
 from an i5-1340P laptop (4 performance and 8 efficiency cores, 16 threads,
 32 GB) in October 2026.
 
+### Stacking on a comet
+
+`--comet` stacks on a comet. Seiza solves the reference frame, works out the
+comet's path across it from its orbit, and moves each registered frame by the
+comet's motion since the reference frame:
+
+```sh
+seiza stack lights/*.fits --output comet.fits --reintegrate \
+  --comet "C/2025 A6" --minor-bodies minor-bodies.bin
+```
+
+The comet is found by any part of its name in the minor-body catalog
+(`minor-bodies.bin` in the catalog directory, or the file `--minor-bodies`
+gives).
+`--comet-catalogs` gives the star catalog directory for the solve. The frames'
+`SITELAT` and `SITELONG` cards give the observing site; `--comet-geocentric`
+ignores them. Every frame needs `DATE-OBS` or `DATE-AVG`.
+
+Without an orbit, mark the comet: `--comet-position X,Y` gives the nucleus in
+the reference frame, and `--comet-rate X,Y` its motion in pixels an hour.
+
+Each accepted frame's line gives its shift and how far its nucleus then lay
+from the reference's, and a `comet fit` line sums them up:
+
+```text
+comet fit  39 of 39 nuclei measured: median 0.08px from the reference's, largest 0.22px; steady part -0.06, +0.01px, 90% within 0.12px of it; per 100px moved, +0.02px along the track and +0.02px across
+```
+
+A track that runs fast, slow or to one side shows as drift per 100 pixels
+moved. A steady part is the coma lying elsewhere in this filter than in the
+reference image's. For the filters of one session, stack each with the same
+`--reference-image`, so the comet lands on the same pixels in all of them, and
+compose them with `seiza color rgb --no-register`. `--expand` cannot be
+combined with `--comet`.
+
 ### Expanding beyond the reference frame
 
 Use `--reference expand` for overlapping mosaic panels or a dithered stack whose

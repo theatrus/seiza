@@ -5345,3 +5345,91 @@ const FORCED_APERTURE: &[f64] = &[
     1.0000000e0,
     1.0000000e0,
 ];
+
+/// A comet stack moves each frame by the comet's motion after registering
+/// its stars: here two and a half pixels a minute, on frames a minute apart.
+#[test]
+fn a_comet_stack_keeps_its_output() {
+    let frame = |index: usize| {
+        let (dx, dy) = SHIFTS[index];
+        let mut image = mono_field(dx, dy, 0.96 + 0.01 * index as f32, index);
+        // The coma, moving against the stars.
+        let (cx, cy) = (
+            80.0 + dx + 2.0 * index as f32,
+            70.0 + dy - 1.5 * index as f32,
+        );
+        for (pixel, value) in image.data.iter_mut().enumerate() {
+            let r = ((pixel % WIDTH) as f32 - cx).hypot((pixel / WIDTH) as f32 - cy);
+            *value += 500.0 / (1.0 + (r / 4.0).powi(2));
+        }
+        FitsFrame {
+            image,
+            headers: vec![(
+                "DATE-AVG".into(),
+                HeaderValue::String(format!("2025-10-12T12:{index:02}:00")),
+            )],
+            exposure_seconds: Some(30.0),
+            bayer: None,
+            source: None,
+            bounds: None,
+        }
+    };
+    let reference = frame(0);
+    let track = seiza_stacking::CometTrack::from_rate(
+        seiza_stacking::CometPosition {
+            julian_date: reference.mid_exposure_julian_date().unwrap(),
+            x: 80.0,
+            y: 70.0,
+        },
+        120.0,
+        -90.0,
+    )
+    .unwrap();
+    let options = StackOptions {
+        comet: Some(track),
+        ..StackOptions::default()
+    };
+    let mut stacker = LiveStacker::new(reference, CalibrationMasters::default(), options).unwrap();
+    for index in 1..SHIFTS.len() {
+        admit(stacker.push(frame(index)).unwrap());
+    }
+    let image = stacker.snapshot().unwrap().image;
+    // The coma is where the reference has it.
+    let nucleus = seiza_stacking::locate_nucleus(&image, (80.0, 70.0), 8.0).unwrap();
+    assert!(
+        (nucleus.0 - 80.0).hypot(nucleus.1 - 70.0) < 0.5,
+        "{nucleus:?}"
+    );
+    check("COMET_STACK", &summary(&image), COMET_STACK);
+}
+
+const COMET_STACK: &[f64] = &[
+    1.3914070e2,
+    1.7693076e2,
+    1.2981233e3,
+    9.7229500e1,
+    1.0034782e2,
+    1.0267358e2,
+    3.7554956e2,
+    1.0616559e2,
+    9.9494110e1,
+    1.0819963e2,
+    1.1309331e2,
+    1.0618661e2,
+    1.0644661e2,
+    1.0029630e2,
+    1.1253596e2,
+    1.2463103e2,
+    1.0743241e2,
+    1.0694170e2,
+    1.0141106e2,
+    1.0666831e2,
+    1.0815315e2,
+    1.0791080e2,
+    1.0826067e2,
+    1.0089632e2,
+    2.6944339e2,
+    1.0612818e2,
+    1.0739223e2,
+    1.0934538e2,
+];

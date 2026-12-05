@@ -1044,6 +1044,35 @@ stack's map as it is; each of its pixels reads the map pixel it lies in.
 
 ## Image stacking
 
+`StackOptions(comet={"positions": [...]})` stacks on a comet. Each frame is
+registered on the stars, then moved by the comet's motion along the track since
+the reference frame, so the comet holds still and the stars trail for
+`reintegrate` to reject. Each position gives the nucleus on the reference's
+grid at a moment: `{"julian_date": ..., "x": ..., "y": ...}`, the date in UTC.
+Two or more are needed; between them the comet moves in a straight line, and
+beyond them it keeps the nearest pair's rate. Only differences matter, so a
+track that is off by the same amount everywhere stacks as well as a true one.
+The reference and every frame need a `DATE-OBS` or `DATE-AVG` card, so frames
+are pushed as files.
+
+```python
+track = {"positions": [
+    {"julian_date": 2460961.0156, "x": 3113.4, "y": 2074.2},
+    {"julian_date": 2460961.0573, "x": 2937.6, "y": 2093.6},
+]}
+stacker = seiza.LiveStacker(lights[0], options=seiza.StackOptions(comet=track))
+for light in lights[1:]:
+    frame = stacker.push_fits(light)
+    print(frame.comet_shift, frame.comet_nucleus_offset)
+```
+
+`comet_shift` is how far the frame was moved, and `comet_nucleus_offset` how
+far its nucleus then lay from the reference's, both in the sensor's pixels: a
+track that fits leaves offsets of a few tenths of a pixel that do not grow with
+the shift. `seiza.locate_nucleus(image, x, y, radius)` finds the centre of a
+coma near a position, to mark a comet in two frames or check one. An expanding
+canvas refuses a track.
+
 `StackOptions(track_clipping=False)` skips raw saturation-mask work when no
 clipping-fraction map is needed. The default is `True`, exposed by the
 `track_clipping` attribute. Disabling it changes no image samples but makes

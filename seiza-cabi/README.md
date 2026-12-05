@@ -833,6 +833,21 @@ to true. The stack pixels are unchanged; `seiza_live_stacker_clipped_fraction`
 returns false without an error when tracking is disabled. The setting is
 preserved in saved contexts.
 
+`"comet": {"positions": [{"julian_date": 2460961.015, "x": 3113.4, "y": 2074.2}, ...]}`
+stacks on a comet: each frame is registered on the stars, then moved by the
+comet's motion along the track since the reference frame, so the comet holds
+still and the stars trail for a reintegration to reject. The positions, two or
+more, are the nucleus on the reference's grid at Julian dates in UTC; between
+them the comet moves in a straight line, and beyond them it keeps the nearest
+pair's rate. Only differences matter, so a track that is off by the same amount
+everywhere stacks as well as a true one. The reference and every frame need a
+`DATE-OBS` or `DATE-AVG` card. Each accepted frame's diagnostics then carry
+`"comet": {"shiftX", "shiftY", "nucleusOffsetX", "nucleusOffsetY"}`: how far
+the frame was moved, and how far its nucleus then lay from the reference's,
+which shows how well the track fits. `seiza_locate_nucleus_json` finds a
+nucleus in an image, to mark one or check one. An expanding canvas refuses a
+track.
+
 Stack options are serialized `seiza-stacking` `StackOptions`. Every nested
 object accepts omitted fields from its defaults. For example, this disables
 normalization/rejection while increasing the registration drift floor:
