@@ -1843,6 +1843,24 @@ The work, in order:
    the dash list as the runtime would make it.
 4. One star list for the three channels.
 
+Bank version 14 makes step 3 (2026-12-05). On the Lemmon red comet stack,
+the brightest stars (12,000 times the noise) leave dashes of 10 to 60
+times the noise, about 35 px long, one for each run of red frames, striped
+by the frames' steps, and faint stars faint streaks. So 15% of a plain
+bank's draws are made as a comet stack, a window at a time
+(`starless_bank.trailed_window`): 20 to 60 frames in one to four runs with
+gaps, the comet moving 10 to 400 px over the stack in any direction, the
+reference one of the frames. Each frame's stars (the window's and those
+whose tracks cross it) carry the stack's noise times the square root of
+the frame count and are rejected per pixel beyond 2.5 to 3.5 times their
+robust spread about the median. What is left of them, with its photon
+noise, goes on the clean sky, which is the truth. Such a window has no
+galaxies, halos or rings, nothing fitted (the fit's starless estimate is
+the input and its model zero, as a runtime that fits no PSF to dashes would
+give), and its stars marked along their whole tracks
+(`starless_bank.segments_plane`). Sharpened banks have none, so X42 trains
+on the plain version 14 banks and the sharpened version 13 one.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the

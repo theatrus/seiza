@@ -332,6 +332,38 @@ def test_a_bank_holds_windows_whose_truth_adds_back_and_whose_mask_is_the_clean_
                     workers=1) == done
 
 
+def test_a_plain_bank_s_comet_stack_draws_hold_trailed_windows_with_nothing_fitted(tmp_path, monkeypatch):
+    import json
+
+    from seiza_training.store import Store
+
+    monkeypatch.setattr(bank, "PUPIL_SHARE", 1.0)
+    monkeypatch.setattr(bank, "TRAILED_SHARE", 1.0)
+    monkeypatch.setattr(bank, "TRAILED_LENGTH", (8.0, 40.0))
+    rng = np.random.default_rng(11)
+    sky, table, summary, noise = clean_sky_case(rng, size=(400, 400), count=200, faintest=17.0)
+    store = Store(tmp_path / "store", tmp_path / "scratch")
+    here = ss.directory(store, "abc/deep")
+    here.mkdir(parents=True)
+    np.save(here / "sky.npy", sky)
+    np.save(here / "mask.npy", np.zeros(sky.shape, bool))
+    np.savez_compressed(here / "stars.npz", stars=table, columns=np.array(ss.STAR_COLUMNS))
+    (here / "sky.json").write_text(json.dumps({**summary, "version": ss.CLEAN_SKY_VERSION}))
+    done = bank.cut(store, [{"id": "abc/deep"}], work=tmp_path / "banks", draws=2, windows=2, side=128, seed=4,
+                    workers=1)
+    assert done["windows"] == 4 and done["trailed_windows"] == 4 and done["sharpened_windows"] == 0
+    directory = tmp_path / "banks" / done["name"]
+    planes = {name: np.load(directory / f"{name}.npy", mmap_mode="r")[:done["windows"]] for name in bank.PLANES}
+    records = json.loads((directory / "sources.json").read_text())
+    for index, record in enumerate(records):
+        top, left = record["top"], record["left"]
+        assert 8.0 <= record["trailed"]["length"] <= 40.0 and record["sharpened"] is None
+        np.testing.assert_allclose(planes["starless"][index], sky[top:top + 128, left:left + 128], atol=1e-4)
+        np.testing.assert_array_equal(planes["fit_starless"][index], planes["input"][index])
+        assert not np.asarray(planes["fit_model"][index]).any() and np.asarray(planes["points"][index]).any()
+        assert float(np.asarray(planes["noise"][index]).mean()) > 0.0
+
+
 def test_a_pupil_telescope_has_the_stack_s_width():
     rng = np.random.default_rng(8)
     for _ in range(3):
@@ -593,3 +625,55 @@ def test_a_sharpened_composite_s_layers_still_add_back_to_its_input(monkeypatch)
     assert bank.sharpener("seiza_training.starless_bank:deconvolving") is bank.deconvolving
     with pytest.raises(ValueError):
         bank.sharpener("nothing")
+
+
+def test_a_comet_stack_s_track_runs_between_its_ends_and_holds_its_reference_frame_still():
+    for seed in range(20):
+        track = bank.drawn_track(np.random.default_rng(seed))
+        moves, ends = track["moves"], track["ends"]
+        assert len(moves) == track["frames"] and 1 <= track["blocks"] <= bank.TRAILED_BLOCKS[1]
+        assert np.abs(moves).sum(axis=1).min() == pytest.approx(0.0, abs=1e-9)
+        path = ends[1] - ends[0]
+        assert float(np.hypot(*path)) == pytest.approx(track["length"])
+        along = (moves - ends[0]) @ path / float(path @ path)
+        assert along.min() > 0.0 and along.max() < 1.0
+        # The frames lie on the path.
+        across = (moves - ends[0]) @ np.array([-path[1], path[0]]) / float(np.hypot(*path))
+        assert np.abs(across).max() < 1e-6
+
+
+def test_a_comet_stack_s_stars_are_marked_along_their_tracks():
+    placed = np.array([[20.0, 20.0, 12.0, 0.0], [5.0, 30.0, 14.5, 0.0]])
+    ends = np.array([[-10.0, 0.0], [5.0, 0.0]])
+    plane = bank.segments_plane(placed, ends, (40, 40))
+    # From s − ends[0] to s − ends[1]: x from 30 to 15 on row 20.
+    assert plane[20, 15:31].min() == pytest.approx(1.0) and plane[20, 14] == 0.0 and plane[20, 31] == 0.0
+    assert plane[30, 0:16].min() == pytest.approx(10 ** (-0.4 * 2.5))
+    assert np.count_nonzero(plane) == 16 + 16
+
+
+def test_a_comet_stack_s_window_leaves_dashes_of_slow_stars_and_little_of_fast_ones(monkeypatch):
+    monkeypatch.setattr(bank, "TRAILED_FRAMES", (40, 40))
+    monkeypatch.setattr(bank, "TRAILED_BLOCKS", (1, 1))
+    monkeypatch.setattr(bank, "TRAILED_KAPPA", (3.0, 3.0))
+    rng = np.random.default_rng(3)
+    sky, table, summary, noise = clean_sky_case(rng, count=150, faintest=17.0)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    left = {}
+    for name, length in (("slow", 6.0), ("fast", 300.0)):
+        monkeypatch.setattr(bank, "TRAILED_LENGTH", (length, length))
+        window = bank.trailed_window(sky, table, summary, telescope, np.random.default_rng(7), noise, 100, 120, 128)
+        assert set(bank.PLANES) - {"noise", "valid", "galaxy_mask"} <= set(window)
+        np.testing.assert_array_equal(window["starless"], sky[100:228, 120:248])
+        np.testing.assert_array_equal(window["fit_starless"], window["input"])
+        assert not window["fit_model"].any() and not window["galaxies"].any()
+        assert window["track"]["frames"] == 40 and window["track"]["length"] == pytest.approx(length)
+        stars_left = window["input"] - window["starless"]
+        left[name] = float(np.percentile(stars_left, 99.9)) / 2.0
+        # Each star listed is marked along its track where it crosses the window.
+        assert np.count_nonzero(window["points"]) > 0
+    # A star moving under a pixel a frame stays in every frame and is kept;
+    # one moving 7 px a frame lies on any pixel in a frame or two and is
+    # rejected, leaving a faint streak at most.
+    assert left["slow"] > 100.0
+    assert left["fast"] < 0.2 * left["slow"]

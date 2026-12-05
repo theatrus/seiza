@@ -40,13 +40,14 @@ def small_bank(tmp_path_factory):
     np.savez_compressed(here / "stars.npz", stars=table, columns=np.array(ss.STAR_COLUMNS))
     (here / "sky.json").write_text(json.dumps({"fwhm_px": 4.0, "photon_term": 0.5, "clip_level": 40000.0,
                                                "version": ss.CLEAN_SKY_VERSION}))
-    original = bank.PUPIL_SHARE, bank.VANES
-    bank.PUPIL_SHARE, bank.VANES = 1.0, (4,)
+    original = bank.PUPIL_SHARE, bank.VANES, bank.TRAILED_SHARE
+    # Composites alone: a comet stack's windows have tests of their own.
+    bank.PUPIL_SHARE, bank.VANES, bank.TRAILED_SHARE = 1.0, (4,), 0.0
     try:
         done = bank.cut(store, [{"id": "syn/deep"}], work=tmp_path / "banks", draws=2, windows=4, side=128,
                         seed=1, workers=1)
     finally:
-        bank.PUPIL_SHARE, bank.VANES = original
+        bank.PUPIL_SHARE, bank.VANES, bank.TRAILED_SHARE = original
     return store, tmp_path / "banks" / done["name"]
 
 
@@ -141,9 +142,10 @@ def test_the_loss_can_weigh_the_sky_s_sharp_structure_up(small_bank):
     found = sm.Bank(directory)
     plain = sm.Settings(way="image", tile=128, width=8, levels=3)
     weighed = sm.Settings(way="image", tile=128, width=8, levels=3, structure_weight=4.0)
-    index = next(i for i in range(found.count)
-                 if sm.sky_structure(np.asarray(found.planes["starless"][i]), np.asarray(found.planes["noise"][i]),
-                                     np.asarray(found.planes["valid"][i]) > 0).any())
+    # The window with the most structure, so that some lies away from stars.
+    index = int(np.argmax([
+        sm.sky_structure(np.asarray(found.planes["starless"][i]), np.asarray(found.planes["noise"][i]),
+                         np.asarray(found.planes["valid"][i]) > 0).sum() for i in range(found.count)]))
     a = sm.example(found, index, plain, np.random.default_rng(5))["weight"]
     b = sm.example(found, index, weighed, np.random.default_rng(5))["weight"]
     # Only sky pixels of weight 1 move, and only to the structure's weight.
