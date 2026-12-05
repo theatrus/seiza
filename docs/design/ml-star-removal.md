@@ -1698,6 +1698,37 @@ bank window has a goal above its input, and X38 handles the same fit
 residuals. The likeliest cause is the split nuclei, where a listed source
 the fit takes out poorly sits on light the goal keeps.
 
+At the six worst of those stars every layer from PyTorch puts the light in
+the starless image: X40's starless image 1,000 to 5,800 over the sky where
+the input is 560 to 1,700, its galaxy layer holding 620 to 2,000 of it,
+and its halos and spikes under one. X38 gives 2 to 4 there.
+
+### Twenty-first run: the version 13 banks (2026-12-05)
+
+Bank version 13 is version 12 with no galaxy nucleus split into more
+sources (`GALAXY_MORE_SHARE` 0): composites are still fitted as the
+runtime fits an image. Cut on the training machine with seiza 0.61, the
+plain and sharpened banks at once. X41 is X38's recipe (structure weight
+10, no galaxy share, 160,000 steps, width 32) on them, the plain and
+sharpened train banks together, which tells whether the split nuclei
+taught X40 to add light.
+
+The runtime now holds the starless image to the image (see "What a run
+takes and gives"), so a model that does this again leaves a star in place
+instead of drawing a brighter one. That bounds the failure but does not
+take the star out, so X41 is judged on how much the limit takes off, and
+in PyTorch without it.
+
+Through the release CLI from the catalogue, the limit moves 5 to 60
+pixels in a million and raises none. The light added (the stars output
+below −10 of the image's median noise) falls on the Ultracat galaxy's
+stack from 25,700 noise-pixels to 1,400 for X40 and from 5,000 to 200 for
+X38, on the third Ultracat stack from 5,800 to none for X40, and on the
+C925 stack with 8,000 stars from 9,200 to 1,200. What is left is where the
+noise map at a pixel is above its median. X40's six worst stars come out
+within the noise of the input, the star left in. X38's stars there and
+the galaxy's nucleus do not move.
+
 ### Galaxies
 
 ### Galaxies
@@ -1812,6 +1843,17 @@ with their photon noise, and the share of the halos not kept); the
 diffraction spikes; and the share of the galaxies not kept. The network's
 layers are held, so the shares are chosen after the run with no second
 inference (`Starless::kept`, as a noise run's `Denoised::blend`).
+
+Stars only add light, so the starless image is held to the image: at no
+pixel is it brighter than the image by more than four times the noise map
+there (`ADDED_NOISE`). A starless image keeps the image's own noise where
+no star is and differs from it by about the noise where one was taken out,
+so only light a network made reaches that far. What it gives over that
+comes off its galaxy layer's positive part first, then off the rest of the
+starless image, and the stars layer takes it back, so the outputs still add
+back to the image. The trainer holds it the same way when asked
+(`starless_model.held_to_image`, `layers(held=True)`); its validation
+numbers are measured without it, so runs stay comparable.
 
 | | Rust (`seiza-model`) | C ABI | Python |
 |---|---|---|---|
