@@ -891,8 +891,44 @@ A track that runs fast, slow or to one side shows as drift per 100 pixels
 moved. A steady part is the coma lying elsewhere in this filter than in the
 reference image's. For the filters of one session, stack each with the same
 `--reference-image`, so the comet lands on the same pixels in all of them, and
-compose them with `seiza color rgb --no-register`. `--expand` cannot be
-combined with `--comet`.
+compose them with `seiza color rgb --no-register --normalization none`: the
+channels are already aligned, and the percentile scaling would clip the
+comet's head. `--expand` cannot be combined with `--comet`.
+
+A comet stack written as FITS records where the comet is: `CMTNUCX` and
+`CMTNUCY` give the nucleus, and `CMTPTHX1`, `CMTPTHY1`, `CMTPTHX2` and
+`CMTPTHY2` the ends of the line it drew among the stars while the frames were
+taken, all in pixels counted from 0. `seiza color rgb --no-register` carries
+them into its picture, with a path through all three channels'.
+
+### A comet over its star field
+
+A stack on the comet has no stars worth keeping, and a stack on the stars has
+a smeared comet. `seiza color comet` joins the good half of each, from linear
+stacks of the same frames on the same grid:
+
+```sh
+seiza color comet --comet comet.fits --stars stars.fits --output picture.fits
+```
+
+StarXTerminator (`rc-astro` on `PATH`, or the path in `SEIZA_RC_ASTRO`)
+removes what is left of the stars from the comet stack and takes the stars out
+of the star stack. The picture is the starless comet plus those stars, still
+linear, for `seiza stretch`. The stars lie where the reference frame has them
+and so does the comet, so it shows the sky at that frame's time.
+
+Two places get special care. Within `--head-radius` pixels of the nucleus the
+comet stack's own pixels are kept, since a star removal tool takes parts of a
+coma for stars. Within `--path-radius` of the comet's path across the star
+stack the stars are left out, since what the tool finds there is pieces of the
+smeared comet. They default to 4% and 3% of the longer side. The nucleus and
+the path come from the comet stack's cards; `--nucleus` and `--path` give
+them for a stack without, and `--path-from` adds other comet stacks' paths.
+
+`--save-comet-starless` and `--save-star-layer` keep the two images
+StarXTerminator made, and `--comet-starless` and `--star-layer` take them
+back, or the output of another tool, so a second run needs no licence. The
+star layer is the star stack less its starless image.
 
 ### Expanding beyond the reference frame
 

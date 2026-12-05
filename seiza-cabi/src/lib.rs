@@ -2671,6 +2671,91 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_star_layer(
     .is_some()
 }
 
+/// Puts a comet over its star field: the starless image of a stack made on
+/// the comet, plus the stars of a stack made on the stars, all linear and on
+/// one grid. `star_layer` holds the stars and nothing else: the star stack
+/// less its starless image, which StarXTerminator writes as its stars image
+/// for a linear input.
+///
+/// Within `head_radius` pixels of the nucleus (`nucleus_x`, `nucleus_y`) the
+/// comet stack's own pixels stand in for the starless ones, where a star
+/// removal tool takes parts of the coma for stars. Within `path_radius` of
+/// the line through `path`, `path_points` pairs of x and y giving where the
+/// nucleus lay among the stars while the frames were taken, the star layer
+/// is left out, since it holds pieces of the smeared comet there. Each
+/// eases over half its radius again. `path` may be null when `path_points`
+/// is 0.
+///
+/// `channels` is 1 or 3. Returns `false` and sets `error_out` on error,
+/// leaving `output` unchanged. `output` may alias an input.
+///
+/// # Safety
+/// The image buffers address `width * height * channels` floats; the inputs
+/// are readable and `output` writable. `path` must point to `2 *
+/// path_points` readable doubles unless `path_points` is 0. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_color_compose_comet(
+    comet: *const f32,
+    comet_starless: *const f32,
+    star_layer: *const f32,
+    output: *mut f32,
+    width: usize,
+    height: usize,
+    channels: usize,
+    nucleus_x: f64,
+    nucleus_y: f64,
+    path: *const f64,
+    path_points: usize,
+    head_radius: f64,
+    path_radius: f64,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let length = display_length(width, height, channels)?;
+        let image = |data: *const f32, role: &str| {
+            LinearImage::new(
+                width,
+                height,
+                channels,
+                unsafe { required_f32_slice(data, length, role)? }.to_vec(),
+            )
+            .map_err(color_request_error)
+        };
+        let comet = image(comet, "comet stack")?;
+        let comet_starless = image(comet_starless, "starless comet stack")?;
+        let star_layer = image(star_layer, "star layer")?;
+        let path = if path_points == 0 {
+            Vec::new()
+        } else if path.is_null() {
+            return Err("comet path is null".to_string());
+        } else {
+            let length = path_points
+                .checked_mul(2)
+                .ok_or_else(|| "comet path is too long".to_string())?;
+            unsafe { std::slice::from_raw_parts(path, length) }
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|point| (point[0], point[1]))
+                .collect()
+        };
+        let layers = seiza_compose::CometLayers {
+            nucleus: (nucleus_x, nucleus_y),
+            path,
+            head_radius,
+            path_radius,
+        };
+        let picture = seiza_compose::compose_comet(&comet, &comet_starless, &star_layer, &layers)
+            .map_err(color_request_error)?;
+        unsafe { required_f32_slice_mut(output, length, "comet composite output")? }
+            .copy_from_slice(&picture.data);
+        Ok(())
+    })
+    .is_some()
+}
+
 fn color_request_error(error: seiza_stacking::Error) -> String {
     match error {
         seiza_stacking::Error::Color(message) => message,
@@ -12705,6 +12790,53 @@ mod tests {
         for (actual, expected) in stars.iter().zip([0.027 / 1.026, 0.27 / 1.26, 1.0]) {
             assert!((f64::from(*actual) - expected).abs() < 1e-7);
         }
+        // A comet composite: the head keeps the comet stack, the path
+        // leaves out the stars, and elsewhere the stars are added.
+        let (comet, comet_starless, star_layer) = ([10.0_f32; 40], [4.0_f32; 40], [1.0_f32; 40]);
+        let mut picture = [0.0_f32; 40];
+        let path = [5.0_f64, 0.0];
+        assert!(unsafe {
+            seiza_color_compose_comet(
+                comet.as_ptr(),
+                comet_starless.as_ptr(),
+                star_layer.as_ptr(),
+                picture.as_mut_ptr(),
+                40,
+                1,
+                1,
+                35.0,
+                0.0,
+                path.as_ptr(),
+                1,
+                2.0,
+                2.0,
+                &mut error,
+            )
+        });
+        assert_eq!((picture[35], picture[5], picture[20]), (11.0, 4.0, 5.0));
+        assert!(!unsafe {
+            seiza_color_compose_comet(
+                comet.as_ptr(),
+                comet_starless.as_ptr(),
+                star_layer.as_ptr(),
+                picture.as_mut_ptr(),
+                40,
+                1,
+                1,
+                35.0,
+                0.0,
+                ptr::null(),
+                0,
+                -1.0,
+                2.0,
+                &mut error,
+            )
+        });
+        assert!(!error.is_null());
+        unsafe {
+            seiza_string_free(error);
+        }
+        error = ptr::null_mut();
         let mut nebula = [0.2; 3];
         assert!(unsafe {
             seiza_color_screen_rgb_star_layer(

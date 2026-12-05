@@ -196,6 +196,356 @@ pub(crate) fn describe(frame: &CometFrame) -> String {
 }
 
 /// Print how well the admitted frames' nuclei followed the track.
+/// Where a comet stack holds its comet and where the nucleus lay among the
+/// stars across its frames, in the stack's pixels. `seiza stack --comet`
+/// writes it into the stack's headers and `seiza color comet` reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StackedComet {
+    /// The nucleus in the comet stack, and in the reference frame.
+    pub nucleus: (f64, f64),
+    /// The ends of the line the nucleus drew across a stack of the same
+    /// frames made on the stars.
+    pub path: [(f64, f64); 2],
+}
+
+/// The cards of a [`StackedComet`]: the nucleus, then the path's two ends.
+/// Pixels count from 0, as everywhere in Seiza but a FITS WCS.
+const STACKED_COMET_CARDS: [&str; 6] = [
+    "CMTNUCX", "CMTNUCY", "CMTPTHX1", "CMTPTHY1", "CMTPTHX2", "CMTPTHY2",
+];
+
+impl StackedComet {
+    /// The comet of a stack whose reference has the nucleus at `nucleus`
+    /// and whose frames were placed as `frames` say. A frame moved by a
+    /// shift had the nucleus that far back from the reference's.
+    pub(crate) fn of(nucleus: (f64, f64), frames: &[CometFrame]) -> Self {
+        let mut points = vec![nucleus];
+        points.extend(
+            frames
+                .iter()
+                .map(|frame| (nucleus.0 - frame.shift.0, nucleus.1 - frame.shift.1)),
+        );
+        Self {
+            nucleus,
+            path: farthest_pair(&points),
+        }
+    }
+
+    /// The same comet in a stack drawn `scale` times as fine.
+    pub(crate) fn scaled(self, scale: f64) -> Self {
+        let scaled = |(x, y): (f64, f64)| ((x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5);
+        Self {
+            nucleus: scaled(self.nucleus),
+            path: self.path.map(scaled),
+        }
+    }
+
+    pub(crate) fn cards(&self) -> Vec<(String, seiza_fits::HeaderValue)> {
+        let values = [
+            self.nucleus.0,
+            self.nucleus.1,
+            self.path[0].0,
+            self.path[0].1,
+            self.path[1].0,
+            self.path[1].1,
+        ];
+        STACKED_COMET_CARDS
+            .iter()
+            .zip(values)
+            .map(|(card, value)| (card.to_string(), seiza_fits::HeaderValue::Float(value)))
+            .collect()
+    }
+
+    /// Write the cards into the FITS file at `path`, which a stack or a
+    /// color picture was just written to. Another format keeps no such
+    /// cards, and `seiza color comet` then needs --nucleus and --path.
+    pub(crate) fn write_into(&self, path: &Path) -> Result<()> {
+        let fits = path.extension().is_some_and(|extension| {
+            ["fits", "fit", "fts"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        });
+        if !fits {
+            return Ok(());
+        }
+        let comments = [
+            "comet nucleus x, 0-based pixels",
+            "comet nucleus y, 0-based pixels",
+            "nucleus among the stars, first end x",
+            "nucleus among the stars, first end y",
+            "nucleus among the stars, other end x",
+            "nucleus among the stars, other end y",
+        ];
+        for ((card, value), comment) in self.cards().iter().zip(comments) {
+            seiza_fits::update_header_in_place(path, card, value, Some(comment))
+                .with_context(|| format!("could not write {card} into {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// One comet for a picture made of several stacks on one grid: the
+    /// first's nucleus, and a path through all of theirs. `None` unless
+    /// every stack is a comet stack.
+    pub(crate) fn joined(stacks: &[Option<Self>]) -> Option<Self> {
+        let stacks: Vec<Self> = stacks.iter().copied().collect::<Option<_>>()?;
+        let ends: Vec<_> = stacks.iter().flat_map(|stack| stack.path).collect();
+        Some(Self {
+            nucleus: stacks.first()?.nucleus,
+            path: farthest_pair(&ends),
+        })
+    }
+
+    pub(crate) fn from_headers(headers: &[(String, seiza_fits::HeaderValue)]) -> Option<Self> {
+        let mut values = [0.0; 6];
+        for (value, card) in values.iter_mut().zip(STACKED_COMET_CARDS) {
+            *value = headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(card))?
+                .1
+                .as_f64()?;
+        }
+        Some(Self {
+            nucleus: (values[0], values[1]),
+            path: [(values[2], values[3]), (values[4], values[5])],
+        })
+    }
+}
+
+/// The two of `points` that lie farthest apart; twice the one when there
+/// is only one.
+pub(crate) fn farthest_pair(points: &[(f64, f64)]) -> [(f64, f64); 2] {
+    let mut best = ([points[0]; 2], 0.0);
+    for (index, &a) in points.iter().enumerate() {
+        for &b in &points[index + 1..] {
+            let apart = (a.0 - b.0).hypot(a.1 - b.1);
+            if apart > best.1 {
+                best = ([a, b], apart);
+            }
+        }
+    }
+    best.0
+}
+
+/// `seiza color comet`.
+#[derive(Args)]
+pub(crate) struct CompositeArgs {
+    /// Linear stack made on the comet (seiza stack --comet), mono or RGB
+    #[arg(long, value_name = "FITS")]
+    comet: PathBuf,
+    /// Linear stack of the same frames made on the stars, on the same grid
+    #[arg(long, value_name = "FITS", required_unless_present = "star_layer")]
+    stars: Option<PathBuf>,
+    /// Linear picture: the starless comet plus the stars
+    #[arg(short, long, value_name = "FITS")]
+    output: PathBuf,
+    /// The comet stack with its star trails already removed. Without it
+    /// StarXTerminator removes them (rc-astro on PATH, or SEIZA_RC_ASTRO)
+    #[arg(long, value_name = "FITS")]
+    comet_starless: Option<PathBuf>,
+    /// The stars of the star stack and nothing else: that stack less its
+    /// starless image. Without it StarXTerminator splits --stars
+    #[arg(long, value_name = "FITS")]
+    star_layer: Option<PathBuf>,
+    /// Keep the starless comet stack StarXTerminator made
+    #[arg(long, value_name = "FITS", conflicts_with = "comet_starless")]
+    save_comet_starless: Option<PathBuf>,
+    /// Keep the star layer StarXTerminator made
+    #[arg(long, value_name = "FITS", conflicts_with = "star_layer")]
+    save_star_layer: Option<PathBuf>,
+    /// The nucleus in the comet stack [default: the stack's CMTNUCX and
+    /// CMTNUCY cards, which seiza stack --comet writes]
+    #[arg(long, value_name = "X,Y", value_delimiter = ',', num_args = 2)]
+    nucleus: Option<Vec<f64>>,
+    /// The ends of the line the nucleus drew across the star stack
+    /// [default: the comet stack's CMTPTH cards]
+    #[arg(long, value_name = "X1,Y1,X2,Y2", value_delimiter = ',', num_args = 4)]
+    path: Option<Vec<f64>>,
+    /// More comet stacks whose paths the star layer also leaves out: the
+    /// other filters' stacks, when --comet is a color picture made of several
+    #[arg(long, value_name = "FITS", num_args = 1..)]
+    path_from: Vec<PathBuf>,
+    /// Keep the comet stack's own pixels within this many pixels of the
+    /// nucleus [default: 4% of the longer side]
+    #[arg(long, value_name = "PIXELS")]
+    head_radius: Option<f64>,
+    /// Leave the star layer out within this many pixels of the path
+    /// [default: 3% of the longer side]
+    #[arg(long, value_name = "PIXELS")]
+    path_radius: Option<f64>,
+}
+
+pub(crate) fn composite(args: CompositeArgs) -> Result<()> {
+    let mut roles = vec![
+        ("comet stack".to_string(), args.comet.as_path()),
+        ("output".to_string(), args.output.as_path()),
+    ];
+    for (role, path) in [
+        ("star stack", &args.stars),
+        ("starless comet stack", &args.comet_starless),
+        ("star layer", &args.star_layer),
+        ("saved starless comet stack", &args.save_comet_starless),
+        ("saved star layer", &args.save_star_layer),
+    ] {
+        if let Some(path) = path {
+            roles.push((role.to_string(), path.as_path()));
+        }
+    }
+    crate::provenance::validate_path_roles(roles)?;
+
+    let comet = open_linear(&args.comet, "comet stack")?;
+    let stacked = StackedComet::from_headers(&comet.headers);
+    let nucleus = match (&args.nucleus, stacked) {
+        (Some(at), _) => (at[0], at[1]),
+        (None, Some(stacked)) => stacked.nucleus,
+        (None, None) => anyhow::bail!(
+            "{} has no CMTNUCX and CMTNUCY cards; give --nucleus",
+            args.comet.display()
+        ),
+    };
+    let mut path = match (&args.path, stacked) {
+        (Some(ends), _) => vec![(ends[0], ends[1]), (ends[2], ends[3])],
+        (None, Some(stacked)) => stacked.path.to_vec(),
+        (None, None) => anyhow::bail!("{} has no CMTPTH cards; give --path", args.comet.display()),
+    };
+    for other in &args.path_from {
+        let headers = seiza_stacking::FitsFrame::open(other)
+            .with_context(|| format!("could not open {}", other.display()))?
+            .headers;
+        let stacked = StackedComet::from_headers(&headers)
+            .with_context(|| format!("{} has no CMTPTH cards", other.display()))?;
+        path.extend(stacked.path);
+    }
+    // One line through every stack's ends: the same comet on the same track.
+    let path = farthest_pair(&path).to_vec();
+
+    let mut cli = None;
+    let mut split = |image: &seiza_stacking::LinearImage, what: &str| {
+        if cli.is_none() {
+            cli = Some(star_x_terminator()?);
+        }
+        let (cli, schema) = cli.as_ref().expect("just set");
+        let request = seiza_stacking::ExternalToolRequest {
+            tool: "sxt".into(),
+            parameters: vec![(
+                "stars".into(),
+                seiza_stacking::ExternalParameterValue::Bool(true),
+            )],
+            device: None,
+        };
+        let cancel = crate::interrupt::cancel_signal();
+        let mut last = -1;
+        let processed = cli
+            .process_image(
+                schema,
+                &request,
+                image,
+                &[],
+                Some(&cancel),
+                &mut |fraction| {
+                    let tenth = (fraction * 10.0) as i32;
+                    if tenth != last {
+                        println!("StarXTerminator {what} {}%", tenth * 10);
+                        last = tenth;
+                    }
+                },
+            )
+            .with_context(|| format!("StarXTerminator could not split the {what}"))?;
+        let stars = processed
+            .stars
+            .context("StarXTerminator wrote no stars image")?;
+        anyhow::Ok((processed.image, stars))
+    };
+
+    let comet_starless = match &args.comet_starless {
+        Some(path) => open_linear(path, "starless comet stack")?.image,
+        None => {
+            let (starless, _) = split(&comet.image, "comet stack")?;
+            if let Some(path) = &args.save_comet_starless {
+                seiza_stacking::write_processed_image_fits_f32(
+                    path,
+                    &starless,
+                    &comet.headers,
+                    &[],
+                )?;
+                crate::common::wrote(path, format_args!("starless comet stack, linear f32"));
+            }
+            starless
+        }
+    };
+    let star_layer = match &args.star_layer {
+        Some(path) => open_linear(path, "star layer")?.image,
+        None => {
+            let stars_path = args.stars.as_ref().expect("required without a star layer");
+            let stars = open_linear(stars_path, "star stack")?;
+            let (_, layer) = split(&stars.image, "star stack")?;
+            if let Some(path) = &args.save_star_layer {
+                seiza_stacking::write_processed_image_fits_f32(path, &layer, &stars.headers, &[])?;
+                crate::common::wrote(path, format_args!("star layer, linear f32"));
+            }
+            layer
+        }
+    };
+
+    let mut layers =
+        seiza_compose::CometLayers::new(nucleus, path, comet.image.width, comet.image.height);
+    if let Some(radius) = args.head_radius {
+        layers.head_radius = radius;
+    }
+    if let Some(radius) = args.path_radius {
+        layers.path_radius = radius;
+    }
+    let picture =
+        seiza_compose::compose_comet(&comet.image, &comet_starless, &star_layer, &layers)?;
+    seiza_stacking::write_processed_image_fits_f32(&args.output, &picture, &comet.headers, &[])?;
+    crate::common::wrote(
+        &args.output,
+        format_args!(
+            "comet at {:.1}, {:.1} over stars, left out along {:.1}, {:.1} to {:.1}, {:.1}; linear f32",
+            layers.nucleus.0,
+            layers.nucleus.1,
+            layers.path[0].0,
+            layers.path[0].1,
+            layers.path[1].0,
+            layers.path[1].1,
+        ),
+    );
+    Ok(())
+}
+
+/// A linear image for a composite: a display-stretched one is refused.
+fn open_linear(path: &Path, role: &str) -> Result<FitsFrame> {
+    let frame = crate::common::open_frame(path, role)?;
+    let display = frame.headers.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case("SEIZATRF")
+            && matches!(value, seiza_fits::HeaderValue::String(tag) if tag.trim().eq_ignore_ascii_case("DISPLAY"))
+    });
+    if display {
+        anyhow::bail!(
+            "{} is display-stretched; a comet composite joins linear images",
+            path.display()
+        );
+    }
+    Ok(frame)
+}
+
+/// The licensed StarXTerminator and its schema.
+fn star_x_terminator() -> Result<(
+    seiza_stacking::RcAstroCli,
+    seiza_stacking::ExternalToolSchema,
+)> {
+    let cli = match std::env::var_os("SEIZA_RC_ASTRO") {
+        Some(path) if !path.is_empty() => {
+            seiza_stacking::RcAstroCli::with_executable(PathBuf::from(path))
+        }
+        _ => seiza_stacking::RcAstroCli::locate().context(
+            "StarXTerminator's rc-astro CLI was not found on PATH (or set SEIZA_RC_ASTRO); \
+             pass --comet-starless and --star-layer instead",
+        )?,
+    };
+    let schema = cli.tool_schema("sxt")?;
+    Ok((cli, schema))
+}
+
 pub(crate) fn summarize(frames: &[CometFrame]) {
     let frames: Vec<_> = frames
         .iter()
@@ -289,6 +639,24 @@ mod tests {
             h_mag: 10.0,
             slope: 4.0,
         }
+    }
+
+    #[test]
+    fn a_stacked_comet_goes_through_headers_and_scales() {
+        let comet = StackedComet {
+            nucleus: (100.0, 50.0),
+            path: farthest_pair(&[(100.0, 50.0), (130.0, 46.0), (190.0, 38.0), (160.0, 42.0)]),
+        };
+        assert_eq!(comet.path, [(100.0, 50.0), (190.0, 38.0)]);
+        let mut headers = vec![(
+            "OBJECT".to_string(),
+            seiza_fits::HeaderValue::String("x".into()),
+        )];
+        assert_eq!(StackedComet::from_headers(&headers), None);
+        headers.extend(comet.cards());
+        assert_eq!(StackedComet::from_headers(&headers), Some(comet));
+        // Twice as fine: a pixel's centre at 0 lies at 0.5 of the finer grid.
+        assert_eq!(comet.scaled(2.0).nucleus, (200.5, 100.5));
     }
 
     #[test]

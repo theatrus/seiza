@@ -42,6 +42,7 @@
 
 mod color;
 mod color_calibration;
+mod comet;
 mod crop;
 pub mod curve;
 mod fits;
@@ -88,6 +89,7 @@ pub use color_calibration::{
     calibrate_color_image, identify_sources, neutralize_clipped, place_gaia_sources,
     recolor_clipped, spectra_from_catalog, transform_wcs,
 };
+pub use comet::{CometLayers, compose_comet};
 pub use crop::{
     ChannelCoverage, ChannelSamples, ColorCrop, CropReport, covered_region, crop_report,
 };

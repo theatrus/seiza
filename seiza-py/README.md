@@ -2544,6 +2544,19 @@ formula, without PixInsight's optional saturation/SCNR processes.
 a display nebula with optional linked star reduction [0,1]. Inputs are unchanged;
 missing coverage masks whole RGB pixels. Run star separation before stretching.
 
+`compose_comet(comet, comet_starless, star_layer, nucleus=(x, y), path=[...])`
+puts a comet over its star field. All three images are linear, mono or RGB, on
+one grid: a stack made on the comet (`StackOptions(comet=...)`), the same with
+what is left of its stars removed, and the stars alone of a stack made on the
+stars, which is what `rc_astro_process_image` returns as the stars image of a
+linear input. The result is the starless comet plus the star layer, still
+linear. Within `head_radius` of `nucleus` the comet stack's own pixels are
+kept, since a star removal tool takes parts of a coma for stars. Within
+`path_radius` of `path`, the points the nucleus drew across the star stack (the
+reference's nucleus less each frame's `comet_shift`), the star layer is left
+out, since it holds pieces of the smeared comet. The radii default to 4% and
+3% of the picture's longer side.
+
 ### Joint or reference canvas
 
 ```python

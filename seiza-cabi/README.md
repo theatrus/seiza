@@ -1147,6 +1147,16 @@ reduction [0,1]. All buffers contain width*height*3 interleaved floats. Shared
 source normalization preserves RGB scale; inputs remain linear and unchanged.
 Errors leave writable buffers unchanged. Neither call runs an external tool.
 
+`seiza_color_compose_comet(comet, comet_starless, star_layer, output, width,
+height, channels, nucleus_x, nucleus_y, path, path_points, head_radius,
+path_radius, error_out)` puts a comet over its star field: the starless image
+of a stack made on the comet plus the stars alone of a stack made on the
+stars, all linear, mono or RGB, on one grid. The comet stack's own pixels are
+kept within `head_radius` of the nucleus, and the star layer is left out
+within `path_radius` of the line through `path`, pairs of x and y giving where
+the nucleus lay among the stars: the reference's nucleus less each frame's
+`comet.shiftX` and `comet.shiftY`. The output stays linear.
+
 ### Joint or reference canvas
 
 `seiza_live_stacker_open_fits_joint_canvas(channels_json, channel, options_json,

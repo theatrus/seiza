@@ -342,6 +342,26 @@ def test_narrowband_matrix_refuses_unknown_names_and_a_missing_sii() -> None:
         )
 
 
+def test_a_comet_composite_keeps_the_head_and_leaves_stars_off_the_path() -> None:
+    comet = np.full((1, 40), 10.0, dtype=np.float32)
+    starless = np.full_like(comet, 4.0)
+    stars = np.ones_like(comet)
+    picture = seiza.compose_comet(
+        comet, starless, stars, nucleus=(35, 0), path=[(5, 0)], head_radius=2, path_radius=2
+    )
+    assert picture.shape == comet.shape
+    assert (picture[0, 35], picture[0, 5], picture[0, 20]) == (11.0, 4.0, 5.0)
+    # No path: the stars go everywhere. The default radii follow the size.
+    picture = seiza.compose_comet(comet, starless, stars, nucleus=(35, 0))
+    assert picture[0, 5] == 5.0 and picture[0, 34] == 11.0
+    rgb = np.repeat(comet[..., None], 3, axis=2)
+    assert seiza.compose_comet(rgb, rgb, rgb, nucleus=(0, 0)).shape == rgb.shape
+    with pytest.raises(ValueError):
+        seiza.compose_comet(comet, starless[:, :30], stars, nucleus=(35, 0))
+    with pytest.raises(ValueError):
+        seiza.compose_comet(comet, starless, stars, nucleus=(35, 0), head_radius=-1)
+
+
 def test_independent_linear_star_stretch_and_screen() -> None:
     original = np.array([[[0.001, 0.01, 1.0]]], dtype=np.float32)
     starless = np.zeros_like(original)

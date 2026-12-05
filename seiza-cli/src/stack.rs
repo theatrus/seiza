@@ -914,6 +914,11 @@ fn stack(options: StackArgs) -> Result<()> {
         anyhow::bail!("a comet stack cannot expand its canvas; choose another --reference");
     }
     stack_options.comet = options.comet.track(&reference, &reference_path)?;
+    // Where the track has the nucleus in the reference.
+    let comet_nucleus = stack_options
+        .comet
+        .as_ref()
+        .and_then(|track| Some(track.position_at(reference.mid_exposure_julian_date()?)));
     let mut comet_frames = Vec::new();
     let effective_maximum_drift_pixels = stack_options
         .registration
@@ -1279,6 +1284,8 @@ fn stack(options: StackArgs) -> Result<()> {
         stacker.save_context(path)?;
     }
     let reference_headers = stacker.reference_headers().to_vec();
+    let stacked_comet =
+        comet_nucleus.map(|nucleus| crate::comet::StackedComet::of(nucleus, &comet_frames));
     // Read before reintegration drops the stacker: the live pass recorded it.
     let clipped = options.clipped.as_ref().map(|_| stacker.clipped_fraction());
     let mut report_context = report_requested.map(|_| stacker.report_context());
@@ -1372,6 +1379,13 @@ fn stack(options: StackArgs) -> Result<()> {
                 ),
             );
         }
+    }
+    // For `seiza color comet`, which puts this stack over a star field.
+    if let Some(comet) = stacked_comet {
+        let scale = drizzled
+            .as_ref()
+            .map_or(1.0, |drizzled| drizzled.scale as f64);
+        comet.scaled(scale).write_into(&options.output)?;
     }
     if let (Some(path), Some(clipped)) = (options.clipped.as_ref(), clipped) {
         match clipped {

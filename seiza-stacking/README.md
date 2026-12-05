@@ -1035,9 +1035,11 @@ share a grid, a filter's coma can lie a pixel from where another's does.
 An expanding canvas refuses a track. A full-resolution reintegration of a
 binned comet stack keeps each frame's first registration and does not refine
 it. Star trails that stay on the same pixels through many frames, as with a
-slow comet or a short session, survive rejection; remove them from the stack
-with a star removal tool. The option is not serialized when unset, so existing
-fingerprints and contexts are unchanged.
+slow comet or a short session, survive rejection; `RcAstroCli::process_image`
+with StarXTerminator removes them, and `seiza_compose::compose_comet` then
+puts the starless comet under the stars of a stack made on the stars. The
+option is not serialized when unset, so existing fingerprints and contexts are
+unchanged.
 
 Registration uses every retained detection for a bounded translation seed,
 complemented by bright-star triangles for rotation and scale. The expected

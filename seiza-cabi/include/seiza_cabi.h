@@ -973,6 +973,46 @@ bool seiza_color_screen_rgb_star_layer(float *nebula,
                                        char **error_out);
 
 /*
+ Puts a comet over its star field: the starless image of a stack made on
+ the comet, plus the stars of a stack made on the stars, all linear and on
+ one grid. `star_layer` holds the stars and nothing else: the star stack
+ less its starless image, which StarXTerminator writes as its stars image
+ for a linear input.
+
+ Within `head_radius` pixels of the nucleus (`nucleus_x`, `nucleus_y`) the
+ comet stack's own pixels stand in for the starless ones, where a star
+ removal tool takes parts of the coma for stars. Within `path_radius` of
+ the line through `path`, `path_points` pairs of x and y giving where the
+ nucleus lay among the stars while the frames were taken, the star layer
+ is left out, since it holds pieces of the smeared comet there. Each
+ eases over half its radius again. `path` may be null when `path_points`
+ is 0.
+
+ `channels` is 1 or 3. Returns `false` and sets `error_out` on error,
+ leaving `output` unchanged. `output` may alias an input.
+
+ # Safety
+ The image buffers address `width * height * channels` floats; the inputs
+ are readable and `output` writable. `path` must point to `2 *
+ path_points` readable doubles unless `path_points` is 0. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+bool seiza_color_compose_comet(const float *comet,
+                               const float *comet_starless,
+                               const float *star_layer,
+                               float *output,
+                               size_t width,
+                               size_t height,
+                               size_t channels,
+                               double nucleus_x,
+                               double nucleus_y,
+                               const double *path,
+                               size_t path_points,
+                               double head_radius,
+                               double path_radius,
+                               char **error_out);
+
+/*
  Fits a compact background model to interleaved linear `float` samples.
 
  `channels` must be one or three and `data_length` must equal

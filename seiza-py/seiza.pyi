@@ -3010,6 +3010,20 @@ def stretch_rgb_stars(original: npt.NDArray[np.float32], starless: npt.NDArray[n
     ...
 
 
+def compose_comet(
+    comet: npt.NDArray[np.float32],
+    comet_starless: npt.NDArray[np.float32],
+    star_layer: npt.NDArray[np.float32],
+    *,
+    nucleus: tuple[float, float],
+    path: Sequence[tuple[float, float]] = ...,
+    head_radius: float | None = None,
+    path_radius: float | None = None,
+) -> npt.NDArray[np.float32]:
+    """Put a linear starless comet stack under the linear stars of a star stack."""
+    ...
+
+
 def screen_rgb_star_layer(nebula: npt.NDArray[np.float32], stars: npt.NDArray[np.float32], reduction: float = 0.0) -> npt.NDArray[np.float32]:
     """Screen display stars over a display nebula, optionally reducing stars [0,1]."""
     ...

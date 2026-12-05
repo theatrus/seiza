@@ -58,8 +58,17 @@ from its orbit, the plate solution and each frame's time.
 hour, in which the comet moved 180 pixels. On the stars the comet smears and
 its colours part, since the filters were taken in turn. On the comet its tail
 streamers show, and what is left of the stars is a row of dashes. The third
-picture screens the stars of the first over the second with its dashes removed
-by a star removal tool.*
+is `seiza color comet`: the second with its dashes removed, plus the stars of
+the first, joined while linear. StarXTerminator splits the stars from both.*
+
+```sh
+seiza stack R/*.fits -o comet-R.fits --reintegrate --comet "C/2025 A6"
+seiza stack G/*.fits -o comet-G.fits --reintegrate --comet "C/2025 A6" \
+  --reference-image R/first.fits      # and blue; then all three without --comet
+seiza color rgb --no-register --normalization none \
+  --red comet-R.fits --green comet-G.fits --blue comet-B.fits -o comet.fits
+seiza color comet --comet comet.fits --stars stars.fits -o picture.fits
+```
 
 For panels registered by a host, registered-frame integration accepts panel
 IDs to match backgrounds and taper remaining differences across their
