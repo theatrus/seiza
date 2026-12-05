@@ -89,8 +89,11 @@ from .store import Store
 # with the detector's stars it lacks, refined by the first fit's flux, so a
 # faint star on a galaxy's or a nebula's light is refined as the runtime
 # refines it; and some listed galaxies carry more sources about their
-# middle (`GALAXY_MORE_SHARE`), as a catalogue splits a nucleus.
-BANK_VERSION = 12
+# middle (`GALAXY_MORE_SHARE`), as a catalogue splits a nucleus. 13: as 12,
+# with no galaxy carrying more sources (`GALAXY_MORE_SHARE` 0): X40, trained
+# on 12, learnt to keep light at listed sources and through the runtime adds
+# it at bright stars.
+BANK_VERSION = 13
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -206,7 +209,7 @@ GALAXY_BULGE_RATIO = (0.6, 1.0)
 GALAXY_FAINTER = (0.0, 2.0)
 GALAXY_LISTED = 0.3
 GALAXY_CORE = (0.5, 2.0)
-GALAXY_MORE_SHARE = 0.5
+GALAXY_MORE_SHARE = 0.0
 GALAXY_MORE = (1, 2)
 GALAXY_MORE_SPREAD = (0.3, 1.5)
 GALAXY_MORE_FAINTER = (0.0, 3.0)
