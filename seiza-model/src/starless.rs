@@ -23,6 +23,13 @@
 //! image, the stars (their cores and wings, with their photon noise, and the
 //! halos' share that leaves with them), the diffraction spikes, and the
 //! galaxies moved out of the starless image.
+//!
+//! Stars only add light, so the starless image is never brighter than the
+//! image by more than `ADDED_NOISE` (4) times the noise map at a pixel: what a
+//! network gives over that is taken off its galaxies first, then off the
+//! rest of the starless image. A model that keeps a star's light as a
+//! galaxy's, or makes more, then leaves the star where it was instead of
+//! drawing a brighter blob there.
 
 use crate::backend::{Backend, BackendOptions, CoreMlUnits, Precision, runtime};
 use crate::bundle::{
@@ -337,6 +344,12 @@ impl TilePlanes for NetworkPlanes<'_> {
     }
 }
 
+/// The most the starless image may hold over the image at a pixel, in units
+/// of the noise map there: a starless image keeps the image's own noise where
+/// no star is, and differs from it by about the noise where a star was taken
+/// out, so only light a network added reaches this far.
+pub(crate) const ADDED_NOISE: f32 = 4.0;
+
 /// One channel's layers as the network gives them, each `width` × `height`:
 /// the starless image, then each layer the model gives, in the card's order,
 /// in one buffer; and the stars' cores and wings, what is left. A layer the
@@ -370,10 +383,13 @@ impl Layers {
 /// The network's blended output for one channel, `outputs` planes one after
 /// the other, taken back to the image's units in place: the starless image
 /// released from its compressed `baseline`, each of `layers` released about
-/// zero, and the stars what the image holds beyond the starless image, the
-/// halos and the spikes. Every layer is NaN where the image is not finite.
+/// zero, the starless image held to the image and [`ADDED_NOISE`] times its
+/// noise map `sigma` (`held_to_image`), and the stars what the image holds
+/// beyond the starless image, the halos and the spikes. Every layer is NaN
+/// where the image is not finite.
 pub(crate) fn released_layers(
     plane: &[f32],
+    sigma: &[f32],
     baseline: &[f32],
     mut output: Vec<f32>,
     layers: &[StarlessLayer],
@@ -390,6 +406,11 @@ pub(crate) fn released_layers(
         });
     rest.par_iter_mut()
         .for_each(|value| *value = reading.released(*value, 0.0));
+    let galaxies = layers
+        .iter()
+        .position(|&each| each == StarlessLayer::Galaxies)
+        .map(|index| &mut rest[index * pixels..(index + 1) * pixels]);
+    held_to_image(plane, sigma, reading.scale, starless, galaxies);
     let found = Layers {
         pixels,
         released: output,
@@ -424,6 +445,47 @@ pub(crate) fn released_layers(
             });
     }
     found
+}
+
+/// Hold `starless` to `plane` and [`ADDED_NOISE`] times its noise map
+/// `sigma` (`scale` where the map has no positive value), in place. What it
+/// holds over that is taken off the positive part of `galaxies`, the
+/// starless image's galaxies, first, and the rest off the starless image
+/// alone; a pixel the image does not cover is left as it is.
+pub(crate) fn held_to_image(
+    plane: &[f32],
+    sigma: &[f32],
+    scale: f32,
+    starless: &mut [f32],
+    galaxies: Option<&mut [f32]>,
+) {
+    let over = |index: usize, value: f32| {
+        let noise = match sigma[index] {
+            noise if noise.is_finite() && noise > 0.0 => noise,
+            _ => scale,
+        };
+        let most = plane[index] + ADDED_NOISE * noise;
+        if plane[index].is_finite() && value > most {
+            value - most
+        } else {
+            0.0
+        }
+    };
+    match galaxies {
+        Some(galaxies) => starless
+            .par_iter_mut()
+            .zip(galaxies.par_iter_mut())
+            .enumerate()
+            .for_each(|(index, (value, galaxy))| {
+                let excess = over(index, *value);
+                *value -= excess;
+                *galaxy -= excess.min(galaxy.max(0.0));
+            }),
+        None => starless
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(index, value)| *value -= over(index, *value)),
+    }
 }
 
 /// What one channel was read by.
@@ -888,12 +950,19 @@ pub(crate) fn starless_plane(
             &mut |done, tiles| report(done, tiles),
         )?
     };
-    drop((places, reach, sigma));
+    drop((places, reach));
     let baseline: &[f32] = match (starless.baseline, fit) {
         (InputPlane::FitStarless, Some(fit)) => &fit.starless,
         _ => &plane,
     };
-    let layers = released_layers(&plane, baseline, blended, &starless.layers, &reading);
+    let layers = released_layers(
+        &plane,
+        &sigma,
+        baseline,
+        blended,
+        &starless.layers,
+        &reading,
+    );
     Ok((
         layers,
         StarlessChannel {
@@ -1170,6 +1239,33 @@ mod tests {
         assert_eq!(plane.iter().filter(|&&value| value > 0.0).count(), 3);
         assert_eq!(stars_on(&stars, 5, 4), 4);
         assert!(star_places(&[], 3, 3).iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn the_starless_image_is_held_to_the_image_and_its_noise_off_its_galaxies_first() {
+        let plane = [1.0, 1.0, f32::NAN, 1.0, 1.0];
+        // The noise map, read as the median `scale` where it has no positive
+        // value.
+        let sigma = [0.1, 0.1, 0.1, f32::NAN, 0.1];
+        let mut starless = [1.2, 2.0, 5.0, 2.0, 1.6];
+        let mut galaxies = [0.0, 0.5, 1.0, 2.0, -0.3];
+        held_to_image(&plane, &sigma, 0.2, &mut starless, Some(&mut galaxies));
+        // Within four times the noise, and where the image is not finite,
+        // nothing moves; over it, the excess leaves the galaxies' positive
+        // part first.
+        let close = |found: &[f32], expected: &[f32]| {
+            for (index, (&found, &expected)) in found.iter().zip(expected).enumerate() {
+                assert!(
+                    (found - expected).abs() < 1e-6,
+                    "{index}: {found} against {expected}"
+                );
+            }
+        };
+        close(&starless, &[1.2, 1.4, 5.0, 1.8, 1.4]);
+        close(&galaxies, &[0.0, 0.0, 1.0, 1.8, -0.3]);
+        let mut alone = [1.2, 2.0, 5.0, 2.0, 1.6];
+        held_to_image(&plane, &sigma, 0.2, &mut alone, None);
+        close(&alone, &[1.2, 1.4, 5.0, 1.8, 1.4]);
     }
 
     #[test]

@@ -115,6 +115,9 @@ LAYER_WEIGHT = 1.0
 # The galaxies' layer: their light within the starless image, the
 # network's last plane after `LAYERS`.
 GALAXY = "galaxies"
+# The most a starless image may hold over its image at a pixel, in units of
+# the noise map there, as the runtime holds it (`held_to_image`).
+ADDED_NOISE = 4.0
 # A plane read from the points plane: 1 wherever a star is marked.
 MARKS = "marks"
 # A plane read from the fit's stars, which tells a pixel how much starlight
@@ -655,7 +658,7 @@ def starless(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Se
 
 def layers(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Settings,
            where: torch.device | None = None, level: float | None = None,
-           scale: float | None = None) -> dict[str, np.ndarray]:
+           scale: float | None = None, held: bool = False) -> dict[str, np.ndarray]:
     """A window's layers from a trained `model`, which add back to its input:
     the starless image, the halos and rings, the diffraction spikes (both
     none from a run without `layers`), and the stars' cores and wings
@@ -664,7 +667,9 @@ def layers(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Sett
     `galaxies`). Read about the window's own level and noise, or those given
     (`network_reads`). A run with `reach` reads the planes' `reach` plane,
     which a tile cut from a whole image takes from the whole image's
-    (`reach_plane`), or else one made from the window's own fit."""
+    (`reach_plane`), or else one made from the window's own fit. `held`
+    holds the starless image to the input as the runtime does
+    (`held_to_image`)."""
     where = where or next(model.parameters()).device
     read, level, scale = network_reads(planes, settings.way, level, scale, marks=settings.marks,
                                        compressed_noise=settings.compressed_noise, reach=settings.reach)
@@ -676,8 +681,29 @@ def layers(model: torch.nn.Module, planes: dict[str, np.ndarray], settings: Sett
         channel = 1 + settings.channels.index(name) if name in settings.channels else None
         found[name] = (released(out[channel], 0.0, scale) if channel is not None
                        else np.zeros_like(found["starless"]))
+    if held:
+        found = held_to_image(found, planes["input"], planes["noise"])
     found["stars"] = (planes["input"] - found["starless"] - sum(found[name] for name in LAYERS)).astype(np.float32)
     return found
+
+
+def held_to_image(found: dict[str, np.ndarray], image: np.ndarray, noise: np.ndarray) -> dict[str, np.ndarray]:
+    """`layers`' starless image held to `image` and `ADDED_NOISE` times its
+    noise map `noise` (the map's median where it has no positive value), as
+    the runtime holds it: stars only add light. What it holds over that comes
+    off the galaxies' positive part first, then off the starless image
+    alone; a pixel the image does not cover is left as it is."""
+    finite = np.isfinite(noise) & (noise > 0)
+    scale = float(np.median(np.where(np.isfinite(noise), noise, 0.0)))
+    most = image + ADDED_NOISE * np.where(finite, noise, scale)
+    with np.errstate(invalid="ignore"):
+        excess = np.where(np.isfinite(image) & (found["starless"] > most), found["starless"] - most, 0.0)
+    held = dict(found)
+    held["starless"] = (found["starless"] - excess).astype(np.float32)
+    if GALAXY in found:
+        galaxies = found[GALAXY]
+        held[GALAXY] = (galaxies - np.minimum(excess, np.maximum(galaxies, 0.0))).astype(np.float32)
+    return held
 
 
 def kept(found: dict[str, np.ndarray], halo_kept: float, galaxy_kept: float = 1.0) -> dict[str, np.ndarray]:

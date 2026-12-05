@@ -611,3 +611,17 @@ def test_the_galaxies_kept_read_the_truth_as_all_and_its_sky_as_none(small_bank)
     kept_none = sm.measures(planes["starless"] - planes[sm.GALAXY], planes)["galaxies_kept"]
     assert kept_none == pytest.approx(0.0, abs=1e-3)
     assert sm.measures(planes["starless"], planes)["real_galaxies_rms"] is None
+
+
+def test_the_starless_image_is_held_to_the_image_and_its_noise_off_its_galaxies_first():
+    # As seiza-model's own case: the noise map's median (here 0.1) stands
+    # in where it has no positive value.
+    image = np.array([1.0, 1.0, np.nan, 1.0, 1.0], dtype=np.float32)
+    noise = np.array([0.1, 0.1, 0.1, np.nan, 0.1], dtype=np.float32)
+    found = {"starless": np.array([1.2, 2.0, 5.0, 2.0, 1.6], dtype=np.float32),
+             sm.GALAXY: np.array([0.0, 0.5, 1.0, 2.0, -0.3], dtype=np.float32)}
+    held = sm.held_to_image(found, image, noise)
+    np.testing.assert_allclose(held["starless"], [1.2, 1.4, 5.0, 1.4, 1.4], atol=1e-6)
+    np.testing.assert_allclose(held[sm.GALAXY], [0.0, 0.0, 1.0, 1.4, -0.3], atol=1e-6)
+    alone = sm.held_to_image({"starless": found["starless"]}, image, noise)
+    np.testing.assert_allclose(alone["starless"], [1.2, 1.4, 5.0, 1.4, 1.4], atol=1e-6)
