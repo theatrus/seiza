@@ -1643,6 +1643,31 @@ add back to the input within .002 of the noise everywhere.
   holes in the clean-sky pass, are left by both ways, more so by the
   runtime; and the galaxy above.
 
+### Twentieth run: the version 12 banks (2026-12-04)
+
+Rather than change the runtime's marks, the banks now fit a composite as
+the runtime fits an image (bank version 12, `starless_bank.fitted`): its
+catalogue stars and the detector's, a first fit at the listed places, the
+stars it shows taken, refined by the first fit's flux. The points plane
+comes from the stars taken. Half the listed galaxy nuclei carry one or
+two more sources, 0.3 to 1.5 FWHM out and up to 3 magnitudes fainter, as a
+catalogue splits a nucleus into stars.
+
+- **Cut with seiza 0.61 on the training machine.** The plain version 11
+  validation bank cut there matches the one cut before window for window
+  (fit differences up to .003 of the noise). The sharpened one matches
+  except in its sharpened windows, whose sharpening differs a little
+  between the machines: in those 217 of 560 windows the 99.9th percentile
+  of the difference is .05 of the noise in the input (median over windows)
+  and .009 in the starless goal, and under one pixel in 1,000 differs by
+  more than a tenth of the noise.
+- **The banks.** Plain: train 8,028 windows of 512 products, validation
+  560 of 140, none dropped. Sharpened: train 7,948 windows (3,950
+  sharpened), validation 560 (240), with 6 train products dropped whose
+  sharpened image left too few isolated stars for a PSF field.
+- **X40** is X38's recipe (structure weight 10, no galaxy share, 160,000
+  steps, width 32) on them, the plain and sharpened train banks together.
+
 ### Galaxies
 
 A galaxy is not a star. Small ones look like stars, and a large one's
