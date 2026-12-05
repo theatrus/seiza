@@ -59,7 +59,8 @@ hour, in which the comet moved 180 pixels. On the stars the comet smears and
 its colours part, since the filters were taken in turn. On the comet its tail
 streamers show, and what is left of the stars is a row of dashes. The third
 is `seiza color comet`: the second with its dashes removed, plus the stars of
-the first, joined while linear. StarXTerminator splits the stars from both.*
+the first, joined while linear, then colour-calibrated against 414 Gaia
+stars. StarXTerminator splits the stars from both.*
 
 ```sh
 seiza stack R/*.fits -o comet-R.fits --reintegrate --comet "C/2025 A6"
@@ -68,6 +69,7 @@ seiza stack G/*.fits -o comet-G.fits --reintegrate --comet "C/2025 A6" \
 seiza color rgb --no-register --normalization none \
   --red comet-R.fits --green comet-G.fits --blue comet-B.fits -o comet.fits
 seiza color comet --comet comet.fits --stars stars.fits -o picture.fits
+seiza color-calibrate picture.fits -o calibrated.fits --display picture.jpg
 ```
 
 For panels registered by a host, registered-frame integration accepts panel

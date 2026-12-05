@@ -913,7 +913,8 @@ fn stack(options: StackArgs) -> Result<()> {
     if options.comet.is_set() && expand {
         anyhow::bail!("a comet stack cannot expand its canvas; choose another --reference");
     }
-    stack_options.comet = options.comet.track(&reference, &reference_path)?;
+    let (comet_track, comet_wcs) = options.comet.track(&reference, &reference_path)?.unzip();
+    stack_options.comet = comet_track;
     // Where the track has the nucleus in the reference.
     let comet_nucleus = stack_options
         .comet
@@ -1283,7 +1284,17 @@ fn stack(options: StackArgs) -> Result<()> {
     if let Some(path) = &options.save_canvas {
         stacker.save_context(path)?;
     }
-    let reference_headers = stacker.reference_headers().to_vec();
+    let mut reference_headers = stacker.reference_headers().to_vec();
+    // A reference with no plate solution takes the one that placed the
+    // comet, so the stack can go on to colour calibration.
+    let solved = |headers: &[(String, seiza_fits::HeaderValue)]| {
+        headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("CRVAL1"))
+    };
+    if let Some(wcs) = comet_wcs.flatten().filter(|_| !solved(&reference_headers)) {
+        reference_headers.extend(crate::comet::wcs_cards(&wcs));
+    }
     let stacked_comet =
         comet_nucleus.map(|nucleus| crate::comet::StackedComet::of(nucleus, &comet_frames));
     // Read before reintegration drops the stacker: the live pass recorded it.

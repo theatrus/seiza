@@ -899,7 +899,9 @@ A comet stack written as FITS records where the comet is: `CMTNUCX` and
 `CMTNUCY` give the nucleus, and `CMTPTHX1`, `CMTPTHY1`, `CMTPTHX2` and
 `CMTPTHY2` the ends of the line it drew among the stars while the frames were
 taken, all in pixels counted from 0. `seiza color rgb --no-register` carries
-them into its picture, with a path through all three channels'.
+them into its picture, with a path through all three channels'. A reference
+frame that came with no plate solution leaves the stack the one that placed
+the comet, so the picture can go on to `seiza color-calibrate`.
 
 ### A comet over its star field
 
@@ -914,7 +916,9 @@ seiza color comet --comet comet.fits --stars stars.fits --output picture.fits
 StarXTerminator (`rc-astro` on `PATH`, or the path in `SEIZA_RC_ASTRO`)
 removes what is left of the stars from the comet stack and takes the stars out
 of the star stack. The picture is the starless comet plus those stars, still
-linear, for `seiza stretch`. The stars lie where the reference frame has them
+linear, for `seiza color-calibrate`, which measures its stars against Gaia and
+so sets the colour of comet and stars alike, and for `seiza stretch`. The
+stars lie where the reference frame has them
 and so does the comet, so it shows the sky at that frame's time.
 
 Two places get special care. Within `--head-radius` pixels of the nucleus the

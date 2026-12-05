@@ -56,12 +56,13 @@ impl CometArgs {
     }
 
     /// The comet's track on the grid of `reference`, read from
-    /// `reference_path`; `None` when the stack is not on a comet.
+    /// `reference_path`, and the plate solution that placed it, when there
+    /// was one; `None` when the stack is not on a comet.
     pub(crate) fn track(
         &self,
         reference: &FitsFrame,
         reference_path: &Path,
-    ) -> Result<Option<CometTrack>> {
+    ) -> Result<Option<(CometTrack, Option<seiza::Wcs>)>> {
         if !self.is_set() {
             return Ok(None);
         }
@@ -81,11 +82,10 @@ impl CometArgs {
                 "comet      {:+.2}, {:+.2} px/hour from {x:.1}, {y:.1}",
                 rate[0], rate[1]
             );
-            return Ok(Some(CometTrack::from_rate(
-                CometPosition { julian_date, x, y },
-                rate[0],
-                rate[1],
-            )?));
+            return Ok(Some((
+                CometTrack::from_rate(CometPosition { julian_date, x, y }, rate[0], rate[1])?,
+                None,
+            )));
         }
         let name = self.comet.as_deref().expect("a name or a rate is set");
         let catalog_path = crate::with_data_flag_hint(seiza::data_paths::minor_bodies(
@@ -135,10 +135,11 @@ impl CometArgs {
                 None => "Earth's centre".into(),
             }
         );
-        Ok(Some(match marked {
+        let track = match marked {
             Some(nucleus) => track.anchored_at(julian_date, nucleus),
             None => track,
-        }))
+        };
+        Ok(Some((track, Some(solved.solution.wcs))))
     }
 }
 
@@ -309,6 +310,23 @@ impl StackedComet {
             path: [(values[2], values[3]), (values[4], values[5])],
         })
     }
+}
+
+/// The header cards of `wcs`, for a stack whose reference frame came with
+/// no plate solution: `seiza color-calibrate` needs one.
+pub(crate) fn wcs_cards(wcs: &seiza::Wcs) -> Vec<(String, seiza_fits::HeaderValue)> {
+    use seiza::wcs::FitsCardValue;
+    wcs.fits_header_cards()
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                FitsCardValue::Text(text) => seiza_fits::HeaderValue::String(text.into()),
+                FitsCardValue::Integer(integer) => seiza_fits::HeaderValue::Integer(integer.into()),
+                FitsCardValue::Number(number) => seiza_fits::HeaderValue::Float(number),
+            };
+            (key, value)
+        })
+        .collect()
 }
 
 /// The two of `points` that lie farthest apart; twice the one when there
