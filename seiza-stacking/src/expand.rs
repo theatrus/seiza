@@ -1804,6 +1804,7 @@ impl Plan {
                     crate::image::Placed::whole(incoming),
                     &paired_stars(&panel_stars, landed, tolerance),
                     PANEL_PHOTOMETRY_STARS,
+                    (0, 0),
                 )
             })
             .unwrap_or_else(|| vec![1.0; incoming.channels])

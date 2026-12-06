@@ -229,6 +229,17 @@ class Overscan(TypedDict):
     bias: NotRequired[list[SensorRegion]]
     level: NotRequired[Literal["frame", "row", "column"]]
 
+class CometPosition(TypedDict):
+    # Where a comet's nucleus lies on the reference's grid at one moment:
+    # a Julian date in UTC, and the sensor's pixels.
+    julian_date: float
+    x: float
+    y: float
+
+class CometTrack(TypedDict):
+    # A comet's path across the reference: two positions or more.
+    positions: list[CometPosition]
+
 class SpectralPassband(TypedDict):
     # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
     filter: str | Sequence[tuple[float, float]]
@@ -259,6 +270,8 @@ class SpectralModel(TypedDict):
 _calibration_exports = [
     'SensorRegion',
     'Overscan',
+    'CometPosition',
+    'CometTrack',
     'SpectralPassband',
     'XpSpectrum',
     'SpectralModel',

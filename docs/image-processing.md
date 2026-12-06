@@ -46,6 +46,32 @@ Rust, Python, and C hosts use the incremental `LiveStacker` engine. Save a
 rejection history intact. Rust hosts can use `SkyOrientationPlan` to reproject
 a solved stack onto a north-up, east-left grid and obtain the updated FITS WCS.
 
+`seiza stack --comet NAME` stacks on a comet: each frame is registered on the
+stars, then moved by the comet's motion since the reference frame, worked out
+from its orbit, the plate solution and each frame's time.
+
+| Stacked on the stars | Stacked on the comet | Comet over the star field |
+| --- | --- | --- |
+| ![Comet Lemmon smeared and split by colour](images/stacking/comet-lemmon-on-stars.jpg) | ![Comet Lemmon sharp, with star trails](images/stacking/comet-lemmon-on-comet.jpg) | ![Comet Lemmon over round stars](images/stacking/comet-lemmon-composite.jpg) |
+
+*C/2025 A6 (Lemmon), 110 raw 30-second red, green and blue frames over an
+hour, in which the comet moved 180 pixels. On the stars the comet smears and
+its colours part, since the filters were taken in turn. On the comet its tail
+streamers show, and what is left of the stars is a row of dashes. The third
+is `seiza color comet`: the second with its dashes removed, plus the stars of
+the first, joined while linear, then colour-calibrated against 414 Gaia
+stars. StarXTerminator splits the stars from both.*
+
+```sh
+seiza stack R/*.fits -o comet-R.fits --reintegrate --comet "C/2025 A6"
+seiza stack G/*.fits -o comet-G.fits --reintegrate --comet "C/2025 A6" \
+  --reference-image R/first.fits      # and blue; then all three without --comet
+seiza color rgb --no-register --normalization none \
+  --red comet-R.fits --green comet-G.fits --blue comet-B.fits -o comet.fits
+seiza color comet --comet comet.fits --stars stars.fits -o picture.fits
+seiza color-calibrate picture.fits -o calibrated.fits --display picture.jpg
+```
+
 For panels registered by a host, registered-frame integration accepts panel
 IDs to match backgrounds and taper remaining differences across their
 overlaps. It retains the shared diffuse sky, full-resolution star detail and

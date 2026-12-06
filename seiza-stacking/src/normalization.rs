@@ -1971,11 +1971,27 @@ fn check_mask(mask: Option<&BackgroundMask>, width: usize, height: usize) -> Res
 ///
 /// `photometry` is the reference's [`ReferencePhotometry`], which a stack
 /// measures once rather than for every frame.
+#[cfg(test)]
 pub(crate) fn photometric_gains(
     reference: &LinearImage,
     photometry: &ReferencePhotometry,
     source: Placed<'_>,
     stars: &[(f64, f64)],
+) -> Option<Vec<f32>> {
+    photometric_gains_offset(reference, photometry, source, stars, (0, 0))
+}
+
+/// [`photometric_gains`] of a `source` whose stars lie `offset` whole pixels
+/// from where the reference's do: a frame of a comet stack, moved by the
+/// comet's motion after its stars were registered. An aperture holds nearly
+/// all of a star's light, so the part of a pixel the offset leaves out does
+/// not move the gain.
+pub(crate) fn photometric_gains_offset(
+    reference: &LinearImage,
+    photometry: &ReferencePhotometry,
+    source: Placed<'_>,
+    stars: &[(f64, f64)],
+    offset: (isize, isize),
 ) -> Option<Vec<f32>> {
     photometric_gains_with(
         reference,
@@ -1983,6 +1999,7 @@ pub(crate) fn photometric_gains(
         source,
         stars,
         PHOTOMETRY_MINIMUM_STARS,
+        offset,
     )
 }
 
@@ -2004,6 +2021,7 @@ pub(crate) fn photometric_gains_from(
         source,
         stars,
         minimum,
+        (0, 0),
     )
 }
 
@@ -2027,13 +2045,15 @@ fn photometric_ceilings(reference: &LinearImage) -> Vec<f32> {
 }
 
 /// [`photometric_gains_from`] given the reference's
-/// [`ReferencePhotometry`].
+/// [`ReferencePhotometry`], reading the source `offset` pixels from each
+/// reference pixel.
 pub(crate) fn photometric_gains_with(
     reference: &LinearImage,
     photometry: &ReferencePhotometry,
     source: Placed<'_>,
     stars: &[(f64, f64)],
     minimum: usize,
+    offset: (isize, isize),
 ) -> Option<Vec<f32>> {
     let channels = reference.channels;
     if !source.matches(reference) || photometry.ceilings.len() != channels {
@@ -2048,7 +2068,13 @@ pub(crate) fn photometric_gains_with(
             let ceiling = photometry.ceilings[channel];
             let reference_at =
                 |x: usize, y: usize| reference.data[(y * grid.0 + x) * channels + channel];
-            let source_at = |x: usize, y: usize| source.at(x, y, channel);
+            let source_at = |x: usize, y: usize| match (
+                x.checked_add_signed(offset.0),
+                y.checked_add_signed(offset.1),
+            ) {
+                (Some(x), Some(y)) if x < grid.0 && y < grid.1 => source.at(x, y, channel),
+                _ => f32::NAN,
+            };
             let saturated = |x: usize, y: usize| reference_at(x, y) >= 0.85 * ceiling;
             let reference_width = widths[channel];
             let source_width = image_width(

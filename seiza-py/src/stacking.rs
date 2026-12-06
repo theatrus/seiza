@@ -411,7 +411,8 @@ impl PyStackOptions {
         gpu=None,
         interpolation="bilinear",
         track_clipping=true,
-        match_mosaic_backgrounds=false
+        match_mosaic_backgrounds=false,
+        comet=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -449,6 +450,7 @@ impl PyStackOptions {
         interpolation: &str,
         track_clipping: bool,
         match_mosaic_backgrounds: bool,
+        comet: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let interpolation = match interpolation {
             "bilinear" => seiza_stacking::Interpolation::Bilinear,
@@ -530,6 +532,11 @@ impl PyStackOptions {
             defects: defects.map(|defects| defects.inner.clone()),
             track_clipping,
             match_mosaic_backgrounds,
+            comet: comet
+                .as_ref()
+                .filter(|value| !value.is_none())
+                .map(|value| crate::convert::from_python(value, "comet"))
+                .transpose()?,
             ..StackOptions::default()
         };
         inner.registration.detection_sigma = detection_sigma;
@@ -571,6 +578,18 @@ impl PyStackOptions {
     #[getter]
     fn track_clipping(&self) -> bool {
         self.inner.track_clipping
+    }
+
+    /// The comet track the stack follows, as a mapping with ``positions``
+    /// (each a ``julian_date``, ``x`` and ``y`` on the reference's grid), or
+    /// ``None`` for a stack on the stars.
+    #[getter]
+    fn comet<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.inner
+            .comet
+            .as_ref()
+            .map(|comet| crate::convert::to_python(py, comet))
+            .transpose()
     }
 
     /// Whether expanded-canvas replays match panel backgrounds. Disabled
@@ -759,6 +778,14 @@ pub(crate) struct PyFrameDisposition {
     /// Each channel's weight in the stack mean; empty under equal weighting.
     #[pyo3(get)]
     weight: Option<Vec<f32>>,
+    /// How far a comet stack moved the frame after registering its stars,
+    /// in the sensor's pixels; ``None`` unless the stack is on a comet.
+    #[pyo3(get)]
+    comet_shift: Option<(f64, f64)>,
+    /// Where the frame's nucleus then lay, less where the reference's does;
+    /// ``None`` when either could not be measured.
+    #[pyo3(get)]
+    comet_nucleus_offset: Option<(f64, f64)>,
     /// The frame's mapping onto the reference grid, for the `mapping` getter
     /// and `resample`.
     frame_mapping: Option<seiza_stacking::RegisteredFrameMapping>,
@@ -787,6 +814,8 @@ impl PyFrameDisposition {
                 frame_mapping: Some(*diagnostics.mapping),
                 noise: Some(diagnostics.noise),
                 weight: Some(diagnostics.weight),
+                comet_shift: diagnostics.comet.map(|comet| comet.shift),
+                comet_nucleus_offset: diagnostics.comet.and_then(|comet| comet.nucleus_offset),
             },
             FrameDisposition::Rejected(reason) => Self {
                 source,
@@ -807,6 +836,8 @@ impl PyFrameDisposition {
                 rejected_samples: None,
                 noise: None,
                 weight: None,
+                comet_shift: None,
+                comet_nucleus_offset: None,
                 frame_mapping: None,
             },
         }
@@ -835,6 +866,8 @@ impl PyFrameDisposition {
             rejected_samples: None,
             noise: None,
             weight: None,
+            comet_shift: None,
+            comet_nucleus_offset: None,
             frame_mapping: None,
         }
     }
@@ -4299,6 +4332,22 @@ fn resample_affine<'py>(
     crate::arrays::into_image_array(py, resampled)
 }
 
+/// The centre of a comet's coma in ``image`` within ``radius`` pixels of
+/// ``(x, y)``, as ``(x, y)`` in pixels: its nucleus, as nearly as an image
+/// shows one. ``None`` when no peak stands above the sky there.
+#[pyfunction]
+#[pyo3(signature = (image, x, y, radius))]
+fn locate_nucleus(
+    py: Python<'_>,
+    image: PyReadonlyArrayDyn<'_, f32>,
+    x: f64,
+    y: f64,
+    radius: f64,
+) -> PyResult<Option<(f64, f64)>> {
+    let image = linear_image(image)?;
+    Ok(py.detach(|| seiza_stacking::locate_nucleus(&image, (x, y), radius)))
+}
+
 #[pyfunction]
 #[pyo3(signature = (image, reference, *, mask=None, bin=None, clip_sigma=3.0))]
 fn match_linear(
@@ -4373,6 +4422,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(noise_at_scale, module)?)?;
     module.add_class::<PyChannelMatch>()?;
     module.add_function(wrap_pyfunction!(match_linear, module)?)?;
+    module.add_function(wrap_pyfunction!(locate_nucleus, module)?)?;
     module.add_function(wrap_pyfunction!(reproject, module)?)?;
     module.add_function(wrap_pyfunction!(resample_affine, module)?)?;
     module.add_function(wrap_pyfunction!(stack_fits, module)?)?;

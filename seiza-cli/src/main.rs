@@ -23,6 +23,7 @@ mod build_data;
 mod build_distances;
 mod color;
 mod color_calibrate;
+mod comet;
 mod common;
 mod continuum;
 mod deconvolution;

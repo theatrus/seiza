@@ -893,3 +893,61 @@ const UNMIX_LINES: &[f64] = &[
     9.8396002e2,
     1.0092820e3,
 ];
+
+#[test]
+fn a_comet_composite_keeps_its_output() {
+    // A coma over a sloping sky, a starless image a little below it, and a
+    // star layer that climbs along x.
+    let (width, height) = (48, 32);
+    let pixels = || (0..width * height).map(|at| ((at % width) as f32, (at / width) as f32));
+    let image = |data: Vec<f32>| LinearImage::new(width, height, 1, data).unwrap();
+    let comet = image(
+        pixels()
+            .map(|(x, y)| 100.0 + 0.5 * x + 400.0 / (1.0 + (x - 34.0).hypot(y - 16.0)))
+            .collect(),
+    );
+    let starless = image(comet.data.iter().map(|value| 0.9 * value).collect());
+    let stars = image(pixels().map(|(x, y)| 2.0 * x + y).collect());
+    let layers = seiza_compose::CometLayers {
+        nucleus: (34.0, 16.0),
+        path: vec![(8.0, 10.0), (14.0, 20.0)],
+        head_radius: 6.0,
+        path_radius: 4.0,
+    };
+    let picture = seiza_compose::compose_comet(&comet, &starless, &stars, &layers).unwrap();
+    let summary: Vec<f64> = [16, 12]
+        .into_iter()
+        .flat_map(|y| (0..width).step_by(4).map(move |x| y * width + x))
+        .map(|at| f64::from(picture.data[at]))
+        .collect();
+    check(
+        "COMET_COMPOSITE",
+        &summary,
+        &[
+            1.1628571e2,
+            1.2741290e2,
+            1.0693333e2,
+            1.1105217e2,
+            1.1614736e2,
+            1.7900000e2,
+            1.9752727e2,
+            2.4314285e2,
+            3.2933331e2,
+            3.3933331e2,
+            2.7314285e2,
+            2.4652727e2,
+            1.1221726e2,
+            1.0613174e2,
+            1.0678396e2,
+            1.1081051e2,
+            1.5882948e2,
+            1.7413591e2,
+            1.9138539e2,
+            2.2490015e2,
+            2.6509760e2,
+            2.7509760e2,
+            2.5468573e2,
+            2.4038539e2,
+        ],
+    );
+}

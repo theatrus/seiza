@@ -994,6 +994,53 @@ not serialized when unset, so existing fingerprints and contexts are
 unchanged. Masters from other software must already be trimmed to the same
 optical area.
 
+### Comet stacks
+
+A comet moves against the stars, so a stack on the stars smears it. Set
+`StackOptions::comet` to a `CometTrack` and each frame is registered on the
+stars as before, then moved by the comet's motion since the reference frame.
+The comet holds still, the stars trail, and `LiveStacker::reintegrate` rejects
+most of each trail. The moved registration is what the frame's mapping
+records, so replays, drizzle and saved contexts follow the comet with no more
+work.
+
+A `CometTrack` is a list of `CometPosition`s: the nucleus on the reference
+frame's grid, in sensor pixels, at moments given as Julian dates in UTC.
+Between positions the comet moves in a straight line; beyond the ends it keeps
+the nearest pair's rate. Only differences count, so a track that is off by the
+same amount everywhere stacks as well as a true one. There are three ways to
+make one:
+
+- `CometTrack::from_ephemeris` works out the positions from a
+  `seiza::minor_bodies::MinorBody`'s orbit and the reference frame's plate
+  solution. Pass an `ObservingSite` (`ObservingSite::from_headers` reads
+  `SITELAT`, `SITELONG` and `SITEELEV`): a near comet's parallax across the
+  Earth's width is worth a third of a pixel in an hour at 2.6 arcseconds a
+  pixel.
+- `CometTrack::from_rate` takes one position and a rate in pixels an hour.
+- `CometTrack::new` takes positions marked by hand, two or more.
+  `locate_nucleus` finds the centre of the coma near a rough position.
+
+Each frame's time is the middle of its exposure: `DATE-AVG`, or `DATE-OBS`
+(or `DATE-BEG`) plus half the exposure. The reference and every frame need one,
+so `push_linear` refuses a comet stack's frames.
+
+An accepted frame reports `FrameDiagnostics::comet`: the shift applied and,
+when the nucleus could be found, how far it then lay from the reference's. A
+track that fits leaves offsets that do not grow with the shift. A steady offset
+is not a fault of the track: with a separate reference image
+(`LiveStacker::with_reference_image`), which is how the filters of one session
+share a grid, a filter's coma can lie a pixel from where another's does.
+
+An expanding canvas refuses a track. A full-resolution reintegration of a
+binned comet stack keeps each frame's first registration and does not refine
+it. Star trails that stay on the same pixels through many frames, as with a
+slow comet or a short session, survive rejection; `RcAstroCli::process_image`
+with StarXTerminator removes them, and `seiza_compose::compose_comet` then
+puts the starless comet under the stars of a stack made on the stars. The
+option is not serialized when unset, so existing fingerprints and contexts are
+unchanged.
+
 Registration uses every retained detection for a bounded translation seed,
 complemented by bright-star triangles for rotation and scale. The expected
 center displacement is the larger of

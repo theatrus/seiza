@@ -34,6 +34,8 @@ enum ColorCommand {
     StarStretch(StarStretchArgs),
     /// Screen an already stretched RGB stars-only layer over a display nebula
     ScreenStarLayer(ScreenStarLayerArgs),
+    /// Put a comet stack over the star field of a stack made on the stars
+    Comet(crate::comet::CompositeArgs),
     /// Split a one-shot-color stack into red, green and blue channel stacks,
     /// or into the emission lines a dual-band filter passes
     Bands(crate::osc_bands::BandsArgs),
@@ -399,6 +401,7 @@ pub(crate) fn run(args: ColorArgs) -> Result<()> {
         ColorCommand::ScreenStars(args) => run_screen_stars(args),
         ColorCommand::StarStretch(args) => run_star_stretch(args),
         ColorCommand::ScreenStarLayer(args) => run_screen_star_layer(args),
+        ColorCommand::Comet(args) => crate::comet::composite(args),
         ColorCommand::Bands(args) => crate::osc_bands::run(args),
         ColorCommand::Rgb(args) => run_rgb(args),
         ColorCommand::Lrgb(args) => run_lrgb(args),
@@ -419,6 +422,17 @@ fn run_rgb(args: RgbArgs) -> Result<()> {
     let green = open(&args.green, "green")?;
     let blue = open(&args.blue, "blue")?;
     let registrar = args.common.registrar(&red.image)?;
+    // Comet stacks on one grid, left as they are, make a comet picture.
+    let comet = args
+        .common
+        .no_register
+        .then(|| {
+            crate::comet::StackedComet::joined(
+                &[&red.headers, &green.headers, &blue.headers]
+                    .map(|headers| crate::comet::StackedComet::from_headers(headers)),
+            )
+        })
+        .flatten();
     let green = args
         .common
         .align(registrar.as_ref(), green.image, &red.image, "green")?;
@@ -435,7 +449,13 @@ fn run_rgb(args: RgbArgs) -> Result<()> {
         RgbLuminance::Super => combine_super_rgb(&red.image, &green, &blue, &options)?,
     };
     report_crop(&composition);
-    write_outputs(&args.common, &composition, &red.headers, mode.label())
+    write_outputs(&args.common, &composition, &red.headers, mode.label())?;
+    let uncropped =
+        (composition.image.width, composition.image.height) == (red.image.width, red.image.height);
+    if let (Some(comet), Some(output), true) = (comet, args.common.output.as_deref(), uncropped) {
+        comet.write_into(output)?;
+    }
+    Ok(())
 }
 
 fn run_lrgb(args: LrgbArgs) -> Result<()> {

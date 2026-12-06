@@ -798,6 +798,25 @@ struct StackDiagnosticsResponse {
     noise: Vec<f32>,
     /// Each channel's weight in the stack mean; empty under equal weighting.
     weight: Vec<f32>,
+    /// How a comet stack placed the frame; absent unless the stack's options
+    /// carry a `comet` track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comet: Option<CometFrameResponse>,
+}
+
+/// A comet stack's placement of one frame, in the sensor's pixels.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CometFrameResponse {
+    /// How far the frame was moved after its stars were registered.
+    shift_x: f64,
+    shift_y: f64,
+    /// Where its nucleus then lay, less where the reference's does; absent
+    /// when either could not be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nucleus_offset_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nucleus_offset_y: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -2647,6 +2666,91 @@ pub unsafe extern "C" fn seiza_color_screen_rgb_star_layer(
         seiza_compose::screen_rgb_star_layer(&mut image, &stars, reduction)
             .map_err(color_request_error)?;
         samples.copy_from_slice(&image.data);
+        Ok(())
+    })
+    .is_some()
+}
+
+/// Puts a comet over its star field: the starless image of a stack made on
+/// the comet, plus the stars of a stack made on the stars, all linear and on
+/// one grid. `star_layer` holds the stars and nothing else: the star stack
+/// less its starless image, which StarXTerminator writes as its stars image
+/// for a linear input.
+///
+/// Within `head_radius` pixels of the nucleus (`nucleus_x`, `nucleus_y`) the
+/// comet stack's own pixels stand in for the starless ones, where a star
+/// removal tool takes parts of the coma for stars. Within `path_radius` of
+/// the line through `path`, `path_points` pairs of x and y giving where the
+/// nucleus lay among the stars while the frames were taken, the star layer
+/// is left out, since it holds pieces of the smeared comet there. Each
+/// eases over half its radius again. `path` may be null when `path_points`
+/// is 0.
+///
+/// `channels` is 1 or 3. Returns `false` and sets `error_out` on error,
+/// leaving `output` unchanged. `output` may alias an input.
+///
+/// # Safety
+/// The image buffers address `width * height * channels` floats; the inputs
+/// are readable and `output` writable. `path` must point to `2 *
+/// path_points` readable doubles unless `path_points` is 0. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_color_compose_comet(
+    comet: *const f32,
+    comet_starless: *const f32,
+    star_layer: *const f32,
+    output: *mut f32,
+    width: usize,
+    height: usize,
+    channels: usize,
+    nucleus_x: f64,
+    nucleus_y: f64,
+    path: *const f64,
+    path_points: usize,
+    head_radius: f64,
+    path_radius: f64,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let length = display_length(width, height, channels)?;
+        let image = |data: *const f32, role: &str| {
+            LinearImage::new(
+                width,
+                height,
+                channels,
+                unsafe { required_f32_slice(data, length, role)? }.to_vec(),
+            )
+            .map_err(color_request_error)
+        };
+        let comet = image(comet, "comet stack")?;
+        let comet_starless = image(comet_starless, "starless comet stack")?;
+        let star_layer = image(star_layer, "star layer")?;
+        let path = if path_points == 0 {
+            Vec::new()
+        } else if path.is_null() {
+            return Err("comet path is null".to_string());
+        } else {
+            let length = path_points
+                .checked_mul(2)
+                .ok_or_else(|| "comet path is too long".to_string())?;
+            unsafe { std::slice::from_raw_parts(path, length) }
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|point| (point[0], point[1]))
+                .collect()
+        };
+        let layers = seiza_compose::CometLayers {
+            nucleus: (nucleus_x, nucleus_y),
+            path,
+            head_radius,
+            path_radius,
+        };
+        let picture = seiza_compose::compose_comet(&comet, &comet_starless, &star_layer, &layers)
+            .map_err(color_request_error)?;
+        unsafe { required_f32_slice_mut(output, length, "comet composite output")? }
+            .copy_from_slice(&picture.data);
         Ok(())
     })
     .is_some()
@@ -5619,6 +5723,47 @@ struct ChannelMatchJson {
     gain_error: f64,
     blocks: usize,
     rejected: usize,
+}
+
+#[unsafe(no_mangle)]
+/// Finds the centre of a comet's coma in a linear image, within `radius`
+/// pixels of (`near_x`, `near_y`): its nucleus, as nearly as an image shows
+/// one. A host marks a comet with it, or checks a comet stack's track.
+///
+/// `channels` is 1 for mono or 3 for interleaved RGB. The peak is sought
+/// under a blur four pixels wide, which keeps a coma and flattens a star, so
+/// a star in the coma is passed over unless it outshines the coma several
+/// times over.
+///
+/// Returns owned JSON `{"x", "y"}` in the image's pixels, or `null` when no
+/// peak stands above the sky there. Free the result, or an `error_out`
+/// string, with [`seiza_string_free`].
+///
+/// # Safety
+/// `image` must point to `length` readable floats, `width * height *
+/// channels` of them. When non-null, `error_out` must point to writable
+/// storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_locate_nucleus_json(
+    image: *const f32,
+    length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    near_x: f64,
+    near_y: f64,
+    radius: f64,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let image =
+            unsafe { linear_image_from_ffi(image, length, width, height, channels, "image")? };
+        let nucleus = seiza_stacking::locate_nucleus(&image, (near_x, near_y), radius)
+            .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+        owned_json(&nucleus)
+    })
+    .unwrap_or(ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -10585,6 +10730,12 @@ fn stack_diagnostics_response(diagnostics: FrameDiagnostics) -> StackDiagnostics
         mapping: diagnostics.mapping,
         noise: diagnostics.noise,
         weight: diagnostics.weight,
+        comet: diagnostics.comet.map(|comet| CometFrameResponse {
+            shift_x: comet.shift.0,
+            shift_y: comet.shift.1,
+            nucleus_offset_x: comet.nucleus_offset.map(|offset| offset.0),
+            nucleus_offset_y: comet.nucleus_offset.map(|offset| offset.1),
+        }),
     }
 }
 
@@ -12639,6 +12790,53 @@ mod tests {
         for (actual, expected) in stars.iter().zip([0.027 / 1.026, 0.27 / 1.26, 1.0]) {
             assert!((f64::from(*actual) - expected).abs() < 1e-7);
         }
+        // A comet composite: the head keeps the comet stack, the path
+        // leaves out the stars, and elsewhere the stars are added.
+        let (comet, comet_starless, star_layer) = ([10.0_f32; 40], [4.0_f32; 40], [1.0_f32; 40]);
+        let mut picture = [0.0_f32; 40];
+        let path = [5.0_f64, 0.0];
+        assert!(unsafe {
+            seiza_color_compose_comet(
+                comet.as_ptr(),
+                comet_starless.as_ptr(),
+                star_layer.as_ptr(),
+                picture.as_mut_ptr(),
+                40,
+                1,
+                1,
+                35.0,
+                0.0,
+                path.as_ptr(),
+                1,
+                2.0,
+                2.0,
+                &mut error,
+            )
+        });
+        assert_eq!((picture[35], picture[5], picture[20]), (11.0, 4.0, 5.0));
+        assert!(!unsafe {
+            seiza_color_compose_comet(
+                comet.as_ptr(),
+                comet_starless.as_ptr(),
+                star_layer.as_ptr(),
+                picture.as_mut_ptr(),
+                40,
+                1,
+                1,
+                35.0,
+                0.0,
+                ptr::null(),
+                0,
+                -1.0,
+                2.0,
+                &mut error,
+            )
+        });
+        assert!(!error.is_null());
+        unsafe {
+            seiza_string_free(error);
+        }
+        error = ptr::null_mut();
         let mut nebula = [0.2; 3];
         assert!(unsafe {
             seiza_color_screen_rgb_star_layer(
@@ -18632,6 +18830,38 @@ mod tests {
                 )
             }
         };
+        // A coma on a flat sky is found where it lies; flat sky has none.
+        let coma = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as f64, (index / width) as f64);
+                let r = (x - 150.25).hypot(y - 120.5);
+                (100.0 + ((index * 7) % 5) as f64 + 400.0 / (1.0 + (r / 5.0).powi(2))) as f32
+            })
+            .collect::<Vec<_>>();
+        let locate = |near_x: f64, error: &mut *mut c_char| unsafe {
+            seiza_locate_nucleus_json(
+                coma.as_ptr(),
+                coma.len(),
+                width,
+                height,
+                1,
+                near_x,
+                118.0,
+                20.0,
+                error,
+            )
+        };
+        let nucleus = owned_json_value(locate(145.0, &mut error));
+        assert!(
+            (nucleus["x"].as_f64().unwrap() - 150.25).abs() < 0.2,
+            "{nucleus}"
+        );
+        assert!(
+            (nucleus["y"].as_f64().unwrap() - 120.5).abs() < 0.2,
+            "{nucleus}"
+        );
+        assert_eq!(owned_json_value(locate(40.0, &mut error)), Value::Null);
+
         let whole = owned_json_value(fit(&[], "{}", &mut error));
         assert!((whole[0]["gain"].as_f64().unwrap() - 2.0).abs() < 0.02);
         assert!((whole[0]["offset"].as_f64().unwrap() - 30.0).abs() < 1.0);

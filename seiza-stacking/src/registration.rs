@@ -873,6 +873,18 @@ pub struct RegistrationResult {
     pub warp: Option<PolynomialWarp>,
 }
 
+impl RegistrationResult {
+    /// This registration with the frame moved `dx`, `dy` pixels further on
+    /// the reference grid, as a comet stack moves each frame by the comet's
+    /// motion. The match quality is the stars', as found.
+    pub(crate) fn shifted(mut self, dx: f64, dy: f64) -> Self {
+        self.transform.translation_x += dx;
+        self.transform.translation_y += dy;
+        self.warp = self.warp.map(|warp| warp.translated(dx, dy));
+        self
+    }
+}
+
 /// A reference frame's stars and triangles, reused to register many frames
 /// against it.
 #[derive(Clone, Debug)]

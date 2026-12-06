@@ -260,6 +260,7 @@ impl LiveStacker {
                                 registrar: &registrar,
                                 canvas: Some(&canvas),
                                 known: Some(Ok(&registration)),
+                                comet: None,
                                 photometry: &std::sync::OnceLock::new(),
                                 #[cfg(feature = "gpu")]
                                 fit_tiles: &std::sync::OnceLock::new(),

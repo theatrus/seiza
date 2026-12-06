@@ -289,6 +289,23 @@ pub struct StackOptions {
     /// fingerprints and contexts keep their exact bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overscan: Option<crate::Overscan>,
+    /// Stack on a comet: register each frame on the stars, then move it by
+    /// the comet's motion along this track since the reference frame, so
+    /// the comet stays where the reference has it and the stars trail for
+    /// rejection to remove. The track's positions are on the reference's
+    /// grid (see [`crate::CometTrack`]).
+    ///
+    /// The reference and every frame need a capture time in their headers,
+    /// so frames are pushed as files or as [`FitsFrame`]s; a frame without
+    /// one is turned away. Each admitted frame reports how far it was moved
+    /// and how far its nucleus then lay from the reference's
+    /// ([`FrameDiagnostics::comet`]). An expanding canvas refuses a track,
+    /// and a binned stack's full-resolution reintegration keeps each
+    /// frame's placement without refining it on the stars. The default,
+    /// `None`, is not serialized, so existing options, fingerprints and
+    /// contexts keep their exact bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comet: Option<crate::CometTrack>,
 }
 
 impl Default for StackOptions {
@@ -310,6 +327,7 @@ impl Default for StackOptions {
             bin_factor: native_bin_factor(),
             gpu: crate::GpuOptions::default(),
             overscan: None,
+            comet: None,
         }
     }
 }
@@ -377,6 +395,9 @@ impl StackOptions {
         self.registration.validate()?;
         if let Some(overscan) = &self.overscan {
             overscan.validate()?;
+        }
+        if let Some(comet) = &self.comet {
+            comet.validate()?;
         }
         self.weighting.validate()?;
         if matches!(
@@ -592,6 +613,9 @@ pub struct FrameDiagnostics {
     /// frame has weight 1 in every channel) and pass them as
     /// [`crate::BatchStackOptions::frame_weights`].
     pub weight: Vec<f32>,
+    /// How a comet stack placed the frame: `None` unless
+    /// [`StackOptions::comet`] is set.
+    pub comet: Option<crate::CometFrame>,
 }
 
 /// Why a frame was turned away from the stack.
@@ -846,10 +870,33 @@ pub struct LiveStacker {
     /// [`Self::open_fits_with_reference_image`] aligns to. Outputs must not
     /// replace it, though it is no input until pushed as a light.
     reference_image_path: Option<PathBuf>,
+    /// The comet track of [`StackOptions::comet`] with the reference's time
+    /// and nucleus, which place each frame.
+    comet: Option<crate::comet::CometAlignment>,
 }
 
 mod shared_canvas;
 pub use shared_canvas::CanvasChannel;
+
+/// What places the frames of a stack with [`StackOptions::comet`] onto
+/// `reference`, the image its stars are registered against, whose headers
+/// are `headers`. `None` without a track.
+fn comet_alignment(
+    options: &StackOptions,
+    reference: &LinearImage,
+    headers: &[(String, HeaderValue)],
+    expanding: bool,
+) -> Result<Option<crate::comet::CometAlignment>> {
+    let Some(track) = &options.comet else {
+        return Ok(None);
+    };
+    if expanding {
+        return Err(Error::Stack(
+            "a comet stack cannot expand its canvas: its track is on one reference's grid".into(),
+        ));
+    }
+    crate::comet::CometAlignment::new(track, reference, headers, options.scale()).map(Some)
+}
 
 enum ReferenceContribution {
     Expanded {
@@ -978,12 +1025,25 @@ impl LiveStacker {
             cfa_integration: CfaIntegration::Demosaic,
             ..options.clone()
         };
+        // A comet stack holds the comet where the external image has it, at
+        // that image's time, so stacks of several filters aligned to one
+        // image agree on the comet as they do on the stars.
+        let comet = comet_alignment(&options, &alignment.image, &alignment.headers, false)?;
         let mut first_rejection = None;
         let mut tried = 0;
         for (index, channel_reference) in channel_references.into_iter().enumerate() {
             let channel_reference = channel_reference?;
             tried += 1;
             let metadata = channel_reference.metadata();
+            let placement = comet
+                .as_ref()
+                .map(|comet| {
+                    comet
+                        .place(&channel_reference)
+                        .map(|shift| comet.placement(shift))
+                        .map_err(|reason| Error::Stack(reason.to_string()))
+                })
+                .transpose()?;
             let (channel, channel_cfa) = prepare_light(
                 channel_reference,
                 &calibration,
@@ -1002,6 +1062,7 @@ impl LiveStacker {
                     registrar: &registrar,
                     canvas: None,
                     known: None,
+                    comet: placement,
                     photometry: &std::sync::OnceLock::new(),
                     #[cfg(feature = "gpu")]
                     fit_tiles: &std::sync::OnceLock::new(),
@@ -1014,7 +1075,7 @@ impl LiveStacker {
                 None,
             )? {
                 PreparedFrame::Ready(ready) => {
-                    let stacker = Self::from_prepared(
+                    let mut stacker = Self::from_prepared(
                         ready.registered,
                         alignment.headers,
                         metadata,
@@ -1027,6 +1088,11 @@ impl LiveStacker {
                             noise,
                         },
                     )?;
+                    if let Some(placement) = &placement {
+                        stacker.comet = stacker
+                            .comet
+                            .map(|comet| comet.with_reference_shift(placement.shift));
+                    }
                     return Ok((stacker, index));
                 }
                 PreparedFrame::Rejected(reason @ FrameRejectionReason::IncompatibleImage(_)) => {
@@ -1360,6 +1426,9 @@ impl LiveStacker {
         // Validate an explicitly chosen scratch directory before reading
         // the native reference or allocating a full mosaic-sized grid.
         let frame_cache = self.full_resolution_cache(options.scratch_directory.as_deref())?;
+        // A comet stack's frames were moved off their stars, which a refit
+        // on the stars would undo.
+        let refine = refine && self.options.comet.is_none();
         let bin = self.options.bin_factor;
         let factor = bin as usize;
         let (width, height, channels) = (
@@ -1448,6 +1517,8 @@ impl LiveStacker {
             reference_cfa: None,
             reference_is_integrated: self.reference_is_integrated,
             reference_image_path: self.reference_image_path.clone(),
+            // A reintegration replays each frame's placement, comet and all.
+            comet: None,
         };
         let refined = match &registrar {
             Some(registrar) => {
@@ -1622,6 +1693,12 @@ impl LiveStacker {
         if !reference_noise.is_empty() {
             ledger.set_reference_weighting(&reference_noise);
         }
+        let comet = comet_alignment(
+            &options,
+            alignment_reference.as_ref().unwrap_or(&reference),
+            &reference_headers,
+            canvas_registrar.is_some(),
+        )?;
         Ok(Self {
             file_sessions: None,
             active_file_session: None,
@@ -1651,6 +1728,7 @@ impl LiveStacker {
             reference_cfa,
             reference_is_integrated,
             reference_image_path: None,
+            comet,
         })
     }
 
@@ -1929,6 +2007,19 @@ impl LiveStacker {
             restored.input_mode,
             restored.file_sessions.as_ref(),
         )?;
+        let comet = comet_alignment(
+            &restored.options,
+            restored
+                .alignment_reference
+                .as_ref()
+                .unwrap_or(&restored.reference),
+            &restored.reference_headers,
+            canvas_registrar.is_some(),
+        )
+        .map_err(read_error)?
+        .map(|comet| {
+            comet.with_reference_shift(restored.comet_reference_shift.unwrap_or((0.0, 0.0)))
+        });
         Ok(Self {
             file_sessions: restored.file_sessions,
             active_file_session: None,
@@ -1965,6 +2056,7 @@ impl LiveStacker {
             reference_cfa: None,
             reference_is_integrated: restored.reference_is_integrated,
             reference_image_path: restored.reference_image_path,
+            comet,
         })
     }
 
@@ -2026,6 +2118,11 @@ impl LiveStacker {
                     .canvas_registrar
                     .as_ref()
                     .and_then(crate::expand::CanvasRegistrar::lens),
+                comet_reference_shift: self
+                    .comet
+                    .as_ref()
+                    .map(crate::comet::CometAlignment::reference_shift)
+                    .filter(|&shift| shift != (0.0, 0.0)),
                 clipped: self.accumulator.clipped.as_deref(),
             },
         )
@@ -2198,6 +2295,11 @@ impl LiveStacker {
         self.options.trim_overscan(&mut frame)?;
         let source = crate::replay::FrameSource::of(&frame);
         let acquisition = frame.acquisition();
+        let comet = match self.comet.as_ref().map(|comet| comet.place(&frame)) {
+            Some(Err(reason)) => return Ok(self.reject(reason)),
+            Some(Ok(shift)) => Some(shift),
+            None => None,
+        };
         let clipped = self
             .options
             .track_clipping
@@ -2212,6 +2314,7 @@ impl LiveStacker {
             Ok(prepared) => prepared,
             Err(failure) => return Ok(self.reject(failure.rejection())),
         };
+        let comet = comet.map(|shift| self.comet.as_ref().expect("placed by it").placement(shift));
         let cache = self
             .frame_cache
             .as_ref()
@@ -2219,10 +2322,13 @@ impl LiveStacker {
             .map(crate::replay::FrameCache::files);
         let prepared = prepare_frame(
             &self.reference,
-            self.registration_target(crate::expand::registration_for(
-                &self.planned_registrations,
-                frame.source.as_ref(),
-            )?),
+            self.registration_target(
+                crate::expand::registration_for(
+                    &self.planned_registrations,
+                    frame.source.as_ref(),
+                )?,
+                comet,
+            ),
             &self.options,
             &self.reference_noise,
             frame.image,
@@ -2316,6 +2422,11 @@ impl LiveStacker {
     /// [`StackOptions::bin_factor`] first.
     pub fn push_linear(&mut self, frame: LinearImage) -> Result<FrameDisposition> {
         self.require_manual_calibration()?;
+        if self.comet.is_some() {
+            return Ok(self.reject(FrameRejectionReason::IncompatibleImage(
+                crate::comet::NO_TIME.into(),
+            )));
+        }
         let frame = match frame.into_binned(self.options.bin_factor) {
             Ok(frame) => frame,
             Err(error) => {
@@ -2325,7 +2436,7 @@ impl LiveStacker {
         // A frame with no source file cannot be replayed, so none is kept.
         let prepared = prepare_frame(
             &self.reference,
-            self.registration_target(None),
+            self.registration_target(None, None),
             &self.options,
             &self.reference_noise,
             frame,
@@ -2341,11 +2452,13 @@ impl LiveStacker {
     fn registration_target<'a>(
         &'a self,
         known: Option<std::result::Result<&'a crate::RegistrationResult, &'a str>>,
+        comet: Option<crate::comet::CometPlacement<'a>>,
     ) -> FrameRegistration<'a> {
         FrameRegistration {
             registrar: &self.registrar,
             canvas: self.canvas_registrar.as_ref(),
             known,
+            comet,
             photometry: &self.reference_photometry,
             #[cfg(feature = "gpu")]
             fit_tiles: &self.fit_tiles,
@@ -2370,7 +2483,7 @@ impl LiveStacker {
         ) {
             return None;
         }
-        let target = self.registration_target(None);
+        let target = self.registration_target(None, None);
         let stars = target.reference_star_positions();
         target
             .reference_photometry(&self.reference)
@@ -2405,6 +2518,7 @@ impl LiveStacker {
                 #[cfg(feature = "gpu")]
                 fit_tiles: &self.fit_tiles,
                 frame_cache: cache_files,
+                comet: self.comet.as_ref(),
             },
             IntegrationHalf {
                 accumulator: &mut self.accumulator,
@@ -3096,6 +3210,8 @@ pub(crate) struct ReadyFrame {
     /// to `on_gpu` instead: the CPU's copy needs it only if the frame is
     /// integrated there after all.
     pending_normalization: Option<NormalizationMap>,
+    /// How a comet stack placed the frame.
+    comet: Option<crate::CometFrame>,
     /// `registered`'s samples, normalized, where the GPU resampled them, for
     /// a live stack's accumulator there; `registered` then keeps its shape
     /// and not its samples.
@@ -3127,6 +3243,8 @@ pub(crate) struct FrameRegistration<'a> {
     pub registrar: &'a Registrar,
     pub canvas: Option<&'a crate::expand::CanvasRegistrar>,
     pub known: Option<std::result::Result<&'a crate::RegistrationResult, &'a str>>,
+    /// Where a comet stack puts the frame once its stars are registered.
+    pub comet: Option<crate::comet::CometPlacement<'a>>,
     /// The reference's photometry once measured, for every frame prepared
     /// against the same reference.
     pub photometry: &'a std::sync::OnceLock<crate::normalization::ReferencePhotometry>,
@@ -3252,6 +3370,28 @@ pub(crate) fn prepare_frame(
             maximum_degrees: criteria.maximum_rotation_degrees,
         }));
     }
+    // A comet stack moves the frame by the comet's motion once every gate
+    // has judged it by its stars. Everything after reads the moved
+    // registration: resampling, the recorded mapping and any replay.
+    let registration = match &target.comet {
+        Some(comet) => registration.shifted(comet.shift.0, comet.shift.1),
+        None => registration,
+    };
+    // Its stars then lie that far from where the stars were matched, and
+    // so do those of a reference that was itself placed on a separate
+    // reference image. Photometry reads each about its own stars.
+    let whole = |shift: (f64, f64)| (shift.0.round() as isize, shift.1.round() as isize);
+    let reference_star_offset = target
+        .comet
+        .as_ref()
+        .map_or((0, 0), |comet| whole(comet.alignment.reference_shift()));
+    let star_offset = target.comet.as_ref().map_or((0, 0), |comet| {
+        let frame = whole(comet.shift);
+        (
+            frame.0 - reference_star_offset.0,
+            frame.1 - reference_star_offset.1,
+        )
+    });
     let geometry =
         crate::registration::FrameGeometry::of(registration.transform, registration.warp.as_ref());
     // A frame reaches only the part of an expanded canvas its footprint
@@ -3295,7 +3435,20 @@ pub(crate) fn prepare_frame(
         options.normalization,
         NormalizationMode::LocalBackground { .. }
     ) {
-        target.reference_star_positions()
+        let mut stars = target.reference_star_positions();
+        if reference_star_offset != (0, 0) {
+            let (dx, dy) = (
+                reference_star_offset.0 as f64,
+                reference_star_offset.1 as f64,
+            );
+            let (width, height) = (reference.width as f64, reference.height as f64);
+            stars = stars
+                .into_iter()
+                .map(|(x, y)| (x + dx, y + dy))
+                .filter(|&(x, y)| x >= 0.0 && y >= 0.0 && x < width && y < height)
+                .collect();
+        }
+        stars
     } else {
         Vec::new()
     };
@@ -3314,6 +3467,8 @@ pub(crate) fn prepare_frame(
         && options.gpu.resampling
         && crate::gpu::accumulating()
         && cache.is_none()
+        // The gather reads the frame at the reference's stars.
+        && target.comet.is_none()
         && frame.data.len() >= 1 << 20
         && region.x == 0
         && region.y == 0
@@ -3434,8 +3589,25 @@ pub(crate) fn prepare_frame(
         ..placed
     };
     let gains = photometry.and_then(|photometry| {
-        crate::normalization::photometric_gains(reference, photometry, placed, &stars)
+        crate::normalization::photometric_gains_offset(
+            reference,
+            photometry,
+            placed,
+            &stars,
+            star_offset,
+        )
     });
+    // Measured before normalization, which a GPU accumulator's frame then
+    // receives there.
+    let comet = target
+        .comet
+        .as_ref()
+        .filter(|_| !registered.data.is_empty())
+        .map(|comet| {
+            comet
+                .alignment
+                .frame(comet.shift, &registered, (region.x, region.y))
+        });
     #[cfg(feature = "gpu")]
     trace.mark("coverage and photometry");
     // An expanded canvas keeps the first value each sample received, so its
@@ -3660,6 +3832,7 @@ pub(crate) fn prepare_frame(
         staged,
         clipped,
         pending_normalization,
+        comet,
         #[cfg(feature = "gpu")]
         on_gpu,
     })))
@@ -3703,6 +3876,8 @@ pub(crate) struct PreparationHalf<'a> {
     /// Where a stack kept for reintegration writes each frame's registered
     /// image.
     pub(crate) frame_cache: Option<&'a crate::replay::CacheFiles>,
+    /// What places each frame of a comet stack.
+    pub(crate) comet: Option<&'a crate::comet::CometAlignment>,
 }
 
 /// The mutable half of a stack: the accumulator and the run's tallies.
@@ -3788,6 +3963,7 @@ impl IntegrationHalf<'_> {
             staged,
             clipped,
             pending_normalization,
+            comet,
             #[cfg(feature = "gpu")]
             on_gpu,
             finite_samples,
@@ -3930,6 +4106,7 @@ impl IntegrationHalf<'_> {
             rejected_samples,
             noise,
             weight,
+            comet,
         })
     }
 
@@ -6212,6 +6389,7 @@ mod tests {
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),
                 expanded_lens: None,
+                comet_reference_shift: None,
                 clipped: None,
             },
         )
@@ -6337,6 +6515,7 @@ mod tests {
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),
                 expanded_lens: None,
+                comet_reference_shift: None,
                 clipped: None,
             },
         )

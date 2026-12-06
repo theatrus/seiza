@@ -510,6 +510,40 @@ fn stretch_rgb_stars<'py>(
     into_image_array(py, image)
 }
 
+/// A comet over its star field, from linear images on one grid: a stack made
+/// on the comet, its starless image, and the stars alone of a stack made on
+/// the stars. ``nucleus`` is the comet in the comet stack and ``path`` the
+/// points its nucleus drew across the star stack. Radii default to 4% and 3%
+/// of the picture's longer side.
+#[pyfunction]
+#[pyo3(signature = (comet, comet_starless, star_layer, *, nucleus, path=Vec::new(), head_radius=None, path_radius=None))]
+#[allow(clippy::too_many_arguments)]
+fn compose_comet<'py>(
+    py: Python<'py>,
+    comet: PyReadonlyArrayDyn<'_, f32>,
+    comet_starless: PyReadonlyArrayDyn<'_, f32>,
+    star_layer: PyReadonlyArrayDyn<'_, f32>,
+    nucleus: (f64, f64),
+    path: Vec<(f64, f64)>,
+    head_radius: Option<f64>,
+    path_radius: Option<f64>,
+) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
+    let comet = linear_image(comet)?;
+    let comet_starless = linear_image(comet_starless)?;
+    let star_layer = linear_image(star_layer)?;
+    let mut layers = seiza_compose::CometLayers::new(nucleus, path, comet.width, comet.height);
+    if let Some(radius) = head_radius {
+        layers.head_radius = radius;
+    }
+    if let Some(radius) = path_radius {
+        layers.path_radius = radius;
+    }
+    let picture = py
+        .detach(|| seiza_compose::compose_comet(&comet, &comet_starless, &star_layer, &layers))
+        .map_err(invalid)?;
+    into_image_array(py, picture)
+}
+
 /// Screen a prepared display RGB stars-only layer; inputs unchanged.
 #[pyfunction]
 #[pyo3(signature = (nebula, stars, reduction=0.0))]
@@ -579,6 +613,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(split_rgb, module)?)?;
     module.add_function(wrap_pyfunction!(unmix_lines, module)?)?;
     module.add_function(wrap_pyfunction!(screen_rgb_star_layer, module)?)?;
+    module.add_function(wrap_pyfunction!(compose_comet, module)?)?;
     module.add_function(wrap_pyfunction!(balance_narrowband, module)?)?;
     module.add_function(wrap_pyfunction!(screen_rgb_stars, module)?)?;
     module.add_function(wrap_pyfunction!(screen_rgb_stars_reduced, module)?)?;

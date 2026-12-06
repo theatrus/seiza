@@ -149,6 +149,20 @@ linear artifacts. C exports `seiza_color_screen_rgb_stars_reduced`; Python
 returns a copy with the same name; CLI `seiza color screen-stars --reduction
 0.4` applies it after a consistently stretched original/starless RGB pair.
 
+### A comet over its star field
+
+`compose_comet(&comet, &comet_starless, &star_layer, &layers)` joins a stack
+made on a comet with the stars of a stack made on the stars: linear images,
+mono or RGB, on one grid. The result is the starless comet plus the star
+layer, still linear. `star_layer` is the star stack less its starless image,
+which StarXTerminator writes as its stars image for a linear input.
+`CometLayers` says where the comet is. Within `head_radius` of `nucleus` the
+comet stack's own pixels are kept, since a star removal tool takes parts of a
+coma for stars. Within `path_radius` of `path`, the line the nucleus drew
+across the star stack, the star layer is left out, since it holds pieces of
+the smeared comet there. `CometLayers::new` sets the radii to 4% and 3% of the
+picture's longer side.
+
 ### Stretch linear RGB stars independently
 
 Run star separation on linear RGB after any linear sharpening and color
