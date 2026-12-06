@@ -1946,6 +1946,16 @@ opening as it goes, 2 to 40% of the coma's peak at its base, fading over
 sharpened version 13 one, and is judged on the comet's head, on the dashes
 and on the bright stars X42 keeps.
 
+The runtime takes a comet stack the same way (2026-12-06):
+`StarlessOptions::track`, read by `seiza model starless` from the stack's
+`CMTNUCX`, `CMTNUCY` and `CMTPTH` cards (the track is each end of the path
+less the nucleus), marks every catalogue star along its track, those off the
+image whose tracks reach it too, and measures no PSF and fits nothing. On
+the Lemmon red comet stack, X42 through the runtime matches its trainer run
+to a median of 0 and a 99th percentile of 0.002 of the noise, and takes out
+the same light to 0.01%; the few pixels that differ more (to 6 times the
+noise) are where the runtime's limit on added light holds it.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
@@ -1999,11 +2009,11 @@ numbers are measured without it, so runs stay comparable.
 | | Rust (`seiza-model`) | C ABI | Python |
 |---|---|---|---|
 | open | `StarlessModel::open(bundle, backend, options)` | `seiza_starless_model_open` | `StarlessModel(model, backend, ...)` |
-| run | `remove_stars(image, &[CatalogueStar], &StarlessOptions { galaxies, fit, progress, cancel })` | `seiza_starless_model_remove_stars` (stars as `SeizaPsfCatalogueStar`, galaxies as `SeizaGalaxyEllipse`, a fit as two nullable planes laid out as the image) | `remove_stars(image, stars, galaxies=, fit_starless=, fit_model=)` |
+| run | `remove_stars(image, &[CatalogueStar], &StarlessOptions { galaxies, fit, track, progress, cancel })` | `seiza_starless_model_remove_stars` (stars as `SeizaPsfCatalogueStar`, galaxies as `SeizaGalaxyEllipse`, a fit as two nullable planes laid out as the image, a comet stack's track as a nullable `SeizaStarTrack`) | `remove_stars(image, stars, galaxies=, fit_starless=, fit_model=, track=)` |
 | outputs | `Starless::kept(&KeptShares { halos, galaxies })` → `StarlessLayers` | `seiza_starless_kept` (JSON `{halos, galaxies}`, four nullable buffers) | `Starless.kept(halos=, galaxies=)` → `StarlessLayers` |
 | report | `Starless::report`, each channel's `fit: Option<StarlessFitReport>` | `seiza_starless_report_json` (`channels[].fit`) | `Starless.report` (`channels[i].fit`) |
 | files | `RestorationImage::remove_stars`, `FileStarless::write_linear(&StarlessFiles, &KeptShares)` | none yet | none yet |
-| CLI | `seiza model starless IN -o STARLESS [--stars-output] [--spikes-output] [--galaxies-output] [--halos-kept] [--galaxies-kept] [--star-list] [--data] [--objects]` | | |
+| CLI | `seiza model starless IN -o STARLESS [--stars-output] [--spikes-output] [--galaxies-output] [--halos-kept] [--galaxies-kept] [--star-list] [--data] [--objects] [--nucleus] [--comet-path]` | | |
 
 A host that made a fit itself may give it, with the stars it took out as
 `stars`, which are then marked as given; the report's `fit` is then none.
