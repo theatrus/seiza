@@ -411,7 +411,8 @@ impl PyStackOptions {
         gpu=None,
         interpolation="bilinear",
         track_clipping=true,
-        match_mosaic_backgrounds=false
+        match_mosaic_backgrounds=false,
+        comet=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -449,6 +450,7 @@ impl PyStackOptions {
         interpolation: &str,
         track_clipping: bool,
         match_mosaic_backgrounds: bool,
+        comet: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let interpolation = match interpolation {
             "bilinear" => seiza_stacking::Interpolation::Bilinear,
@@ -530,6 +532,11 @@ impl PyStackOptions {
             defects: defects.map(|defects| defects.inner.clone()),
             track_clipping,
             match_mosaic_backgrounds,
+            comet: comet
+                .as_ref()
+                .filter(|value| !value.is_none())
+                .map(|value| crate::convert::from_python(value, "comet"))
+                .transpose()?,
             ..StackOptions::default()
         };
         inner.registration.detection_sigma = detection_sigma;
@@ -571,6 +578,18 @@ impl PyStackOptions {
     #[getter]
     fn track_clipping(&self) -> bool {
         self.inner.track_clipping
+    }
+
+    /// The comet track the stack follows, as a mapping with ``positions``
+    /// (each a ``julian_date``, ``x`` and ``y`` on the reference's grid), or
+    /// ``None`` for a stack on the stars.
+    #[getter]
+    fn comet<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.inner
+            .comet
+            .as_ref()
+            .map(|comet| crate::convert::to_python(py, comet))
+            .transpose()
     }
 
     /// Whether expanded-canvas replays match panel backgrounds. Disabled
@@ -759,6 +778,14 @@ pub(crate) struct PyFrameDisposition {
     /// Each channel's weight in the stack mean; empty under equal weighting.
     #[pyo3(get)]
     weight: Option<Vec<f32>>,
+    /// How far a comet stack moved the frame after registering its stars,
+    /// in the sensor's pixels; ``None`` unless the stack is on a comet.
+    #[pyo3(get)]
+    comet_shift: Option<(f64, f64)>,
+    /// Where the frame's nucleus then lay, less where the reference's does;
+    /// ``None`` when either could not be measured.
+    #[pyo3(get)]
+    comet_nucleus_offset: Option<(f64, f64)>,
     /// The frame's mapping onto the reference grid, for the `mapping` getter
     /// and `resample`.
     frame_mapping: Option<seiza_stacking::RegisteredFrameMapping>,
@@ -787,6 +814,8 @@ impl PyFrameDisposition {
                 frame_mapping: Some(*diagnostics.mapping),
                 noise: Some(diagnostics.noise),
                 weight: Some(diagnostics.weight),
+                comet_shift: diagnostics.comet.map(|comet| comet.shift),
+                comet_nucleus_offset: diagnostics.comet.and_then(|comet| comet.nucleus_offset),
             },
             FrameDisposition::Rejected(reason) => Self {
                 source,
@@ -807,6 +836,8 @@ impl PyFrameDisposition {
                 rejected_samples: None,
                 noise: None,
                 weight: None,
+                comet_shift: None,
+                comet_nucleus_offset: None,
                 frame_mapping: None,
             },
         }
@@ -835,6 +866,8 @@ impl PyFrameDisposition {
             rejected_samples: None,
             noise: None,
             weight: None,
+            comet_shift: None,
+            comet_nucleus_offset: None,
             frame_mapping: None,
         }
     }
@@ -3440,7 +3473,8 @@ fn py_choose_reference(
 }
 
 #[pyfunction]
-#[pyo3(signature = (images, output, *, sigma_low=3.0, sigma_high=3.0, cancel=None))]
+#[pyo3(signature = (images, output, *, sigma_low=3.0, sigma_high=3.0, cancel=None, overscan=None))]
+#[allow(clippy::too_many_arguments)]
 fn build_bias(
     py: Python<'_>,
     images: Vec<PathBuf>,
@@ -3448,6 +3482,7 @@ fn build_bias(
     sigma_low: f32,
     sigma_high: f32,
     cancel: Option<Py<PyAny>>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     build_master(
         py,
@@ -3461,8 +3496,21 @@ fn build_bias(
         sigma_low,
         sigma_high,
         cancel,
-        MasterExtras::default(),
+        MasterExtras {
+            overscan: overscan_option(overscan.as_ref())?,
+            ..MasterExtras::default()
+        },
     )
+}
+
+/// An `overscan` mapping as Seiza's `Overscan`: `sensor_width`,
+/// `sensor_height`, `image` and `bias` regions as `{x, y, width, height}`,
+/// and `level` (`"frame"`, `"row"` or `"column"`).
+fn overscan_option(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<seiza_stacking::Overscan>> {
+    value
+        .filter(|value| !value.is_none())
+        .map(|value| crate::convert::from_python(value, "overscan"))
+        .transpose()
 }
 
 /// Build a dark using temporal median/MAD rejection for three or more inputs.
@@ -3480,7 +3528,8 @@ fn build_bias(
     sigma_low=3.0,
     sigma_high=3.0,
     cancel=None,
-    dark_level_screening=None
+    dark_level_screening=None,
+    overscan=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn build_dark(
@@ -3493,6 +3542,7 @@ fn build_dark(
     sigma_high: f32,
     cancel: Option<Py<PyAny>>,
     dark_level_screening: Option<f32>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     build_master(
         py,
@@ -3509,6 +3559,7 @@ fn build_dark(
         MasterExtras {
             dark_level_screening: dark_level_screening
                 .map(|max_excess_sigma| DarkLevelScreening { max_excess_sigma }),
+            overscan: overscan_option(overscan.as_ref())?,
             ..MasterExtras::default()
         },
     )
@@ -3534,7 +3585,8 @@ fn build_dark(
     experimental_flat_preprocessing=false,
     spatial_sigma=None,
     spatial_minimum_relative_excess=None,
-    spatial_noise_floor_adu=None
+    spatial_noise_floor_adu=None,
+    overscan=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn build_flat(
@@ -3557,6 +3609,7 @@ fn build_flat(
     spatial_sigma: Option<f32>,
     spatial_minimum_relative_excess: Option<f32>,
     spatial_noise_floor_adu: Option<f32>,
+    overscan: Option<Bound<'_, PyAny>>,
 ) -> PyResult<PyMasterResult> {
     if !experimental_flat_preprocessing
         && (spatial_sigma.is_some()
@@ -3598,6 +3651,7 @@ fn build_flat(
             scratch_directory,
             defect_suppression,
             experimental_flat_preprocessing,
+            overscan: overscan_option(overscan.as_ref())?,
             ..MasterExtras::default()
         },
     )
@@ -3636,6 +3690,7 @@ fn defect_filter(
 /// Master build options only some kinds take.
 #[derive(Default)]
 struct MasterExtras {
+    overscan: Option<seiza_stacking::Overscan>,
     flat_star_masking: Option<FlatStarMaskingOptions>,
     dark_level_screening: Option<DarkLevelScreening>,
     scratch_directory: Option<PathBuf>,
@@ -3862,6 +3917,7 @@ fn build_master(
             experimental_flat_preprocessing: extras.experimental_flat_preprocessing,
             flat_star_masking: extras.flat_star_masking,
             dark_level_screening: extras.dark_level_screening,
+            overscan: extras.overscan.clone(),
         };
         let master = match &extras.scratch_directory {
             Some(directory) => {
@@ -4276,6 +4332,22 @@ fn resample_affine<'py>(
     crate::arrays::into_image_array(py, resampled)
 }
 
+/// The centre of a comet's coma in ``image`` within ``radius`` pixels of
+/// ``(x, y)``, as ``(x, y)`` in pixels: its nucleus, as nearly as an image
+/// shows one. ``None`` when no peak stands above the sky there.
+#[pyfunction]
+#[pyo3(signature = (image, x, y, radius))]
+fn locate_nucleus(
+    py: Python<'_>,
+    image: PyReadonlyArrayDyn<'_, f32>,
+    x: f64,
+    y: f64,
+    radius: f64,
+) -> PyResult<Option<(f64, f64)>> {
+    let image = linear_image(image)?;
+    Ok(py.detach(|| seiza_stacking::locate_nucleus(&image, (x, y), radius)))
+}
+
 #[pyfunction]
 #[pyo3(signature = (image, reference, *, mask=None, bin=None, clip_sigma=3.0))]
 fn match_linear(
@@ -4350,6 +4422,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(noise_at_scale, module)?)?;
     module.add_class::<PyChannelMatch>()?;
     module.add_function(wrap_pyfunction!(match_linear, module)?)?;
+    module.add_function(wrap_pyfunction!(locate_nucleus, module)?)?;
     module.add_function(wrap_pyfunction!(reproject, module)?)?;
     module.add_function(wrap_pyfunction!(resample_affine, module)?)?;
     module.add_function(wrap_pyfunction!(stack_fits, module)?)?;

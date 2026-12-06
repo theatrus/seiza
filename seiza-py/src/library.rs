@@ -1772,7 +1772,8 @@ fn calibration_change_question(
 
 /// Measure sources from files. For cached pixels use master_flat_stability_images.
 #[pyfunction]
-#[pyo3(signature = (*, master, inputs, bias=None, dark=None, dark_exposure_seconds=None, normalized_full_scale=None))]
+#[pyo3(signature = (*, master, inputs, bias=None, dark=None, dark_exposure_seconds=None, normalized_full_scale=None, overscan=None))]
+#[allow(clippy::too_many_arguments)]
 fn master_flat_stability<'py>(
     py: Python<'py>,
     master: PathBuf,
@@ -1781,6 +1782,7 @@ fn master_flat_stability<'py>(
     dark: Option<PathBuf>,
     dark_exposure_seconds: Option<f64>,
     normalized_full_scale: Option<f32>,
+    overscan: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let request = seiza_stacking::FlatStabilityFileRequest {
         master,
@@ -1789,6 +1791,9 @@ fn master_flat_stability<'py>(
         dark,
         dark_exposure_seconds,
         normalized_full_scale,
+        overscan: overscan
+            .map(|value| from_python(value, "overscan"))
+            .transpose()?,
     };
     let result = py
         .detach(|| seiza_stacking::measure_flat_stability_files(request))

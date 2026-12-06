@@ -45,6 +45,8 @@ mod affine_resample;
 mod batch;
 mod binning;
 mod calibration;
+mod comet;
+pub use comet::{CometFrame, CometPosition, CometTrack, ObservingSite, locate_nucleus};
 pub mod calibration_files;
 pub use calibration_files::FileCalibration;
 mod calibration_plan;
@@ -72,6 +74,7 @@ mod mapping;
 mod master;
 mod normalization;
 mod orientation;
+mod overscan;
 mod paths;
 mod photometry;
 mod pipeline;
@@ -143,6 +146,7 @@ pub use master::{
 };
 pub use normalization::{NormalizationMap, NormalizationMode};
 pub use orientation::{SKY_ORIENTATION_NAME, SKY_ORIENTATION_VERSION, SkyOrientationPlan};
+pub use overscan::{Overscan, OverscanCorrection, OverscanLevel, SensorRegion};
 pub use paths::{path_identity, paths_refer_to_same_file};
 pub use photometry::{
     ApertureFlags, ApertureGeometry, ApertureMaps, ApertureMeasurement, AperturePhotometry,
@@ -372,4 +376,5 @@ pub use flat_stability::{
     FLAT_STABILITY_VERSION, FlatSetStability, FlatStabilityBayer, FlatStabilityFileRequest,
     FlatStabilityImageMetadata, FlatStabilityImageOptions, FlatStabilityInput,
     measure_flat_stability, measure_flat_stability_files, measure_flat_stability_images,
+    measure_flat_stability_with_overscan,
 };

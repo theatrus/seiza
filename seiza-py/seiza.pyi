@@ -724,7 +724,10 @@ class StackOptions:
         interpolation: str = "bilinear",
         track_clipping: bool = True,
         match_mosaic_backgrounds: bool = False,
+        comet: CometTrack | None = None,
     ) -> None: ...
+    @property
+    def comet(self) -> CometTrack | None: ...
 
 class FrameDisposition:
     source: Path | None
@@ -745,6 +748,8 @@ class FrameDisposition:
     rejected_samples: int | None
     noise: list[float] | None
     weight: list[float] | None
+    comet_shift: tuple[float, float] | None
+    comet_nucleus_offset: tuple[float, float] | None
     @property
     def mapping(self) -> dict[str, Any] | None: ...
     def resample(
@@ -2533,6 +2538,7 @@ def build_bias(
     sigma_low: float = 3.0,
     sigma_high: float = 3.0,
     cancel: Callable[[], bool] | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult: ...
 def build_dark(
     images: Sequence[str | Path],
@@ -2544,6 +2550,7 @@ def build_dark(
     sigma_high: float = 3.0,
     cancel: Callable[[], bool] | None = None,
     dark_level_screening: float | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult:
     """Build a dark with temporal median/MAD clipping, caching frames when memory permits."""
     ...
@@ -2567,6 +2574,7 @@ def build_flat(
     spatial_sigma: float | None = None,
     spatial_minimum_relative_excess: float | None = None,
     spatial_noise_floor_adu: float | None = None,
+    overscan: Overscan | None = None,
 ) -> MasterResult: ...
 def integrate_registered_frames(
     images: Sequence[str | Path],
@@ -2584,6 +2592,9 @@ def frame_noise(image: npt.NDArray[np.float32]) -> list[float] | None: ...
 def noise_at_scale(
     image: npt.NDArray[np.float32], block: int
 ) -> list[float] | None: ...
+def locate_nucleus(
+    image: npt.NDArray[np.float32], x: float, y: float, radius: float
+) -> tuple[float, float] | None: ...
 def match_linear(
     image: npt.NDArray[np.float32],
     reference: npt.NDArray[np.float32],
@@ -2783,6 +2794,34 @@ SOLAR_BP_RP: float
 SPECTRAL_CURVE_NAMES: list[str]
 
 def spectral_star_temperature(bp_rp: float) -> float: ...
+
+class SensorRegion(TypedDict):
+    # A rectangle of a raw frame's photosites, zero-based, rows as stored.
+    x: int
+    y: int
+    width: int
+    height: int
+
+class Overscan(TypedDict):
+    # One sensor readout's overscan. A raw frame of exactly this size is
+    # trimmed to "image" and has the level of the "bias" regions subtracted
+    # before calibration; any other frame is left as it is.
+    sensor_width: int
+    sensor_height: int
+    image: SensorRegion
+    bias: NotRequired[list[SensorRegion]]
+    level: NotRequired[Literal["frame", "row", "column"]]
+
+class CometPosition(TypedDict):
+    # Where a comet's nucleus lies on the reference's grid at one moment:
+    # a Julian date in UTC, and the sensor's pixels.
+    julian_date: float
+    x: float
+    y: float
+
+class CometTrack(TypedDict):
+    # A comet's path across the reference: two positions or more.
+    positions: list[CometPosition]
 
 class SpectralPassband(TypedDict):
     # A curve name from SPECTRAL_CURVE_NAMES, or [nanometres, value] points.
@@ -3061,6 +3100,20 @@ def unmix_lines(
 
 def stretch_rgb_stars(original: npt.NDArray[np.float32], starless: npt.NDArray[np.float32], amount: float = 5.0) -> npt.NDArray[np.float32]:
     """Extract a LINEAR RGB residual, normalize once, and apply a rational star tone [0,8]."""
+    ...
+
+
+def compose_comet(
+    comet: npt.NDArray[np.float32],
+    comet_starless: npt.NDArray[np.float32],
+    star_layer: npt.NDArray[np.float32],
+    *,
+    nucleus: tuple[float, float],
+    path: Sequence[tuple[float, float]] = ...,
+    head_radius: float | None = None,
+    path_radius: float | None = None,
+) -> npt.NDArray[np.float32]:
+    """Put a linear starless comet stack under the linear stars of a star stack."""
     ...
 
 
@@ -3404,6 +3457,7 @@ def master_flat_stability(
     dark: str | None = None,
     dark_exposure_seconds: float | None = None,
     normalized_full_scale: float | None = None,
+    overscan: Overscan | None = None,
 ) -> FlatSetStability: ...
 
 def master_flat_stability_images(

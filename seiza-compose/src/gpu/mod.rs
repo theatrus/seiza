@@ -5,7 +5,9 @@
 //! wgpu for a canvas that redraws as a person edits, and for hosts that want
 //! speed over the last bits: its inputs and stretch tables are half floats,
 //! a computed mask's smoothing is a 33-tap Gaussian clamped at the drawn
-//! area's edge, and an uncovered pixel draws as black rather than `NaN`.
+//! area's edge, at half the drawn size when a host asks for that
+//! ([`GpuCompositor::draw_coarsely`]), and an uncovered pixel draws
+//! as black rather than `NaN`.
 //! `tests/gpu.rs` holds the two renders together.
 //!
 //! A host owns the device, the input textures and where the picture goes:
@@ -523,6 +525,7 @@ fn layered_maps_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         format: wgpu::TextureFormat::Rg32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -1697,6 +1700,7 @@ struct Globals {
     heals: [[f32; HEAL_FLOATS]; MAX_HEALS],
     computed: [[f32; COMPUTED_FLOATS]; MAX_COMPUTED_MASKS],
     local: [f32; 4],
+    reduced: [f32; 4],
     area: [f32; 4],
     luma: [f32; 4],
     layered: [[f32; LAYERED_CONSTANTS]; MAX_LAYERED],
@@ -1705,6 +1709,7 @@ struct Globals {
     to_lms: [[f32; 4]; 3],
     from_lms: [[f32; 4]; 3],
     viewport: [f32; 4],
+    local_scales: [[f32; 4]; MAX_LOCAL_TONES],
     programs: [[f32; 4]; MAX_PROGRAM_STEPS],
 }
 
@@ -1829,6 +1834,9 @@ struct LocalTargets {
     means_view: wgpu::TextureView,
     from_scratch: wgpu::BindGroup,
     from_across: wgpu::BindGroup,
+    /// The texture one step's means are worked out in, read by a window
+    /// pass over means reduced into it.
+    from_means: wgpu::BindGroup,
     finish_inputs: wgpu::BindGroup,
 }
 
@@ -1877,6 +1885,9 @@ pub struct GpuCompositor {
     /// and down; then an unsharp mask's Gaussian across and down, and its
     /// window's means and range across and down.
     window_pipelines: [wgpu::RenderPipeline; 8],
+    /// The measurements at a part of the drawn size, for a window worked
+    /// out there: for a step's first window, then for its second.
+    reduce_pipelines: [wgpu::RenderPipeline; 2],
     tile_pipeline: wgpu::RenderPipeline,
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
@@ -1895,7 +1906,15 @@ pub struct GpuCompositor {
     overlay: StrokeBuffer,
     tables_version: Option<u64>,
     masks_version: Option<u64>,
+    /// Whether smoothed masks may be worked out at half the drawn size:
+    /// see [`GpuCompositor::draw_coarsely`].
+    coarse: bool,
 }
+
+/// The narrowest blur, as its standard deviation in drawn pixels, of a
+/// mask smoothed at half the drawn size. A blur this wide leaves nothing a
+/// pixel of two drawn pixels cannot hold.
+const COARSE_SMOOTHING_FROM: f64 = 2.0;
 
 impl GpuCompositor {
     /// The compositor on `device`, leaving finished pictures in textures of
@@ -2247,6 +2266,18 @@ impl GpuCompositor {
                 &[Some(LOCAL_FORMAT.into())],
             )
         });
+        let reduce_pipelines =
+            ["local_reduce_fragment", "detail_reduce_fragment"].map(|fragment| {
+                pipeline(
+                    "compose local measurements reduced",
+                    &finish_shader,
+                    None,
+                    Some(&window_layout),
+                    ("finish_vertex", fragment),
+                    Instanced::No,
+                    &[Some(LOCAL_FORMAT.into())],
+                )
+            });
         let no_local = {
             let zero = device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -2262,6 +2293,7 @@ impl GpuCompositor {
                     format: LOCAL_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -2288,6 +2320,7 @@ impl GpuCompositor {
             format: wgpu::TextureFormat::R16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let stretch_view = stretch_table.create_view(&wgpu::TextureViewDescriptor::default());
         let layered_maps = layered_maps_texture(device, 1, 1);
@@ -2327,6 +2360,7 @@ impl GpuCompositor {
             no_local,
             local_measure_pipeline,
             window_pipelines,
+            reduce_pipelines,
             tile_pipeline,
             healed_pipeline,
             smoothed_pipeline,
@@ -2339,6 +2373,61 @@ impl GpuCompositor {
             overlay_runs: Vec::new(),
             tables_version: None,
             masks_version: None,
+            coarse: false,
+        }
+    }
+
+    /// Lets the draws that follow work out what is smooth at a part of the
+    /// drawn size, for a canvas that redraws as a person edits:
+    ///
+    /// - smoothed masks at half the size, when every smoothed mask's blur
+    ///   is at least two drawn pixels wide, for a quarter of the work on
+    ///   the masks and their blur;
+    /// - the means over a window of a Tone step or a multiscale step at a
+    ///   half or a quarter of the size, when the window is at least 12 or
+    ///   32 drawn pixels to each side, for an eighth or a sixty-fourth of
+    ///   the window's work. An unsharp mask's windows stay at full size.
+    ///
+    /// The picture differs a little from one drawn at full size, which a
+    /// render for a file keeps: this is off until asked for.
+    pub fn draw_coarsely(&mut self, coarsely: bool) {
+        self.coarse = coarsely;
+    }
+
+    /// How many drawn pixels one pixel of a local step's means covers,
+    /// each way, for each of its two `windows` at `zoom` drawn pixels per
+    /// picture pixel: 1 unless the draws work coarsely and the window is
+    /// wide. An unsharp mask's windows are always at full size.
+    fn window_scales(&self, windows: LocalWindows, zoom: f64) -> [u32; 2] {
+        match windows {
+            LocalWindows::Boxes(windows) if self.coarse => {
+                windows.map(|window| match drawn_window(window, zoom) as u32 {
+                    32.. => 4,
+                    12.. => 2,
+                    _ => 1,
+                })
+            }
+            _ => [1, 1],
+        }
+    }
+
+    /// How many drawn pixels one pixel of `scene`'s smoothed masks covers,
+    /// each way, at `zoom` drawn pixels per picture pixel: 2 when the masks
+    /// are smoothed at half the drawn size, 1 otherwise.
+    fn smoothed_scale(&self, scene: &GpuScene, zoom: f64) -> u32 {
+        let mut smoothed = scene
+            .computed
+            .iter()
+            .map(|(_, smoothing)| f64::from(*smoothing) * zoom)
+            .filter(|sigma| *sigma > 0.0)
+            .peekable();
+        if self.coarse
+            && smoothed.peek().is_some()
+            && smoothed.all(|sigma| sigma >= COARSE_SMOOTHING_FROM)
+        {
+            2
+        } else {
+            1
         }
     }
 
@@ -2369,6 +2458,7 @@ impl GpuCompositor {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let layers_of = |texture: &wgpu::Texture, count: u32| -> Vec<wgpu::TextureView> {
@@ -2411,6 +2501,7 @@ impl GpuCompositor {
             format: COMBINED_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let staged_beneath_view = array_of(&staged_beneath);
         let masks = texture("compose masks", MASK_FORMAT, MAX_MASKS as u32 + 1);
@@ -2527,6 +2618,7 @@ impl GpuCompositor {
                 format: LOCAL_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let single = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
@@ -2562,6 +2654,7 @@ impl GpuCompositor {
         };
         let from_scratch = source(&scratch_view);
         let from_across = source(&across);
+        let from_means = source(&means_view);
         let finish_inputs = local_finish_inputs(
             &self.device,
             &self.local_layout,
@@ -2583,6 +2676,7 @@ impl GpuCompositor {
             means_view,
             from_scratch,
             from_across,
+            from_means,
             finish_inputs,
         }
     }
@@ -2726,6 +2820,7 @@ impl GpuCompositor {
                 window(crate::tone::DETAIL_RADIUS),
                 0.0,
             ],
+            reduced: [1.0, 0.0, 0.0, 0.0],
             area: area.map(|value| value as f32),
             luma: [scene.luma[0], scene.luma[1], scene.luma[2], scene.peak],
             layered: [[0.0; LAYERED_CONSTANTS]; MAX_LAYERED],
@@ -2745,17 +2840,25 @@ impl GpuCompositor {
             to_lms: oklab.to_lms.map(|[l, m, s]| [l, m, s, 0.0]),
             from_lms: oklab.from_lms.map(|[l, m, s]| [l, m, s, 0.0]),
             viewport: rect.map(|value| value as f32),
+            local_scales: [[1.0, 0.0, 0.0, 0.0]; MAX_LOCAL_TONES],
         };
+        for (slot, windows) in globals.local_scales.iter_mut().zip(&scene.local_windows) {
+            let [first, second] = self.window_scales(*windows, view.zoom);
+            slot[0] = first as f32;
+            slot[1] = second as f32;
+        }
         for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
             *slot = *constants;
         }
         for (slot, layer) in globals.layers.iter_mut().zip(&scene.layers) {
             *slot = *layer;
         }
+        let smoothed_scale = self.smoothed_scale(scene, view.zoom);
         for (slot, (mask, smoothing)) in globals.computed.iter_mut().zip(&scene.computed) {
             *slot = *mask;
             // The blur's reach in drawn pixels.
             slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(*smoothing) * view.zoom) as f32;
+            slot[4 * MAX_COMPUTED_READS + 7] = smoothed_scale as f32;
         }
         for (slot, step) in globals.programs.iter_mut().zip(&scene.programs) {
             *slot = [step[0], step[1], 0.0, 0.0];
@@ -2950,14 +3053,22 @@ impl GpuCompositor {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
         );
         self.queue.submit([done.finish()]);
+        // A window's means may be worked out at a part of the drawn size:
+        // its half-width is then in those pixels.
+        let scales = self.window_scales(windows, self.zoom);
+        self.queue.write_buffer(
+            &self.globals,
+            std::mem::offset_of!(Globals, reduced) as u64,
+            bytemuck::bytes_of(&[scales[0] as f32, scales[1] as f32, 0.0, 0.0]),
+        );
         self.queue.write_buffer(
             &self.globals,
             std::mem::offset_of!(Globals, local) as u64,
             bytemuck::bytes_of(&match windows {
                 LocalWindows::Boxes(windows) => [
                     step as f32,
-                    drawn_window(windows[0], self.zoom),
-                    drawn_window(windows[1], self.zoom),
+                    (drawn_window(windows[0], self.zoom) / scales[0] as f32).round(),
+                    (drawn_window(windows[1], self.zoom) / scales[1] as f32).round(),
                     0.0,
                 ],
                 // The Gaussian in drawn pixels, with the kernel's half-width
@@ -2974,11 +3085,14 @@ impl GpuCompositor {
                 }
             }),
         );
+        // A pass over the area drawn, or over it at one pixel to `scale`
+        // drawn pixels, from the targets' corner.
         let pass_into = |encoder: &mut wgpu::CommandEncoder,
                          label: &str,
                          target: &wgpu::TextureView,
                          pipeline: &wgpu::RenderPipeline,
-                         groups: &[(u32, &wgpu::BindGroup)]| {
+                         groups: &[(u32, &wgpu::BindGroup)],
+                         scale: u32| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2992,15 +3106,24 @@ impl GpuCompositor {
                 })],
                 ..Default::default()
             });
-            pass.set_viewport(
-                rect[0] as f32,
-                rect[1] as f32,
-                rect[2] as f32,
-                rect[3] as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+            // The pixels that hold any part of the area: a pixel at
+            // `(x, y)` covers the drawn pixels from `scale` times that.
+            let low = [scissor[0] / scale, scissor[1] / scale];
+            let high = [
+                (scissor[0] + scissor[2]).div_ceil(scale),
+                (scissor[1] + scissor[3]).div_ceil(scale),
+            ];
+            if scale == 1 {
+                pass.set_viewport(
+                    rect[0] as f32,
+                    rect[1] as f32,
+                    rect[2] as f32,
+                    rect[3] as f32,
+                    0.0,
+                    1.0,
+                );
+            }
+            pass.set_scissor_rect(low[0], low[1], high[0] - low[0], high[1] - low[1]);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.common, &[]);
             for (index, group) in groups {
@@ -3016,6 +3139,7 @@ impl GpuCompositor {
             &local.scratch_view,
             &self.local_measure_pipeline,
             &[(1, &targets.finish_inputs), (2, &local.finish_inputs)],
+            1,
         );
         let [
             local_across,
@@ -3037,13 +3161,27 @@ impl GpuCompositor {
                 (range_across, range_down, &local.detail_means),
             ],
         };
-        for (across, down, array) in pairs {
+        for (pair, (across, down, array)) in pairs.into_iter().enumerate() {
+            let scale = scales[pair];
+            let mut source = &local.from_scratch;
+            if scale > 1 {
+                pass_into(
+                    encoder,
+                    "compose local measurements reduced",
+                    &local.means_view,
+                    &self.reduce_pipelines[pair],
+                    &[(2, &local.from_scratch)],
+                    scale,
+                );
+                source = &local.from_means;
+            }
             pass_into(
                 encoder,
                 "compose local window",
                 &local.across,
                 across,
-                &[(2, &local.from_scratch)],
+                &[(2, source)],
+                scale,
             );
             pass_into(
                 encoder,
@@ -3051,6 +3189,7 @@ impl GpuCompositor {
                 &local.means_view,
                 down,
                 &[(2, &local.from_across)],
+                scale,
             );
             copy_into_layer(encoder, &local.means, array, layer as u32);
         }
@@ -3080,6 +3219,27 @@ impl GpuCompositor {
                 1.0,
             );
             pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        };
+        // The same area in the smoothed masks, which may be at half the
+        // drawn size, from the targets' corner.
+        let smoothed_scale = self.smoothed_scale(scene, self.zoom);
+        let within_smoothed = |pass: &mut wgpu::RenderPass| {
+            let scale = smoothed_scale as f32;
+            pass.set_viewport(
+                rect[0] as f32 / scale,
+                rect[1] as f32 / scale,
+                rect[2] as f32 / scale,
+                rect[3] as f32 / scale,
+                0.0,
+                1.0,
+            );
+            let (x, y) = (scissor[0] / smoothed_scale, scissor[1] / smoothed_scale);
+            pass.set_scissor_rect(
+                x,
+                y,
+                (scissor[0] + scissor[2]).div_ceil(smoothed_scale) - x,
+                (scissor[1] + scissor[3]).div_ceil(smoothed_scale) - y,
+            );
         };
         let clear = |view| wgpu::RenderPassColorAttachment {
             view,
@@ -3153,7 +3313,7 @@ impl GpuCompositor {
                     color_attachments: &attachments,
                     ..Default::default()
                 });
-                within(&mut pass);
+                within_smoothed(&mut pass);
                 pass.set_pipeline(&self.smoothed_pipeline);
                 pass.set_bind_group(0, &self.common, &[]);
                 draw_tiles(&mut pass);
@@ -3168,7 +3328,7 @@ impl GpuCompositor {
                     color_attachments: &attachments,
                     ..Default::default()
                 });
-                within(&mut pass);
+                within_smoothed(&mut pass);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.common, &[]);
                 pass.set_bind_group(1, &targets.smoothed_sources[blur], &[]);

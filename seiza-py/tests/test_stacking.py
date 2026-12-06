@@ -607,6 +607,63 @@ def test_pipelined_push_matches_pushing_one_at_a_time(tmp_path):
     np.testing.assert_array_equal(actual.coverage, expected.coverage)
 
 
+def test_a_comet_stack_moves_each_frame_by_the_comets_motion(tmp_path):
+    stars = synthetic_star_field(height=200, width=260)
+    rows, columns = np.mgrid[0:200, 0:260]
+    start = 2460961.0  # 2025-10-12T12:00:00
+    rate = (3.0, -2.0)  # pixels a minute
+
+    def coma(minutes):
+        r = np.hypot(columns - (190.0 + rate[0] * minutes), rows - (160.0 + rate[1] * minutes))
+        return (400.0 / (1.0 + (r / 4.0) ** 2)).astype(np.float32)
+
+    paths = []
+    for minutes in range(5):
+        path = tmp_path / f"light-{minutes}.fits"
+        header = fits.Header()
+        header["DATE-AVG"] = f"2025-10-12T12:{minutes:02d}:00"
+        fits.writeto(path, stars + coma(minutes), header)
+        paths.append(path)
+
+    sky = np.random.default_rng(3).normal(100.0, 1.5, size=stars.shape).astype(np.float32)
+    assert seiza.locate_nucleus(sky + coma(0), 185.0, 155.0, 20.0) == pytest.approx(
+        (190.0, 160.0), abs=0.2
+    )
+    assert seiza.locate_nucleus(stars, 30.0, 180.0, 5.0) is None
+
+    track = {
+        "positions": [
+            {"julian_date": start, "x": 190.0, "y": 160.0},
+            {"julian_date": start + 1 / 24, "x": 190.0 + 60 * rate[0], "y": 160.0 + 60 * rate[1]},
+        ]
+    }
+    options = seiza.StackOptions(comet=track)
+    assert options.comet == track
+    assert seiza.StackOptions().comet is None
+    with pytest.raises(ValueError, match="at least two positions"):
+        seiza.StackOptions(comet={"positions": track["positions"][:1]})
+
+    stacker = seiza.LiveStacker(paths[0], options=options)
+    for minutes, path in enumerate(paths[1:], start=1):
+        frame = stacker.push_fits(path)
+        assert frame.accepted, frame.reason
+        assert frame.comet_shift == pytest.approx(
+            (-rate[0] * minutes, -rate[1] * minutes), abs=1e-3
+        )
+        # Among a dozen stars the nucleus is matched as one more, and pulls
+        # the registration a pixel its way; a real field has hundreds.
+        assert np.hypot(*frame.comet_nucleus_offset) < 2.0
+
+    plain = seiza.LiveStacker(paths[0], options=seiza.StackOptions())
+    frame = plain.push_fits(paths[1])
+    assert frame.comet_shift is None and frame.comet_nucleus_offset is None
+
+    untimed = tmp_path / "untimed.fits"
+    fits.writeto(untimed, stars + coma(0))
+    with pytest.raises(seiza.StackError, match="DATE-OBS"):
+        seiza.LiveStacker(untimed, options=options)
+
+
 def test_pipelined_push_reports_a_bad_path_in_place(tmp_path):
     image = synthetic_star_field()
     first = tmp_path / "light-001.fits"
@@ -746,6 +803,34 @@ def test_build_dark_screens_darks_that_caught_stray_light(tmp_path):
     assert unscreened.input_frames == 5
     with pytest.raises(seiza.StackError, match="level screening"):
         seiza.build_dark(paths, tmp_path / "bad.fits", dark_level_screening=0.0)
+
+
+def test_master_builds_trim_overscan_and_subtract_its_level(tmp_path):
+    # 40x16 raw darks: columns 0..4 are overscan at each frame's bias level,
+    # the rest that level plus a dark signal.
+    paths = []
+    for index in range(3):
+        level = 500.0 + 9.0 * index
+        frame = np.full((16, 40), level + 20.0, dtype=np.float32)
+        frame[:, :4] = level
+        path = tmp_path / f"dark-{index}.fits"
+        fits.writeto(path, frame)
+        paths.append(path)
+    overscan = {
+        "sensor_width": 40,
+        "sensor_height": 16,
+        "image": {"x": 4, "y": 0, "width": 36, "height": 16},
+        "bias": [{"x": 0, "y": 0, "width": 4, "height": 16}],
+    }
+    output = tmp_path / "master-dark.fits"
+    seiza.build_dark(paths, output, overscan=overscan)
+    master = fits.getdata(output)
+    assert master.shape == (16, 36)
+    np.testing.assert_allclose(master, 20.0)
+    whole = seiza.build_bias(paths, tmp_path / "whole.fits")
+    assert whole.width == 40
+    with pytest.raises(ValueError, match="overscan"):
+        seiza.build_bias(paths, tmp_path / "bad.fits", overscan={"sensor_width": 40})
 
 
 def test_prepared_stack_reports_noise_weights_and_mappings(tmp_path):

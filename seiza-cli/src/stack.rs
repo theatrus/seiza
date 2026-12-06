@@ -328,6 +328,8 @@ pub(crate) struct StackArgs {
     pipeline_memory_mib: usize,
     #[command(flatten)]
     gpu: crate::common::GpuArgs,
+    #[command(flatten)]
+    comet: crate::comet::CometArgs,
 }
 
 #[derive(Serialize)]
@@ -908,6 +910,17 @@ fn stack(options: StackArgs) -> Result<()> {
         .map(|_| file_identity(options.reference_canvas.as_ref().unwrap_or(&reference_path)))
         .transpose()?;
     let reference = crate::common::open_frame(&reference_path, "reference frame")?;
+    if options.comet.is_set() && expand {
+        anyhow::bail!("a comet stack cannot expand its canvas; choose another --reference");
+    }
+    let (comet_track, comet_wcs) = options.comet.track(&reference, &reference_path)?.unzip();
+    stack_options.comet = comet_track;
+    // Where the track has the nucleus in the reference.
+    let comet_nucleus = stack_options
+        .comet
+        .as_ref()
+        .and_then(|track| Some(track.position_at(reference.mid_exposure_julian_date()?)));
+    let mut comet_frames = Vec::new();
     let effective_maximum_drift_pixels = stack_options
         .registration
         .effective_maximum_drift_pixels(reference.image.width, reference.image.height);
@@ -1199,14 +1212,20 @@ fn stack(options: StackArgs) -> Result<()> {
             }
             Ok(FrameDisposition::Accepted(diagnostics)) => {
                 println!(
-                    "accepted   {}: {} stars, {:.3}px RMS, {:.1}px drift, {:+.3}deg, {:.1}% samples",
+                    "accepted   {}: {} stars, {:.3}px RMS, {:.1}px drift, {:+.3}deg, {:.1}% samples{}",
                     path.display(),
                     diagnostics.matched_stars,
                     diagnostics.registration_rms_pixels,
                     diagnostics.registration_drift_pixels,
                     diagnostics.transform.rotation_radians.to_degrees(),
                     diagnostics.integrated_fraction * 100.0,
+                    diagnostics
+                        .comet
+                        .as_ref()
+                        .map(crate::comet::describe)
+                        .unwrap_or_default(),
                 );
+                comet_frames.extend(diagnostics.comet);
                 if let Some(source) = source_identity {
                     admission_records.push(AdmissionRecord {
                         source,
@@ -1258,11 +1277,26 @@ fn stack(options: StackArgs) -> Result<()> {
     if stacker.view().accepted_frames == 0 {
         anyhow::bail!("no light frames were accepted against the reference image");
     }
+    if options.comet.is_set() {
+        crate::comet::summarize(&comet_frames);
+    }
 
     if let Some(path) = &options.save_canvas {
         stacker.save_context(path)?;
     }
-    let reference_headers = stacker.reference_headers().to_vec();
+    let mut reference_headers = stacker.reference_headers().to_vec();
+    // A reference with no plate solution takes the one that placed the
+    // comet, so the stack can go on to colour calibration.
+    let solved = |headers: &[(String, seiza_fits::HeaderValue)]| {
+        headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("CRVAL1"))
+    };
+    if let Some(wcs) = comet_wcs.flatten().filter(|_| !solved(&reference_headers)) {
+        reference_headers.extend(crate::comet::wcs_cards(&wcs));
+    }
+    let stacked_comet =
+        comet_nucleus.map(|nucleus| crate::comet::StackedComet::of(nucleus, &comet_frames));
     // Read before reintegration drops the stacker: the live pass recorded it.
     let clipped = options.clipped.as_ref().map(|_| stacker.clipped_fraction());
     let mut report_context = report_requested.map(|_| stacker.report_context());
@@ -1356,6 +1390,13 @@ fn stack(options: StackArgs) -> Result<()> {
                 ),
             );
         }
+    }
+    // For `seiza color comet`, which puts this stack over a star field.
+    if let Some(comet) = stacked_comet {
+        let scale = drizzled
+            .as_ref()
+            .map_or(1.0, |drizzled| drizzled.scale as f64);
+        comet.scaled(scale).write_into(&options.output)?;
     }
     if let (Some(path), Some(clipped)) = (options.clipped.as_ref(), clipped) {
         match clipped {

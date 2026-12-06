@@ -146,6 +146,28 @@ pub fn measure_flat_stability(
     calibration: Option<&crate::CalibrationMasters>,
     normalized_full_scale: Option<f32>,
 ) -> FlatSetStability {
+    measure_flat_stability_with_overscan(
+        frames,
+        master,
+        bayer,
+        calibration,
+        normalized_full_scale,
+        None,
+    )
+}
+
+/// [`measure_flat_stability`] for flats read with overscan: each source is
+/// trimmed and levelled by `overscan` as it is read, as the master's inputs
+/// were (see [`crate::MasterBuildOptions::overscan`]). A source of another
+/// size is left as it is.
+pub fn measure_flat_stability_with_overscan(
+    frames: &[FlatStabilityInput],
+    master: &crate::LinearImage,
+    bayer: Option<crate::BayerLayout>,
+    calibration: Option<&crate::CalibrationMasters>,
+    normalized_full_scale: Option<f32>,
+    overscan: Option<&crate::Overscan>,
+) -> FlatSetStability {
     measure_with_loader(frames.len(), master, bayer, calibration, |index| {
         let frame = &frames[index];
         if frame.skipped {
@@ -154,6 +176,9 @@ pub fn measure_flat_stability(
         let mut opened = crate::FitsFrame::open(&frame.path)?;
         if let Some(scale) = normalized_full_scale {
             opened.rescale_declared_unit_bounds(scale);
+        }
+        if let Some(overscan) = overscan {
+            opened.apply_overscan(overscan)?;
         }
         Ok(Some(StabilityFrame {
             exposure_seconds: frame.exposure_seconds.or(opened.exposure_seconds),
@@ -475,6 +500,10 @@ pub struct FlatStabilityFileRequest {
     pub dark: Option<PathBuf>,
     pub dark_exposure_seconds: Option<f64>,
     pub normalized_full_scale: Option<f32>,
+    /// Trim and level each raw flat as the master's inputs were; see
+    /// [`measure_flat_stability_with_overscan`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overscan: Option<crate::Overscan>,
 }
 /// Load the master and optional calibration, then run the same bounded check.
 pub fn measure_flat_stability_files(
@@ -502,12 +531,13 @@ pub fn measure_flat_stability_files(
         None,
         request.dark_exposure_seconds,
     )?;
-    Ok(measure_flat_stability(
+    Ok(measure_flat_stability_with_overscan(
         &request.inputs,
         &master.image,
         master.bayer,
         Some(&calibration),
         request.normalized_full_scale,
+        request.overscan.as_ref(),
     ))
 }
 

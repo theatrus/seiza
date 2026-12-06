@@ -1033,6 +1033,8 @@ fn flat_attempt(
             .flatten(),
         dark_exposure_seconds: None,
         normalized_full_scale: None,
+        // The flats were calibrated, and trimmed with them, already.
+        overscan: None,
     })
     .map_err(error)?;
     check(cancel)?;

@@ -967,6 +967,80 @@ The format-level float writer lives in `seiza-fits`. This crate only selects
 stack- and master-specific typed header cards before passing its interleaved
 linear image to that generic atomic writer.
 
+### Overscan
+
+Some cameras read out columns or rows that no light reaches. Their level
+follows the bias of the frame they were read with, so subtracting it removes
+bias drift that a master bias cannot. An `Overscan` describes one readout: the
+raw frame size, the optical area to keep, up to any number of overscan
+regions, and how the level is measured (`OverscanLevel::Frame`, one median per
+frame as PixInsight's ImageCalibration does; `Row` or `Column`, a median per
+line as astropy's `subtract_overscan` does, falling back to the frame median
+for a line with no overscan sample). `Overscan::from_headers` reads the IRAF
+`TRIMSEC` (or `DATASEC`) and `BIASSEC` cards.
+
+Set `StackOptions::overscan` and `MasterBuildOptions::overscan` to the same
+geometry. Each raw frame of that size is trimmed and levelled as it is read:
+before clipping is detected and before calibration, for the reference, every
+pushed, pipelined, replayed or expanded light, and every master input,
+including the tiled dark combine, which reads each raw window at the same place
+in the optical area. `measure_flat_stability_with_overscan` does the same for
+the flat stability check. A frame of any other size, such as a master already
+built from trimmed inputs, is left as it is, so applying the geometry twice
+does nothing. `FitsFrame::apply_overscan` moves `CRPIX`, `LTV` and the Bayer
+offsets with the origin, lowers `SATURATE` by the largest level subtracted so
+clipped pixels are still found, and removes the section cards. The option is
+not serialized when unset, so existing fingerprints and contexts are
+unchanged. Masters from other software must already be trimmed to the same
+optical area.
+
+### Comet stacks
+
+A comet moves against the stars, so a stack on the stars smears it. Set
+`StackOptions::comet` to a `CometTrack` and each frame is registered on the
+stars as before, then moved by the comet's motion since the reference frame.
+The comet holds still, the stars trail, and `LiveStacker::reintegrate` rejects
+most of each trail. The moved registration is what the frame's mapping
+records, so replays, drizzle and saved contexts follow the comet with no more
+work.
+
+A `CometTrack` is a list of `CometPosition`s: the nucleus on the reference
+frame's grid, in sensor pixels, at moments given as Julian dates in UTC.
+Between positions the comet moves in a straight line; beyond the ends it keeps
+the nearest pair's rate. Only differences count, so a track that is off by the
+same amount everywhere stacks as well as a true one. There are three ways to
+make one:
+
+- `CometTrack::from_ephemeris` works out the positions from a
+  `seiza::minor_bodies::MinorBody`'s orbit and the reference frame's plate
+  solution. Pass an `ObservingSite` (`ObservingSite::from_headers` reads
+  `SITELAT`, `SITELONG` and `SITEELEV`): a near comet's parallax across the
+  Earth's width is worth a third of a pixel in an hour at 2.6 arcseconds a
+  pixel.
+- `CometTrack::from_rate` takes one position and a rate in pixels an hour.
+- `CometTrack::new` takes positions marked by hand, two or more.
+  `locate_nucleus` finds the centre of the coma near a rough position.
+
+Each frame's time is the middle of its exposure: `DATE-AVG`, or `DATE-OBS`
+(or `DATE-BEG`) plus half the exposure. The reference and every frame need one,
+so `push_linear` refuses a comet stack's frames.
+
+An accepted frame reports `FrameDiagnostics::comet`: the shift applied and,
+when the nucleus could be found, how far it then lay from the reference's. A
+track that fits leaves offsets that do not grow with the shift. A steady offset
+is not a fault of the track: with a separate reference image
+(`LiveStacker::with_reference_image`), which is how the filters of one session
+share a grid, a filter's coma can lie a pixel from where another's does.
+
+An expanding canvas refuses a track. A full-resolution reintegration of a
+binned comet stack keeps each frame's first registration and does not refine
+it. Star trails that stay on the same pixels through many frames, as with a
+slow comet or a short session, survive rejection; `RcAstroCli::process_image`
+with StarXTerminator removes them, and `seiza_compose::compose_comet` then
+puts the starless comet under the stars of a stack made on the stars. The
+option is not serialized when unset, so existing fingerprints and contexts are
+unchanged.
+
 Registration uses every retained detection for a bounded translation seed,
 complemented by bright-star triangles for rotation and scale. The expected
 center displacement is the larger of

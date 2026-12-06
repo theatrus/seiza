@@ -332,6 +332,7 @@ fn build(
         experimental_flat_preprocessing: flat.experimental_flat_preprocessing,
         flat_star_masking: flat.star_masking,
         dark_level_screening: None,
+        overscan: None,
     };
     if kind == MasterFrameKind::Flat && options.bias.is_none() && options.dark.is_none() {
         eprintln!(
