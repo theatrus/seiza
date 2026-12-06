@@ -198,6 +198,32 @@ pub struct ResolvedLayered {
     pub hdr: Option<LayeredHdr>,
 }
 
+/// A full-resolution white measurement, mergeable across image strips.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayeredHighlights {
+    peak: f32,
+    rejected: f32,
+}
+
+impl LayeredHighlights {
+    /// Combine independently measured regions.
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            peak: self.peak.max(other.peak),
+            rejected: self.rejected.max(other.rejected),
+        }
+    }
+
+    /// Do not reintroduce a rejected maximum through the downsampled map.
+    pub fn white(self, maps: &LayeredMaps) -> f32 {
+        if self.rejected > self.peak {
+            self.peak
+        } else {
+            self.peak.max(maps.white)
+        }
+    }
+}
+
 impl ResolvedLayered {
     pub(crate) fn new(
         statistics: RobustStatistics,
@@ -339,8 +365,8 @@ pub struct LayeredMaps {
     /// core compression. Empty without contrast recovery.
     pub large: Vec<f32>,
     /// The brightest large-scale luminance after the core compression. 0
-    /// for the plain layered stretch. The HDR tail's white is the larger of
-    /// it and the image's brightest sample; see
+    /// for the plain layered stretch. Combine with the full-resolution
+    /// estimate using [`LayeredHighlights::white`]. See
     /// [`ResolvedLayered::rolls_off_to_white`].
     pub white: f32,
 }
@@ -564,21 +590,101 @@ impl ResolvedLayered {
     /// the cores of stars and a comet's nucleus, and a tail that ended at
     /// the map's brightest, [`Self::measure`]'s white, would draw every
     /// sample above it at the peak. A host that draws the stretch from its
-    /// own maps sets [`LayeredMaps::white`] to the larger of the two.
+    /// own maps uses [`LayeredHighlights::white`] so isolated defects do not set the peak.
     pub fn rolls_off_to_white(&self) -> bool {
         self.hdr.is_some_and(|hdr| hdr.headroom <= 0.0)
     }
 
-    /// The brightest luminance of an image `width` pixels wide after the
-    /// core compression, at full resolution; 0 when no sample is finite.
+    /// The brightest supported sample after compression. See [Self::highlight_rows]
+    /// for measuring a full image in strips.
     pub fn brightest(&self, luminance: &[f32], width: usize, maps: &LayeredMaps) -> f32 {
-        luminance
-            .par_iter()
-            .enumerate()
-            .filter(|(_, value)| value.is_finite())
-            .map(|(at, &value)| self.compress(value, maps.sample(at % width, at / width).core))
-            .filter(|value| value.is_finite())
-            .reduce(|| 0.0_f32, f32::max)
+        self.highlight_rows(
+            luminance,
+            width,
+            0,
+            0..luminance.len().checked_div(width).unwrap_or(0),
+            maps,
+        )
+        .peak
+    }
+
+    /// Measure full-width rows of linear luminance. Supply one extra row on
+    /// each available side for the neighborhood check. `first_y` is the image
+    /// coordinate of the slice's first row, and `rows` indexes the slice.
+    pub fn highlight_rows(
+        &self,
+        luminance: &[f32],
+        width: usize,
+        first_y: usize,
+        rows: std::ops::Range<usize>,
+        maps: &LayeredMaps,
+    ) -> LayeredHighlights {
+        if width == 0 {
+            return LayeredHighlights::default();
+        }
+        let height = luminance.len() / width;
+        (rows.start..rows.end.min(height))
+            .into_par_iter()
+            .map(|y| {
+                let mut measured = LayeredHighlights::default();
+                for x in 0..width {
+                    let i = y * width + x;
+                    let v = luminance[i];
+                    if !v.is_finite() {
+                        continue;
+                    }
+                    let compressed = self.compress(v, maps.sample(x, first_y + y).core);
+                    if !compressed.is_finite() || compressed <= measured.peak {
+                        continue;
+                    }
+                    if self.is_spike(luminance, width, i, x, y, height) {
+                        measured.rejected = measured.rejected.max(compressed);
+                    } else {
+                        measured.peak = compressed;
+                    }
+                }
+                measured
+            })
+            .reduce(LayeredHighlights::default, LayeredHighlights::merge)
+    }
+
+    // Require a complete, finite ring at sky level. Keep borders, uncertain
+    // data, even a faint stellar wing, and peaks on bright extended structure.
+    fn is_spike(
+        &self,
+        data: &[f32],
+        width: usize,
+        i: usize,
+        x: usize,
+        y: usize,
+        height: usize,
+    ) -> bool {
+        let sigma = self
+            .noise
+            .max(f64::from(f32::EPSILON) * self.median.abs().max(1.0));
+        if f64::from(data[i]) - self.median <= 128.0 * sigma
+            || x == 0
+            || x + 1 >= width
+            || y == 0
+            || y + 1 >= height
+        {
+            return false;
+        }
+        [
+            i - width - 1,
+            i - width,
+            i - width + 1,
+            i - 1,
+            i + 1,
+            i + width - 1,
+            i + width,
+            i + width + 1,
+        ]
+        .into_iter()
+        .all(|j| {
+            let value = f64::from(data[j]);
+            value.is_finite() && (value - self.median).abs() <= 4.0 * sigma
+        })
     }
 
     /// The brightest value the stretch gives: the tail's peak, or 1.
@@ -689,7 +795,9 @@ pub(crate) fn apply(layered: &ResolvedLayered, data: &[f32], shape: ImageShape) 
     let (reduced, reduced_width, reduced_height) = reduce_luminance(&luminance, width, height);
     let mut maps = layered.measure(&reduced, reduced_width, reduced_height);
     if layered.hdr.is_some() {
-        maps.white = maps.white.max(layered.brightest(&luminance, width, &maps));
+        maps.white = layered
+            .highlight_rows(&luminance, width, 0, 0..height, &maps)
+            .white(&maps);
     }
     let tail = layered.tail(&maps);
     let peak = f64::from(layered.peak(tail.as_ref()));
@@ -1054,6 +1162,47 @@ mod tests {
     /// drawn apart and only the brighter at white, or at the top of the
     /// headroom.
     #[test]
+    fn reject_only_a_complete_sky_ring_around_an_extreme_sample() {
+        let sky: Vec<f32> = (0..4096)
+            .map(|i| 0.05 + (i * 7919 % 101) as f32 * 1e-4)
+            .collect();
+        let plan = crate::StretchConfig {
+            model: crate::StretchModel::LayeredHdr(LayeredHdrParams {
+                layered: LayeredParams::default(),
+                hdr: LayeredHdr {
+                    core_compression: 0.,
+                    ..LayeredHdr::default()
+                },
+            }),
+            color_strategy: crate::ColorStrategy::Linked,
+            max_analysis_samples: 100_000,
+        }
+        .resolve_for(&sky, 1)
+        .unwrap();
+        let crate::ResolvedCurve::Layered(layered) = plan.curves()[0] else {
+            panic!()
+        };
+        let mut maps = layered.measure(&sky, 64, 64);
+        maps.white = 5.;
+        let mut data = sky.clone();
+        data[0] = 1.;
+        let i = 32 * 64 + 32;
+        data[i] = 100.;
+        assert_eq!(layered.brightest(&data, 64, &maps), 1.);
+        let upper = layered.highlight_rows(&data[..33 * 64], 64, 0, 0..32, &maps);
+        let lower = layered.highlight_rows(&data[31 * 64..], 64, 31, 1..33, &maps);
+        assert_eq!(upper.merge(lower).white(&maps), 1.);
+        for wing in [0.1, 10., f32::NAN] {
+            data[i - 65] = wing;
+            assert_eq!(layered.brightest(&data, 64, &maps), 100.);
+        }
+        data[i - 65] = sky[i - 65];
+        data[i] = 0.15;
+        data[0] = sky[0];
+        assert_eq!(layered.brightest(&data, 64, &maps), 0.15);
+    }
+
+    #[test]
     fn star_cores_above_white_are_not_all_drawn_at_the_peak() {
         let (width, height) = (256, 256);
         let mut data: Vec<f32> = (0..width * height)
@@ -1068,6 +1217,9 @@ mod tests {
         let (fainter, brighter) = (40 * width + 40, 200 * width + 200);
         data[fainter] = 8.0;
         data[brighter] = 30.0;
+        // Faint wings distinguish even an undersampled star from a defect.
+        data[brighter - 1] = 0.09;
+        data[fainter + 1] = 0.08;
         let shape = ImageShape::new(width, height, 1);
         let stretched = |headroom: f64| {
             let config = crate::StretchConfig {

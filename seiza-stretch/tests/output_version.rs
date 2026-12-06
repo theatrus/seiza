@@ -700,3 +700,34 @@ fn compare(case: &str, actual: &[f64], expected: &[f64]) -> Option<String> {
         format!("\"{case}\" => &[{recorded}],")
     })
 }
+
+/// A compact source with a faint adjacent wing and a single extreme sensor defect.
+/// Pin the rendered source, because the bad pixel is still present in the data.
+#[test]
+fn layered_white_on_a_field_with_an_isolated_spike() {
+    let mut data: Vec<f32> = (0..WIDTH * HEIGHT)
+        .map(|i| 0.05 + (i * 7919 % 101) as f32 * 1e-4)
+        .collect();
+    let star = 40 * WIDTH + 40;
+    data[star] = 1.;
+    data[star + 1] = 0.08;
+    data[90 * WIDTH + 120] = 100.;
+    let stack = StretchStack::new(vec![StretchConfig {
+        model: StretchModel::LayeredHdr(LayeredHdrParams {
+            layered: LayeredParams::default(),
+            hdr: LayeredHdr {
+                headroom: 2.,
+                core_compression: 0.,
+                ..LayeredHdr::default()
+            },
+        }),
+        color_strategy: ColorStrategy::Linked,
+        max_analysis_samples: seiza_stretch::DEFAULT_SAMPLE_ANALYSIS_SAMPLES,
+    }])
+    .unwrap();
+    let image = stack
+        .apply_f32_image(&data, ImageShape::new(WIDTH, HEIGHT, 1))
+        .unwrap();
+    let value = image.data[star];
+    assert!((value - 1.8247962).abs() < 1e-5, "star: {value}");
+}
