@@ -1757,8 +1757,17 @@ windows, medians:
 | v13 galaxies found | 0.74 | 0.70 | 0.73 |
 
 X41 is level with X38 on the rest and takes the most of the stars' cores
-of any run. Unless the full sheets show otherwise, it is the candidate to
-ship over X38.
+of any run.
+
+The full sheets (the six test stacks, raw and after the sharpening tool)
+show one fault X38 lacks. In the Coma Cluster, a galaxy pair's saturated,
+unlisted second core (at 1808, 1008) is taken out, a dark hole left at its
+middle: 61,000 noise-pixels of unlisted light gone where X38 takes 33 and
+X42 11,000. X38's galaxy layer holds that core; X41's holds nothing there.
+Elsewhere the four runs are level: unlisted light taken 0.1 to 1.5% of all
+taken, the Coma galaxies' light kept 0.98 to 1.0, rings and far halos as
+X38's. So X41 is not yet a clear step over X38: it takes cores better and
+adds less light, but it can take an unlisted compact core.
 
 ### Galaxies
 
