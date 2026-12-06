@@ -338,9 +338,9 @@ pub struct LayeredMaps {
     /// For contrast recovery: the large-scale layer of luminance, after the
     /// core compression. Empty without contrast recovery.
     pub large: Vec<f32>,
-    /// The brightest large-scale luminance after the core compression: the
-    /// HDR tail's white. 0 for the plain layered stretch. A stretch with no
-    /// headroom takes the brightest sample instead; see
+    /// The brightest large-scale luminance after the core compression. 0
+    /// for the plain layered stretch. The HDR tail's white is the larger of
+    /// it and the image's brightest sample; see
     /// [`ResolvedLayered::rolls_off_to_white`].
     pub white: f32,
 }
@@ -557,16 +557,14 @@ impl ResolvedLayered {
     /// Whether the stretch's tail is a roll-off to SDR white: an HDR
     /// layered stretch with no headroom.
     ///
-    /// With headroom, the tail's white is the brightest large-scale
-    /// luminance, [`LayeredMaps::white`], so that structure reaches the top
-    /// of the headroom and a star core brighter than it is held there. With
-    /// none there is nothing above white to reach, and a sample above the
-    /// tail's white would be drawn as white with every other one: the
-    /// cores of stars, which a map at a quarter of the resolution averages
-    /// away. So the tail's white is then the brightest sample itself. A
-    /// host that draws the stretch from its own maps sets
-    /// [`LayeredMaps::white`] the same way, to the larger of what
-    /// [`Self::measure`] found and the image's brightest luminance.
+    /// Either way the tail's white is the image's brightest sample after
+    /// the core compression, [`Self::brightest`]: with headroom the tail
+    /// reaches the top of the headroom there, and with none it rolls off to
+    /// SDR white there. A map at a quarter of the resolution averages away
+    /// the cores of stars and a comet's nucleus, and a tail that ended at
+    /// the map's brightest, [`Self::measure`]'s white, would draw every
+    /// sample above it at the peak. A host that draws the stretch from its
+    /// own maps sets [`LayeredMaps::white`] to the larger of the two.
     pub fn rolls_off_to_white(&self) -> bool {
         self.hdr.is_some_and(|hdr| hdr.headroom <= 0.0)
     }
@@ -690,7 +688,7 @@ pub(crate) fn apply(layered: &ResolvedLayered, data: &[f32], shape: ImageShape) 
     // as a host measures it for an interactive canvas.
     let (reduced, reduced_width, reduced_height) = reduce_luminance(&luminance, width, height);
     let mut maps = layered.measure(&reduced, reduced_width, reduced_height);
-    if layered.rolls_off_to_white() {
+    if layered.hdr.is_some() {
         maps.white = maps.white.max(layered.brightest(&luminance, width, &maps));
     }
     let tail = layered.tail(&maps);
@@ -1051,11 +1049,12 @@ mod tests {
         assert!(config.resolve_for(&finite, 1).is_err());
     }
 
-    /// With no headroom the HDR layered stretch rolls off to white at the
-    /// brightest sample, so two star cores far above the range's white, a
-    /// pixel wide each, are drawn apart and only the brighter at white.
+    /// The HDR layered stretch's tail ends at the brightest sample, so two
+    /// star cores far above the range's white, a pixel wide each, are
+    /// drawn apart and only the brighter at white, or at the top of the
+    /// headroom.
     #[test]
-    fn with_no_headroom_star_cores_above_white_are_not_all_drawn_white() {
+    fn star_cores_above_white_are_not_all_drawn_at_the_peak() {
         let (width, height) = (256, 256);
         let mut data: Vec<f32> = (0..width * height)
             .map(|at| 0.05 + ((at * 7919) % 101) as f32 * 1e-4)
@@ -1102,11 +1101,19 @@ mod tests {
         let nebula = sdr[128 * width + 128];
         assert!(nebula < sdr[fainter] - 0.01, "{nebula} {}", sdr[fainter]);
         assert!(sdr[3] < nebula - 0.3, "{} {nebula}", sdr[3]);
-        // With headroom the tail still ends at the large structure: both
-        // stars are at the peak, as before.
+        // With headroom the tail ends at the brighter star too: the stars
+        // are drawn apart, the brighter at the peak, and the nebula below
+        // both.
         let hdr = stretched(2.0);
-        assert_eq!(hdr[fainter], hdr[brighter]);
-        assert!(hdr[fainter] > 1.0);
+        let peak = crate::extended_srgb_encode(4.0);
+        assert!(
+            hdr[fainter] < hdr[brighter] - 0.02,
+            "{} {}",
+            hdr[fainter],
+            hdr[brighter]
+        );
+        assert!((hdr[brighter] - peak).abs() < 2e-3, "{}", hdr[brighter]);
+        assert!(hdr[128 * width + 128] < hdr[fainter], "{}", hdr[fainter]);
     }
 
     #[test]
