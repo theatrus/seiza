@@ -301,6 +301,8 @@ def test_a_bank_holds_windows_whose_truth_adds_back_and_whose_mask_is_the_clean_
     monkeypatch.setattr(bank, "PUPIL_SHARE", 1.0)
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
     monkeypatch.setattr(bank, "LARGE_SHARE", 0.0)
+    # A comet stack's window may hold a comet in its truth; none here.
+    monkeypatch.setattr(bank, "TRAILED_HEAD_SHARE", 0.0)
     rng = np.random.default_rng(11)
     sky, table, summary, noise = clean_sky_case(rng, size=(500, 500), count=260, faintest=17.0)
     mask = np.zeros(sky.shape, bool)
@@ -339,6 +341,7 @@ def test_a_plain_bank_s_comet_stack_draws_hold_trailed_windows_with_nothing_fitt
 
     monkeypatch.setattr(bank, "PUPIL_SHARE", 1.0)
     monkeypatch.setattr(bank, "TRAILED_SHARE", 1.0)
+    monkeypatch.setattr(bank, "TRAILED_HEAD_SHARE", 0.0)
     monkeypatch.setattr(bank, "TRAILED_LENGTH", (8.0, 40.0))
     rng = np.random.default_rng(11)
     sky, table, summary, noise = clean_sky_case(rng, size=(400, 400), count=200, faintest=17.0)
@@ -656,6 +659,7 @@ def test_a_comet_stack_s_window_leaves_dashes_of_slow_stars_and_little_of_fast_o
     monkeypatch.setattr(bank, "TRAILED_FRAMES", (40, 40))
     monkeypatch.setattr(bank, "TRAILED_BLOCKS", (1, 1))
     monkeypatch.setattr(bank, "TRAILED_KAPPA", (3.0, 3.0))
+    monkeypatch.setattr(bank, "TRAILED_HEAD_SHARE", 0.0)
     rng = np.random.default_rng(3)
     sky, table, summary, noise = clean_sky_case(rng, count=150, faintest=17.0)
     telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
@@ -677,3 +681,46 @@ def test_a_comet_stack_s_window_leaves_dashes_of_slow_stars_and_little_of_fast_o
     # rejected, leaving a faint streak at most.
     assert left["slow"] > 100.0
     assert left["fast"] < 0.2 * left["slow"]
+
+
+def test_a_comet_is_brightest_at_its_nucleus_and_its_tail_runs_its_own_way():
+    rng = np.random.default_rng(5)
+    for seed in range(10):
+        light, drawn = bank.comet_light(np.random.default_rng(seed), 256, 4.0, 2.0)
+        x0, y0 = drawn["middle"]
+        assert np.isfinite(light).all() and light.min() >= 0.0
+        assert bank.HEAD_PEAK[0] <= drawn["peak"] <= bank.HEAD_PEAK[1]
+        if 8 <= x0 < 248 and 8 <= y0 < 248:
+            row, column = int(round(y0)), int(round(x0))
+            near = light[row - 3:row + 4, column - 3:column + 4]
+            assert near.max() == light.max()
+            assert near.max() >= 0.8 * 2.0 * drawn["peak"] * (1.0 + 0.5 * drawn["nucleus"])
+    # The tail: brighter down its own direction than up it, at the same distance.
+    light, drawn = bank.comet_light(rng, 512, 4.0, 2.0)
+    x0, y0 = drawn["middle"]
+    for distance in (60.0, 120.0):
+        dx, dy = math.cos(drawn["tail_angle"]) * distance, math.sin(drawn["tail_angle"]) * distance
+        down, up = (int(round(y0 + dy)), int(round(x0 + dx))), (int(round(y0 - dy)), int(round(x0 - dx)))
+        if all(0 <= p < 512 for p in down + up):
+            assert light[down] > light[up]
+
+
+def test_a_comet_stack_s_window_keeps_its_comet_in_the_truth_and_unmarked(monkeypatch):
+    monkeypatch.setattr(bank, "TRAILED_HEAD_SHARE", 1.0)
+    monkeypatch.setattr(bank, "TRAILED_LENGTH", (30.0, 30.0))
+    rng = np.random.default_rng(3)
+    sky, table, summary, noise = clean_sky_case(rng, count=150, faintest=17.0)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    window = bank.trailed_window(sky, table, summary, telescope, np.random.default_rng(9), noise, 100, 120, 128)
+    comet = window["track"]["comet"]
+    assert comet is not None
+    added = window["starless"] - sky[100:228, 120:248]
+    # The comet is the truth's, not the stars': the image less the truth holds
+    # only what the rejection left of the stars, as without a comet.
+    x0, y0 = comet["middle"]
+    if 4 <= x0 < 124 and 4 <= y0 < 124:
+        row, column = int(round(y0)), int(round(x0))
+        assert added[row - 2:row + 3, column - 2:column + 3].max() > 0.5 * comet["peak"] * 2.0
+    assert float(added.sum()) > 0.0
+    np.testing.assert_array_equal(window["fit_starless"], window["input"])
+    assert not window["fit_model"].any()
