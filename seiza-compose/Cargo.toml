@@ -35,6 +35,6 @@ seiza-stretch.workspace = true
 
 [dev-dependencies]
 # Checks the GPU shaders in tests, as wgpu does when a canvas starts.
-naga = { version = "30", features = ["wgsl-in"] }
+naga = { version = "31", features = ["wgsl-in"] }
 serde_json.workspace = true
 tempfile = "3"
