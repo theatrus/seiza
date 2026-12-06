@@ -1729,7 +1729,36 @@ noise map at a pixel is above its median. X40's six worst stars come out
 within the noise of the input, the star left in. X38's stars there and
 the galaxy's nucleus do not move.
 
-### Galaxies
+### Twenty-first run: the result (2026-12-06)
+
+Split nuclei were the cause. X41's light added through the runtime,
+without the limit (a build of the commit before it) and with it:
+
+| stack | X38 | X40 | X41 | X41 held |
+|---|---|---|---|---|
+| Ultracat galaxy | 5,010 | 25,707 | 1,452 | 498 |
+| third Ultracat | | 5,769 | 967 | 11 |
+| C925, 8,000 stars | | 9,214 | 9,664 | 1,538 |
+
+At the Ultracat galaxy's six worst X40 stars, X41's starless image is 3 to
+6 over the sky, as X38's is, and its galaxy layer under 2. On the C925
+stack the light is added at a few stars of a 10 px PSF; the limit takes
+8,000 of it off.
+
+On the validation banks, all four runs (X38, X40, X41, X42) on the same
+windows, medians:
+
+| | X38 | X40 | X41 |
+|---|---|---|---|
+| v13 cores | 0.035 | 0.050 | 0.024 |
+| v13 starless (stars rms) | 0.428 | 0.425 | 0.426 |
+| v13s cores | 0.075 | 0.064 | 0.050 |
+| v13 spikes found | 0.70 | 0.74 | 0.72 |
+| v13 galaxies found | 0.74 | 0.70 | 0.73 |
+
+X41 is level with X38 on the rest and takes the most of the stars' cores
+of any run. Unless the full sheets show otherwise, it is the candidate to
+ship over X38.
 
 ### Galaxies
 
@@ -1866,6 +1895,47 @@ the 300 brightest stars away from the comet (within 3 px), the comet stack
 holds 223,000 noise-pixels over the sky (99.9th percentile 32 times the
 noise). X38 there takes light out along every marked track, dark streaks
 over the whole field: −619,000.
+
+#### Twenty-second run: X42 on the comet stack (2026-12-06)
+
+X42 is X41's recipe on the plain version 14 train bank and the sharpened
+version 13 one. Along the same tracks:
+
+| | comet stack | X38 | X41 | X42 |
+|---|---|---|---|---|
+| light over the sky, noise-px | 223,000 | −619,000 | −442,000 | −84,000 |
+| 99.9th percentile | 31.8 | 5.8 | 6.4 | 5.6 |
+
+The dashes are gone and so are the dark streaks: X42's starless comet stack
+is flat sky between the stars' tracks. On the comet stack windows of the
+version 14 validation bank, the mean error on the stretched sky falls from
+0.028 (X41) and 0.036 (X38) to 0.008, and the light left from −0.12 to
+0.04. On plain windows X42 is a little behind X41 (v13 mean structure
+error 0.78 against 0.60).
+
+It bites into the comet, which it has never seen. Within 600 px of the
+nucleus, X38 keeps 5% of the comet's light over the sky, X41 38%, X42 69%,
+and X42's nucleus peaks at 138 times the noise where the stack's does at
+268, with a dark bite beside it where stars' tracks cross the coma.
+
+Through the runtime on plain stacks, X42 adds the least light of any run
+(298, 510 and 3,510 noise-pixels without the limit; none with it). But on
+the Ultracat galaxy's stack it keeps about eleven more bright stars than
+X41 does: of 26,900 8 px blocks where a star peaks over 50 times the
+noise, the starless image stands over 30 times the noise in 34 (X41 23,
+X38 21). In PyTorch, X42's galaxy layer holds 40 to 290 at those stars'
+cores, where X41's holds 1, as X40's did.
+
+Bank version 15 puts the comet in (2026-12-06): half the comet stack
+windows hold one, still in every frame and so in the truth with its shot
+noise (`starless_bank.comet_light`). A coma falls as 1/√(r² + r₀²) and on
+past 15 to 300 px exponentially, its peak 5 to 2,000 times the noise; a
+nucleus as wide as the PSF, up to 1.5 times the coma's peak, which no
+catalogue lists and no track marks; and a tail of its own direction,
+opening as it goes, 2 to 40% of the coma's peak at its base, fading over
+30 to 800 px. X43 is X42's recipe on the plain version 15 bank and the
+sharpened version 13 one, and is judged on the comet's head, on the dashes
+and on the bright stars X42 keeps.
 
 ## Runtime
 
