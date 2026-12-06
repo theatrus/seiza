@@ -81,8 +81,8 @@ pub use model::{
 };
 pub use sharpen::{SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel};
 pub use starless::{
-    Starless, StarlessChannel, StarlessFit, StarlessFitReport, StarlessLayers, StarlessModel,
-    StarlessOptions, StarlessReport,
+    StarTrack, Starless, StarlessChannel, StarlessFit, StarlessFitReport, StarlessLayers,
+    StarlessModel, StarlessOptions, StarlessReport,
 };
 pub use starless_fit::GalaxyEllipse;
 pub use store::ModelStore;

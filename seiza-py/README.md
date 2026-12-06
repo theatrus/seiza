@@ -907,6 +907,20 @@ the fit itself passes it as `fit_starless` and `fit_model`, each shaped as the
 image, with `stars` the stars it took out, which are then marked as given. No
 star-removal model is published yet.
 
+A comet stack, whose frames were moved to hold the comet still, trails its
+stars: no PSF can be measured on it, and none is. Pass its `track`,
+((x1, y1), (x2, y2)), the comet's moves from its place in the reference frame
+at the stack's first and last moments (`seiza stack --comet` writes the
+nucleus as `CMTNUCX`, `CMTNUCY` and the path's ends as `CMTPTHX1` to
+`CMTPTHY2`: the track is each end less the nucleus). Each of `stars` is then
+marked from s − (x1, y1) to s − (x2, y2) and nothing is fitted, so list the
+catalogue's every star whose track crosses the image, off it as well as on
+it:
+
+```python
+result = model.remove_stars(comet_stack, stars, track=((-40.0, 12.5), (35.0, -11.0)))
+```
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and

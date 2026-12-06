@@ -18,7 +18,7 @@ use seiza_model::{
     Backend, BackendOptions, ChannelScales, DenoiseOptions, DenoiseReport, Denoised,
     FileRestoration, HoleGuard, ImageView, KeptShares, ModelBundle, ModelError, ModelStore,
     NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage,
-    SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel, Starless,
+    SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel, StarTrack, Starless,
     StarlessFit, StarlessFitReport, StarlessLayers, StarlessModel, StarlessOptions, StarlessReport,
     Task, runtime_info,
 };
@@ -1458,10 +1458,14 @@ impl PyStarlessModel {
     /// A caller that made the fit itself gives it as `fit_starless`, the
     /// image less the fitted stars, and `fit_model`, the fitted stars, each
     /// shaped as the image, with `stars` the stars it took out, marked as
-    /// they are given. `progress` is called with (channel, channels, tile,
-    /// tiles) after each tile, and `cancel`, a callable returning true, stops
-    /// the run.
-    #[pyo3(signature = (image, stars, *, galaxies=None, fit_starless=None, fit_model=None, progress=None, cancel=None))]
+    /// they are given. A comet stack's `track`, ((x1, y1), (x2, y2)), the
+    /// comet's moves from its place in the reference frame at the stack's
+    /// first and last moments, marks each of `stars` from s − (x1, y1) to
+    /// s − (x2, y2) and fits nothing: give the catalogue's every star whose
+    /// track crosses the image, on it or off it, and no PSF is measured.
+    /// `progress` is called with (channel, channels, tile, tiles) after each
+    /// tile, and `cancel`, a callable returning true, stops the run.
+    #[pyo3(signature = (image, stars, *, galaxies=None, fit_starless=None, fit_model=None, track=None, progress=None, cancel=None))]
     #[allow(clippy::too_many_arguments)]
     fn remove_stars(
         &self,
@@ -1471,6 +1475,7 @@ impl PyStarlessModel {
         galaxies: Option<Vec<GalaxyRow>>,
         fit_starless: Option<PyReadonlyArrayDyn<'_, f32>>,
         fit_model: Option<PyReadonlyArrayDyn<'_, f32>>,
+        track: Option<[(f64, f64); 2]>,
         progress: Option<Py<PyAny>>,
         cancel: Option<Py<PyAny>>,
     ) -> PyResult<PyStarless> {
@@ -1524,6 +1529,7 @@ impl PyStarlessModel {
         let options = StarlessOptions {
             galaxies: &galaxies,
             fit: fit.as_deref(),
+            track: track.map(|ends| StarTrack { ends }),
             progress: Some(&report),
             cancel: Some(&stop),
         };

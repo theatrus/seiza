@@ -529,6 +529,13 @@ galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
 stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
 model's own. No star-removal model is published yet.
 
+A comet stack made by `seiza stack --comet` holds the comet still and trails
+its stars, so it gives no PSF to measure. The run reads the stack's `CMTNUCX`,
+`CMTNUCY` and `CMTPTH` cards (or `--nucleus` and `--comet-path`), marks each
+catalogue star along the line it drew, including stars off the image whose
+lines cross it, and fits nothing. It needs the catalogue, from the stack's
+solution or `--star-list`, since the detector cannot list trailed stars.
+
 ```text
 seiza model backends        # which backends run here, and why the others do not
 seiza model list | verify

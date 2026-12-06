@@ -2097,6 +2097,7 @@ class StarlessModel:
         galaxies: Sequence[tuple[float, float, float, float, float]] | None = None,
         fit_starless: npt.NDArray[np.float32] | None = None,
         fit_model: npt.NDArray[np.float32] | None = None,
+        track: tuple[tuple[float, float], tuple[float, float]] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> Starless: ...

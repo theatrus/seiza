@@ -18,8 +18,8 @@ use seiza_model::{
     Backend, BackendOptions, DenoiseOptions, DenoiseReport, Denoised, FileRestoration,
     GalaxyEllipse, HoleGuard, ImageView, KeptShares, ModelBundle, ModelStore, NoiseBands,
     NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage, SharpenModel,
-    SharpenOptions, SharpenReport, Starless, StarlessFit, StarlessFitReport, StarlessModel,
-    StarlessOptions, StarlessReport, Task, runtime_info,
+    SharpenOptions, SharpenReport, StarTrack, Starless, StarlessFit, StarlessFitReport,
+    StarlessModel, StarlessOptions, StarlessReport, Task, runtime_info,
 };
 use seiza_stars::CatalogueStar;
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,29 @@ impl From<SeizaGalaxyEllipse> for GalaxyEllipse {
             semi_major: galaxy.semi_major,
             semi_minor: galaxy.semi_minor,
             angle_deg: galaxy.angle_deg,
+        }
+    }
+}
+
+/// The track each star drew across a stack that held a comet still, in
+/// pixels: a star at `s` shows from `s − (x1, y1)` to `s − (x2, y2)`, the
+/// comet's moves from its place in the reference frame at the stack's first
+/// and last moments. From `seiza stack --comet`'s cards, they are `CMTPTHX1`
+/// less `CMTNUCX`, `CMTPTHY1` less `CMTNUCY`, and the same for the path's
+/// second end.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeizaStarTrack {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+}
+
+impl From<SeizaStarTrack> for StarTrack {
+    fn from(track: SeizaStarTrack) -> Self {
+        Self {
+            ends: [(track.x1, track.y1), (track.x2, track.y2)],
         }
     }
 }
@@ -1319,7 +1342,10 @@ fn channel_planes(data: &[f32], channels: usize) -> Vec<Vec<f32>> {
 /// A caller that made the fit itself gives it as `fit_starless` (the image
 /// less the fitted stars) and `fit_model` (the fitted stars), each laid out
 /// as `data` is, with `stars` the stars it took out, which are then marked as
-/// they are given. Release the result with [`seiza_starless_free`]; its
+/// they are given. A comet stack's `track`, when non-null, marks each of
+/// `stars` along it and fits nothing: give the catalogue's every star whose
+/// track crosses the image, on it or off it, and no PSF is measured. Release
+/// the result with [`seiza_starless_free`]; its
 /// outputs are made at any shares by [`seiza_starless_kept`], with no second
 /// inference.
 ///
@@ -1328,7 +1354,8 @@ fn channel_planes(data: &[f32], channels: usize) -> Vec<Vec<f32>> {
 /// `data`, and `fit_starless` and `fit_model` when non-null, must each point to
 /// `data_length` floats; `stars` must point to `star_count` stars, or be null
 /// when it is 0, and `galaxies` to `galaxy_count` ellipses, or be null when it
-/// is 0. `progress` may be null, and is passed `context`. `cancel` must be null
+/// is 0. `track` must be null or point to one track. `progress` may be null,
+/// and is passed `context`. `cancel` must be null
 /// or a live [`SeizaCancelSignal`] retained until this call returns. When
 /// non-null, `error_out` must point to writable storage for one pointer.
 #[allow(clippy::too_many_arguments)]
@@ -1345,6 +1372,7 @@ pub unsafe extern "C" fn seiza_starless_model_remove_stars(
     galaxy_count: usize,
     fit_starless: *const f32,
     fit_model: *const f32,
+    track: *const SeizaStarTrack,
     progress: SeizaModelProgressCallback,
     cancel: *const SeizaCancelSignal,
     context: *mut c_void,
@@ -1396,9 +1424,11 @@ pub unsafe extern "C" fn seiza_starless_model_remove_stars(
             }
             _ => return Err("give the fit's starless estimate and its model together".to_string()),
         };
+        let track = unsafe { track.as_ref() }.map(|&track| StarTrack::from(track));
         let result = with_starless_options(
             &galaxies,
             fit.as_deref(),
+            track,
             progress,
             cancel,
             context,
@@ -1416,11 +1446,12 @@ pub unsafe extern "C" fn seiza_starless_model_remove_stars(
     .unwrap_or(ptr::null_mut())
 }
 
-/// Run `run` with the galaxies and fit given, and the caller's progress
-/// callback and cancel signal.
+/// Run `run` with the galaxies, fit and track given, and the caller's
+/// progress callback and cancel signal.
 fn with_starless_options<T>(
     galaxies: &[GalaxyEllipse],
     fit: Option<&[StarlessFit]>,
+    track: Option<StarTrack>,
     progress: SeizaModelProgressCallback,
     cancel: *const SeizaCancelSignal,
     context: *mut c_void,
@@ -1430,6 +1461,7 @@ fn with_starless_options<T>(
         run(&StarlessOptions {
             galaxies,
             fit,
+            track,
             progress: options.progress,
             cancel: options.cancel,
         })
@@ -2394,6 +2426,7 @@ mod tests {
                 0,
                 ptr::null(),
                 ptr::null(),
+                ptr::null(),
                 None,
                 ptr::null(),
                 ptr::null_mut(),
@@ -2404,6 +2437,43 @@ mod tests {
             assert!(refused.is_null());
             let message = taken(error);
             assert!(message.contains("PSF"), "{message}");
+            // A comet stack's run measures no PSF: its stars are marked
+            // along the track and nothing is fitted.
+            let track = SeizaStarTrack {
+                x1: -3.0,
+                y1: 0.0,
+                x2: 3.0,
+                y2: 0.5,
+            };
+            let trailed = seiza_starless_model_remove_stars(
+                model,
+                image.as_ptr(),
+                length,
+                width,
+                height,
+                1,
+                stars.as_ptr(),
+                stars.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                &track,
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!trailed.is_null(), "{}", taken(error));
+            let report: Value = serde_json::from_str(
+                CStr::from_ptr(seiza_starless_report_json(trailed))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(report["channels"][0]["fit"].is_null());
+            assert_eq!(report["channels"][0]["stars"], 2);
+            seiza_starless_free(trailed);
             let result = seiza_starless_model_remove_stars(
                 model,
                 image.as_ptr(),
@@ -2417,6 +2487,7 @@ mod tests {
                 0,
                 fit.as_ptr(),
                 light.as_ptr(),
+                ptr::null(),
                 None,
                 ptr::null(),
                 ptr::null_mut(),
@@ -2527,6 +2598,7 @@ mod tests {
                 stars.len(),
                 galaxies.as_ptr(),
                 galaxies.len(),
+                ptr::null(),
                 ptr::null(),
                 ptr::null(),
                 None,

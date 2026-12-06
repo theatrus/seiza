@@ -656,6 +656,21 @@ typedef struct {
 } SeizaGalaxyEllipse;
 
 /*
+ The track each star drew across a stack that held a comet still, in
+ pixels: a star at `s` shows from `s − (x1, y1)` to `s − (x2, y2)`, the
+ comet's moves from its place in the reference frame at the stack's first
+ and last moments. From `seiza stack --comet`'s cards, they are `CMTPTHX1`
+ less `CMTNUCX`, `CMTPTHY1` less `CMTNUCY`, and the same for the path's
+ second end.
+ */
+typedef struct {
+  double x1;
+  double y1;
+  double x2;
+  double y2;
+} SeizaStarTrack;
+
+/*
  Told of each step of a model download, on the downloading thread: one
  event as JSON, valid only for the duration of the call, and the caller's
  context. The event's kind is under `event` (`fetching-manifest`,
@@ -6231,7 +6246,10 @@ size_t seiza_starless_model_tile(const SeizaStarlessModel *model);
  A caller that made the fit itself gives it as `fit_starless` (the image
  less the fitted stars) and `fit_model` (the fitted stars), each laid out
  as `data` is, with `stars` the stars it took out, which are then marked as
- they are given. Release the result with [`seiza_starless_free`]; its
+ they are given. A comet stack's `track`, when non-null, marks each of
+ `stars` along it and fits nothing: give the catalogue's every star whose
+ track crosses the image, on it or off it, and no PSF is measured. Release
+ the result with [`seiza_starless_free`]; its
  outputs are made at any shares by [`seiza_starless_kept`], with no second
  inference.
 
@@ -6240,7 +6258,8 @@ size_t seiza_starless_model_tile(const SeizaStarlessModel *model);
  `data`, and `fit_starless` and `fit_model` when non-null, must each point to
  `data_length` floats; `stars` must point to `star_count` stars, or be null
  when it is 0, and `galaxies` to `galaxy_count` ellipses, or be null when it
- is 0. `progress` may be null, and is passed `context`. `cancel` must be null
+ is 0. `track` must be null or point to one track. `progress` may be null,
+ and is passed `context`. `cancel` must be null
  or a live [`SeizaCancelSignal`] retained until this call returns. When
  non-null, `error_out` must point to writable storage for one pointer.
  */
@@ -6256,6 +6275,7 @@ SeizaStarless *seiza_starless_model_remove_stars(SeizaStarlessModel *model,
                                                  size_t galaxy_count,
                                                  const float *fit_starless,
                                                  const float *fit_model,
+                                                 const SeizaStarTrack *track,
                                                  SeizaModelProgressCallback progress,
                                                  const SeizaCancelSignal *cancel,
                                                  void *context,

@@ -509,6 +509,14 @@ def test_a_tiny_starless_model_gives_layers_that_add_back() -> None:
     # One star is too few to measure a PSF from, so the run cannot fit them.
     with pytest.raises(seiza.TooFewStarsError):
         model.remove_stars(image, stars)
+    # A comet stack's run measures no PSF: it marks the stars along their
+    # tracks and fits nothing.
+    trailed = model.remove_stars(image, stars, track=((-3.0, 0.0), (3.0, 0.5)))
+    assert trailed.report.channels[0].fit is None
+    assert trailed.report.channels[0].stars == 2
+    layers = trailed.kept()
+    assert np.allclose(layers.starless + layers.stars + layers.spikes + layers.galaxies,
+                       image, equal_nan=True, atol=1e-5)
     with pytest.raises(ValueError, match="together"):
         model.remove_stars(image, stars, fit_starless=image - light)
     result = model.remove_stars(image, stars, fit_starless=image - light, fit_model=light)
