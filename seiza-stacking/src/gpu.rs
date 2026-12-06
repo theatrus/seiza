@@ -269,7 +269,7 @@ pub(crate) fn resident_samples(data: &[f32]) -> Option<Vec<f32>> {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&buffer, 0, &readback, 0, bytes);
         let submission = gpu.queue.submit([encoder.finish()]);
-        gpu.map(&[readback.slice(..)], wgpu::MapMode::Read, Some(submission))
+        gpu.map(&[readback.slice(..)], wgpu::MapMode::Read, submission)
             .ok()?;
         readback
     } else {
@@ -485,7 +485,7 @@ impl GpuFrame {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, bytes);
             let submission = gpu.queue.submit([encoder.finish()]);
-            gpu.map(&[readback.slice(..)], wgpu::MapMode::Read, Some(submission))
+            gpu.map(&[readback.slice(..)], wgpu::MapMode::Read, submission)
                 .ok()?;
             readback
         };
@@ -1578,7 +1578,7 @@ impl Gpu {
         let mapped = if slices.is_empty() {
             Ok(())
         } else {
-            self.map(&slices, wgpu::MapMode::Read, Some(submission))
+            self.map(&slices, wgpu::MapMode::Read, submission)
         };
         let result = mapped.and_then(|()| {
             trace.mark("queue and readback");
@@ -2482,7 +2482,7 @@ impl Gpu {
             if let Some(timer) = &timer {
                 slices.push(timer.readback.slice(..));
             }
-            self.map(&slices, wgpu::MapMode::Read, Some(submission))
+            self.map(&slices, wgpu::MapMode::Read, submission)
         });
         let found = result.and_then(|()| {
             trace.mark("queue and count");
@@ -2518,7 +2518,7 @@ impl Gpu {
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 encoder.copy_buffer_to_buffer(&positives, 0, &readback, 0, bytes);
                 let submission = self.queue.submit([encoder.finish()]);
-                self.map(&[readback.slice(..)], wgpu::MapMode::Read, Some(submission))?;
+                self.map(&[readback.slice(..)], wgpu::MapMode::Read, submission)?;
                 Some(readback)
             };
             let source = read_from.as_ref().unwrap_or(&positives);
@@ -2950,7 +2950,7 @@ impl BandSession {
         self.pending = Some(PendingBand {
             samples,
             reaching,
-            submission: Some(submission),
+            submission,
             trace,
             timer,
         });
@@ -3426,7 +3426,7 @@ impl GpuMoments {
         for timer in [timer.as_ref(), normalization_timer].into_iter().flatten() {
             slices.push(timer.readback.slice(..));
         }
-        gpu.map(&slices, wgpu::MapMode::Read, Some(submission))?;
+        gpu.map(&slices, wgpu::MapMode::Read, submission)?;
         if let Some(timer) = &timer {
             timer.record(trace)?;
         }
@@ -3488,7 +3488,7 @@ impl GpuMoments {
             .iter()
             .map(|staging| staging.slice(..bytes))
             .collect();
-        gpu.map(&slices, wgpu::MapMode::Read, Some(submission))?;
+        gpu.map(&slices, wgpu::MapMode::Read, submission)?;
         if FAILED.load(Ordering::Relaxed) {
             return Err("the GPU failed".into());
         }

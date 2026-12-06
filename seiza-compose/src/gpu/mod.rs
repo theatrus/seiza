@@ -525,6 +525,7 @@ fn layered_maps_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         format: wgpu::TextureFormat::Rg32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -2292,6 +2293,7 @@ impl GpuCompositor {
                     format: LOCAL_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -2318,6 +2320,7 @@ impl GpuCompositor {
             format: wgpu::TextureFormat::R16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let stretch_view = stretch_table.create_view(&wgpu::TextureViewDescriptor::default());
         let layered_maps = layered_maps_texture(device, 1, 1);
@@ -2455,6 +2458,7 @@ impl GpuCompositor {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let layers_of = |texture: &wgpu::Texture, count: u32| -> Vec<wgpu::TextureView> {
@@ -2497,6 +2501,7 @@ impl GpuCompositor {
             format: COMBINED_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let staged_beneath_view = array_of(&staged_beneath);
         let masks = texture("compose masks", MASK_FORMAT, MAX_MASKS as u32 + 1);
@@ -2613,6 +2618,7 @@ impl GpuCompositor {
                 format: LOCAL_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let single = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
