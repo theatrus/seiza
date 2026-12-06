@@ -97,10 +97,56 @@ pub struct StarlessOptions<'a> {
     /// lists the stars the image shows and fits them. A model that does not
     /// read the fit takes no notice of one.
     pub fit: Option<&'a [StarlessFit]>,
+    /// The track each star drew across a stack that held a comet still. Each
+    /// of `stars` is then marked along its track, as the model's training
+    /// marked a comet stack's, and nothing is fitted: no PSF field is
+    /// measured, which trailed stars do not give, no first fit chooses the
+    /// stars, the fit's starless estimate is the image itself and its stars'
+    /// model is empty. Give the catalogue's every star whose track crosses
+    /// the image, on it or off it. A caller's `fit` is still read in place
+    /// of the empty one. None for a stack held on the stars.
+    pub track: Option<StarTrack>,
     /// Told after each tile.
     pub progress: Option<&'a (dyn Fn(Progress) + Sync)>,
     /// Asked before each tile: true stops the run.
     pub cancel: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
+/// The line every star drew across a comet stack, whose frames were moved
+/// to hold the comet still: a star at `s` in the stack's reference frame
+/// shows from `s − ends[0]` to `s − ends[1]`, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarTrack {
+    /// How far the stack's first and last moments moved the comet from its
+    /// place in the reference frame, x then y.
+    pub ends: [(f64, f64); 2],
+}
+
+impl StarTrack {
+    /// The track of a comet stack whose nucleus lies at `nucleus` and drew
+    /// the line from `path[0]` to `path[1]` across a stack of the same frames
+    /// made on the stars: the cards `seiza stack --comet` writes (`CMTNUCX`,
+    /// `CMTNUCY` and `CMTPTHX1` to `CMTPTHY2`).
+    pub fn of_comet(nucleus: (f64, f64), path: [(f64, f64); 2]) -> Self {
+        Self {
+            ends: path.map(|(x, y)| (x - nucleus.0, y - nucleus.1)),
+        }
+    }
+
+    /// The track's length in pixels.
+    pub fn length(&self) -> f64 {
+        let [(x0, y0), (x1, y1)] = self.ends;
+        (x1 - x0).hypot(y1 - y0)
+    }
+
+    /// How far a star's track reaches from its place, in pixels, along x
+    /// or y: a star this far off the image may still cross it.
+    pub fn reach(&self) -> f64 {
+        self.ends
+            .iter()
+            .flat_map(|&(x, y)| [x.abs(), y.abs()])
+            .fold(0.0, f64::max)
+    }
 }
 
 /// The one level and scale a whole channel is read about: its median, and its
@@ -183,6 +229,61 @@ pub(crate) fn star_places(stars: &[CatalogueStar], width: usize, height: usize) 
         *at = at.max(share);
     }
     plane
+}
+
+/// [`star_places`] for a comet stack: each of `stars` marked with its light's
+/// share at every pixel its track crosses, the track stepped from
+/// `s − ends[0]` to `s − ends[1]` at `⌈2 · length⌉ + 1` places, two at
+/// least, each rounded half to even, as the trainer's `segments_plane`
+/// marks them. With how many stars' tracks cross the image.
+pub(crate) fn track_places(
+    stars: &[CatalogueStar],
+    track: &StarTrack,
+    width: usize,
+    height: usize,
+) -> (Vec<f32>, usize) {
+    let mut plane = vec![0.0_f32; width * height];
+    let listed = || {
+        stars
+            .iter()
+            .filter(|star| star.x.is_finite() && star.y.is_finite() && star.magnitude.is_finite())
+    };
+    let Some(brightest) = listed().map(|star| star.magnitude).reduce(f64::min) else {
+        return (plane, 0);
+    };
+    let [(x0, y0), (x1, y1)] = track.ends;
+    let steps = ((2.0 * track.length()).ceil() as usize).max(2) + 1;
+    // As numpy's `linspace(0, 1, steps)` places them, its last exactly 1.
+    let step = 1.0 / (steps - 1) as f64;
+    let path: Vec<(f64, f64)> = (0..steps)
+        .map(|index| {
+            let along = if index + 1 == steps {
+                1.0
+            } else {
+                index as f64 * step
+            };
+            (x0 + along * (x1 - x0), y0 + along * (y1 - y0))
+        })
+        .collect();
+    let mut crossing = 0;
+    for star in listed() {
+        let share = 10.0_f64.powf(-0.4 * (star.magnitude - brightest)) as f32;
+        let mut crosses = false;
+        for &(dx, dy) in &path {
+            let (column, row) = (
+                (star.x - dx).round_ties_even(),
+                (star.y - dy).round_ties_even(),
+            );
+            if !(column >= 0.0 && row >= 0.0 && column < width as f64 && row < height as f64) {
+                continue;
+            }
+            let at = &mut plane[row as usize * width + column as usize];
+            *at = at.max(share);
+            crosses = true;
+        }
+        crossing += usize::from(crosses);
+    }
+    (plane, crossing)
 }
 
 /// How many of `stars` fall on an image of `width` × `height`.
@@ -797,7 +898,8 @@ impl StarlessModel {
     /// faint stars beside them it drops more. Each channel of a colour image
     /// runs alone, with a level, scale, noise map, stars and fit of its own.
     /// A caller's `options.fit` takes the place of the run's, with `stars` as
-    /// the stars it took out.
+    /// the stars it took out. A comet stack's `options.track` marks every
+    /// one of `stars` along it and fits nothing.
     ///
     /// An image whose PSF cannot be measured, with too few stars, is refused
     /// with [`ModelError::PsfField`].
@@ -845,6 +947,7 @@ impl StarlessModel {
                 stars,
                 options.galaxies,
                 options.fit.map(|fit| &fit[channel]),
+                options.track.as_ref(),
                 &|| options.cancel.is_some_and(|cancel| cancel()),
                 &report,
             )?;
@@ -886,6 +989,7 @@ pub(crate) fn starless_plane(
     stars: &[CatalogueStar],
     galaxies: &[GalaxyEllipse],
     fit: Option<&StarlessFit>,
+    track: Option<&StarTrack>,
     stop: &dyn Fn() -> bool,
     report: &dyn Fn(usize, usize),
 ) -> Result<(Layers, StarlessChannel), ModelError> {
@@ -904,14 +1008,33 @@ pub(crate) fn starless_plane(
         fit: made,
         report: fit_report,
         stars: marked,
-    } = match fit {
-        Some(_) => ChannelStars {
+    } = match (fit, track) {
+        (_, Some(track)) => {
+            let (places, crossing) = track_places(stars, track, width, height);
+            // Nothing fitted, as the trainer's comet stack windows hold it.
+            let reads_fit = planes.iter().any(|plane| {
+                matches!(
+                    plane,
+                    InputPlane::FitStarless | InputPlane::FitModel | InputPlane::Reach
+                )
+            });
+            ChannelStars {
+                places,
+                fit: (fit.is_none() && reads_fit).then(|| StarlessFit {
+                    starless: plane.clone(),
+                    model: vec![0.0; plane.len()],
+                }),
+                report: None,
+                stars: crossing,
+            }
+        }
+        (Some(_), None) => ChannelStars {
             places: star_places(stars, width, height),
             fit: None,
             report: None,
             stars: stars_on(stars, width, height),
         },
-        None => channel_stars(
+        (None, None) => channel_stars(
             &plane, width, height, &sigma, stars, galaxies, starless, &planes,
         )?,
     };
@@ -1184,6 +1307,7 @@ mod tests {
             stars,
             &[],
             fit,
+            None,
             &|| false,
             &|_, _| {},
         )
@@ -1311,6 +1435,109 @@ mod tests {
             "{:?}",
             missing.err()
         );
+    }
+
+    #[test]
+    fn a_comet_stack_s_stars_are_marked_along_their_tracks_as_the_trainer_marks_them() {
+        let stars = [
+            star(2.0, 3.0, 10.0),
+            star(8.3, 1.6, 12.0),
+            // Off the image, its track reaching onto it.
+            star(13.0, 5.0, 11.0),
+            star(5.5, 7.5, 14.0),
+            // Off the image and its track too, yet the brightest of all.
+            star(-6.0, 4.0, 9.5),
+        ];
+        let track = StarTrack {
+            ends: [(-1.25, -0.5), (2.0, 1.25)],
+        };
+        let (plane, crossing) = track_places(&stars, &track, 12, 9);
+        // The trainer's `segments_plane` of these stars and ends: row,
+        // column, and the magnitude of the star whose share marks it (the
+        // trainer's marks are these shares, as single precision).
+        let expected: [(usize, usize, f64); 17] = [
+            (0, 6, 12.0),
+            (1, 7, 12.0),
+            (1, 8, 12.0),
+            (2, 0, 10.0),
+            (2, 1, 10.0),
+            (2, 9, 12.0),
+            (2, 10, 12.0),
+            (3, 2, 10.0),
+            (3, 3, 10.0),
+            (4, 3, 10.0),
+            (4, 11, 11.0),
+            (6, 4, 14.0),
+            (7, 4, 14.0),
+            (7, 5, 14.0),
+            (7, 6, 14.0),
+            (8, 6, 14.0),
+            (8, 7, 14.0),
+        ];
+        let mut want = vec![0.0_f32; 12 * 9];
+        for (row, column, magnitude) in expected {
+            want[row * 12 + column] = 10.0_f64.powf(-0.4 * (magnitude - 9.5)) as f32;
+        }
+        assert_eq!(plane, want);
+        assert_eq!(crossing, 4);
+        assert_eq!(
+            StarTrack::of_comet((10.0, 20.0), [(8.75, 19.5), (12.0, 21.25)]),
+            track
+        );
+        assert_eq!(track.reach(), 2.0);
+    }
+
+    #[test]
+    fn a_comet_stack_is_run_with_nothing_fitted_and_its_stars_trailed() {
+        // No PSF can be measured on this sky, yet a comet stack's run needs
+        // none: the network reads the image as the fit's starless estimate,
+        // an empty model, and the tracks' marks.
+        let (width, height) = (100, 70);
+        let plane = sky(width, height);
+        let card = card(&FIT_WAY, InputPlane::FitStarless, &LAYERS[..2]);
+        let stars = [star(30.0, 30.0, 8.0), star(60.0, 40.0, 10.0)];
+        let track = StarTrack {
+            ends: [(0.0, 0.0), (12.0, 0.0)],
+        };
+        let side = 64 * 64;
+        let mut seen = Vec::new();
+        let (layers, read) = starless_plane(
+            &mut |planes, _, out| {
+                seen.push(planes.to_vec());
+                out.fill(0.0);
+                Ok(())
+            },
+            &plane,
+            width,
+            height,
+            &card,
+            card.starless.as_ref().unwrap(),
+            &tiling(&card),
+            &stars,
+            &[],
+            None,
+            Some(&track),
+            &|| false,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(read.fit, None);
+        assert_eq!(read.stars, 2);
+        // The first tile, at the top left: the fit's planes as the image's,
+        // its model zero, and each star marked from its place back along x.
+        let first = &seen[0];
+        for index in 0..side {
+            assert_eq!(first[side + index], first[index], "{index}");
+            assert_eq!(first[2 * side + index], 0.0, "{index}");
+        }
+        let places = &first[4 * side..5 * side];
+        assert_eq!(places[30 * 64 + 30], 1.0);
+        assert_eq!(places[30 * 64 + 18], 1.0);
+        assert_eq!(places[30 * 64 + 17], 0.0);
+        assert_eq!(places[30 * 64 + 31], 0.0);
+        for index in (0..width * height).filter(|&index| plane[index].is_finite()) {
+            assert!((layers.starless()[index] - plane[index]).abs() < 1e-5);
+        }
     }
 
     #[test]
