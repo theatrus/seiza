@@ -267,9 +267,49 @@ fn a_layered_roll_off_keeps_its_output() {
     );
 }
 
+/// The HDR layered stretch with two stops of headroom, on a field whose
+/// stars are several times its white: star cores far above the
+/// quarter-resolution maps' brightest, under a curve steep at its knee.
+#[test]
+fn a_layered_hdr_tail_keeps_its_output() {
+    let bright = field()
+        .into_iter()
+        .map(|value| 4.0 * value)
+        .collect::<Vec<_>>();
+    let stack = StretchStack::new(vec![StretchConfig {
+        model: StretchModel::LayeredHdr(LayeredHdrParams {
+            layered: LayeredParams::default(),
+            hdr: LayeredHdr {
+                headroom: 2.0,
+                core_compression: 0.0,
+                ..LayeredHdr::default()
+            },
+        }),
+        color_strategy: ColorStrategy::Linked,
+        max_analysis_samples: seiza_stretch::DEFAULT_SAMPLE_ANALYSIS_SAMPLES,
+    }])
+    .unwrap();
+    let output = stack
+        .apply_f32_image(&bright, ImageShape::new(WIDTH, HEIGHT, 3))
+        .unwrap();
+    let failure = compare(
+        "LAYERED_HDR_TAIL",
+        &summary(&output.data),
+        expected("LAYERED_HDR_TAIL"),
+    );
+    assert!(
+        failure.is_none(),
+        "the output changed. If that is intended, set OUTPUT_VERSION in \
+         seiza-stretch/src/lib.rs to the release that will ship this change, \
+         and record the new output:\n{}",
+        failure.unwrap()
+    );
+}
+
 #[rustfmt::skip]
 fn expected(case: &str) -> &'static [f64] {
     match case {
+        "LAYERED_HDR_TAIL" => &[2.2467471e-1, 2.7923983e-1, 1.8247962e0, 1.4046701e-1, 1.9638414e-1, 1.6346860e0, 1.2153722e-1, 1.7716196e-1, 1.7314432e0, 6.0480997e-2, 3.8438994e-2, 3.1341992e-2, 1.2424432e-1, 9.2125230e-2, 3.9521609e-2, 1.7174630e-1, 1.0953761e-1, 9.9397160e-2, 1.8287201e-1, 1.5762247e-1, 1.3575470e-1, 2.3918568e-1, 1.3441598e-1, 1.3990022e-1, 9.0601511e-2, 5.0697654e-2, 4.0175524e-2, 1.3978682e-1, 7.1446814e-2, 9.2244677e-2, 2.8409851e-1, 1.7366253e-1, 1.8198752e-1, 2.8182265e-1, 1.9415401e-1, 1.9620836e-1, 2.4235982e-1, 1.4738695e-1, 1.4601453e-1, 8.2836874e-2, 5.9368249e-2, 3.3636052e-2, 1.9374913e-1, 6.7684874e-2, 5.9397932e-2, 3.5154411e-1, 1.7090072e-1, 1.8157554e-1, 3.0610284e-1, 1.5396667e-1, 2.1516679e-1, 2.3150185e-1, 1.8500385e-1, 1.0036857e-1, 3.3134442e-2, 2.3220515e-2, 1.9716093e-2, 1.6274272e-1, 8.9889005e-2, 3.8379136e-2, 2.6192656e-1, 1.7136151e-1, 1.4898783e-1, 2.3799098e-1, 1.3142642e-1, 1.7500104e-1, 4.9284884e-1, 4.5364073e-1, 3.9809293e-1, 7.7033430e-2, 5.0658565e-2, 3.2414623e-2, 8.3568156e-2, 7.1417250e-2, 3.0621462e-2, 1.7689995e-1, 1.0142269e-1, 6.8509541e-2, 1.9845037e-1, 1.0761404e-1, 8.1240967e-2, 1.7673117e-1, 1.4997667e-1, 8.5693158e-2],
         "IDENTITY" => &[
             7.1469143e-2, 8.1891261e-2, 9.2856735e-1, 6.0631955e-2, 7.0168587e-2, 8.3378768e-1,
             5.7667614e-2, 6.6133545e-2, 8.6477762e-1, 5.1626526e-2, 4.5794304e-2, 4.3916468e-2,
