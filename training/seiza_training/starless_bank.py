@@ -95,8 +95,11 @@ from .store import Store
 # it at bright stars. 14: some draws of a plain bank are a comet stack's
 # (`TRAILED_SHARE`, `trailed_window`): each star a dash along the comet's
 # track, what a stack's rejection leaves of it, marked as a segment and not
-# fitted.
-BANK_VERSION = 14
+# fitted. 15: as 14, with a comet in some of those windows (`TRAILED_HEAD_SHARE`,
+# `comet_light`), its head and tail kept in the starless truth: X42, trained
+# on 14, took the dashes off a comet stack but bit into the comet's head where
+# stars' tracks cross it.
+BANK_VERSION = 15
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -146,7 +149,7 @@ PEAK_OVER_CLIP = 100.0
 # them; each frame's stars with the stack's noise times the square root of
 # the frame count, rejected per pixel beyond `TRAILED_KAPPA` times the
 # frames' robust spread about their median. No galaxies, halos or rings are
-# made in such a window, and nothing is fitted: the runtime fits no PSF to
+# made in such a window (a comet may be, below), and nothing is fitted: the runtime fits no PSF to
 # dashes. Each star is marked along its whole track, as the runtime knows
 # it from the stack's path.
 TRAILED_SHARE = 0.15
@@ -154,6 +157,24 @@ TRAILED_FRAMES = (20, 60)
 TRAILED_BLOCKS = (1, 4)
 TRAILED_LENGTH = (10.0, 400.0)
 TRAILED_KAPPA = (2.5, 3.5)
+# Of those windows, `TRAILED_HEAD_SHARE` hold the comet itself, still in every
+# frame and so in the starless truth (`comet_light`): a coma falling as
+# 1/√(r² + r₀²) and on past `HEAD_REACH` exponentially, its peak `HEAD_PEAK`
+# times the noise (evenly in the logarithm); a nucleus, a PSF-wide Gaussian of
+# up to `NUCLEUS_SHARE` of the coma's peak, which no catalogue lists and no
+# track marks; and a tail from the head in a direction of its own, opening as
+# it goes and fading over `TAIL_LENGTH` px, its base `TAIL_SHARE` of the
+# coma's peak. Its middle lies anywhere over the window or a fifth of a
+# window past its edges. The comet's own shot noise is in the image and the
+# truth alike, as the window's sky noise is.
+TRAILED_HEAD_SHARE = 0.5
+HEAD_PEAK = (5.0, 2000.0)
+HEAD_CORE = (1.0, 10.0)
+HEAD_REACH = (15.0, 300.0)
+NUCLEUS_SHARE = 1.5
+TAIL_SHARE = (0.02, 0.4)
+TAIL_LENGTH = (30.0, 800.0)
+TAIL_OPENING = (0.03, 0.3)
 # The share of composites whose stars are a pupil's, with spikes, rather
 # than the stack's own PSF field.
 PUPIL_SHARE = 0.5
@@ -783,13 +804,45 @@ def frame_of(canvas: np.ndarray, margin: int, side: int, move: np.ndarray) -> np
     return starless_sky.lanczos_shifted(cut, -float(rest[0]), -float(rest[1]))[edge:edge + side, edge:edge + side]
 
 
+def comet_light(rng: np.random.Generator, side: int, fwhm: float, floor: float) -> tuple[np.ndarray, dict[str, Any]]:
+    """A comet's light over a `side` window, noise-free (`TRAILED_HEAD_SHARE`
+    above): coma, nucleus and tail, the noise `floor` setting its peak; and
+    what was drawn."""
+    peak = log_uniform(rng, HEAD_PEAK) * floor
+    core = max(log_uniform(rng, HEAD_CORE), 0.5 * fwhm)
+    reach = log_uniform(rng, HEAD_REACH)
+    x0, y0 = rng.uniform(-0.2 * side, 1.2 * side, size=2)
+    rows, columns = np.mgrid[0:side, 0:side].astype(np.float64)
+    dx, dy = columns - x0, rows - y0
+    r = np.hypot(dx, dy)
+    light = peak * core / np.sqrt(r * r + core * core) * np.exp(-r / reach)
+    nucleus = float(rng.uniform(0.0, NUCLEUS_SHARE))
+    width = fwhm / 2.3548
+    light += nucleus * peak * np.exp(-0.5 * (r / width) ** 2)
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    along = dx * math.cos(angle) + dy * math.sin(angle)
+    across = -dx * math.sin(angle) + dy * math.cos(angle)
+    tail_share = log_uniform(rng, TAIL_SHARE)
+    length = log_uniform(rng, TAIL_LENGTH)
+    opening = float(rng.uniform(*TAIL_OPENING))
+    base = core + fwhm
+    spread = base + np.clip(along, 0.0, None) * opening
+    # Behind the head the tail closes as the coma does, so it has no edge.
+    falling = np.where(along >= 0.0, np.exp(-along / length), np.exp(-0.5 * (along / base) ** 2))
+    light += tail_share * peak * falling * np.exp(-0.5 * (across / spread) ** 2)
+    return light, {"peak": peak / floor, "core": core, "reach": reach, "nucleus": nucleus,
+                   "middle": (float(x0), float(y0)), "tail": tail_share, "tail_length": length,
+                   "tail_angle": angle, "opening": opening}
+
+
 def trailed_window(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
                    rng: np.random.Generator, noise: np.ndarray, top: int, left: int, side: int,
                    brightest: float | None = None) -> dict[str, Any]:
     """One window of `sky` as a comet stack shows it (`drawn_track`): the
     module's stars drawn about it at `composite`'s density, each frame's
     with its noise, the frames rejected per pixel and averaged; with no
-    galaxies, halos or rings. The planes a window holds (`PLANES`), with
+    galaxies, halos or rings, and in `TRAILED_HEAD_SHARE` of windows the
+    comet (`comet_light`) in image and truth. The planes a window holds (`PLANES`), with
     nothing fitted (the fit's starless estimate the input, its model 0) and
     the stars marked along their tracks (`segments_plane`); and the track."""
     col = {name: index for index, name in enumerate(starless_sky.STAR_COLUMNS)}
@@ -847,6 +900,11 @@ def trailed_window(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], 
     del values, drawn_noise, kept
     photon = float(summary.get("photon_term") or 0.0)
     shot = rng.standard_normal((side, side)) * np.sqrt(photon * np.clip(left_light, 0, None))
+    comet = None
+    if rng.random() < TRAILED_HEAD_SHARE:
+        light, comet = comet_light(rng, side, telescope.fwhm, floor)
+        # Still in every frame, the comet is in the truth, its shot noise too.
+        window_sky = window_sky + light + rng.standard_normal((side, side)) * np.sqrt(photon * light)
     image = window_sky + left_light + shot
     starless = window_sky
     if clip:
@@ -858,7 +916,8 @@ def trailed_window(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], 
     return {"input": image, "starless": starless.astype(np.float32), "fit_starless": image,
             "fit_model": zeros, "points": segments_plane(placed, track["ends"], (side, side)),
             "halos": zeros, "spikes": zeros, "galaxies": zeros, "placed": placed,
-            "track": {key: track[key] for key in ("frames", "blocks", "length", "angle", "kappa")}}
+            "track": {**{key: track[key] for key in ("frames", "blocks", "length", "angle", "kappa")},
+                      "comet": comet}}
 
 
 def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None = None,
@@ -1059,6 +1118,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "planes": list(PLANES), "sharpened": sharpened, "sharpeners": list(sharpeners) if sharpened else [],
                "sharpened_windows": sum(1 for record in records if record.get("sharpened")),
                "trailed_windows": sum(1 for record in records if record.get("trailed")),
+               "comet_windows": sum(1 for record in records if (record.get("trailed") or {}).get("comet")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
