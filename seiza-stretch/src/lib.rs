@@ -68,7 +68,7 @@ pub type Result<T> = std::result::Result<T, StretchError>;
 /// crate or in a crate it calls. A new model or option whose default leaves
 /// the output alone does not move it. `tests/output_version.rs` fails when
 /// its fixtures' output changes, and `AGENTS.md` gives the steps.
-pub const OUTPUT_VERSION: &str = "0.7.0";
+pub const OUTPUT_VERSION: &str = "0.8.0";
 
 /// Default lower percentile used to map physical linear samples into the
 /// unit-linear domain expected by display stretches.

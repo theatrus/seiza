@@ -202,11 +202,14 @@ impl HdrTail {
         let slope = slope.max(1e-3);
         let span = ((white - black) / knee_input).ln();
         let wanted = headroom * std::f64::consts::LN_2 - knee_light;
-        // A roll-off to white has little light left above the knee. Under a
-        // steep curve the turn from the curve's slope alone would use all
-        // of it, and the tail would be at white long before the white. The
-        // turn is held to half of what is left.
-        let relax = if headroom <= 0.0 && wanted > 0.0 {
+        // Under a steep curve the turn from the curve's slope alone would
+        // use all the light left above the knee, and the tail would reach
+        // its peak long before the white: everything between, such as a
+        // comet's head far above the curve's own white, would be drawn at
+        // one value. A roll-off to white has little light left; an HDR
+        // picture's headroom runs out the same way once the curve is steep
+        // enough. The turn is held to half of what is left.
+        let relax = if wanted > 0.0 {
             relax.min(0.5 * wanted / slope)
         } else {
             relax
@@ -350,9 +353,40 @@ mod tests {
         // A gentle curve keeps the turn it was asked for.
         let gentle = HdrTail::from_join(join(0.5), 0.0, white, crate::ROLL_OFF_RELAX).unwrap();
         assert_eq!(gentle.relax, crate::ROLL_OFF_RELAX);
-        // With headroom the turn is as asked, whatever the slope.
-        let hdr = HdrTail::from_join(join(5.0), 2.0, white, 1.0).unwrap();
+        // With headroom a gentle curve keeps the turn it was asked for too.
+        let hdr = HdrTail::from_join(join(0.5), 2.0, white, 1.0).unwrap();
         assert_eq!(hdr.relax, 1.0);
+    }
+
+    /// An HDR tail under a curve that is steep at the knee does not reach
+    /// the top of the headroom long before the white. A comet's head is
+    /// hundreds of times brighter than the white of a range set by the
+    /// sky; unheld, the turn from the curve's slope used the whole
+    /// headroom within the first stop above the knee and drew the rest of
+    /// the head at the peak.
+    #[test]
+    fn an_hdr_tail_under_a_steep_curve_keeps_bright_samples_apart() {
+        let knee_light = f64::from(extended_srgb_decode(0.75)).ln();
+        let join = Join {
+            black: 0.0,
+            input: 0.01,
+            log_light: knee_light,
+            slope: 6.0,
+        };
+        let white = 140.0;
+        let tail = HdrTail::from_join(join, 2.0, white, 1.0).unwrap();
+        assert!(tail.relax < 1.0, "{tail:?}");
+        assert!(tail.power > 1e-3, "{tail:?}");
+        let curve = ResolvedCurve::Identity;
+        let drawn: Vec<f32> = [0.05_f32, 0.5, 5.0, 50.0, 140.0]
+            .iter()
+            .map(|x| tail.map(curve, *x))
+            .collect();
+        assert!(
+            drawn.windows(2).all(|pair| pair[0] < pair[1] - 0.02),
+            "{drawn:?}"
+        );
+        assert!((drawn[4] - tail.peak()).abs() < 2e-3, "{drawn:?}");
     }
 
     #[test]
@@ -421,7 +455,6 @@ mod tests {
     fn previous_resolve(curve: ResolvedCurve, params: HdrTailParams) -> Option<HdrTail> {
         let knee = params.knee.clamp(0.3, 0.95);
         let headroom = params.headroom.clamp(0.0, 4.0);
-        let relax = params.relax.max(0.05);
         let map = |x: f64| f64::from(curve.map(x as f32));
         let white = params.white;
         if !white.is_finite() || white <= 0.0 || map(white) < knee {
@@ -444,6 +477,7 @@ mod tests {
         let slope = ((knee_light - light(below)) / step).max(1e-3);
         let span = ((white - black) / knee_input).ln();
         let wanted = headroom * std::f64::consts::LN_2 - knee_light;
+        let relax = params.relax.max(0.05).min(0.5 * wanted / slope);
         let turned = relax * (1.0 - (-span / relax).exp());
         let power = ((wanted - slope * turned) / (span - turned)).max(1e-3);
         Some(HdrTail {
