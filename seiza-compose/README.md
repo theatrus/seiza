@@ -149,6 +149,29 @@ linear artifacts. C exports `seiza_color_screen_rgb_stars_reduced`; Python
 returns a copy with the same name; CLI `seiza color screen-stars --reduction
 0.4` applies it after a consistently stretched original/starless RGB pair.
 
+### Catalogue colours for a monochrome star layer
+
+A star layer from one channel, such as the stars taken out of an H-alpha
+stack, has no colour. `StarTints` gives each star the colour Gaia measured:
+
+```rust
+let patches = StarPatches::find_linear(&stars, width, height);
+let gaia = GaiaColors::Catalog(&catalog).stars_on(&wcs, width, height)?;
+let model = SpectralModel::chroma_rgb_imx571();
+let tints = StarTints::from_catalog(&patches, &gaia, &model, SOLAR_BP_RP.into())?;
+let rgb = tints.color(&patches, &stars, 1.0)?;
+```
+
+`StarPatches::find_linear` finds the stars of a linear plane in any unit.
+Each Gaia star within 2 pixels of a patch gives it the colour a calibrated
+camera records of a star of that BP − RP (`SpectralModel::star_rgb`), beside
+the white reference; several Gaia stars on one patch are weighted by their G
+fluxes. A tint's brightest channel is 1, so a tinted star is never brighter
+than it was. A star with no Gaia colour stays as it is. `StarTints::planes`
+returns the tints as three planes to multiply a layer by, for a host that
+composites the layer itself; the amount (0 to 4, 1 as measured) is the power
+each tint is raised to.
+
 ### A comet over its star field
 
 `compose_comet(&comet, &comet_starless, &star_layer, &layers)` joins a stack

@@ -625,6 +625,30 @@ The analytic output-version fixture was recorded through the existing screen
 operation before adding reduction. Existing stacking/stretch summaries remain
 unchanged; stacking/output stays at the unreleased 0.50.0.
 
+
+### Catalogue colours for monochrome stars
+
+`StarTints::from_catalog` colours the stars of a layer that has one channel.
+`StarPatches::find_linear` finds the stars on the linear plane: a sample is
+part of a star five background deviations above the background median, and
+at least 1/4096 of the plane's brightest sample, which stands in for the
+deviation on a plane whose background is exact zeros. Each Gaia star placed
+on the image is matched to the nearest patch within 2 pixels. The patch
+takes `SpectralModel::star_rgb` of the star's BP − RP: the ratio of each
+outer channel to the middle one that the model's passbands record of the
+star, divided by the same ratio of the white reference, and scaled so the
+brightest channel is 1. Gaia stars on one patch are weighted by G flux.
+Patches over 40,000 samples and stars whose Gaia colour is missing or
+unreliable take no tint.
+
+`StarTints::planes` writes the tints as three planes of multipliers, 1
+outside stars, each tint reaching 2 pixels beyond its patch so the edge of
+a star below the patch's floor is coloured with it. The amount is the
+power each tint is raised to, so 0 shows no colour and 1 the measured one.
+The tints are relative colours only. A narrowband star's brightness says
+nothing of its broadband flux, so no channel is ever scaled above the
+layer's own value.
+
 ### Real-frame outcomes of the final gates
 
 Isolated paired-host checks on real Gecko/Cocoon LRGB+SHO, Triangulum LRGB+Ha,

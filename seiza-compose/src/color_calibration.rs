@@ -1013,6 +1013,37 @@ pub enum GaiaColors<'a> {
     },
 }
 
+impl GaiaColors<'_> {
+    /// The Gaia stars on a `width` × `height` image solved by `wcs`, each
+    /// at its pixel: what [`calibrate_color_image`] fits against, for a
+    /// host that reads the stars' colours itself, as
+    /// [`crate::StarTints::from_catalog`] does. A star whose colour is
+    /// missing or unreliable is listed with no colour.
+    pub fn stars_on(
+        &self,
+        wcs: &seiza::Wcs,
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<ColorReferenceStar>> {
+        let (sources, epoch) = match *self {
+            GaiaColors::Catalog(catalog) => (catalog_sources(catalog, wcs, width, height), None),
+            GaiaColors::CatalogPath(path) => {
+                let path = seiza::data_paths::gaia_photometry(path)
+                    .map_err(|error| Error::Color(error.to_string()))?
+                    .ok_or_else(|| {
+                        Error::Color("no Gaia photometry catalog is installed".into())
+                    })?;
+                let opened = seiza::catalog::PhotometryCatalog::open(&path).map_err(|error| {
+                    Error::Color(format!("could not open {}: {error}", path.display()))
+                })?;
+                (catalog_sources(&opened, wcs, width, height), None)
+            }
+            GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
+        };
+        Ok(place_gaia_sources(wcs, width, height, epoch, &sources))
+    }
+}
+
 /// The solution of an image made from a solved one by a pixel mapping, such
 /// as registration, a turn or a crop. `source_to_image` takes the solved
 /// image's pixels to the new image's, both counted from 0 with pixel

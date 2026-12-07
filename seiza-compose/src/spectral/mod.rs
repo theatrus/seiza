@@ -532,6 +532,26 @@ impl SpectralModel {
         )
     }
 
+    /// The linear values of the three channels that a calibrated image
+    /// gives a star of colour `bp_rp`, beside what the model renders white
+    /// ([`SpectralModel::white_colors`] of `white_bp_rp`), with the
+    /// brightest channel at 1. A star of the white reference's colour is
+    /// `[1, 1, 1]`; a redder star has less in the last channel, a bluer
+    /// one less in the first.
+    pub fn star_rgb(&self, bp_rp: f64, white_bp_rp: f64) -> Result<[f32; 3]> {
+        let star = self.star_colors(bp_rp);
+        let white = self.white_colors(white_bp_rp)?;
+        let beside_middle = |channel: usize| 10.0_f64.powf(-0.4 * (star[channel] - white[channel]));
+        let rgb = [beside_middle(0), 1.0, beside_middle(1)];
+        let brightest = rgb.into_iter().fold(0.0_f64, f64::max);
+        if !brightest.is_finite() || brightest <= 0.0 {
+            return Err(Error::Color(format!(
+                "a star of BP − RP {bp_rp} has no colour through these passbands"
+            )));
+        }
+        Ok(rgb.map(|value| (value / brightest) as f32))
+    }
+
     /// The colours, as [`SpectralModel::star_colors`] gives them, of what
     /// the calibration renders white: a star of `white_bp_rp`, or equal
     /// line fluxes.
