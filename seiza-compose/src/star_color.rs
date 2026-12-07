@@ -40,8 +40,9 @@ const SPREAD: usize = 2;
 const MOST_AMOUNT: f32 = 4.0;
 /// How far, in pixels, a Gaia star's colour reaches in a patch too large to
 /// be one star: nebulosity left in the star layer, or a crowd of stars
-/// whose glows touch. Beyond it a sample of such a patch keeps the layer's
-/// colour.
+/// whose glows touch. Beyond it a sample of such a patch is an unlisted
+/// star's: on real frames such a patch is mostly faint stars joined by
+/// their glows.
 const CROWD_REACH: f32 = 12.0;
 /// The square of a distance in pixels, added to a sample's squared distance
 /// from a Gaia star when weighing whose light reaches it: even at its
@@ -178,10 +179,9 @@ impl StarTints {
     /// typical colour of the matched ones ([`StarTints::typical`]): the
     /// stars fainter than the catalogue's limit, which are otherwise left
     /// in the layer's colour beside coloured brighter stars. With no
-    /// matched star there is no typical colour, and nothing changes. A
-    /// patch too large to be one star keeps the layer's colour away from
-    /// its Gaia stars all the same: it is more likely nebulosity than
-    /// unlisted stars.
+    /// matched star there is no typical colour, and nothing changes. In a
+    /// patch too large to be one star, the samples beyond
+    /// [`CROWD_REACH`] of its Gaia stars take it too.
     pub fn color_unlisted(mut self) -> Self {
         self.unlisted = self.typical();
         self
@@ -248,7 +248,7 @@ impl StarTints {
         }
         let within =
             |index: &usize| listed[*index].distance_squared(x, y) <= CROWD_REACH * CROWD_REACH;
-        match self.crowds.get(&star) {
+        let near = match self.crowds.get(&star) {
             Some(cells) => {
                 let (cx, cy) = cell_of(x, y);
                 strongest(
@@ -261,7 +261,8 @@ impl StarTints {
                 )
             }
             None => strongest(&mut (0..listed.len()).filter(within)),
-        }
+        };
+        near.or(self.unlisted)
     }
 
     /// The tints as three planes the size of the stars' plane, red, green
@@ -598,10 +599,10 @@ mod tests {
                 .unwrap();
         assert!(is_tint_of(tints.tint_at(&patches, 0, 64, 60), 2.2));
         assert_eq!(tints.tint_at(&patches, 0, 120, 60), None);
-        // Far from its Gaia stars, the patch is more likely nebulosity than
-        // unlisted stars: it keeps the layer's colour even then.
+        // Far from its Gaia stars, the patch is faint stars the catalogue
+        // does not list, which take the typical colour when asked.
         let tints = tints.color_unlisted();
-        assert_eq!(tints.tint_at(&patches, 0, 120, 60), None);
+        assert!(is_tint_of(tints.tint_at(&patches, 0, 120, 60), 2.2));
     }
 
     #[test]

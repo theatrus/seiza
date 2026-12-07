@@ -644,7 +644,9 @@ two stars of a blend keep their own colours, and a faint star in the halo
 of a bright one leaves the halo the bright star's colour. Ties go to the
 star listed first. In a patch over 40,000 samples, which is nebulosity or a
 crowd rather than one star, a tint reaches 12 pixels from its Gaia star and
-the rest of the patch keeps the layer's colour. Such a patch files its Gaia
+the rest of the patch counts as unlisted stars. On Caldwell 9's H-alpha
+stars such patches were mostly faint stars joined by their glows, which
+look right in the typical colour and wrong left white. Such a patch files its Gaia
 stars on a 12-pixel grid, so a sample weighs only the stars of the 3 × 3
 cells around it.
 
