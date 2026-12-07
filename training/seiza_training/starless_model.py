@@ -80,6 +80,7 @@ from its tiles' (`jittered`).
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import time
@@ -107,6 +108,17 @@ ASINH = 5.0
 STAR_WEIGHT = 10.0
 CHARBONNIER = 0.01
 VALIDATION_STREAM = 1 << 20
+# A run has collapsed when, having once come `COLLAPSE_GAIN` under its
+# baseline on the validation batches, it stands within `COLLAPSE_MARGIN` of
+# the baseline at `COLLAPSE_CHECKS` checks in a row: its network has died and
+# gives the baseline back, as X43's did near the peak learning rate, and
+# weight decay only shrinks it further. It is taken back to its best
+# validation's weights and optimizer state with the learning rate halved, at
+# most `COLLAPSE_RESTORES` times.
+COLLAPSE_GAIN = 0.05
+COLLAPSE_MARGIN = 0.005
+COLLAPSE_CHECKS = 2
+COLLAPSE_RESTORES = 4
 # The planes of the stars' light a run with `layers` gives beside the
 # starless image, as a starless bank keeps them, and how much each one's
 # penalty weighs against the starless image's.
@@ -531,6 +543,18 @@ def run_directory(store: Store, name: str) -> Path:
     return store.root / "models" / "starless" / name
 
 
+def collapsed(checks: list[tuple[float, float]]) -> bool:
+    """Whether a run whose validation checks since it was last taken back
+    were `checks`, each (validation, its baseline), has collapsed: it came
+    `COLLAPSE_GAIN` under its baseline once, and its last `COLLAPSE_CHECKS`
+    stand within `COLLAPSE_MARGIN` of it."""
+    if len(checks) < COLLAPSE_CHECKS:
+        return False
+    learned = any(found <= (1.0 - COLLAPSE_GAIN) * baseline for found, baseline in checks)
+    returned = all(found >= (1.0 - COLLAPSE_MARGIN) * baseline for found, baseline in checks[-COLLAPSE_CHECKS:])
+    return learned and returned
+
+
 def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, settings: Settings,
           steps: int = 10_000, batch: int = 8, learning_rate: float = 3e-4, seed: int = 0, log_every: int = 250,
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
@@ -610,6 +634,13 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
 
     history, began = [], time.monotonic()
     running: dict[str, float] = {}
+    # The best validation so far, (validation, baseline, step, weights,
+    # optimizer state); the checks since the run was last taken back to it;
+    # each time it was; and the learning rates the schedule started from.
+    best: tuple[float, float, int, dict[str, Any], dict[str, Any]] | None = None
+    since: list[tuple[float, float]] = []
+    restores: list[dict[str, Any]] = []
+    rates = [{key: group[key] for key in ("initial_lr", "max_lr", "min_lr")} for group in optimizer.param_groups]
     for step in range(1, steps + 1):
         rng = np.random.default_rng([seed, step])
         chosen = drawn(pool, [(spiky, spike_share), (spikeless, spikeless_share),
@@ -632,6 +663,21 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
             entry["seconds"] = round(time.monotonic() - began, 1)
             if checks:
                 entry.update(validation())
+                check = (entry["validation"], entry["validation_baseline"])
+                since.append(check)
+                if best is None or check[0] < best[0]:
+                    best = (*check, step, copy.deepcopy(model.state_dict()), copy.deepcopy(optimizer.state_dict()))
+                if best is not None and collapsed(since) and len(restores) < COLLAPSE_RESTORES:
+                    model.load_state_dict(best[3])
+                    optimizer.load_state_dict(best[4])
+                    scale = 0.5 ** (len(restores) + 1)
+                    for group, rate in zip(optimizer.param_groups, rates):
+                        group.update({key: value * scale for key, value in rate.items()})
+                    restores.append({"step": step, "back_to": best[2], "rate_scale": scale})
+                    entry["restored_to"] = best[2]
+                    since = [best[:2]]
+                    print(f"starless {name}: collapsed at step {step}, back to step {best[2]}'s weights "
+                          f"with the learning rate times {scale}", flush=True)
             history.append(entry)
             shown = "".join(f", {part} {entry[f'validation_{part}']:.4f} ({entry[f'validation_{part}_baseline']:.4f})"
                             for part in ("starless", *settings.channels)) if settings.layers and checks else ""
@@ -643,7 +689,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
             torch.save({key: value.detach().cpu() for key, value in model.state_dict().items()},
                        directory / "weights.tmp")
             (directory / "weights.tmp").replace(directory / "weights.pt")
-    record = {"config": config, "history": history}
+    record = {"config": config, "history": history, "restores": restores}
     (directory / "run.json").write_text(json.dumps(record, indent=2))
     return record
 
