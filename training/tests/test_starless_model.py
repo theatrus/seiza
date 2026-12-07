@@ -627,3 +627,16 @@ def test_the_starless_image_is_held_to_the_image_and_its_noise_off_its_galaxies_
     np.testing.assert_allclose(held[sm.GALAXY], [0.0, 0.0, 1.0, 1.4, -0.3], atol=1e-6)
     alone = sm.held_to_image({"starless": found["starless"]}, image, noise)
     np.testing.assert_allclose(alone["starless"], [1.2, 1.4, 5.0, 1.4, 1.4], atol=1e-6)
+
+
+def test_a_run_has_collapsed_when_it_gives_its_baseline_back_after_learning():
+    # X43's validation checks about its collapse, then a run still learning.
+    x43 = [(0.4069, 0.4112), (0.4017, 0.4112), (0.3854, 0.4112), (0.4109, 0.4112), (0.4096, 0.4112)]
+    assert not sm.collapsed(x43[:3])
+    assert not sm.collapsed(x43[:4])
+    assert sm.collapsed(x43)
+    # Above the baseline before it ever learned is not a collapse.
+    assert not sm.collapsed([(0.4197, 0.4112), (0.4464, 0.4112), (0.4142, 0.4112)])
+    # Nor is one check back near the baseline among learning ones.
+    assert not sm.collapsed([(0.30, 0.4112), (0.4110, 0.4112), (0.31, 0.4112)])
+    assert not sm.collapsed([(0.30, 0.4112)])
