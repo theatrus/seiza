@@ -633,13 +633,24 @@ unchanged; stacking/output stays at the unreleased 0.50.0.
 part of a star five background deviations above the background median, and
 at least 1/4096 of the plane's brightest sample, which stands in for the
 deviation on a plane whose background is exact zeros. Each Gaia star placed
-on the image is matched to the nearest patch within 2 pixels. The patch
-takes `SpectralModel::star_rgb` of the star's BP − RP: the ratio of each
-outer channel to the middle one that the model's passbands record of the
-star, divided by the same ratio of the white reference, and scaled so the
-brightest channel is 1. Gaia stars on one patch are weighted by G flux.
-Patches over 40,000 samples and stars whose Gaia colour is missing or
-unreliable take no tint.
+on the image is matched to the nearest patch within 2 pixels and gives it
+`SpectralModel::star_rgb` of the star's BP − RP: the ratio of each outer
+channel to the middle one that the model's passbands record of the star,
+divided by the same ratio of the white reference, and scaled so the
+brightest channel is 1. Where one patch holds several Gaia stars, each
+sample takes the tint of the Gaia star nearest to it, so the two stars of a
+blend keep their own colours. In a patch over 40,000 samples, which is
+nebulosity or a crowd rather than one star, a tint reaches 12 pixels from
+its Gaia star.
+
+`GaiaColors::stars_on` takes a `GaiaColorUse`. `Calibrate` drops the colour
+of a star whose RUWE is 1.4 or more, as a calibration must. `Show` keeps
+it: the colour of a binary is still near enough to draw the star in.
+
+A star layer holds stars fainter than the catalogue lists. Such a star keeps
+the layer's colour, or with `StarTints::color_unlisted` takes the median
+tint of the listed stars, so the faint stars of a reddened field are not
+white beside coloured bright ones.
 
 `StarTints::planes` writes the tints as three planes of multipliers, 1
 outside stars, each tint reaching 2 pixels beyond its patch so the edge of
