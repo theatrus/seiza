@@ -1946,6 +1946,27 @@ opening as it goes, 2 to 40% of the coma's peak at its base, fading over
 sharpened version 13 one, and is judged on the comet's head, on the dashes
 and on the bright stars X42 keeps.
 
+#### Twenty-third run: X43 collapsed (2026-12-06)
+
+X43 learned for 6,500 steps (validation 0.385 against the baseline's
+0.411), then, as its learning rate neared the one-cycle peak at step 8,000,
+its network died: from step 7,000 to the end it gave the baseline back
+(validation 0.412 to 0.411), its last layer's weights shrinking to a
+twentieth of X42's under weight decay and its galaxy layer a constant (a
+stray galaxy share of 0.23 on every bank). Bank 15 holds nothing it could
+blame: no plane is non-finite where a window is valid, and its comet
+windows peak at 4,200 times the noise, under the plain windows' 66,000. So
+the trainer now takes a run back when it collapses (`collapsed`): one that
+came 5% under its baseline on validation and then stands within 0.5% of it
+at two checks in a row returns to its best validation's weights and
+optimizer state with the learning rate halved, at most four times, each
+recorded in the run's `restores`. X44 is X43 again with it.
+
+On the version 15 validation bank's comet stack windows, X42, which never
+saw a comet, is already far ahead of X41 and X38 (mean stretched sky error
+0.008 against 0.040 and 0.064; light left 0.04 against −0.17 and −0.47),
+so X44 has X42 to beat there, and on the comet's head.
+
 The runtime takes a comet stack the same way (2026-12-06):
 `StarlessOptions::track`, read by `seiza model starless` from the stack's
 `CMTNUCX`, `CMTNUCY` and `CMTPTH` cards (the track is each end of the path
