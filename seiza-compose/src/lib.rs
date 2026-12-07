@@ -100,6 +100,6 @@ pub use narrowband_balance::{
     balance_narrowband, cross_erosion, screen_rgb_stars, screen_rgb_stars_reduced,
 };
 pub use osc::{LineResponse, LineUnmix, LineUnmixOptions, LineUnmixReport, split_rgb, unmix_lines};
-pub use star_color::StarTints;
+pub use star_color::{StarTints, TintChange};
 pub use star_reduction::StarPatches;
 pub use star_stretch::{screen_rgb_star_layer, stretch_rgb_stars};

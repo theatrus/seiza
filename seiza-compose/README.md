@@ -160,7 +160,7 @@ let gaia = GaiaColors::Catalog(&catalog).stars_on(&wcs, width, height, GaiaColor
 let model = SpectralModel::chroma_rgb_imx571();
 let tints = StarTints::from_catalog(&patches, &gaia, &model, SOLAR_BP_RP.into())?
     .color_unlisted();
-let rgb = tints.color(&patches, &stars, 1.0)?;
+let rgb = tints.color(&patches, &stars, 1.0, TintChange::Hue(WorkingSpace::Rec2020))?;
 ```
 
 `StarPatches::find_linear` finds the stars of a linear plane in any unit.
@@ -169,8 +169,12 @@ camera records of a star of that BP − RP (`SpectralModel::star_rgb`), beside
 the white reference. Where one patch holds several Gaia stars, each sample
 takes the colour of the star whose light most likely reaches it, its G flux
 beside its distance, so a faint star in a bright star's halo leaves the halo
-the bright star's colour. A tint's brightest channel is 1, so a tinted star
-is never brighter than it was. A star the catalogue does not list stays as
+the bright star's colour. `TintChange::Hue` scales each tint so its luma in
+the layer's working space is 1: a star changes hue and keeps its brightness,
+and its brightest channel rises above its value.
+`TintChange::HueAndBrightness` leaves each tint's brightest channel at 1, so
+a red or blue star loses some light and is darker than a white one. A star
+the catalogue does not list stays as
 it is, or with `color_unlisted` takes the typical colour of the listed
 stars. `StarTints::planes` returns the tints as three planes to multiply a
 layer by, for a host that composites the layer itself; the amount (0 to 4,

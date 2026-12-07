@@ -665,9 +665,13 @@ a star below the patch's floor is coloured with it. The amount is the
 power each tint is raised to, so 0 shows no colour and 1 the measured one.
 `planes` and `StarTints::color` write each sample's tint straight into
 their output and refuse patches other than the ones the tints were made
-from. The tints are relative colours only. A narrowband star's brightness says
-nothing of its broadband flux, so no channel is ever scaled above the
-layer's own value.
+from. The tints are relative colours only: a narrowband star's brightness
+says nothing of its broadband flux. `TintChange` chooses what a tint does to
+a star. `Hue` divides the tint by its luma in the layer's working space, so
+a star keeps its luma and its brightest channel rises above the layer's
+value; a host that stores the planes must allow multipliers above 1.
+`HueAndBrightness` keeps the brightest channel at 1, so no channel rises
+above the layer's value and a coloured star is darker than a white one.
 
 ### Real-frame outcomes of the final gates
 

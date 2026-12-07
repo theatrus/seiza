@@ -18,11 +18,13 @@
 //! listed stars, so the faint stars of a reddened field are not left white
 //! beside coloured bright ones.
 //!
-//! The tints are relative: the brightest channel of each is 1, so a tinted
-//! star is never brighter than it was. They say nothing of how bright a
-//! star is in any broadband channel, which a narrowband layer does not
-//! record.
+//! The tints are relative: the brightest channel of each is 1. They say
+//! nothing of how bright a star is in any broadband channel, which a
+//! narrowband layer does not record. [`TintChange`] chooses whether a tint
+//! changes a star's hue alone, keeping its luma, or its hue and its
+//! brightness, which leaves a coloured star darker than it was.
 
+use crate::space::WorkingSpace;
 use crate::spectral::{SpectralModel, rgb_beside};
 use crate::{ColorReferenceStar, Error, LinearImage, Result, StarPatches};
 use rayon::prelude::*;
@@ -81,6 +83,21 @@ fn cell_of(x: f32, y: f32) -> Cell {
         (x / CROWD_REACH).floor() as i32,
         (y / CROWD_REACH).floor() as i32,
     )
+}
+
+/// What a star's catalogue colour changes: see [`StarTints::planes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TintChange {
+    /// The hue alone: each tint is scaled so its luma in the space the
+    /// star layer's red, green and blue are in is 1. A white star keeps
+    /// its luma, and its brightest channel rises above its value: a red
+    /// star's red by about half again.
+    Hue(WorkingSpace),
+    /// The hue and the brightness: each tint is as the catalogue gives it,
+    /// with its brightest channel at 1. A star keeps its brightest
+    /// channel and loses some of the others' light, so a red or blue star
+    /// is darker than a white one.
+    HueAndBrightness,
 }
 
 /// Colours for the stars of a [`StarPatches`], from a catalogue.
@@ -273,10 +290,16 @@ impl StarTints {
     ///
     /// `amount` is how strongly the colours show: 1 gives the colours as
     /// the catalogue has them, 0 none, and up to 4 saturates them, as the
-    /// power each tint is raised to. A tint reaches [`SPREAD`] pixels
-    /// beyond its patch. `patches` must be the patches these tints were
-    /// made from.
-    pub fn planes(&self, patches: &StarPatches, amount: f32) -> Result<[Vec<f32>; 3]> {
+    /// power each tint is raised to. `change` says whether a tint then
+    /// keeps the star's luma ([`TintChange::Hue`]), with multipliers above
+    /// 1, or not. A tint reaches [`SPREAD`] pixels beyond its patch.
+    /// `patches` must be the patches these tints were made from.
+    pub fn planes(
+        &self,
+        patches: &StarPatches,
+        amount: f32,
+        change: TintChange,
+    ) -> Result<[Vec<f32>; 3]> {
         self.check(patches)?;
         let amount = clamp_amount(amount);
         let samples = self.width * self.height;
@@ -287,7 +310,7 @@ impl StarTints {
             .zip(blue.par_iter_mut())
             .enumerate()
             .for_each(|(at, ((red, green), blue))| {
-                if let Some(tint) = self.multiplier(patches, at, amount) {
+                if let Some(tint) = self.multiplier(patches, at, amount, change) {
                     (*red, *green, *blue) = (tint[0], tint[1], tint[2]);
                 }
             });
@@ -296,10 +319,17 @@ impl StarTints {
 
     /// The monochrome star plane `stars`, the plane `patches` were found
     /// on or one registered to it, as an RGB image with each star in its
-    /// catalogue colour at `amount` ([`StarTints::planes`]). A star with no
-    /// tint, and every sample outside a star, is the same in all three
-    /// channels. A non-finite sample stays non-finite.
-    pub fn color(&self, patches: &StarPatches, stars: &[f32], amount: f32) -> Result<LinearImage> {
+    /// catalogue colour at `amount`, changed as `change` says
+    /// ([`StarTints::planes`]). A star with no tint, and every sample
+    /// outside a star, is the same in all three channels. A non-finite
+    /// sample stays non-finite.
+    pub fn color(
+        &self,
+        patches: &StarPatches,
+        stars: &[f32],
+        amount: f32,
+        change: TintChange,
+    ) -> Result<LinearImage> {
         self.check(patches)?;
         if stars.len() != self.width * self.height {
             return Err(Error::Color(
@@ -309,7 +339,9 @@ impl StarTints {
         let amount = clamp_amount(amount);
         let mut data = vec![0.0_f32; stars.len() * 3];
         data.par_chunks_mut(3).enumerate().for_each(|(at, pixel)| {
-            let tint = self.multiplier(patches, at, amount).unwrap_or([1.0; 3]);
+            let tint = self
+                .multiplier(patches, at, amount, change)
+                .unwrap_or([1.0; 3]);
             for (value, tint) in pixel.iter_mut().zip(tint) {
                 *value = stars[at] * tint;
             }
@@ -332,12 +364,27 @@ impl StarTints {
         Ok(())
     }
 
-    /// What the sample at `at` is multiplied by at `amount`, or `None` to
-    /// leave it as it is.
-    fn multiplier(&self, patches: &StarPatches, at: usize, amount: f32) -> Option<[f32; 3]> {
+    /// What the sample at `at` is multiplied by at `amount`, changed as
+    /// `change` says, or `None` to leave it as it is.
+    fn multiplier(
+        &self,
+        patches: &StarPatches,
+        at: usize,
+        amount: f32,
+        change: TintChange,
+    ) -> Option<[f32; 3]> {
         let star = owner(patches, self.width, self.height, at)?;
-        self.tint_at(patches, star, at % self.width, at / self.width)
-            .map(|tint| tint.map(|value| value.powf(amount)))
+        let tint = self
+            .tint_at(patches, star, at % self.width, at / self.width)?
+            .map(|value| value.powf(amount));
+        Some(match change {
+            TintChange::HueAndBrightness => tint,
+            TintChange::Hue(space) => {
+                // Every tint's channels are above 0, so its luma is too.
+                let luma = space.luma(tint);
+                tint.map(|value| value / luma)
+            }
+        })
     }
 }
 
@@ -486,7 +533,9 @@ mod tests {
         assert!(is_tint_of(tint(45), 0.0));
         assert_eq!(tint(75), None);
 
-        let colored = tints.color(&patches, &plane, 1.0).unwrap();
+        let colored = tints
+            .color(&patches, &plane, 1.0, TintChange::HueAndBrightness)
+            .unwrap();
         let pixel = |x: usize| {
             let at = (15 * width + x) * 3;
             [colored.data[at], colored.data[at + 1], colored.data[at + 2]]
@@ -550,13 +599,77 @@ mod tests {
             StarTints::from_catalog(&patches, &[gaia(15.0, 15.0, Some(2.0))], &model(), white())
                 .unwrap();
         let center = 15 * width + 15;
-        let blue_at = |amount: f32| tints.planes(&patches, amount).unwrap()[2][center];
+        let blue_at = |amount: f32| {
+            tints
+                .planes(&patches, amount, TintChange::HueAndBrightness)
+                .unwrap()[2][center]
+        };
         assert_eq!(blue_at(0.0), 1.0);
         let physical = model().star_rgb(2.0, white()).unwrap()[2];
         assert!((blue_at(1.0) - physical).abs() < 1e-6);
         assert!((blue_at(2.0) - physical * physical).abs() < 1e-6);
         // Outside the star and its edge, nothing changes.
-        assert_eq!(tints.planes(&patches, 2.0).unwrap()[2][0], 1.0);
+        assert_eq!(
+            tints
+                .planes(&patches, 2.0, TintChange::HueAndBrightness)
+                .unwrap()[2][0],
+            1.0
+        );
+    }
+
+    #[test]
+    fn a_change_of_hue_alone_keeps_each_stars_luma() {
+        let (width, height) = (60, 30);
+        let mut plane = vec![0.0_f32; width * height];
+        add_star(&mut plane, width, 15.0, 15.0, 100.0);
+        add_star(&mut plane, width, 45.0, 15.0, 100.0);
+        let patches = StarPatches::find_linear(&plane, width, height);
+        let tints = StarTints::from_catalog(
+            &patches,
+            &[gaia(15.0, 15.0, Some(2.2)), gaia(45.0, 15.0, Some(0.0))],
+            &model(),
+            white(),
+        )
+        .unwrap();
+        let space = WorkingSpace::Rec2020;
+        for amount in [1.0, 2.0] {
+            let hue = tints
+                .planes(&patches, amount, TintChange::Hue(space))
+                .unwrap();
+            let both = tints
+                .planes(&patches, amount, TintChange::HueAndBrightness)
+                .unwrap();
+            let at = |planes: &[Vec<f32>; 3], x: usize| {
+                let at = 15 * width + x;
+                [planes[0][at], planes[1][at], planes[2][at]]
+            };
+            for x in [15, 45] {
+                let (kept, darker) = (at(&hue, x), at(&both, x));
+                assert!((space.luma(kept) - 1.0).abs() < 1e-5, "{kept:?}");
+                assert!(space.luma(darker) < 0.95, "{darker:?}");
+                // The same hue: the two differ by one factor.
+                let ratio = kept[0] / darker[0];
+                assert!(
+                    kept.iter()
+                        .zip(darker)
+                        .all(|(a, b)| (a / b - ratio).abs() < 1e-4),
+                    "{kept:?} {darker:?}"
+                );
+            }
+            // The red star's red rises above its value.
+            assert!(at(&hue, 15)[0] > 1.0);
+            // Outside the stars, nothing changes.
+            assert_eq!(at(&hue, 30), [1.0; 3]);
+        }
+        let colored = tints
+            .color(&patches, &plane, 1.0, TintChange::Hue(space))
+            .unwrap();
+        let center = 15 * width + 15;
+        let pixel = [0, 1, 2].map(|channel| colored.data[center * 3 + channel]);
+        assert!(
+            (space.luma(pixel) - plane[center]).abs() < 1e-2,
+            "{pixel:?}"
+        );
     }
 
     #[test]
@@ -675,8 +788,16 @@ mod tests {
                 .unwrap();
         add_star(&mut plane, width, 45.0, 15.0, 100.0);
         let other = StarPatches::find_linear(&plane, width, height);
-        assert!(tints.planes(&other, 1.0).is_err());
-        assert!(tints.color(&other, &plane, 1.0).is_err());
+        assert!(
+            tints
+                .planes(&other, 1.0, TintChange::HueAndBrightness)
+                .is_err()
+        );
+        assert!(
+            tints
+                .color(&other, &plane, 1.0, TintChange::HueAndBrightness)
+                .is_err()
+        );
     }
 
     #[test]
@@ -695,7 +816,9 @@ mod tests {
         let tints =
             StarTints::from_catalog(&patches, &[gaia(15.0, 15.0, Some(2.0))], &model(), white())
                 .unwrap();
-        let blue = &tints.planes(&patches, 1.0).unwrap()[2];
+        let blue = &tints
+            .planes(&patches, 1.0, TintChange::HueAndBrightness)
+            .unwrap()[2];
         // The first sample of the row outside the patch, and the one after.
         let edge = (15..width)
             .find(|x| patches.star_at(15 * width + x).is_none())
