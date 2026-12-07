@@ -166,13 +166,17 @@ let rgb = tints.color(&patches, &stars, 1.0)?;
 `StarPatches::find_linear` finds the stars of a linear plane in any unit.
 Each Gaia star within 2 pixels of a patch gives it the colour a calibrated
 camera records of a star of that BP − RP (`SpectralModel::star_rgb`), beside
-the white reference; where one patch holds several Gaia stars, each sample
-takes the colour of the nearest. A tint's brightest channel is 1, so a tinted
-star is never brighter than it was. A star the catalogue does not list stays
-as it is, or with `color_unlisted` takes the typical colour of the listed
-stars. `StarTints::planes` returns the tints as three planes to multiply a layer by, for a host that
-composites the layer itself; the amount (0 to 4, 1 as measured) is the power
-each tint is raised to.
+the white reference. Where one patch holds several Gaia stars, each sample
+takes the colour of the star whose light most likely reaches it, its G flux
+beside its distance, so a faint star in a bright star's halo leaves the halo
+the bright star's colour. A tint's brightest channel is 1, so a tinted star
+is never brighter than it was. A star the catalogue does not list stays as
+it is, or with `color_unlisted` takes the typical colour of the listed
+stars. `StarTints::planes` returns the tints as three planes to multiply a
+layer by, for a host that composites the layer itself; the amount (0 to 4,
+1 as measured) is the power each tint is raised to. Both `planes` and
+`color` return an error for patches other than the ones the tints were made
+from.
 
 ### A comet over its star field
 

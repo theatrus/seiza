@@ -638,10 +638,15 @@ on the image is matched to the nearest patch within 2 pixels and gives it
 channel to the middle one that the model's passbands record of the star,
 divided by the same ratio of the white reference, and scaled so the
 brightest channel is 1. Where one patch holds several Gaia stars, each
-sample takes the tint of the Gaia star nearest to it, so the two stars of a
-blend keep their own colours. In a patch over 40,000 samples, which is
-nebulosity or a crowd rather than one star, a tint reaches 12 pixels from
-its Gaia star.
+sample takes the tint of the star whose light most likely reaches it: the
+greatest G flux divided by the squared distance plus one pixel squared. The
+two stars of a blend keep their own colours, and a faint star in the halo
+of a bright one leaves the halo the bright star's colour. Ties go to the
+star listed first. In a patch over 40,000 samples, which is nebulosity or a
+crowd rather than one star, a tint reaches 12 pixels from its Gaia star and
+the rest of the patch keeps the layer's colour. Such a patch files its Gaia
+stars on a 12-pixel grid, so a sample weighs only the stars of the 3 × 3
+cells around it.
 
 `GaiaColors::stars_on` takes a `GaiaColorUse`. `Calibrate` drops the colour
 of a star whose RUWE is 1.4 or more, as a calibration must. `Show` keeps
@@ -656,7 +661,9 @@ white beside coloured bright ones.
 outside stars, each tint reaching 2 pixels beyond its patch so the edge of
 a star below the patch's floor is coloured with it. The amount is the
 power each tint is raised to, so 0 shows no colour and 1 the measured one.
-The tints are relative colours only. A narrowband star's brightness says
+`planes` and `StarTints::color` write each sample's tint straight into
+their output and refuse patches other than the ones the tints were made
+from. The tints are relative colours only. A narrowband star's brightness says
 nothing of its broadband flux, so no channel is ever scaled above the
 layer's own value.
 

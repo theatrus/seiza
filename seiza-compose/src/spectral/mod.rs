@@ -539,17 +539,11 @@ impl SpectralModel {
     /// `[1, 1, 1]`; a redder star has less in the last channel, a bluer
     /// one less in the first.
     pub fn star_rgb(&self, bp_rp: f64, white_bp_rp: f64) -> Result<[f32; 3]> {
-        let star = self.star_colors(bp_rp);
-        let white = self.white_colors(white_bp_rp)?;
-        let beside_middle = |channel: usize| 10.0_f64.powf(-0.4 * (star[channel] - white[channel]));
-        let rgb = [beside_middle(0), 1.0, beside_middle(1)];
-        let brightest = rgb.into_iter().fold(0.0_f64, f64::max);
-        if !brightest.is_finite() || brightest <= 0.0 {
-            return Err(Error::Color(format!(
-                "a star of BP − RP {bp_rp} has no colour through these passbands"
-            )));
-        }
-        Ok(rgb.map(|value| (value / brightest) as f32))
+        rgb_beside(
+            self.star_colors(bp_rp),
+            self.white_colors(white_bp_rp)?,
+            bp_rp,
+        )
     }
 
     /// The colours, as [`SpectralModel::star_colors`] gives them, of what
@@ -569,6 +563,23 @@ impl SpectralModel {
             }
         }
     }
+}
+
+/// [`SpectralModel::star_rgb`] of a star whose colours are `star`, beside
+/// the white colours `white`, both as [`SpectralModel::star_colors`] gives
+/// them; `bp_rp` is the star's colour, for the error. A channel that is not
+/// a finite positive value, as when a passband passes none of the star's
+/// light, is refused.
+pub(crate) fn rgb_beside(star: [f64; 2], white: [f64; 2], bp_rp: f64) -> Result<[f32; 3]> {
+    let beside_middle = |channel: usize| 10.0_f64.powf(-0.4 * (star[channel] - white[channel]));
+    let rgb = [beside_middle(0), 1.0, beside_middle(1)];
+    if rgb.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+        return Err(Error::Color(format!(
+            "a star of BP − RP {bp_rp} has no colour through these passbands"
+        )));
+    }
+    let brightest = rgb.into_iter().fold(0.0_f64, f64::max);
+    Ok(rgb.map(|value| (value / brightest) as f32))
 }
 
 fn colors(photons: [f64; 3]) -> [f64; 2] {

@@ -8,7 +8,9 @@
 //! calibrated camera records of a star of that BP − RP
 //! ([`SpectralModel::star_rgb`]). Where a patch holds several Gaia stars,
 //! as blended stars and crowded fields do, each of its samples takes the
-//! colour of the Gaia star nearest to it.
+//! colour of the star whose light most likely reaches it: the Gaia star
+//! with the greatest flux beside the square of its distance. A faint star
+//! in the halo of a bright one leaves the halo the bright star's colour.
 //!
 //! A catalogue lists stars down to a limit, and a star layer holds fainter
 //! ones. A star with no Gaia star on it keeps the layer's own colour, or
@@ -21,9 +23,11 @@
 //! star is in any broadband channel, which a narrowband layer does not
 //! record.
 
-use crate::spectral::SpectralModel;
+use crate::spectral::{SpectralModel, rgb_beside};
 use crate::{ColorReferenceStar, Error, LinearImage, Result, StarPatches};
 use rayon::prelude::*;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 /// How far from a patch, in pixels, a Gaia star can be placed and still be
 /// matched to it: a plate solve and a star's centre each differ by a
@@ -36,22 +40,60 @@ const SPREAD: usize = 2;
 const MOST_AMOUNT: f32 = 4.0;
 /// How far, in pixels, a Gaia star's colour reaches in a patch too large to
 /// be one star: nebulosity left in the star layer, or a crowd of stars
-/// whose glows touch. Beyond it a sample of such a patch is an unlisted
-/// star's.
+/// whose glows touch. Beyond it a sample of such a patch keeps the layer's
+/// colour.
 const CROWD_REACH: f32 = 12.0;
+/// The square of a distance in pixels, added to a sample's squared distance
+/// from a Gaia star when weighing whose light reaches it: even at its
+/// centre, a star's light is spread over about a pixel.
+const CORE: f32 = 1.0;
+/// The G magnitude taken for a Gaia star listed without one: fainter than
+/// the catalogue's limit, so it never outweighs a measured star.
+const FAINTEST_G: f32 = 21.0;
 
-/// One Gaia star matched to a patch: its place and its tint.
+/// One Gaia star matched to a patch: its place, its tint and its flux in
+/// G, beside a star of magnitude 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Listed {
     at: [f32; 2],
     tint: [f32; 3],
+    flux: f32,
+}
+
+impl Listed {
+    /// How strongly this star's light reaches (`x`, `y`): its flux beside
+    /// the square of its distance.
+    fn weight_at(&self, x: f32, y: f32) -> f32 {
+        self.flux / (self.distance_squared(x, y) + CORE)
+    }
+
+    fn distance_squared(&self, x: f32, y: f32) -> f32 {
+        (self.at[0] - x).powi(2) + (self.at[1] - y).powi(2)
+    }
+}
+
+/// A grid cell [`CROWD_REACH`] pixels wide, counted from 0.
+type Cell = (i32, i32);
+
+fn cell_of(x: f32, y: f32) -> Cell {
+    (
+        (x / CROWD_REACH).floor() as i32,
+        (y / CROWD_REACH).floor() as i32,
+    )
 }
 
 /// Colours for the stars of a [`StarPatches`], from a catalogue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StarTints {
+    /// The size of the plane the patches were found on.
+    width: usize,
+    height: usize,
     /// The Gaia stars matched to each patch.
     listed: Vec<Vec<Listed>>,
+    /// For each patch too large to be one star that has Gaia stars, those
+    /// stars filed by [`Cell`], as indices into its `listed`: a sample
+    /// looks at the 3 × 3 cells around it, not at every star of the patch.
+    crowds: HashMap<usize, HashMap<Cell, Vec<usize>>>,
     /// The tint of a star no Gaia star was matched to; `None` leaves it as
     /// it is.
     unlisted: Option<[f32; 3]>,
@@ -75,6 +117,10 @@ impl StarTints {
         white_bp_rp: f64,
     ) -> Result<Self> {
         let (width, height) = patches.size();
+        let white = model.white_colors(white_bp_rp)?;
+        // Catalogues repeat colours, and each one costs the passband
+        // integrals of a black body.
+        let mut tints: HashMap<u32, [f32; 3]> = HashMap::new();
         let mut listed = vec![Vec::new(); patches.len()];
         for star in stars {
             let Some(bp_rp) = star.bp_rp else {
@@ -86,13 +132,44 @@ impl StarTints {
             let Some(patch) = nearest_patch(patches, width, height, star.x, star.y) else {
                 continue;
             };
+            let tint = match tints.entry(bp_rp.to_bits()) {
+                Entry::Occupied(known) => *known.get(),
+                Entry::Vacant(new) => {
+                    let bp_rp = f64::from(bp_rp);
+                    *new.insert(rgb_beside(model.star_colors(bp_rp), white, bp_rp)?)
+                }
+            };
+            let g = if star.g.is_finite() {
+                star.g
+            } else {
+                FAINTEST_G
+            };
             listed[patch].push(Listed {
                 at: [star.x as f32, star.y as f32],
-                tint: model.star_rgb(f64::from(bp_rp), white_bp_rp)?,
+                tint,
+                flux: 10.0_f32.powf(-0.4 * g.clamp(-2.0, 30.0)),
             });
         }
+        let crowds = listed
+            .iter()
+            .enumerate()
+            .filter(|(patch, stars)| patches.is_oversized(*patch) && !stars.is_empty())
+            .map(|(patch, stars)| {
+                let mut cells: HashMap<Cell, Vec<usize>> = HashMap::new();
+                for (index, star) in stars.iter().enumerate() {
+                    cells
+                        .entry(cell_of(star.at[0], star.at[1]))
+                        .or_default()
+                        .push(index);
+                }
+                (patch, cells)
+            })
+            .collect();
         Ok(Self {
+            width,
+            height,
             listed,
+            crowds,
             unlisted: None,
         })
     }
@@ -101,7 +178,10 @@ impl StarTints {
     /// typical colour of the matched ones ([`StarTints::typical`]): the
     /// stars fainter than the catalogue's limit, which are otherwise left
     /// in the layer's colour beside coloured brighter stars. With no
-    /// matched star there is no typical colour, and nothing changes.
+    /// matched star there is no typical colour, and nothing changes. A
+    /// patch too large to be one star keeps the layer's colour away from
+    /// its Gaia stars all the same: it is more likely nebulosity than
+    /// unlisted stars.
     pub fn color_unlisted(mut self) -> Self {
         self.unlisted = self.typical();
         self
@@ -142,8 +222,10 @@ impl StarTints {
     /// The tint of the sample at (`x`, `y`) of star `star`, counted as
     /// [`StarPatches::star_at`] counts them: red, green and blue with the
     /// brightest at 1. It is the tint of the Gaia star matched to the star
-    /// that is nearest the sample, the unlisted stars' tint for a star with
-    /// none, and `None` for a sample that keeps the layer's colour.
+    /// whose light most likely reaches the sample, the unlisted stars'
+    /// tint for a star with none, and `None` for a sample that keeps the
+    /// layer's colour. `patches` are the patches these tints were made
+    /// from.
     pub fn tint_at(
         &self,
         patches: &StarPatches,
@@ -152,20 +234,33 @@ impl StarTints {
         y: usize,
     ) -> Option<[f32; 3]> {
         let listed = self.listed.get(star)?;
-        let crowd = patches.is_oversized(star);
         let (x, y) = (x as f32, y as f32);
-        let nearest = listed
-            .iter()
-            .map(|star| {
-                (
-                    (star.at[0] - x).powi(2) + (star.at[1] - y).powi(2),
-                    star.tint,
+        // Of equal weights the first listed wins, whichever order the stars
+        // are looked at in.
+        let strongest = |indices: &mut dyn Iterator<Item = usize>| {
+            indices
+                .map(|index| (listed[index].weight_at(x, y), index))
+                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+                .map(|(_, index)| listed[index].tint)
+        };
+        if !patches.is_oversized(star) {
+            return strongest(&mut (0..listed.len())).or(self.unlisted);
+        }
+        let within =
+            |index: &usize| listed[*index].distance_squared(x, y) <= CROWD_REACH * CROWD_REACH;
+        match self.crowds.get(&star) {
+            Some(cells) => {
+                let (cx, cy) = cell_of(x, y);
+                strongest(
+                    &mut (cy - 1..=cy + 1)
+                        .flat_map(|ny| (cx - 1..=cx + 1).map(move |nx| (nx, ny)))
+                        .filter_map(|cell| cells.get(&cell))
+                        .flatten()
+                        .copied()
+                        .filter(within),
                 )
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        match nearest {
-            Some((distance, tint)) if !crowd || distance <= CROWD_REACH * CROWD_REACH => Some(tint),
-            _ => self.unlisted,
+            }
+            None => strongest(&mut (0..listed.len()).filter(within)),
         }
     }
 
@@ -178,34 +273,24 @@ impl StarTints {
     /// `amount` is how strongly the colours show: 1 gives the colours as
     /// the catalogue has them, 0 none, and up to 4 saturates them, as the
     /// power each tint is raised to. A tint reaches [`SPREAD`] pixels
-    /// beyond its patch.
-    pub fn planes(&self, patches: &StarPatches, amount: f32) -> [Vec<f32>; 3] {
-        assert_eq!(patches.len(), self.listed.len(), "the tints of these stars");
-        let amount = if amount.is_finite() {
-            amount.clamp(0.0, MOST_AMOUNT)
-        } else {
-            0.0
-        };
-        let (width, height) = patches.size();
-        let mut owners: Vec<u32> = (0..width * height)
-            .into_par_iter()
-            .map(|at| patches.star_at(at).map_or(0, |star| star as u32 + 1))
-            .collect();
-        for _ in 0..SPREAD {
-            owners = spread_once(&owners, width, height);
-        }
-        let pixels: Vec<[f32; 3]> = owners
-            .par_iter()
+    /// beyond its patch. `patches` must be the patches these tints were
+    /// made from.
+    pub fn planes(&self, patches: &StarPatches, amount: f32) -> Result<[Vec<f32>; 3]> {
+        self.check(patches)?;
+        let amount = clamp_amount(amount);
+        let samples = self.width * self.height;
+        let (mut red, mut green, mut blue) =
+            (vec![1.0; samples], vec![1.0; samples], vec![1.0; samples]);
+        red.par_iter_mut()
+            .zip(green.par_iter_mut())
+            .zip(blue.par_iter_mut())
             .enumerate()
-            .map(|(at, owner)| {
-                let tint = match owner {
-                    0 => None,
-                    owner => self.tint_at(patches, *owner as usize - 1, at % width, at / width),
-                };
-                tint.map_or([1.0; 3], |tint| tint.map(|value| value.powf(amount)))
-            })
-            .collect();
-        [0, 1, 2].map(|channel| pixels.par_iter().map(|pixel| pixel[channel]).collect())
+            .for_each(|(at, ((red, green), blue))| {
+                if let Some(tint) = self.multiplier(patches, at, amount) {
+                    (*red, *green, *blue) = (tint[0], tint[1], tint[2]);
+                }
+            });
+        Ok([red, green, blue])
     }
 
     /// The monochrome star plane `stars`, the plane `patches` were found
@@ -214,26 +299,74 @@ impl StarTints {
     /// tint, and every sample outside a star, is the same in all three
     /// channels. A non-finite sample stays non-finite.
     pub fn color(&self, patches: &StarPatches, stars: &[f32], amount: f32) -> Result<LinearImage> {
-        let (width, height) = patches.size();
-        if stars.len() != width * height {
+        self.check(patches)?;
+        if stars.len() != self.width * self.height {
             return Err(Error::Color(
                 "the star plane is not the size its stars were found on".into(),
             ));
         }
-        let [red, green, blue] = self.planes(patches, amount);
+        let amount = clamp_amount(amount);
         let mut data = vec![0.0_f32; stars.len() * 3];
         data.par_chunks_mut(3).enumerate().for_each(|(at, pixel)| {
-            pixel[0] = stars[at] * red[at];
-            pixel[1] = stars[at] * green[at];
-            pixel[2] = stars[at] * blue[at];
+            let tint = self.multiplier(patches, at, amount).unwrap_or([1.0; 3]);
+            for (value, tint) in pixel.iter_mut().zip(tint) {
+                *value = stars[at] * tint;
+            }
         });
         Ok(LinearImage {
-            width,
-            height,
+            width: self.width,
+            height: self.height,
             channels: 3,
             data,
         })
     }
+
+    /// Refuses `patches` other than the ones these tints were made from.
+    fn check(&self, patches: &StarPatches) -> Result<()> {
+        if patches.size() != (self.width, self.height) || patches.len() != self.listed.len() {
+            return Err(Error::Color(
+                "these star colours were made from other stars".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// What the sample at `at` is multiplied by at `amount`, or `None` to
+    /// leave it as it is.
+    fn multiplier(&self, patches: &StarPatches, at: usize, amount: f32) -> Option<[f32; 3]> {
+        let star = owner(patches, self.width, self.height, at)?;
+        self.tint_at(patches, star, at % self.width, at / self.width)
+            .map(|tint| tint.map(|value| value.powf(amount)))
+    }
+}
+
+/// `amount` within 0 and [`MOST_AMOUNT`]; 0 when it is not a number.
+fn clamp_amount(amount: f32) -> f32 {
+    if amount.is_finite() {
+        amount.clamp(0.0, MOST_AMOUNT)
+    } else {
+        0.0
+    }
+}
+
+/// The star the sample at `at` takes its tint from: its own, or for a
+/// sample of no star, the first in row order of the stars within 1 pixel,
+/// then within [`SPREAD`] pixels.
+fn owner(patches: &StarPatches, width: usize, height: usize, at: usize) -> Option<usize> {
+    if let Some(star) = patches.star_at(at) {
+        return Some(star);
+    }
+    let (x, y) = (at % width, at / width);
+    for reach in 1..=SPREAD {
+        for ny in y.saturating_sub(reach)..(y + reach + 1).min(height) {
+            for nx in x.saturating_sub(reach)..(x + reach + 1).min(width) {
+                if let Some(star) = patches.star_at(ny * width + nx) {
+                    return Some(star);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The star whose patch is nearest the pixel position (`x`, `y`), within
@@ -264,29 +397,6 @@ fn nearest_patch(
     nearest.map(|(_, star)| star)
 }
 
-/// `owners` with each sample of no star given the star of a neighbour, the
-/// first in row order, when it has one.
-fn spread_once(owners: &[u32], width: usize, height: usize) -> Vec<u32> {
-    (0..owners.len())
-        .into_par_iter()
-        .map(|at| {
-            if owners[at] != 0 {
-                return owners[at];
-            }
-            let (x, y) = (at % width, at / width);
-            for ny in y.saturating_sub(1)..(y + 2).min(height) {
-                for nx in x.saturating_sub(1)..(x + 2).min(width) {
-                    let owner = owners[ny * width + nx];
-                    if owner != 0 {
-                        return owner;
-                    }
-                }
-            }
-            0
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,10 +411,14 @@ mod tests {
     }
 
     fn gaia(x: f64, y: f64, bp_rp: Option<f32>) -> ColorReferenceStar {
+        gaia_of(x, y, 10.0, bp_rp)
+    }
+
+    fn gaia_of(x: f64, y: f64, g: f32, bp_rp: Option<f32>) -> ColorReferenceStar {
         ColorReferenceStar {
             x,
             y,
-            g: 10.0,
+            g,
             bp_rp,
             source_id: None,
         }
@@ -435,13 +549,13 @@ mod tests {
             StarTints::from_catalog(&patches, &[gaia(15.0, 15.0, Some(2.0))], &model(), white())
                 .unwrap();
         let center = 15 * width + 15;
-        let blue_at = |amount: f32| tints.planes(&patches, amount)[2][center];
+        let blue_at = |amount: f32| tints.planes(&patches, amount).unwrap()[2][center];
         assert_eq!(blue_at(0.0), 1.0);
         let physical = model().star_rgb(2.0, white()).unwrap()[2];
         assert!((blue_at(1.0) - physical).abs() < 1e-6);
         assert!((blue_at(2.0) - physical * physical).abs() < 1e-6);
         // Outside the star and its edge, nothing changes.
-        assert_eq!(tints.planes(&patches, 2.0)[2][0], 1.0);
+        assert_eq!(tints.planes(&patches, 2.0).unwrap()[2][0], 1.0);
     }
 
     #[test]
@@ -484,6 +598,91 @@ mod tests {
                 .unwrap();
         assert!(is_tint_of(tints.tint_at(&patches, 0, 64, 60), 2.2));
         assert_eq!(tints.tint_at(&patches, 0, 120, 60), None);
+        // Far from its Gaia stars, the patch is more likely nebulosity than
+        // unlisted stars: it keeps the layer's colour even then.
+        let tints = tints.color_unlisted();
+        assert_eq!(tints.tint_at(&patches, 0, 120, 60), None);
+    }
+
+    #[test]
+    fn a_faint_gaia_star_in_a_bright_stars_halo_leaves_it_the_bright_stars_colour() {
+        let (width, height) = (60, 60);
+        let mut plane = vec![0.0_f32; width * height];
+        for (at, value) in plane.iter_mut().enumerate() {
+            let (x, y) = ((at % width) as f32 - 30.0, (at / width) as f32 - 30.0);
+            *value = 1000.0 * (-(x * x + y * y) / 200.0).exp();
+        }
+        let patches = StarPatches::find_linear(&plane, width, height);
+        assert_eq!(patches.len(), 1);
+        let tints = StarTints::from_catalog(
+            &patches,
+            &[
+                gaia_of(30.0, 30.0, 5.0, Some(0.0)),
+                gaia_of(38.0, 30.0, 16.0, Some(2.5)),
+            ],
+            &model(),
+            white(),
+        )
+        .unwrap();
+        // Beside the faint star, the bright star's light still wins.
+        assert!(is_tint_of(tints.tint_at(&patches, 0, 38, 30), 0.0));
+        assert!(is_tint_of(tints.tint_at(&patches, 0, 40, 30), 0.0));
+    }
+
+    #[test]
+    fn a_crowded_patch_finds_the_same_star_through_its_grid_as_by_looking_at_all() {
+        let (width, height) = (400, 300);
+        let mut plane = vec![0.0_f32; width * height];
+        for y in 10..190 {
+            for x in 10..250 {
+                plane[y * width + x] = 50.0;
+            }
+        }
+        let patches = StarPatches::find_linear(&plane, width, height);
+        assert!(patches.is_oversized(0));
+        let mut stars = Vec::new();
+        for index in 0..300 {
+            let (x, y) = (
+                12.0 + (index * 37 % 236) as f64,
+                12.0 + (index * 53 % 176) as f64,
+            );
+            let g = 8.0 + (index % 9) as f32;
+            stars.push(gaia_of(x, y, g, Some(0.2 * (index % 12) as f32)));
+        }
+        let tints = StarTints::from_catalog(&patches, &stars, &model(), white()).unwrap();
+        let mut brute = tints.clone();
+        brute.crowds.clear();
+        for y in (10..190).step_by(7) {
+            for x in (10..250).step_by(5) {
+                assert_eq!(
+                    tints.tint_at(&patches, 0, x, y),
+                    brute.tint_at(&patches, 0, x, y),
+                    "({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tints_refuse_patches_they_were_not_made_from() {
+        let (width, height) = (60, 30);
+        let mut plane = vec![0.0_f32; width * height];
+        add_star(&mut plane, width, 15.0, 15.0, 100.0);
+        let patches = StarPatches::find_linear(&plane, width, height);
+        let tints =
+            StarTints::from_catalog(&patches, &[gaia(15.0, 15.0, Some(2.0))], &model(), white())
+                .unwrap();
+        add_star(&mut plane, width, 45.0, 15.0, 100.0);
+        let other = StarPatches::find_linear(&plane, width, height);
+        assert!(tints.planes(&other, 1.0).is_err());
+        assert!(tints.color(&other, &plane, 1.0).is_err());
+    }
+
+    #[test]
+    fn a_colour_with_no_light_in_a_channel_is_refused() {
+        assert!(crate::spectral::rgb_beside([f64::NAN, 0.0], [0.0, 0.0], 1.0).is_err());
+        assert!(crate::spectral::rgb_beside([0.0, f64::INFINITY], [0.0, 0.0], 1.0).is_err());
+        assert!(crate::spectral::rgb_beside([0.0, 0.0], [0.0, 0.0], 1.0).is_ok());
     }
 
     #[test]
@@ -495,7 +694,7 @@ mod tests {
         let tints =
             StarTints::from_catalog(&patches, &[gaia(15.0, 15.0, Some(2.0))], &model(), white())
                 .unwrap();
-        let blue = &tints.planes(&patches, 1.0)[2];
+        let blue = &tints.planes(&patches, 1.0).unwrap()[2];
         // The first sample of the row outside the patch, and the one after.
         let edge = (15..width)
             .find(|x| patches.star_at(15 * width + x).is_none())
