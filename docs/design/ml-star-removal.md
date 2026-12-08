@@ -1977,6 +1977,61 @@ to a median of 0 and a 99th percentile of 0.002 of the noise, and takes out
 the same light to 0.01%; the few pixels that differ more (to 6 times the
 noise) are where the runtime's limit on added light holds it.
 
+#### Twenty-fourth run: X44, the comet kept (2026-12-07)
+
+X44 is X43 with the trainer's collapse guard. It went past the learning
+rate's peak without dying, so the guard never acted (no `restores`), and
+ended at 0.120 on validation against the baseline's 0.411.
+
+It keeps the comet. Through the runtime on the Lemmon red comet stack:
+
+| | comet stack | X42 | X44 |
+|---|---|---|---|
+| comet's light within 60 px of the nucleus kept | | 45% | 99% |
+| within 200 px | | 61% | 97% |
+| nucleus peak, times the noise | 268 | 138 | 268 |
+| light over the sky along the tracks, noise-px | 223,000 | −84,000 | −74,000 |
+| its 99.9th percentile | 31.8 | 5.6 | 5.9 |
+
+X42's dark bite where stars' tracks cross the coma is gone; X44 leaves a
+few faint ghosts of dashes that X42 did not.
+
+Validation means:
+
+| | v15 X41 | v15 X42 | v15 X44 | v13 X41 | v13 X42 | v13 X44 |
+|---|---|---|---|---|---|---|
+| stars error | 2.21 | 0.77 | 0.75 | 0.47 | 0.49 | 0.47 |
+| cores | 1.92 | 0.71 | 0.50 | 0.085 | 0.097 | 0.061 |
+| stretched sky error | 0.040 | 0.008 | 0.010 | 0.004 | 0.004 | 0.005 |
+| light left | −0.17 | 0.036 | 0.032 | 0.006 | 0.006 | 0.004 |
+| structure error | 0.87 | 0.86 | 1.01 | 0.60 | 0.78 | 0.95 |
+| stray galaxy light | 1.51 | 0.84 | 0.38 | 0.031 | 0.034 | 0.033 |
+
+Stars, cores and stray galaxy light improve; the structure error grows on
+every bank, a fifth over X42's and 60% over X41's on version 13, though on
+the test stacks' crops the starless images of X42 and X44 look alike.
+
+On the plain test stacks X44 is level with X42: the light taken where no
+star is listed (1.00% against 1.03% on the C925 galaxy field), the bright
+ridges left (11 blocks over 300 noise-pixels on the Ultracat galaxy's stack,
+X42 16), the far halos, the galaxies kept (all within 4%) and, after the
+sharpening tool, the light dug below the input. Two things stay or grow:
+
+- The Coma core's unlisted light (10,600 noise-pixels at (1808, 1008),
+  X42 11,100, X38 33): the hole X41 opened is still there.
+- Bright stars kept in the starless image. Through the runtime on the
+  Ultracat galaxy's stack, at seven bright stars X42 kept, X44 keeps more at
+  five (at (9406, 4844), 313 of 1,420 against 48; at (9197, 6319), 435 of
+  568 against 130), and the limit on added light now holds in five 8 px
+  blocks (969 noise-pixels in all, to 47 times the noise beside a star at
+  (9530, 6290)), where it held in none for X42. After the sharpening tool,
+  the two brightest stars of the IC 1396 stack leave cores of 9 and 10 times
+  the noise, where X42 left 0.3 and 960.
+
+So X44 is the run for comet stacks, and on plain stacks it trades a little
+structure for better stars. Its kept bright stars sit in the galaxy layer,
+which the next run is to keep off stars that no catalogue galaxy covers.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
