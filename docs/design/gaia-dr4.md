@@ -224,6 +224,113 @@ recovered the field center and 3.5 arcsec/pixel image scale. The photometric
 and spectrophotometric calibrations each measured 39 stars. The spectral
 fit used 15 measured XP spectra. This exercises the runtime catalog paths.
 
+### G17 runtime shards and all-sky sizing
+
+Use `--cell ORDER/PIXEL` to build an independently usable bundle for one
+complete NESTED source-ID cell. The raw child ranges must cover the cell
+exactly. Keep the five generated files together in their own directory.
+The optional `--xp` inputs must contain spectra belonging to this cell.
+
+```sh
+seiza build-data gaia-dr4-bundle --input path/to/g17 --cell 3/304 \
+  --hipparcos path/to/hipparcos.csv --xp path/to/304-xp \
+  --output path/to/new-pixel-304
+```
+
+| Order-3 pixel | Gaia sources | Stored XP | Blind patterns | Installed MB | zstd archive MB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 | 83,007 | 720 | 38,820 | 16.84 | 13.15 |
+| 304 | 32,090 | 62 | 20,333 | 8.48 | 6.29 |
+| 450 | 1,581,702 | 497 | 67,494 | 220.52 | 184.41 |
+
+The three bundles use 245.84 MB installed or 203.84 MB in aggregate for
+zstd level-3 tar archives (decimal units). Each includes the full Hipparcos
+fallback. The science file uses `SEIZAG42` with the HEALPix cell in its
+header. The cone query checks both the faint limit and the pixel footprint.
+Its conservative overlap test can also reject cones very near an edge.
+Use the all-sky G13 bundle for fields spanning shards. Older Seiza builds
+can continue to read the G13 science file in the `SEIZAG41` format.
+
+ESA TAP returned 156,473,001 rows for
+`SELECT COUNT(*) FROM gaiadr4.gaia_source WHERE phot_g_mean_mag <= 17`.
+The local file sizes imply about 16–17 GB of science rows with sparse XP,
+2.2 GB of solver positions and motions, and 2.0 GB of distances in a single
+all-sky bundle. Allow roughly 1–3 GB for blind patterns, based on the
+measured pattern densities; the actual pattern count requires the complete
+build. Budget **22–25 GB installed** for the core. Packaging 768 standalone
+tiles would repeat their fixed headers and Hipparcos fallback. The measured
+raw inputs scale to roughly 37 GB of CSV or 17 GB with zstd.
+[ESA TAP service](https://gea.esac.esa.int/tap-server/tap)
+
+On two synthetic fields at (0°, +4.7802°), we projected the raw G17
+positions to the image plane, applied a deterministic 0.08-pixel centroid
+perturbation, and supplied identical detections to each solver. Both
+hinted and blind solves recovered the 0.85° field with 53 G13 matches
+(0.233 arcsec RMS) or 459 G17 matches (0.238 arcsec RMS). The 0.23° field
+contained 28 detections and only three G≤13 stars. The G13 hinted solve
+failed and the blind solve reached its 12-second limit. Both G17 solves
+recovered all 28 matches at 0.127 arcsec RMS. The existing blind pattern
+tiers use anchors down to G16; the reference positions used to verify and
+fit the solution extend to G17.
+
+On the same 300-second M45 exposure from 2024-12-03, the CLI detected 200
+stars. The hinted G13 solve matched 165 at 6.716 arcsec RMS; the regional
+G17 solve matched 161 at 6.468 arcsec RMS. Their fitted centers agreed to
+0.23 arcsec and both recovered a scale of 4.469 arcsec/pixel. This wide
+field extends beyond pixel 7.
+
+### Compact-format trials on the three G17 shards
+
+The following trials use the same 1,696,799 source records and 126,647
+blind patterns as the runtime shards. Sizes use decimal MB. These are
+candidate formats; the distributed G13 reader and G17 solver files above
+use the established layouts.
+
+| Data | Existing size | Trial size | Method and verification |
+| --- | ---: | ---: | --- |
+| Blind indexes | 7.58 MB | 6.70 MB | Use five bytes for the five descriptor bins and infer the identity candidate array from storage order. The reconstructed files matched byte for byte. |
+| Blind indexes | 7.58 MB | 6.06 MB | Store checkpoints every 128 keys, unsigned variable-length key differences and bucket counts. Verified every key and bucket offset. All 44 geometry bytes per quad are preserved. Lookup timings follow below. |
+| Science files | 184.67 MB | 163.31 MB | Use a sparse tile directory and independent zstd frames for populated tiles. Every decompressed postcard tile matched byte for byte, including XP. |
+| Source measurements | 1,696,799 rows | 129.00 MB | Store all source columns in 4,096-row Parquet groups in their 60 archive partitions, delta-encode source IDs, byte-shuffle floating-point columns, and apply zstd level 3. Every decoded column matched its input at native precision, including nulls. This trial excludes XP payloads and the runtime cone index. |
+
+On pixel 450, a standalone warm-cache lookup microbenchmark used 1.2
+million alternating stored-key and adjacent-key probes per run. Median
+times over five runs were 157 ns for the existing 8-byte key, 163 ns for
+the fixed 5-byte key, and 689 ns for 128-key delta blocks. All returned
+identical bucket starts. Prefer fixed keys for random lookups pending an
+end-to-end solve benchmark.
+
+A separate opportunity is to reuse G13 data in an optional G17 upgrade.
+Rebuilding the blind index with G13 and G17 cutoffs on the *same three
+footprints* gave 57,095 byte-identical shared quads (45.1% of the G17
+index), 69,552 G17-only quads and 53 G13-only quads. A base-plus-delta
+format needs to supersede those 53 to reproduce a fresh G17 index exactly.
+An all-sky base and a regional rebuild differ at shard boundaries; sky
+shards need neighboring stars when building patterns that cross an edge.
+
+For a single all-sky core, the columnar trial implies roughly 12 GB for the
+science columns, plus solver positions, motions, distance data, and blind
+patterns. The existing position, magnitude and motion payloads already
+take 14 bytes per star combined. A shared all-sky blind index and a single
+Hipparcos fallback would avoid repeating the same overhead per sky shard.
+Design an indexed reader and benchmark cold and repeated cone lookups
+before adopting the columnar layout.
+
+The 62 filled XP spectra in pixel 304 added exactly 732 bytes each to the
+native science file. Scaling the observed regional XP availability of 98.34%
+to the all-sky G17 count implies about 113 GB of additional sampled spectra.
+The all-sky XP fraction is an estimate. Changing the representation to
+signed 16-bit samples, with independent float32 scales for flux and error
+every 16 wavelengths and a reserved missing-sample code, takes 332 bytes,
+or about 51 GB at the same fraction. This preserves negative flux samples.
+Across 1,279 stored spectra, 3,807 rectangular band sums covering
+400–500, 500–600 and 600–700 nm had complete samples and integrated S/N
+above five using independent sample errors. The 95th-percentile absolute
+flux change was 0.00075%, the largest 0.00926%, and the largest change in
+quadrature uncertainty was 0.01105%. A single scale over the whole
+spectrum saved another 32 bytes but raised the worst flux change to 0.53%.
+Actual filter, sensor, and narrowband integrations still need validation.
+
 ### Color fits on real images
 
 We ran both catalogs on the same solved linear RGB stacks, with a five-pixel

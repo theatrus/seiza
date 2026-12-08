@@ -66,6 +66,7 @@ pub(crate) fn query(data: &Path, cone: GaiaDr4Cone) -> Result<()> {
         std::io::stdout().lock(),
         &serde_json::json!({
             "coverage": catalog.coverage(),
+            "healpixCell": catalog.cell(),
             "epoch": GaiaDr4Star::EPOCH,
             "wavelengthsNm": seiza::catalog::gaia_dr4::GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
             "stars": rows,

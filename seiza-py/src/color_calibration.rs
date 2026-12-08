@@ -25,7 +25,7 @@ fn gaia_dr4_catalog_cone(
     radius_deg: f64,
     max_mag: f32,
 ) -> PyResult<Py<PyDict>> {
-    let (coverage, stars) = py
+    let (coverage, cell, stars) = py
         .detach(|| {
             let catalog = GaiaDr4Catalog::open(&path)?;
             let stars = catalog
@@ -36,7 +36,7 @@ fn gaia_dr4_catalog_cone(
                     max_mag,
                 })
                 .map_err(std::io::Error::other)?;
-            Ok::<_, std::io::Error>((catalog.coverage(), stars))
+            Ok::<_, std::io::Error>((catalog.coverage(), catalog.cell(), stars))
         })
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let rows = stars
@@ -87,6 +87,15 @@ fn gaia_dr4_catalog_cone(
     scope.set_item("dec", coverage.dec)?;
     scope.set_item("radius_deg", coverage.radius_deg)?;
     scope.set_item("max_mag", coverage.max_mag)?;
+    let cell = cell
+        .map(|cell| -> PyResult<_> {
+            let result = PyDict::new(py);
+            result.set_item("order", cell.order)?;
+            result.set_item("pixel", cell.pixel)?;
+            Ok(result)
+        })
+        .transpose()?;
+    result.set_item("healpix_cell", cell)?;
     result.set_item("coverage", scope)?;
     result.set_item("epoch", GaiaDr4Star::EPOCH)?;
     result.set_item("wavelengths_nm", GaiaDr4Spectrum::WAVELENGTHS_NM.to_vec())?;

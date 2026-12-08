@@ -501,6 +501,7 @@ objects = [
 "seiza-image-io::read_astronomy_with" = { none = "the stacker's reading of each light into a recycled buffer, inside stacking calls both bindings make" }
 "seiza-image-io::capture_time_from_headers" = { none = "reading inside image_solve::solve_image, which both bindings call" }
 "seiza::catalog::*" = { none = "catalog arithmetic for the solver, field objects and parallax" }
+"seiza::GaiaDr4Catalog::write_cell" = { none = "catalog acquisition uses the CLI builder; bindings open the resulting HEALPix file" }
 "seiza::GaiaDr4Catalog::write_regional" = { none = "catalog acquisition uses the CLI builder; bindings open its data for runtime lookups" }
 "seiza::GaiaDr4Catalog::validate_regional" = { none = "whole-file validation runs through the CLI; runtime queries check the file index and their selected tiles" }
 "seiza::constellations::project_figures" = { none = "project, which both bindings call, wraps it with the attribution" }

@@ -3683,6 +3683,7 @@ pub unsafe extern "C" fn seiza_gaia_photometry_cone_json(
 /// Query a regional Gaia DR4 catalog at epoch J2017.5, to Gaia G `max_mag`.
 /// Coordinates and radius are in degrees. A query extending outside the
 /// catalog's coverage fails. The owned JSON contains `coverage`, `epoch`,
+/// `healpixCell` (order and NESTED pixel for a shard, otherwise null),
 /// `wavelengthsNm` and `stars` with photometry, parallaxes, GSP-Phot distances
 /// and mean XP samples. Free the result or error with [`seiza_string_free`].
 ///
@@ -3714,6 +3715,7 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
             .map_err(|error| error.to_string())?;
         owned_json(&serde_json::json!({
             "coverage": catalog.coverage(),
+            "healpixCell": catalog.cell(),
             "epoch": GaiaDr4Star::EPOCH,
             "wavelengthsNm": GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
             "stars": rows,

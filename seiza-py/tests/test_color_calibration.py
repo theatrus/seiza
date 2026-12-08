@@ -121,6 +121,23 @@ def test_gaia_photometry_catalog_cone_reports_a_missing_catalog(tmp_path):
         seiza.gaia_photometry_catalog_cone(tmp_path / "absent.bin", 56.75, 24.1, 1.0)
 
 
+def test_gaia_dr4_catalog_cone_reports_the_selected_cell(tmp_path):
+    import math
+    import struct
+
+    # Empty science tiles have identical start and end offsets.
+    tiles = sum(math.ceil(360 * math.cos(math.radians(b - 89.5))) for b in range(180))
+    end = 40 + 8 * (tiles + 1)
+    path = tmp_path / "gaia-dr4.bin"
+    path.write_bytes(struct.pack("<8sQQQd", b"SEIZAG42", 3, 304, 0, 17.)
+                     + struct.pack("<Q", end) * (tiles + 1))
+    result = seiza.gaia_dr4_catalog_cone(path, 0., 4.78, 0.1, 17.)
+    assert result["healpix_cell"] == {"order": 3, "pixel": 304}
+    assert result["stars"] == []
+    with pytest.raises(ValueError, match="coverage"):
+        seiza.gaia_dr4_catalog_cone(path, 0., 0.05, 0.1, 17.)
+
+
 def test_gaia_dr4_catalog_cone_reports_an_invalid_index(tmp_path):
     path = tmp_path / "gaia-dr4.bin"
     path.write_bytes(b"SEIZAG41")

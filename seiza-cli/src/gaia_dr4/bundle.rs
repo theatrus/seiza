@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use seiza::catalog::gaia_dr4::{
-    GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Distance, GaiaDr4Spectrum, GaiaDr4Star,
+    GaiaDr4Catalog, GaiaDr4Cell, GaiaDr4Cone, GaiaDr4Distance, GaiaDr4Spectrum, GaiaDr4Star,
 };
 use seiza::catalog::{
     DistanceStar, ProperMotions, StarDistanceCatalog, StarDistanceCatalogBuilder, TileCatalog,
@@ -20,9 +20,12 @@ const END_OF_SKY: u64 = 12 << 59;
 
 #[derive(clap::Args)]
 pub(crate) struct BundleArgs {
-    /// Directory containing all-sky raw source partitions, such as the g13 directory.
+    /// Directory containing raw source partitions for the selected depth.
     #[arg(long)]
     input: PathBuf,
+    /// Build one complete nested HEALPix cell from the raw partitions (ORDER/PIXEL).
+    #[arg(long, value_parser = parse_cell)]
+    cell: Option<GaiaDr4Cell>,
     /// Original Hipparcos reduction CSV from the existing distance bundle.
     #[arg(long)]
     hipparcos: PathBuf,
@@ -139,7 +142,20 @@ fn verify(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_partitions(root: &Path) -> Result<Vec<(PathBuf, SourcePartition)>> {
+fn parse_cell(spec: &str) -> Result<GaiaDr4Cell> {
+    let (order, pixel) = spec.split_once('/').context("expected ORDER/PIXEL")?;
+    let cell = GaiaDr4Cell {
+        order: order.parse()?,
+        pixel: pixel.parse()?,
+    };
+    cell.source_ids().context("invalid Gaia HEALPix cell")?;
+    Ok(cell)
+}
+
+fn read_partitions(
+    root: &Path,
+    cell: Option<GaiaDr4Cell>,
+) -> Result<Vec<(PathBuf, SourcePartition)>> {
     let mut partitions = Vec::new();
     for order in fs::read_dir(root)? {
         let order = order?;
@@ -165,13 +181,19 @@ fn read_partitions(root: &Path) -> Result<Vec<(PathBuf, SourcePartition)>> {
             }
         }
     }
+    let selected = cell
+        .map(|c| c.source_ids().unwrap())
+        .unwrap_or(0..END_OF_SKY);
+    partitions.retain(|(_, part)| {
+        part.source_id_max_exclusive > selected.start && part.source_id_min_inclusive < selected.end
+    });
     partitions.sort_unstable_by_key(|(_, partition)| partition.source_id_min_inclusive);
     let max_mag = partitions
         .first()
         .context("no Gaia DR4 source partitions")?
         .1
         .max_mag;
-    let mut end = 0;
+    let mut end = selected.start;
     for (path, part) in &partitions {
         ensure!(
             part.release == "Gaia DR4"
@@ -180,15 +202,15 @@ fn read_partitions(root: &Path) -> Result<Vec<(PathBuf, SourcePartition)>> {
                 && part.max_mag == max_mag
                 && part.source_id_min_inclusive == end
                 && part.source_id_max_exclusive > end
-                && part.source_id_max_exclusive <= END_OF_SKY,
-            "invalid, overlapping, or incomplete all-sky coverage at {}",
+                && part.source_id_max_exclusive <= selected.end,
+            "invalid, overlapping, or incomplete source-ID coverage at {}",
             path.display(),
         );
         end = part.source_id_max_exclusive;
     }
     ensure!(
-        end == END_OF_SKY,
-        "raw partitions do not cover the whole sky"
+        end == selected.end,
+        "raw partitions do not cover the requested region"
     );
     Ok(partitions)
 }
@@ -245,7 +267,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
         "{} already exists",
         args.output.display()
     );
-    let partitions = read_partitions(&args.input)?;
+    let partitions = read_partitions(&args.input, args.cell)?;
     let mut spectra = read_spectra(&args.xp)?;
     let spectra_count = spectra.len();
     let max_mag = partitions[0].1.max_mag;
@@ -260,7 +282,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
         args.hipparcos.display()
     );
     let total_sources: usize = partitions.iter().map(|(_, part)| part.sources).sum();
-    ensure!(total_sources > 0, "all-sky bundle has no Gaia sources");
+    ensure!(total_sources > 0, "bundle has no Gaia sources");
     let mut stars = Vec::with_capacity(total_sources);
     for (index, (path, part)) in partitions.iter().enumerate() {
         verify(path, part.bytes, &part.sha256)?;
@@ -331,17 +353,22 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     let stars_path = staging.path().join("stars-gaia.bin");
     let motions_path = ProperMotions::path_for(&stars_path);
     let distances_path = staging.path().join("star-distances.bin");
-    println!("Writing all-sky Gaia DR4 science catalog");
-    GaiaDr4Catalog::write_regional(
-        BufWriter::new(File::create(&science_path)?),
-        GaiaDr4Cone {
-            ra: 0.0,
-            dec: 0.0,
-            radius_deg: 180.0,
-            max_mag,
-        },
-        stars,
-    )?;
+    println!("Writing Gaia DR4 science catalog");
+    let science = BufWriter::new(File::create(&science_path)?);
+    if let Some(cell) = args.cell {
+        GaiaDr4Catalog::write_cell(science, cell, max_mag, stars)?;
+    } else {
+        GaiaDr4Catalog::write_regional(
+            science,
+            GaiaDr4Cone {
+                ra: 0.0,
+                dec: 0.0,
+                radius_deg: 180.0,
+                max_mag,
+            },
+            stars,
+        )?;
+    }
     println!("Writing solver tiles and the parallax catalog");
     solver.write_with_motions(&stars_path, &motions_path)?;
     distances.write_to(&distances_path)?;
@@ -364,7 +391,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     );
 
     let blind_path = staging.path().join(format!("blind-gaia{max_mag}.idx"));
-    println!("Building all-sky blind-solver index to G {max_mag}");
+    println!("Building blind-solver index to G {max_mag}");
     crate::build_blind_index_command(&stars_path, &blind_path, max_mag, 6.0)?;
     seiza::blind::BlindIndex::open(&blind_path)?.validate()?;
     fs::rename(staging.path(), &args.output)?;

@@ -2835,7 +2835,9 @@ def gaia_photometry_cone(
 def tint_dr4_stars(image: npt.NDArray[np.float32], wcs: Wcs, catalog: str | Path, *, spectral: SpectralModel | None = None, white_bp_rp: float = 0.82, epoch: float | None = None, amount: float = 1.0) -> tuple[npt.NDArray[np.float32], int, int]: ...
 def gaia_dr4_catalog_cone(
     path: str | Path, ra: float, dec: float, radius_deg: float, max_mag: float = 20.0
-) -> dict[str, Any]: ...
+) -> dict[str, Any]:
+    """Return the bounding cone, optional HEALPix cell, epoch, wavelengths and stars."""
+    ...
 def gaia_photometry_catalog_cone(
     path: str | Path,
     ra: float,

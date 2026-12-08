@@ -1027,7 +1027,8 @@ calibrated = calibration.apply(rgb)
 
 `gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
 [regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline.
-The result contains `coverage`, `epoch`, `wavelengths_nm`, and `stars`. Each
+The result contains `coverage` (the bounding cone), `healpix_cell` (an order and
+NESTED pixel for a shard, otherwise `None`), `epoch`, `wavelengths_nm`, and `stars`. Each
 star includes G, BP, RP, flux-to-error ratios, proper motions, and the
 measured parallax and error in mas. When available, `gsp_phot_distance`
 contains `distance_pc`, `lower_pc`, and `upper_pc`, and `xp` contains

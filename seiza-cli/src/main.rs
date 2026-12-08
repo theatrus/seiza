@@ -1112,7 +1112,7 @@ enum DownloadSource {
 
 #[derive(Subcommand)]
 enum BuildDataSource {
-    /// Build an all-sky Gaia DR4 solver, calibration and parallax bundle
+    /// Build a Gaia DR4 solver, calibration and parallax bundle for the whole sky or one cell
     GaiaDr4Bundle(gaia_dr4::BundleArgs),
     /// Build a regional Gaia DR4 science catalog from prepared source rows
     GaiaDr4 {
@@ -2958,7 +2958,7 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
         .with_context(|| format!("failed to read catalog header from {}", path.display()))?;
 
     let summary = match &magic {
-        b"SEIZAG41" => {
+        b"SEIZAG41" | b"SEIZAG42" => {
             let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(path)?;
             format!(
                 "regional Gaia DR4 catalog: {} sources",

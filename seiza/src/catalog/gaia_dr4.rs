@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"SEIZAG41";
+const CELL_MAGIC: &[u8; 8] = b"SEIZAG42";
 const HEADER_SIZE: usize = 8 + 4 * 8;
 const BANDS: u32 = 180;
 const ANGLE_EPSILON: f64 = 1e-10;
@@ -44,6 +45,56 @@ impl GaiaDr4Cone {
                 || angular_separation_deg(self.ra, self.dec, query.ra, query.dec)
                     + query.radius_deg
                     <= self.radius_deg + ANGLE_EPSILON)
+    }
+}
+
+/// A NESTED HEALPix cell in the Gaia source identifier at orders 0 through 12.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GaiaDr4Cell {
+    /// HEALPix subdivision order.
+    pub order: u8,
+    /// NESTED pixel number at this order.
+    pub pixel: u64,
+}
+
+impl GaiaDr4Cell {
+    /// Source-ID interval selected by the Gaia archive, or None for an invalid cell.
+    pub fn source_ids(self) -> Option<std::ops::Range<u64>> {
+        if self.order > 12 || self.pixel >= (12 << (2 * self.order)) {
+            return None;
+        }
+        let shift = 59 - 2 * self.order;
+        Some((self.pixel << shift)..((self.pixel + 1) << shift))
+    }
+
+    fn bounds(self, max_mag: f32) -> io::Result<GaiaDr4Cone> {
+        self.source_ids()
+            .ok_or_else(|| invalid("invalid Gaia DR4 HEALPix cell"))?;
+        let center = healpix::get(self.order).center(self.pixel);
+        Ok(GaiaDr4Cone {
+            ra: center.lon.to_degrees(),
+            dec: center.lat.to_degrees(),
+            // A conservative envelope for the curved cell and the measured
+            // positions assigned to it by Gaia. The cell itself gates queries.
+            radius_deg: (2.0 / f64::from(1_u32 << self.order)).to_degrees(),
+            max_mag,
+        })
+    }
+
+    fn covers(self, query: GaiaDr4Cone) -> bool {
+        let layer = healpix::get(self.order);
+        let center = [
+            query.ra.rem_euclid(360.0).to_radians(),
+            query.dec.to_radians(),
+        ];
+        if layer.hash(center) != self.pixel {
+            return false;
+        }
+        query.radius_deg == 0.0
+            || layer
+                .cone_coverage_approx_custom(5, center, query.radius_deg.to_radians())
+                .into_flat_iter()
+                .all(|pixel| pixel == self.pixel)
     }
 }
 
@@ -147,6 +198,7 @@ pub struct GaiaDr4Catalog {
     map: memmap2::Mmap,
     grid: Grid,
     coverage: GaiaDr4Cone,
+    cell: Option<GaiaDr4Cell>,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -172,8 +224,27 @@ impl GaiaDr4Catalog {
     /// be unique and within the declared sky and magnitude coverage. Install
     /// the resulting file atomically if there may be concurrent readers.
     pub fn write_regional(
+        out: impl Write,
+        coverage: GaiaDr4Cone,
+        stars: Vec<GaiaDr4Star>,
+    ) -> io::Result<()> {
+        Self::write(out, coverage, None, stars)
+    }
+
+    /// Encode a complete source-ID cell, including all its raw child partitions.
+    pub fn write_cell(
+        out: impl Write,
+        cell: GaiaDr4Cell,
+        max_mag: f32,
+        stars: Vec<GaiaDr4Star>,
+    ) -> io::Result<()> {
+        Self::write(out, cell.bounds(max_mag)?, Some(cell), stars)
+    }
+
+    fn write(
         mut out: impl Write,
         coverage: GaiaDr4Cone,
+        cell: Option<GaiaDr4Cell>,
         stars: Vec<GaiaDr4Star>,
     ) -> io::Result<()> {
         if !coverage.is_valid() {
@@ -184,20 +255,31 @@ impl GaiaDr4Catalog {
         let mut tiles = vec![Vec::new(); tile_count];
         let mut ids = std::collections::HashSet::with_capacity(stars.len());
         for star in stars {
-            if !valid_star(&star, coverage) || !ids.insert(star.source_id) {
+            if cell.is_some_and(|c| !c.source_ids().unwrap().contains(&star.source_id))
+                || !valid_star(&star, coverage)
+                || !ids.insert(star.source_id)
+            {
                 return Err(invalid("invalid or repeated Gaia DR4 source"));
             }
             tiles[grid.tile_of(star.ra, star.dec) as usize].push(star);
         }
 
-        out.write_all(MAGIC)?;
-        for value in [
-            coverage.ra,
-            coverage.dec,
-            coverage.radius_deg,
-            f64::from(coverage.max_mag),
-        ] {
-            out.write_all(&value.to_le_bytes())?;
+        if let Some(cell) = cell {
+            out.write_all(CELL_MAGIC)?;
+            for value in [u64::from(cell.order), cell.pixel, 0] {
+                out.write_all(&value.to_le_bytes())?;
+            }
+            out.write_all(&f64::from(coverage.max_mag).to_le_bytes())?;
+        } else {
+            out.write_all(MAGIC)?;
+            for value in [
+                coverage.ra,
+                coverage.dec,
+                coverage.radius_deg,
+                f64::from(coverage.max_mag),
+            ] {
+                out.write_all(&value.to_le_bytes())?;
+            }
         }
         // Tile boundaries are written first so opening the index needs no
         // scan of the measurements. Only one encoded tile is held at a time.
@@ -228,15 +310,35 @@ impl GaiaDr4Catalog {
         let grid = Grid::new(BANDS);
         let tile_count = grid.n_tiles() as usize;
         let data_start = HEADER_SIZE + (tile_count + 1) * 8;
-        if map.len() < data_start || &map[..8] != MAGIC {
-            return Err(invalid("not a complete SEIZAG41 Gaia DR4 catalog"));
+        if map.len() < data_start || (&map[..8] != MAGIC && &map[..8] != CELL_MAGIC) {
+            return Err(invalid(
+                "not a complete SEIZAG41 or SEIZAG42 Gaia DR4 catalog",
+            ));
         }
         let read_f64 = |at| f64::from_le_bytes(map[at..at + 8].try_into().unwrap());
-        let coverage = GaiaDr4Cone {
-            ra: read_f64(8),
-            dec: read_f64(16),
-            radius_deg: read_f64(24),
-            max_mag: read_f64(32) as f32,
+        let cell = if &map[..8] == CELL_MAGIC {
+            let word = |at| u64::from_le_bytes(map[at..at + 8].try_into().unwrap());
+            if word(24) != 0 {
+                return Err(invalid("invalid Gaia DR4 HEALPix header"));
+            }
+            Some(GaiaDr4Cell {
+                order: word(8)
+                    .try_into()
+                    .map_err(|_| invalid("invalid HEALPix order"))?,
+                pixel: word(16),
+            })
+        } else {
+            None
+        };
+        let coverage = if let Some(cell) = cell {
+            cell.bounds(read_f64(32) as f32)?
+        } else {
+            GaiaDr4Cone {
+                ra: read_f64(8),
+                dec: read_f64(16),
+                radius_deg: read_f64(24),
+                max_mag: read_f64(32) as f32,
+            }
         };
         let first = read_offset(&map, 0);
         let mut previous = first;
@@ -254,10 +356,16 @@ impl GaiaDr4Catalog {
             map,
             grid,
             coverage,
+            cell,
         })
     }
 
-    /// The sky and magnitude limits applied by the catalog builder.
+    /// The source-ID cell for a HEALPix shard. Cone-selected catalogs return None.
+    pub fn cell(&self) -> Option<GaiaDr4Cell> {
+        self.cell
+    }
+
+    /// Bounding cone and magnitude limit. For a cell shard the cell further limits queries.
     pub fn coverage(&self) -> GaiaDr4Cone {
         self.coverage
     }
@@ -269,7 +377,10 @@ impl GaiaDr4Catalog {
         for tile in 0..self.grid.n_tiles() {
             let rows = self.read_tile(tile).map_err(io::Error::other)?;
             for star in rows {
-                if !valid_star(&star, self.coverage)
+                if self
+                    .cell
+                    .is_some_and(|c| !c.source_ids().unwrap().contains(&star.source_id))
+                    || !valid_star(&star, self.coverage)
                     || self.grid.tile_of(star.ra, star.dec) != tile
                     || !ids.insert(star.source_id)
                 {
@@ -285,7 +396,7 @@ impl GaiaDr4Catalog {
         if !query.is_valid() {
             return Err(GaiaDr4QueryError::InvalidCone);
         }
-        if !self.coverage.covers(query) {
+        if !self.coverage.covers(query) || self.cell.is_some_and(|cell| !cell.covers(query)) {
             return Err(GaiaDr4QueryError::OutsideCoverage);
         }
         let mut stars = Vec::new();
@@ -348,6 +459,63 @@ mod tests {
                 flux_error: vec![None; GaiaDr4Spectrum::WAVELENGTHS_NM.len()],
             }),
         }
+    }
+
+    #[test]
+    fn cell_shards_check_queries_against_the_pixel_and_source_ids() {
+        let cell = GaiaDr4Cell {
+            order: 3,
+            pixel: 304,
+        };
+        let bounds = cell.bounds(17.0).unwrap();
+        let mut source = star(cell.source_ids().unwrap().start + 1, bounds.ra, 16.0);
+        source.dec = bounds.dec;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        GaiaDr4Catalog::write_cell(file.as_file_mut(), cell, 17.0, vec![source.clone()]).unwrap();
+        let catalog = GaiaDr4Catalog::open(file.path()).unwrap();
+        assert_eq!(catalog.cell(), Some(cell));
+        assert_eq!(catalog.validate_regional().unwrap(), 1);
+        assert_eq!(
+            catalog
+                .cone_search(GaiaDr4Cone {
+                    radius_deg: 0.1,
+                    ..bounds
+                })
+                .unwrap(),
+            vec![source.clone()]
+        );
+        assert!(matches!(
+            catalog.cone_search(bounds),
+            Err(GaiaDr4QueryError::OutsideCoverage)
+        ));
+        // The cell's southern vertex is at (0, 0); this cone crosses it.
+        assert!(matches!(
+            catalog.cone_search(GaiaDr4Cone {
+                ra: 0.0,
+                dec: 0.05,
+                radius_deg: 0.1,
+                ..bounds
+            }),
+            Err(GaiaDr4QueryError::OutsideCoverage)
+        ));
+        source.source_id = cell.source_ids().unwrap().end;
+        assert!(GaiaDr4Catalog::write_cell(Vec::new(), cell, 17.0, vec![source]).is_err());
+        assert!(
+            GaiaDr4Cell {
+                order: 13,
+                pixel: 0
+            }
+            .source_ids()
+            .is_none()
+        );
+        assert!(
+            GaiaDr4Cell {
+                order: 3,
+                pixel: 768
+            }
+            .source_ids()
+            .is_none()
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ categories = ["science", "multimedia::images"]
 downloads = ["dep:seiza-download"]
 
 [dependencies]
+healpix = "0.3.3"
 directories.workspace = true
 image.workspace = true
 thiserror.workspace = true
