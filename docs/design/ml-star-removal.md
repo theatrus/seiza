@@ -2029,8 +2029,18 @@ sharpening tool, the light dug below the input. Two things stay or grow:
   the noise, where X42 left 0.3 and 960.
 
 So X44 is the run for comet stacks, and on plain stacks it trades a little
-structure for better stars. Its kept bright stars sit in the galaxy layer,
-which the next run is to keep off stars that no catalogue galaxy covers.
+structure for better stars. Its kept bright stars sit in the galaxy layer
+(386 and 447 at the two above), though they are catalogue stars of
+magnitude 11 to 12 outside every catalogue galaxy, where that layer's truth
+is already nothing. The bank taught it: of bank 15's made galaxies peaking
+200 to 5,000 times the noise, half are as compact as its stars of that
+peak (their half-peak areas no larger than nine stars in ten), and four in
+five of those carry a catalogue mark, so its truth keeps some bright marked
+points. The real sky's bright galaxies are large. Bank 16 (2026-12-08)
+dims a made galaxy whose peak is at least half a star's of the same light
+to peak at most 50 times the noise (`GALAXY_POINT_PEAK`), its catalogue
+sources with it. X45 is X44's recipe on the plain and sharpened version 16
+banks.
 
 ## Runtime
 
