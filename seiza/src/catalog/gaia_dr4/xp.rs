@@ -114,8 +114,8 @@ impl Packs {
                 .source_ids()
                 .ok_or_else(|| invalid("invalid XP pixel"))?;
             let mut last = 0;
-            for id in map[HEADER..HEADER + n as usize * 8].chunks_exact(8) {
-                let id = u64::from_le_bytes(id.try_into().unwrap());
+            for &id in map[HEADER..HEADER + n as usize * 8].as_chunks::<8>().0 {
+                let id = u64::from_le_bytes(id);
                 if id <= last || !range.contains(&id) {
                     return Err(invalid("invalid XP source ID order"));
                 }
