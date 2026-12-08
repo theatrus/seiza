@@ -2042,6 +2042,26 @@ to peak at most 50 times the noise (`GALAXY_POINT_PEAK`), its catalogue
 sources with it. X45 is X44's recipe on the plain and sharpened version 16
 banks.
 
+#### The runs after X45 (planned, 2026-12-08)
+
+X38 through X44 share one recipe; only their banks differ. So the sky
+structure lost from X41 to X44 (mean `structure_rms` on the version 13
+windows 0.60, 0.78, 0.95) came with the trailed and comet windows, or is
+the spread between two runs of one recipe, which no run has measured yet.
+Five runs follow X45 on the version 16 banks, each X45's recipe with one
+thing changed:
+
+| run | change | asks |
+|---|---|---|
+| X46 | seed 1 | how far two runs of one recipe differ |
+| X47 | structure weight 20 | whether the loss wins the structure back |
+| X48 | 320,000 steps | whether a longer run does |
+| X49 | width 48 | whether a wider network does |
+| X50 | width 48, 320,000 steps | both |
+
+Each is measured on the version 16, 15, 14 and 13 validation windows, as
+X45 is.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
