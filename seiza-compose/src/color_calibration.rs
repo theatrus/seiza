@@ -1013,6 +1013,62 @@ pub enum GaiaColors<'a> {
     },
 }
 
+/// Which Gaia colours [`GaiaColors::stars_on`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GaiaColorUse {
+    /// The colours a calibration fits against: a star whose colour is
+    /// unreliable (a RUWE of 1.4 or more, likely a binary or a blend) is
+    /// listed with none.
+    Calibrate,
+    /// Every colour the catalogue has, for drawing a star in it: an
+    /// unreliable colour is still near the star's, and near enough to
+    /// show.
+    Show,
+}
+
+impl GaiaColors<'_> {
+    /// The Gaia stars on a `width` × `height` image solved by `wcs`, each
+    /// at its pixel, with the colours `colors` asks for: what
+    /// [`calibrate_color_image`] fits against, or what
+    /// [`crate::StarTints::from_catalog`] draws stars in.
+    pub fn stars_on(
+        &self,
+        wcs: &seiza::Wcs,
+        width: usize,
+        height: usize,
+        colors: GaiaColorUse,
+    ) -> Result<Vec<ColorReferenceStar>> {
+        let (sources, epoch) = match *self {
+            GaiaColors::Catalog(catalog) => {
+                (catalog_sources(catalog, wcs, width, height, colors), None)
+            }
+            GaiaColors::CatalogPath(path) => {
+                let path = seiza::data_paths::gaia_photometry(path)
+                    .map_err(|error| Error::Color(error.to_string()))?
+                    .ok_or_else(|| {
+                        Error::Color("no Gaia photometry catalog is installed".into())
+                    })?;
+                let opened = seiza::catalog::PhotometryCatalog::open(&path).map_err(|error| {
+                    Error::Color(format!("could not open {}: {error}", path.display()))
+                })?;
+                (catalog_sources(&opened, wcs, width, height, colors), None)
+            }
+            GaiaColors::Sources { sources, epoch } => {
+                let mut sources = sources.to_vec();
+                if colors == GaiaColorUse::Show {
+                    // Placing a source drops the colour of one with a high
+                    // RUWE.
+                    for source in &mut sources {
+                        source.ruwe = None;
+                    }
+                }
+                (sources, epoch)
+            }
+        };
+        Ok(place_gaia_sources(wcs, width, height, epoch, &sources))
+    }
+}
+
 /// The solution of an image made from a solved one by a pixel mapping, such
 /// as registration, a turn or a crop. `source_to_image` takes the solved
 /// image's pixels to the new image's, both counted from 0 with pixel
@@ -1105,6 +1161,7 @@ fn catalog_sources(
     wcs: &seiza::Wcs,
     width: usize,
     height: usize,
+    colors: GaiaColorUse,
 ) -> Vec<GaiaColorSource> {
     let ((ra, dec), radius) = image_field(wcs, width, height);
     catalog
@@ -1116,8 +1173,12 @@ fn catalog_sources(
             pmra: None,
             pmdec: None,
             g: star.g,
-            // An unreliable colour still marks a neighbour.
-            bp_rp: star.calibration_bp_rp(),
+            // For a calibration, an unreliable colour still marks a
+            // neighbour.
+            bp_rp: match colors {
+                GaiaColorUse::Calibrate => star.calibration_bp_rp(),
+                GaiaColorUse::Show => star.bp_rp,
+            },
             ruwe: None,
             // The offline catalog keeps no source_id: its stars are
             // predicted from black bodies.
@@ -1157,7 +1218,10 @@ pub fn calibrate_color_image(
     };
     let (width, height) = (image.width, image.height);
     let (sources, epoch) = match gaia {
-        GaiaColors::Catalog(catalog) => (catalog_sources(catalog, wcs, width, height), None),
+        GaiaColors::Catalog(catalog) => (
+            catalog_sources(catalog, wcs, width, height, GaiaColorUse::Calibrate),
+            None,
+        ),
         GaiaColors::CatalogPath(path) => {
             let path = match seiza::data_paths::gaia_photometry(path) {
                 Ok(Some(path)) => path,
@@ -1180,7 +1244,10 @@ pub fn calibrate_color_image(
                     );
                 }
             };
-            (catalog_sources(&opened, wcs, width, height), None)
+            (
+                catalog_sources(&opened, wcs, width, height, GaiaColorUse::Calibrate),
+                None,
+            )
         }
         GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
     };

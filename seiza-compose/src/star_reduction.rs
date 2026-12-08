@@ -18,6 +18,9 @@ const LEAST_FLOOR: f32 = 0.02;
 /// How many background deviations above the background median the floor is
 /// at least.
 const FLOOR_SIGMAS: f32 = 5.0;
+/// How far below a linear star plane's brightest sample a sample can be and
+/// still be part of a star: [`StarPatches::find_linear`].
+const LINEAR_RANGE: f32 = 4096.0;
 /// How many times smaller a star is drawn at full reduction.
 const FULL_SHRINK: f32 = 2.0;
 /// The share of a full-brightness star's level taken off at full
@@ -56,12 +59,32 @@ impl StarPatches {
     /// sample, a plane `width` by `height`, row by row, in [0, 1]. A
     /// non-finite sample belongs to no star.
     pub fn find(brightest: &[f32], width: usize, height: usize) -> Self {
+        Self::find_above(brightest, width, height, star_floor(brightest))
+    }
+
+    /// Find the stars of a linear star plane, such as the stars a star
+    /// removal took out of a stack, in any unit. A sample is part of a star
+    /// when it is [`FLOOR_SIGMAS`] background deviations above the
+    /// background median, and at least 1/[`LINEAR_RANGE`] of the plane's
+    /// brightest sample: a plane with a background of exact zeros has no
+    /// deviation to measure. A non-finite sample belongs to no star.
+    pub fn find_linear(stars: &[f32], width: usize, height: usize) -> Self {
+        let peak = stars
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .fold(0.0_f32, f32::max);
+        let floor = background_floor(stars).max(peak / LINEAR_RANGE);
+        Self::find_above(stars, width, height, floor)
+    }
+
+    /// The connected patches of `brightest` above `floor`.
+    fn find_above(brightest: &[f32], width: usize, height: usize, floor: f32) -> Self {
         assert_eq!(
             brightest.len(),
             width * height,
             "a plane of width by height"
         );
-        let floor = star_floor(brightest);
         let lit = |at: usize| brightest[at].is_finite() && brightest[at] > floor;
         let mut labels = vec![0_u32; brightest.len()];
         let mut patches = Vec::new();
@@ -127,6 +150,19 @@ impl StarPatches {
     /// Whether no star was found.
     pub fn is_empty(&self) -> bool {
         self.patches.is_empty()
+    }
+
+    /// The width and height of the plane the stars were found on.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Whether star `star` covers more samples than one star does: such a
+    /// patch is more likely nebulosity left in the star layer.
+    pub(crate) fn is_oversized(&self, star: usize) -> bool {
+        self.patches
+            .get(star)
+            .is_some_and(|patch| patch.area > LARGEST_STAR)
     }
 
     /// One channel of the star layer, `band`, reduced by `amount` in
@@ -210,21 +246,28 @@ impl StarPatches {
 /// whichever is higher. The background is estimated from a sample of the
 /// plane.
 fn star_floor(brightest: &[f32]) -> f32 {
-    let step = (brightest.len() / 200_000).max(1);
-    let mut sampled: Vec<f32> = brightest
+    background_floor(brightest).max(LEAST_FLOOR)
+}
+
+/// [`FLOOR_SIGMAS`] background deviations above the background median of
+/// `plane`, both estimated from a sample of it; 0 for a plane with no
+/// finite sample.
+fn background_floor(plane: &[f32]) -> f32 {
+    let step = (plane.len() / 200_000).max(1);
+    let mut sampled: Vec<f32> = plane
         .iter()
         .step_by(step)
         .copied()
         .filter(|value| value.is_finite())
         .collect();
     if sampled.is_empty() {
-        return LEAST_FLOOR;
+        return 0.0;
     }
     let middle = sampled.len() / 2;
     let median = *sampled.select_nth_unstable_by(middle, f32::total_cmp).1;
     let mut deviations: Vec<f32> = sampled.iter().map(|value| (value - median).abs()).collect();
     let deviation = *deviations.select_nth_unstable_by(middle, f32::total_cmp).1;
-    (median + FLOOR_SIGMAS * 1.4826 * deviation).max(LEAST_FLOOR)
+    median + FLOOR_SIGMAS * 1.4826 * deviation
 }
 
 #[cfg(test)]

@@ -625,6 +625,54 @@ The analytic output-version fixture was recorded through the existing screen
 operation before adding reduction. Existing stacking/stretch summaries remain
 unchanged; stacking/output stays at the unreleased 0.50.0.
 
+
+### Catalogue colours for monochrome stars
+
+`StarTints::from_catalog` colours the stars of a layer that has one channel.
+`StarPatches::find_linear` finds the stars on the linear plane: a sample is
+part of a star five background deviations above the background median, and
+at least 1/4096 of the plane's brightest sample, which stands in for the
+deviation on a plane whose background is exact zeros. Each Gaia star placed
+on the image is matched to the nearest patch within 2 pixels and gives it
+`SpectralModel::star_rgb` of the star's BP − RP: the ratio of each outer
+channel to the middle one that the model's passbands record of the star,
+divided by the same ratio of the white reference, and scaled so the
+brightest channel is 1. Where one patch holds several Gaia stars, each
+sample takes the tint of the star whose light most likely reaches it: the
+greatest G flux divided by the squared distance plus one pixel squared. The
+two stars of a blend keep their own colours, and a faint star in the halo
+of a bright one leaves the halo the bright star's colour. Ties go to the
+star listed first. In a patch over 40,000 samples, which is nebulosity or a
+crowd rather than one star, a tint reaches 12 pixels from its Gaia star and
+the rest of the patch counts as unlisted stars. On Caldwell 9's H-alpha
+stars such patches were mostly faint stars joined by their glows, which
+look right in the typical colour and wrong left white. Such a patch files its Gaia
+stars on a 12-pixel grid, so a sample weighs only the stars of the 3 × 3
+cells around it.
+
+`GaiaColors::stars_on` takes a `GaiaColorUse`. `Calibrate` drops the colour
+of a star whose RUWE is 1.4 or more, as a calibration must. `Show` keeps
+it: the colour of a binary is still near enough to draw the star in.
+
+A star layer holds stars fainter than the catalogue lists. Such a star keeps
+the layer's colour, or with `StarTints::color_unlisted` takes the median
+tint of the listed stars, so the faint stars of a reddened field are not
+white beside coloured bright ones.
+
+`StarTints::planes` writes the tints as three planes of multipliers, 1
+outside stars, each tint reaching 2 pixels beyond its patch so the edge of
+a star below the patch's floor is coloured with it. The amount is the
+power each tint is raised to, so 0 shows no colour and 1 the measured one.
+`planes` and `StarTints::color` write each sample's tint straight into
+their output and refuse patches other than the ones the tints were made
+from. The tints are relative colours only: a narrowband star's brightness
+says nothing of its broadband flux. `TintChange` chooses what a tint does to
+a star. `Hue` divides the tint by its luma in the layer's working space, so
+a star keeps its luma and its brightest channel rises above the layer's
+value; a host that stores the planes must allow multipliers above 1.
+`HueAndBrightness` keeps the brightest channel at 1, so no channel rises
+above the layer's value and a coloured star is darker than a white one.
+
 ### Real-frame outcomes of the final gates
 
 Isolated paired-host checks on real Gecko/Cocoon LRGB+SHO, Triangulum LRGB+Ha,
