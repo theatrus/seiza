@@ -690,7 +690,7 @@ enum Command {
     Stretch(stretch_command::StretchArgs),
     /// Estimate and remove a smooth background gradient from linear FITS
     Background(background::BackgroundArgs),
-    /// Calibrate a linear RGB image's color against Gaia DR3 star colors
+    /// Calibrate a linear RGB image's color against Gaia star colors
     ColorCalibrate(color_calibrate::ColorCalibrateArgs),
     /// Fly toward a point of a stretched image, with its stars at their
     /// Gaia distances, and write the video
@@ -941,6 +941,14 @@ enum GaiaArchiveArg {
     Gavo,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum GaiaReleaseArg {
+    /// Gaia DR4 all-sky G≤13 bundle.
+    Dr4,
+    /// Gaia DR3 bundle, including the legacy deeper solver and XP catalogs.
+    Dr3,
+}
+
 #[derive(Subcommand)]
 enum DownloadSource {
     /// Ready-to-use catalog bundle (recommended; SHA-256 verified)
@@ -953,6 +961,9 @@ enum DownloadSource {
         /// fetched only when named here.
         #[arg(long)]
         file: Vec<String>,
+        /// Gaia data release. The default is DR4, with DR3 for legacy-only file requests.
+        #[arg(long, value_enum)]
+        gaia_release: Option<GaiaReleaseArg>,
     },
     /// Historical satellite TLE snapshots from the Seiza mirror or IAU fallback
     SatelliteHistory {
@@ -1101,6 +1112,8 @@ enum DownloadSource {
 
 #[derive(Subcommand)]
 enum BuildDataSource {
+    /// Build an all-sky Gaia DR4 solver, calibration and parallax bundle
+    GaiaDr4Bundle(gaia_dr4::BundleArgs),
     /// Build a regional Gaia DR4 science catalog from prepared source rows
     GaiaDr4 {
         #[arg(long)]
@@ -1289,15 +1302,14 @@ enum BuildDataSource {
         #[arg(long)]
         base_manifest: Option<PathBuf>,
         /// Version string and output layout: catalog-bundle-v2-* writes the
-        /// flat compatibility bundle; catalog-bundle-v4-* writes immutable
-        /// content-addressed artifact keys
+        /// flat compatibility bundle; v4 and v5 use immutable content-addressed keys
         #[arg(long)]
         version: String,
         /// Output manifest path
         #[arg(long)]
         output: PathBuf,
         /// Stage both uncompressed and zstd artifacts below this directory.
-        /// V4 only; the resulting content-addressed tree can be uploaded as
+        /// V4 and v5; the resulting content-addressed tree can be uploaded as
         /// one compatibility-safe publication step.
         #[arg(long)]
         artifact_dir: Option<PathBuf>,
@@ -1508,6 +1520,7 @@ fn main() -> Result<()> {
         }
         Command::DownloadData { source } => run_download_command(source),
         Command::BuildData { source } => match source {
+            BuildDataSource::GaiaDr4Bundle(args) => gaia_dr4::build_bundle(args),
             BuildDataSource::GaiaDr4 { input, output } => gaia_dr4::build(&input, &output),
             BuildDataSource::Astap {
                 input,
@@ -1743,14 +1756,24 @@ pub(crate) fn run_prebuilt_download(output: PathBuf, file: Vec<String>) -> Resul
         .enable_all()
         .build()
         .context("failed to start the download runtime")?
-        .block_on(download_prebuilt(output, file))
+        .block_on(download_prebuilt(output, file, None))
 }
 
-async fn download_prebuilt(output: PathBuf, file: Vec<String>) -> Result<()> {
+async fn download_prebuilt(
+    output: PathBuf,
+    file: Vec<String>,
+    release: Option<GaiaReleaseArg>,
+) -> Result<()> {
     let selection = seiza_download::CatalogSet::from_names(file)?;
-    let manager = seiza_download::CatalogManager::builder()
-        .policy(seiza_download::CachePolicy::ForceRefresh)
-        .build()?;
+    let mut builder =
+        seiza_download::CatalogManager::builder().policy(seiza_download::CachePolicy::ForceRefresh);
+    if let Some(release) = release {
+        builder = builder.base_url(match release {
+            GaiaReleaseArg::Dr4 => seiza_download::DEFAULT_BUNDLE_BASE_URL,
+            GaiaReleaseArg::Dr3 => seiza_download::DR3_BUNDLE_BASE_URL,
+        });
+    }
+    let manager = builder.build()?;
     let bundle = manager
         .ensure_with(&selection, report_download_event)
         .await?;
@@ -1768,8 +1791,12 @@ async fn download_prebuilt(output: PathBuf, file: Vec<String>) -> Result<()> {
 
 async fn download_command(source: DownloadSource) -> Result<()> {
     match source {
-        DownloadSource::Prebuilt { output, file } => {
-            download_prebuilt(output, file).await?;
+        DownloadSource::Prebuilt {
+            output,
+            file,
+            gaia_release,
+        } => {
+            download_prebuilt(output, file, gaia_release).await?;
         }
         DownloadSource::SatelliteHistory {
             epoch,

@@ -3156,11 +3156,10 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
 /*
  Downloads and installs a solver-ready Seiza catalog preset.
 
- Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
- G≤20 package, `2` installs every published catalog, `3` installs only
- the Gaia photometry catalog that colour calibration reads, and `4` only
- the Gaia XP spectra catalog that spectral colour calibration predicts
- stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
+ Preset `0` installs the standard Gaia DR4 G≤13 bundle. Gaia DR3 remains
+ available as `5` for the G≤17 blind-solving package, `1` for G≤20,
+ `2` for the full DR3 bundle, `3` for its photometry, and `4` for its XP
+ spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
 

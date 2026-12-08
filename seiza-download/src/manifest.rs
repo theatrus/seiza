@@ -2,7 +2,7 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Files that make a coherent hosted catalog bundle.
+/// Files that make a coherent legacy v2 or Gaia DR3 v4 bundle.
 pub const REQUIRED_BUNDLE_FILES: &[&str] = &[
     "blind-gaia16.idx",
     "minor-bodies.bin",
@@ -21,6 +21,19 @@ pub const REQUIRED_BUNDLE_FILES: &[&str] = &[
 /// do not need to change merely to read a legacy manifest.
 pub const REQUIRED_V2_FILES: &[&str] = REQUIRED_BUNDLE_FILES;
 
+const REQUIRED_V5_FILES: &[&str] = &[
+    "blind-gaia13.idx",
+    "gaia-dr4.bin",
+    "minor-bodies.bin",
+    "objects.bin",
+    "star-distances.bin",
+    "stars-gaia.bin",
+    "stars-gaia.pm.bin",
+    "stars-lite-tycho2.bin",
+    "stars-lite-tycho2.ids.bin",
+    "transients.bin",
+];
+
 /// A known artifact in the current hosted bundle.
 ///
 /// Not every variant is part of the coherent [`REQUIRED_BUNDLE_FILES`] set:
@@ -33,7 +46,13 @@ pub const REQUIRED_V2_FILES: &[&str] = REQUIRED_BUNDLE_FILES;
 /// only on explicit request.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Dataset {
+    /// Blind-solver index for the Gaia DR4 G≤13 star tiles.
+    BlindGaia13,
     BlindGaia16,
+    /// Gaia DR4 astrometry, G/BP/RP photometry, and available XP spectra.
+    GaiaDr4,
+    /// Proper motions paired with the Gaia DR4 solver star tiles.
+    GaiaProperMotions,
     GaiaPhotometry,
     GaiaSpectra,
     MinorBodies,
@@ -51,7 +70,10 @@ pub enum Dataset {
 impl Dataset {
     pub const fn file_name(self) -> &'static str {
         match self {
+            Self::BlindGaia13 => "blind-gaia13.idx",
             Self::BlindGaia16 => "blind-gaia16.idx",
+            Self::GaiaDr4 => "gaia-dr4.bin",
+            Self::GaiaProperMotions => "stars-gaia.pm.bin",
             Self::GaiaPhotometry => "stars-gaia-photometry.bin",
             Self::GaiaSpectra => "stars-gaia-spectra.bin",
             Self::MinorBodies => "minor-bodies.bin",
@@ -75,7 +97,7 @@ pub struct CatalogSet {
 }
 
 impl CatalogSet {
-    /// The complete standard bundle ([`REQUIRED_BUNDLE_FILES`]). Large;
+    /// The complete standard bundle for the selected release. Large;
     /// applications should normally request only the datasets they use. Optional
     /// extras hosted outside the required bundle (e.g. the G≤20 catalog) are NOT
     /// included here — name them explicitly via [`CatalogSet::from_names`] or a
@@ -196,6 +218,22 @@ impl CatalogSet {
     pub(crate) fn requested_names(&self) -> Option<&BTreeSet<String>> {
         self.names.as_ref()
     }
+
+    pub(crate) fn requests_dr3_data(&self) -> bool {
+        [
+            Dataset::BlindGaia16,
+            Dataset::GaiaPhotometry,
+            Dataset::GaiaSpectra,
+            Dataset::StarsDeepGaia17,
+            Dataset::StarsDeepGaia20,
+        ]
+        .iter()
+        .any(|dataset| {
+            self.names
+                .as_ref()
+                .is_some_and(|names| names.contains(dataset.file_name()))
+        })
+    }
 }
 
 impl Default for CatalogSet {
@@ -258,9 +296,11 @@ impl BundleManifest {
             2
         } else if self.version.starts_with("catalog-bundle-v4-") {
             4
+        } else if self.version.starts_with("catalog-bundle-v5-") {
+            5
         } else {
             return Err(Error::Manifest(format!(
-                "unsupported version {}; expected catalog-bundle-v2-* or catalog-bundle-v4-*",
+                "unsupported version {}; expected a v2, v4 or v5 catalog bundle",
                 self.version
             )));
         };
@@ -279,7 +319,7 @@ impl BundleManifest {
                         file.name
                     )));
                 }
-                4 => validate_content_key(file, "v4 artifact")?,
+                4 | 5 => validate_content_key(file, "catalog artifact")?,
                 _ => {}
             }
             if !offered.insert(file.name.as_str()) {
@@ -287,7 +327,8 @@ impl BundleManifest {
             }
         }
 
-        let missing = REQUIRED_BUNDLE_FILES
+        let missing = self
+            .required_files()
             .iter()
             .filter(|name| !offered.contains(**name))
             .copied()
@@ -323,6 +364,9 @@ impl BundleManifest {
             }
         }
 
+        let required = self.required_files();
+        let include_motions = self.version.starts_with("catalog-bundle-v5-")
+            && set.contains(Dataset::StarsGaia.file_name());
         let plan = self
             .files
             .iter()
@@ -330,12 +374,15 @@ impl BundleManifest {
                 // An explicit selection may include optional extras that are
                 // hosted alongside the bundle but outside it (e.g. the very
                 // large G≤20 catalog).
-                Some(_) => set.contains(&file.name),
+                Some(_) => {
+                    set.contains(&file.name)
+                        || (include_motions && file.name == Dataset::GaiaProperMotions.file_name())
+                }
                 // The default (`all`) set is the complete *standard* bundle.
                 // Optional extras beyond REQUIRED_BUNDLE_FILES must be requested
                 // by name, so a plain `download-data prebuilt` never pulls a
                 // multi-gigabyte specialist catalog onto an unsuspecting host.
-                None => REQUIRED_BUNDLE_FILES.contains(&file.name.as_str()),
+                None => required.contains(&file.name.as_str()),
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -343,6 +390,14 @@ impl BundleManifest {
             return Err(Error::Manifest("nothing matched the requested set".into()));
         }
         Ok(plan)
+    }
+
+    fn required_files(&self) -> &'static [&'static str] {
+        if self.version.starts_with("catalog-bundle-v5-") {
+            REQUIRED_V5_FILES
+        } else {
+            REQUIRED_BUNDLE_FILES
+        }
     }
 }
 
@@ -504,6 +559,44 @@ fn validate_transport_key(transport: &ManifestTransport) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dr4_requires_the_new_files_and_pairs_solver_tiles_with_motions() {
+        let mut manifest = BundleManifest {
+            version: "catalog-bundle-v5-test".into(),
+            files: REQUIRED_V5_FILES
+                .iter()
+                .map(|name| {
+                    let sha256 = "a".repeat(64);
+                    ManifestFile {
+                        name: (*name).into(),
+                        key: Some(format!("artifacts/{sha256}/{name}")),
+                        bytes: 1,
+                        sha256,
+                    }
+                })
+                .collect(),
+        };
+        assert_eq!(
+            manifest.plan(&CatalogSet::all()).unwrap().len(),
+            REQUIRED_V5_FILES.len()
+        );
+        let solver = manifest
+            .plan(&CatalogSet::dataset(Dataset::StarsGaia))
+            .unwrap();
+        assert_eq!(
+            solver
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
+            ["stars-gaia.bin", "stars-gaia.pm.bin"]
+        );
+        assert!(manifest.plan(&CatalogSet::blind_deep()).is_err());
+        manifest
+            .files
+            .retain(|file| file.name != Dataset::GaiaDr4.file_name());
+        assert!(manifest.validate().is_err());
+    }
+
     use super::*;
 
     fn hash(byte: char) -> String {

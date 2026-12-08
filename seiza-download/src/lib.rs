@@ -34,7 +34,10 @@ pub use models::{
 /// `/data` and `/data/v2` remain frozen compatibility surfaces for v1 and the
 /// complete v2 bundle. The historical `/data/v3` probe URL remains reserved
 /// and may be absent. New clients never replace artifacts under those URLs.
-pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
+pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v5";
+
+/// The Gaia DR3 bundle, including the original deeper solver and XP catalogs.
+pub const DR3_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
 
 /// Frozen complete v2 bundle for applications that explicitly need the
 /// previous `SEIZAOB3` object artifact.

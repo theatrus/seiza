@@ -193,22 +193,28 @@ impl PyStarCatalog {
     /// locations (`SEIZA_STAR_DATA`, files next to the program, and the
     /// `seiza setup` directories) — the same rules as the CLI's `--data`.
     /// The proper motions beside the file (`stars-gaia.pm.bin` beside
-    /// `stars-gaia.bin`) are opened too when it has them; see
-    /// :attr:`has_proper_motions`.
+    /// `stars-gaia.bin`) are opened too. Pass `proper_motions` explicitly
+    /// when using the separate cache paths returned by `fetch_catalogs`.
     #[staticmethod]
-    #[pyo3(signature = (path=None))]
-    fn open(path: Option<PathBuf>) -> PyResult<Self> {
+    #[pyo3(signature = (path=None, *, proper_motions=None))]
+    fn open(path: Option<PathBuf>, proper_motions: Option<PathBuf>) -> PyResult<Self> {
         let path = seiza::data_paths::star_data(path.as_deref())
             .map_err(|error| PyFileNotFoundError::new_err(error.to_string()))?;
         let catalog = seiza::catalog::TileCatalog::open(&path)
             .map_err(|error| PyIOError::new_err(format!("{}: {error}", path.display())))?;
-        let motions =
-            seiza::catalog::ProperMotions::open_beside(&path, &catalog).map_err(|error| {
-                PyIOError::new_err(format!(
-                    "the proper motions beside {}: {error}",
-                    path.display()
-                ))
-            })?;
+        let motions = match proper_motions {
+            Some(sidecar) => seiza::catalog::ProperMotions::open(&sidecar, &catalog)
+                .map(Some)
+                .map_err(|error| PyIOError::new_err(format!("{}: {error}", sidecar.display())))?,
+            None => {
+                seiza::catalog::ProperMotions::open_beside(&path, &catalog).map_err(|error| {
+                    PyIOError::new_err(format!(
+                        "the proper motions beside {}: {error}",
+                        path.display()
+                    ))
+                })?
+            }
+        };
         Ok(Self {
             backend: CatalogBackend::Tiles(Box::new(catalog), motions.map(Box::new)),
         })
@@ -1002,8 +1008,11 @@ fn solve_blind(
 
 fn dataset_by_file_name(name: &str) -> PyResult<seiza::downloads::Dataset> {
     use seiza::downloads::Dataset;
-    const ALL: [Dataset; 13] = [
+    const ALL: &[Dataset] = &[
+        Dataset::BlindGaia13,
         Dataset::BlindGaia16,
+        Dataset::GaiaDr4,
+        Dataset::GaiaProperMotions,
         Dataset::GaiaPhotometry,
         Dataset::GaiaSpectra,
         Dataset::MinorBodies,
@@ -1017,32 +1026,50 @@ fn dataset_by_file_name(name: &str) -> PyResult<seiza::downloads::Dataset> {
         Dataset::StarsLiteTycho2Identifiers,
         Dataset::Transients,
     ];
-    ALL.into_iter()
+    ALL.iter()
+        .copied()
         .find(|dataset| dataset.file_name() == name)
         .ok_or_else(|| {
-            let known = ALL.map(|dataset| dataset.file_name()).join(", ");
+            let known = ALL
+                .iter()
+                .map(|dataset| dataset.file_name())
+                .collect::<Vec<_>>()
+                .join(", ");
             PyValueError::new_err(format!("unknown dataset {name:?}; known datasets: {known}"))
         })
 }
 
 /// Download and cache published seiza catalogs, returning a dict of dataset
 /// file name to verified local path. `datasets` lists file names such as
-/// `"stars-lite-tycho2.bin"`; the default is the lightweight solver set plus
-/// the object, Solar System, and transient annotation data.
-/// Pass `datasets="all"` for the complete standard bundle. The optional,
-/// much larger `"stars-deep-gaia20.bin"` catalog must be named explicitly.
+/// `"stars-lite-tycho2.bin"`. The default is the standard Gaia DR4 bundle.
+/// Pass `gaia_release="dr3"` to select the previous release. Explicit
+/// requests for DR3-only files retain their original data release.
 /// Files are SHA-256 verified and cached; repeated calls are cheap.
 #[pyfunction]
-#[pyo3(signature = (datasets=None, *, cache_dir=None))]
+#[pyo3(signature = (datasets=None, *, cache_dir=None, gaia_release=None))]
 fn fetch_catalogs(
     py: Python<'_>,
     datasets: Option<&Bound<'_, PyAny>>,
     cache_dir: Option<PathBuf>,
+    gaia_release: Option<&str>,
 ) -> PyResult<std::collections::BTreeMap<String, PathBuf>> {
-    use seiza::downloads::{CatalogManager, CatalogSet};
+    use seiza::downloads::{
+        CatalogManager, CatalogSet, DEFAULT_BUNDLE_BASE_URL, DR3_BUNDLE_BASE_URL,
+    };
+
+    let base_url = match gaia_release {
+        None => None,
+        Some("dr4") => Some(DEFAULT_BUNDLE_BASE_URL),
+        Some("dr3") => Some(DR3_BUNDLE_BASE_URL),
+        Some(value) => {
+            return Err(PyValueError::new_err(format!(
+                "unknown Gaia release {value:?}; expected dr4 or dr3"
+            )));
+        }
+    };
 
     let set = match datasets {
-        None => CatalogSet::solver_lite(),
+        None => CatalogSet::all(),
         Some(any) => {
             if let Ok(keyword) = any.extract::<String>() {
                 if keyword == "all" {
@@ -1072,6 +1099,9 @@ fn fetch_catalogs(
         let mut builder = CatalogManager::builder();
         if let Some(cache_dir) = cache_dir {
             builder = builder.cache_dir(cache_dir);
+        }
+        if let Some(base_url) = base_url {
+            builder = builder.base_url(base_url);
         }
         let manager = builder
             .build()

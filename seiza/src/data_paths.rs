@@ -37,6 +37,9 @@ use std::path::{Path, PathBuf};
 /// `seiza setup` installs into.
 pub const CATALOG_DIR_ENV: &str = "SEIZA_CATALOG_DIR";
 
+/// Installation subdirectory for the standard Gaia DR4 catalog bundle.
+pub const GAIA_DR4_SUBDIRECTORY: &str = "gaia-dr4";
+
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DataPathError {
@@ -83,17 +86,15 @@ pub fn star_data(arg: Option<&Path>) -> Result<PathBuf, DataPathError> {
     )
 }
 
-/// Gaia DR3 photometry catalog for colour calibration
-/// (`stars-gaia-photometry.bin`, built by `seiza build-data
-/// gaia-photometry`). Optional: `Ok(None)` means none is installed, and
-/// colour calibration queries the ESA archive instead.
+/// Gaia photometry for colour calibration. A directory can contain
+/// `gaia-dr4.bin` or the legacy `stars-gaia-photometry.bin`.
 pub fn gaia_photometry(arg: Option<&Path>) -> Result<Option<PathBuf>, DataPathError> {
     let result = resolve(
         arg,
         "Gaia photometry catalog",
         Some("SEIZA_GAIA_PHOTOMETRY"),
         Some("gaia_photometry"),
-        &["stars-gaia-photometry.bin"],
+        &["gaia-dr4.bin", "stars-gaia-photometry.bin"],
         None,
     );
     match arg {
@@ -385,6 +386,21 @@ fn find_in_dir(dir: &Path, names: &[&str], extension: Option<&str>) -> Option<Pa
 /// The shared catalog directories `seiza setup` installs into.
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![default_catalog_dir()];
+    if configured_catalog_dir(std::env::var_os(CATALOG_DIR_ENV)).is_none() {
+        let dr4 = dirs[0].join(GAIA_DR4_SUBDIRECTORY);
+        if [
+            "gaia-dr4.bin",
+            "stars-gaia.bin",
+            "stars-gaia.pm.bin",
+            "blind-gaia13.idx",
+            "star-distances.bin",
+        ]
+        .iter()
+        .all(|name| dr4.join(name).is_file())
+        {
+            dirs.insert(0, dr4);
+        }
+    }
     for base in [
         std::env::var("LOCALAPPDATA").ok().map(PathBuf::from),
         dirs_data_dir(),
@@ -421,6 +437,18 @@ fn dirs_data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_catalog_directory_prefers_dr4_photometry_and_accepts_a_pinned_dr3_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dr3 = dir.path().join("stars-gaia-photometry.bin");
+        let dr4 = dir.path().join("gaia-dr4.bin");
+        for path in [&dr3, &dr4] {
+            std::fs::write(path, b"catalog").unwrap();
+        }
+        assert_eq!(gaia_photometry(Some(dir.path())).unwrap(), Some(dr4));
+        assert_eq!(gaia_photometry(Some(&dr3)).unwrap(), Some(dr3));
+    }
 
     #[test]
     fn a_catalog_finds_the_blind_index_beside_it() {

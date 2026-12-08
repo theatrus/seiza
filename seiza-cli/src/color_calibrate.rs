@@ -45,8 +45,7 @@ pub(crate) struct ColorCalibrateArgs {
     /// Gaia BP-RP color to render neutral; the default is the Sun's (G2V)
     #[arg(long, default_value_t = SOLAR_BP_RP)]
     white_bp_rp: f32,
-    /// Faintest Gaia G magnitude to fetch from the archive or read from a
-    /// CSV; the offline catalog holds every star to G 15
+    /// Faintest Gaia G magnitude to fetch from the archive or read from a CSV.
     #[arg(long, default_value_t = 15.0)]
     gaia_max_mag: f32,
     /// Faintest Gaia G magnitude eligible for the color fit.
@@ -67,11 +66,9 @@ pub(crate) struct ColorCalibrateArgs {
     /// phot_rp_mean_mag and ruwe, as the archive returns them
     #[arg(long, conflicts_with = "gaia_catalog")]
     gaia_csv: Option<PathBuf>,
-    /// Regional Gaia DR4 science catalog, offline Gaia DR3 photometry
-    /// catalog, or a directory holding
-    /// stars-gaia-photometry.bin (built by `seiza build-data
-    /// gaia-photometry`). Seiza's catalog directories are searched when
-    /// omitted, and the ESA archive is queried when none is found
+    /// Gaia DR4 science catalog, Gaia DR3 photometry catalog, or a directory
+    /// holding one. Seiza's catalog directories are searched when omitted,
+    /// and the ESA archive is queried when none is found.
     #[arg(long)]
     gaia_catalog: Option<PathBuf>,
     /// Calibrate spectrophotometrically through these three filters, in

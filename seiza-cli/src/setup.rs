@@ -50,6 +50,7 @@ pub(crate) struct SetupArgs {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum SetupPreset {
+    GaiaDr4,
     SolverLite,
     SolverGaia,
     BlindDeep,
@@ -67,6 +68,7 @@ impl SetupPreset {
     #[cfg(windows)]
     fn cli_name(self) -> &'static str {
         match self {
+            Self::GaiaDr4 => "gaia-dr4",
             Self::SolverLite => "solver-lite",
             Self::SolverGaia => "solver-gaia",
             Self::BlindDeep => "blind-deep",
@@ -77,6 +79,16 @@ impl SetupPreset {
 
     fn files(self) -> Vec<String> {
         let datasets: &[Dataset] = match self {
+            Self::GaiaDr4 => &[
+                Dataset::StarsGaia,
+                Dataset::GaiaProperMotions,
+                Dataset::BlindGaia13,
+                Dataset::GaiaDr4,
+                Dataset::StarDistances,
+                Dataset::Objects,
+                Dataset::MinorBodies,
+                Dataset::Transients,
+            ],
             Self::SolverLite => &[
                 Dataset::Objects,
                 Dataset::MinorBodies,
@@ -131,6 +143,7 @@ impl SetupPreset {
 
     fn description(self) -> &'static str {
         match self {
+            Self::GaiaDr4 => "Gaia DR4 all-sky G≤13 solving, colour calibration and parallax",
             Self::SolverLite => {
                 "Telescope control and hinted solves: objects + Solar System + transients + compact Tycho-2 catalog"
             }
@@ -191,7 +204,6 @@ fn run_setup(args: SetupArgs) -> Result<()> {
         println!("Seiza catalog setup\n");
     }
 
-    let output = args.output.unwrap_or_else(default_catalog_dir);
     loop {
         let preset = match args.preset {
             Some(preset) => preset,
@@ -201,6 +213,22 @@ fn run_setup(args: SetupArgs) -> Result<()> {
                 prompt_preset(&mut input, &mut output)?
             }
         };
+        let output = args.output.clone().unwrap_or_else(|| {
+            let root = default_catalog_dir();
+            if preset == SetupPreset::GaiaDr4
+                && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
+                    .is_none_or(|value| value.is_empty())
+            {
+                root.join(seiza::data_paths::GAIA_DR4_SUBDIRECTORY)
+            } else {
+                root
+            }
+        });
+        if preset == SetupPreset::GaiaDr4 && (args.gaia_photometry || args.gaia_spectra) {
+            anyhow::bail!(
+                "the Gaia DR4 package includes photometry and available XP spectra; the extra Gaia DR3 files install with a DR3 package"
+            );
+        }
         // Offered on the menu as well as by its flag; never chosen unasked.
         let noise_model = args.noise_model
             || (args.preset.is_none() && {
@@ -438,7 +466,7 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
     )?;
     writeln!(
         output,
-        "  1. Telescope control / N.I.N.A.: lightweight hinted solving (recommended)"
+        "  1. Telescope control / N.I.N.A.: lightweight hinted solving"
     )?;
     writeln!(output, "  2. Narrow or crowded fields: denser Gaia solving")?;
     writeln!(output, "  3. Unknown sky position: deep blind solving")?;
@@ -450,7 +478,11 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
         output,
         "  5. Development / offline use: everything, incl. G≤20 (slower, large)"
     )?;
-    write!(output, "\nChoose a package [1]: ")?;
+    writeln!(
+        output,
+        "  6. Gaia DR4 all-sky G≤13 solving, colour calibration and parallax (default)"
+    )?;
+    write!(output, "\nChoose a package [6]: ")?;
     output.flush()?;
 
     let mut answer = String::new();
@@ -458,12 +490,13 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
         .read_line(&mut answer)
         .context("failed to read catalog selection")?;
     match answer.trim() {
-        "" | "1" => Ok(SetupPreset::SolverLite),
+        "1" => Ok(SetupPreset::SolverLite),
         "2" => Ok(SetupPreset::SolverGaia),
         "3" => Ok(SetupPreset::BlindDeep),
         "4" => Ok(SetupPreset::BlindDeepGaia20),
         "5" => Ok(SetupPreset::All),
-        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 5"),
+        "" | "6" => Ok(SetupPreset::GaiaDr4),
+        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 6"),
     }
 }
 
@@ -509,11 +542,11 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn preset_prompt_defaults_to_lightweight_solver() {
+    fn preset_prompt_defaults_to_dr4() {
         let mut output = Vec::new();
         assert_eq!(
             prompt_preset(&mut Cursor::new("\n"), &mut output).unwrap(),
-            SetupPreset::SolverLite
+            SetupPreset::GaiaDr4
         );
         assert!(String::from_utf8(output).unwrap().contains("N.I.N.A."));
     }

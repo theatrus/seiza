@@ -262,27 +262,39 @@ pub type SeizaCatalogSetupProgressCallback =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum CatalogSetupPreset {
-    StandardBlind = 0,
+    GaiaDr4 = 0,
     DeepestBlind = 1,
     All = 2,
     GaiaPhotometry = 3,
     GaiaSpectra = 4,
+    StandardBlind = 5,
 }
 
 impl CatalogSetupPreset {
     fn from_raw(value: u32) -> Result<Self, String> {
         match value {
-            0 => Ok(Self::StandardBlind),
+            0 => Ok(Self::GaiaDr4),
             1 => Ok(Self::DeepestBlind),
             2 => Ok(Self::All),
             3 => Ok(Self::GaiaPhotometry),
             4 => Ok(Self::GaiaSpectra),
+            5 => Ok(Self::StandardBlind),
             _ => Err(format!("unsupported catalog setup preset: {value}")),
         }
     }
 
     fn datasets(self) -> &'static [Dataset] {
         match self {
+            Self::GaiaDr4 => &[
+                Dataset::Objects,
+                Dataset::MinorBodies,
+                Dataset::Transients,
+                Dataset::StarsGaia,
+                Dataset::GaiaProperMotions,
+                Dataset::BlindGaia13,
+                Dataset::GaiaDr4,
+                Dataset::StarDistances,
+            ],
             Self::StandardBlind => &[
                 Dataset::Objects,
                 Dataset::MinorBodies,
@@ -7601,11 +7613,10 @@ pub unsafe extern "C" fn seiza_catalog_status_json(
 #[unsafe(no_mangle)]
 /// Downloads and installs a solver-ready Seiza catalog preset.
 ///
-/// Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
-/// G≤20 package, `2` installs every published catalog, `3` installs only
-/// the Gaia photometry catalog that colour calibration reads, and `4` only
-/// the Gaia XP spectra catalog that spectral colour calibration predicts
-/// stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
+/// Preset `0` installs the standard Gaia DR4 G≤13 bundle. Gaia DR3 remains
+/// available as `5` for the G≤17 blind-solving package, `1` for G≤20,
+/// `2` for the full DR3 bundle, `3` for its photometry, and `4` for its XP
+/// spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
 /// synchronous and must run off the UI thread. Progress JSON is valid only for
 /// the duration of each callback.
 ///
@@ -10655,9 +10666,17 @@ fn run_catalog_setup(
     preset: CatalogSetupPreset,
     reporter: CatalogSetupReporter,
 ) -> Result<(), String> {
-    let output = catalog_directory
-        .map(Path::to_path_buf)
-        .unwrap_or_else(seiza::data_paths::default_catalog_dir);
+    let output = catalog_directory.map(Path::to_path_buf).unwrap_or_else(|| {
+        let root = seiza::data_paths::default_catalog_dir();
+        if preset == CatalogSetupPreset::GaiaDr4
+            && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
+                .is_none_or(|value| value.is_empty())
+        {
+            root.join(seiza::data_paths::GAIA_DR4_SUBDIRECTORY)
+        } else {
+            root
+        }
+    });
     reporter.simple(
         "preparing",
         format!("Preparing catalog setup in {}", output.display()),
@@ -20167,7 +20186,12 @@ mod tests {
 
     #[test]
     fn catalog_setup_presets_include_solver_and_overlay_data() {
-        let standard = CatalogSetupPreset::StandardBlind.datasets();
+        let dr4 = CatalogSetupPreset::from_raw(0).unwrap().datasets();
+        assert!(dr4.contains(&Dataset::BlindGaia13));
+        assert!(dr4.contains(&Dataset::GaiaDr4));
+        assert!(dr4.contains(&Dataset::GaiaProperMotions));
+        assert!(dr4.contains(&Dataset::StarDistances));
+        let standard = CatalogSetupPreset::from_raw(5).unwrap().datasets();
         assert!(standard.contains(&Dataset::StarsDeepGaia17));
         assert!(standard.contains(&Dataset::BlindGaia16));
         assert!(standard.contains(&Dataset::Objects));

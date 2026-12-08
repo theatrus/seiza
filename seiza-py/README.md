@@ -118,7 +118,7 @@ import numpy as np
 import seiza
 
 # One-time: download the verified solver catalogs into the shared cache.
-paths = seiza.fetch_catalogs()  # Tycho-2 solver + objects, Solar System, transients
+paths = seiza.fetch_catalogs("stars-lite-tycho2.bin")
 catalog = seiza.StarCatalog.open(paths["stars-lite-tycho2.bin"])
 
 # Detect stars in a 2D float32 (or uint8) luma array.
@@ -133,6 +133,21 @@ solution = seiza.solve(
 print(solution)                 # center, scale, matches, RMS
 print(solution.rotation_deg, solution.flipped)
 ra, dec = solution.wcs.pixel_to_world(100.0, 200.0)
+```
+
+`seiza.fetch_catalogs()` downloads the standard Gaia DR4 bundle through
+G = 13. Use `seiza.fetch_catalogs("all", gaia_release="dr3")` for the previous
+bundle. Requests for DR3-only filenames, such as `stars-gaia-spectra.bin`,
+also select DR3 unless a release is specified.
+
+To solve against the cached DR4 tiles with proper-motion correction, pass
+both verified file paths.
+
+```python
+paths = seiza.fetch_catalogs("stars-gaia.bin")
+catalog = seiza.StarCatalog.open(
+    paths["stars-gaia.bin"], proper_motions=paths["stars-gaia.pm.bin"]
+)
 ```
 
 `Wcs.rotation_deg` and `Solution.rotation_deg` report the linear CD rotation

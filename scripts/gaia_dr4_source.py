@@ -1,0 +1,59 @@
+"""Shared ESA Gaia DR4 source and distance columns for catalog builds."""
+
+import hashlib
+import math
+from urllib.request import urlopen
+
+TAP = "https://gea.esac.esa.int/tap-server/tap/sync"
+
+SOURCE_FIELDS = {
+    "ra": "ra",
+    "dec": "dec",
+    "g": "phot_g_mean_mag",
+    "bp": "phot_bp_mean_mag",
+    "rp": "phot_rp_mean_mag",
+    "g_flux_over_error": "phot_g_mean_flux_over_error",
+    "bp_flux_over_error": "phot_bp_mean_flux_over_error",
+    "rp_flux_over_error": "phot_rp_mean_flux_over_error",
+    "ruwe": "ruwe",
+    "pmra": "pmra",
+    "pmdec": "pmdec",
+    "parallax_mas": "parallax",
+    "parallax_error_mas": "parallax_error",
+}
+DISTANCE_FIELDS = {
+    "distance_parsecs": "distance_gspphot",
+    "lower_parsecs": "distance_gspphot_lower",
+    "upper_parsecs": "distance_gspphot_upper",
+}
+
+
+def science_columns():
+    return (
+        ["g.source_id", "g.ref_epoch"]
+        + [f"g.{name}" for name in SOURCE_FIELDS.values()]
+        + [f"p.{name}" for name in DISTANCE_FIELDS.values()]
+    )
+
+
+def fetch(url):
+    with urlopen(url, timeout=90) as response:
+        return response.read()
+
+
+def atomic_write(path, data):
+    staging = path.with_suffix(path.suffix + ".partial")
+    staging.write_bytes(data)
+    staging.replace(path)
+
+
+def finite(value):
+    if value is None or value == "":
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()

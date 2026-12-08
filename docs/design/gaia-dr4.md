@@ -38,6 +38,45 @@ blends. `--calibrator-max-g` overrides the fit limit. Stars still need
 sufficient image signal and isolation. Parallax scenes use published
 GSP-Phot distances where available.
 
+## Local inputs for index generation
+
+Pull the source table, GSP-Phot distance intervals, and XP availability
+flags to G = 13. This command starts with the 48 order-1 nested HEALPix
+partitions encoded in Gaia source IDs. It subdivides requests expected to
+exceed 75,000 rows or detected as truncated. An ESA TAP count on the DR4
+release returned 7,296,148 main-catalog sources at G ≤ 13.
+
+```sh
+python3 scripts/pull-gaia-dr4-sources.py \
+  --output target/gaia-dr4-all-sky --order 1 --all-sky --workers 2
+```
+
+For a targeted pull, use `--pixels` with explicit nested pixel numbers.
+Each completed partition has `science.csv` and a `science.json` manifest.
+The manifest records the release, reference epoch, magnitude cutoff,
+half-open source-ID range, row counts, and SHA-256. Repeating the command
+checks and reuses completed files. The index builder uses the measured
+RA and declination to place rows in the Seiza sky grid.
+[ESA bulk repository][bulk]
+
+To add mean XP spectra to a downloaded partition, pull the continuous
+coefficients for the sources flagged by Gaia and calibrate them with the
+same GaiaXPy settings as the regional pilot.
+
+```sh
+python3 scripts/pull-gaia-dr4-sources.py \
+  --output target/gaia-dr4-xp-pilot --order 6 --pixels 463
+uv run scripts/pull-gaia-dr4-xp.py \
+  target/gaia-dr4-xp-pilot/g13/order-6/pixel-00000463
+```
+
+The XP output is `xp.jsonl` with flux samples and their errors keyed by
+`source_id`, plus an `xp.json` manifest paired to the science file by
+SHA-256. The sample partition contained 123 sources and all 122
+advertised mean spectra were downloaded and calibrated. The resulting
+XP file was 424 KB from 157 MB of archive range reads.
+[Gaia DR4 XP data model][xp-data-model]
+
 ## Pilot benchmarks
 
 ESA archive measurements on December 7, 2026, using four workers per field.
@@ -77,6 +116,22 @@ time. The regional TAP query is capped at 10,000 sources and intended for
 pilot work and archive comparisons.
 
 ## Comparing magnitude limits
+
+The all-sky G≤13 inputs feed the standard bundle builder. Recover
+`science.csv` from each `science.csv.zst` beside its `science.json`. An
+optional verified XP partition supplies spectra for its available stars.
+
+```sh
+seiza build-data gaia-dr4-bundle --input path/to/g13 \
+  --hipparcos path/to/hipparcos.csv --xp path/to/xp-partition \
+  --output path/to/new-bundle
+```
+
+Raw inputs are archived under `s3://downloads-seiza-fyi/raw/gaia-dr4/`
+and `barium:/oldcesium/gaia-archive/gaia-dr4/`. The G13 build pairs the
+blind index and proper-motion file with the solver tiles and keeps the
+original Hipparcos distance fallback alongside DR4 GSP-Phot distances.
+See [hosted catalog bundles](catalog-bundles.md) for release selection.
 
 Use the same cone at every depth. Start at G = 13 to compare DR4 with the
 current DR3 XP workflow. Extend to G = 15, 17, 19, and 20, passing each
@@ -152,3 +207,4 @@ depths in one pass over those groups after the regional checks.
 [cross-match]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_cross_match/ssec_dm_dr3_neighbourhood.html
 [gaiaxpy]: https://gaia-dpci.github.io/GaiaXPy-website/
 [license]: https://www.cosmos.esa.int/web/gaia-users/license
+[xp-data-model]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_spectroscopy/ssec_dm_xp_continuous_mean_spectrum.html

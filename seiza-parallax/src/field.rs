@@ -149,7 +149,15 @@ fn offline_field(
             return Ok(Some((stars, Vec::new())));
         }
     };
-    if catalog.max_mag() < source.gaia_max_mag {
+    let mut max_mag = source.gaia_max_mag;
+    if catalog.max_mag() < max_mag && catalog.attribution().starts_with("Gaia DR4 (") {
+        max_mag = catalog.max_mag();
+        report(Event::Note(&format!(
+            "{} holds Gaia DR4 stars to G {max_mag}; fainter stars are unmatched",
+            path.display(),
+        )));
+    }
+    if catalog.max_mag() < max_mag {
         report(Event::Note(&format!(
             "{} holds Gaia stars to G {}, short of G {}; fetching online",
             path.display(),
@@ -175,7 +183,7 @@ fn offline_field(
                 pmra: None,
                 pmdec: None,
             });
-        } else if star.mag <= source.gaia_max_mag {
+        } else if star.mag <= max_mag {
             gaia.push(FieldStar {
                 ra: star.ra,
                 dec: star.dec,
@@ -560,6 +568,37 @@ pub(crate) fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_all_sky_dr4_distance_file_uses_its_depth_and_keeps_hipparcos() {
+        use seiza::catalog::{DistanceStar, StarDistanceCatalogBuilder};
+
+        let wcs = Wcs::from_center_scale_rotation((20.0, 10.0), (49.5, 49.5), 1.0, 0.0, false);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut catalog =
+            StarDistanceCatalogBuilder::new(180, 2017.5, 13.0, "Gaia DR4 (ESA/Gaia/DPAC)");
+        for (mag, distance_pc, hipparcos) in [(12.0, 500.0, false), (4.0, 50.0, true)] {
+            catalog.add(DistanceStar {
+                ra: 20.0,
+                dec: 10.0,
+                mag,
+                distance_pc: Some(distance_pc),
+                hipparcos,
+            });
+        }
+        catalog.write_to(file.path()).unwrap();
+        let source = FieldSource {
+            star_distances: Some(file.path()),
+            gaia_max_mag: 16.0,
+            cache: None,
+            online: false,
+        };
+        let (gaia, hipparcos) = catalogue_stars(&source, &wcs, (100, 100), &mut |_| {}).unwrap();
+        assert_eq!(gaia.len(), 1);
+        assert_eq!(hipparcos.len(), 1);
+        assert!((gaia[0].distance_pc.unwrap() - 500.0).abs() < 1.0);
+        assert!((hipparcos[0].distance().unwrap() - 50.0).abs() < 1.0);
+    }
 
     #[test]
     fn a_regional_dr4_catalog_supplies_a_faint_scene_distance() {

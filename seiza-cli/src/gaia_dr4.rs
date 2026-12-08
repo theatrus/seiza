@@ -3,6 +3,9 @@ use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Star};
 use std::io::{BufRead, BufReader, BufWriter};
 use std::path::Path;
 
+mod bundle;
+pub(crate) use bundle::{BundleArgs, build_bundle};
+
 #[derive(clap::Args)]
 pub(crate) struct ConeArgs {
     /// Right ascension in degrees.

@@ -3985,7 +3985,7 @@ fn write_object_source_manifest(
     Ok(())
 }
 
-fn file_digest(path: &Path) -> Result<(u64, String)> {
+pub(crate) fn file_digest(path: &Path) -> Result<(u64, String)> {
     use sha2::Digest;
     use std::io::Read;
 
@@ -4250,7 +4250,22 @@ pub fn build_star_distances(
         }
     }
     builder.limit_max_mag(faintest);
-    let csv = std::fs::read_to_string(&hipparcos)
+    let bright = add_hipparcos_distances(&hipparcos, epoch, &mut builder)?;
+    builder.write_to(output)?;
+    println!(
+        "{gaia} Gaia stars ({with_distance} with a distance, {too_faint} fainter than {max_mag}) \
+         and {bright} Hipparcos stars written to {} (epoch {epoch})",
+        output.display()
+    );
+    Ok(())
+}
+
+pub(crate) fn add_hipparcos_distances(
+    hipparcos: &Path,
+    epoch: f64,
+    builder: &mut seiza::catalog::StarDistanceCatalogBuilder,
+) -> Result<u64> {
+    let csv = std::fs::read_to_string(hipparcos)
         .with_context(|| format!("cannot read {}", hipparcos.display()))?;
     let hipparcos_years = epoch - 1991.25;
     let mut bright = 0_u64;
@@ -4276,13 +4291,7 @@ pub fn build_star_distances(
             hipparcos: true,
         });
     }
-    builder.write_to(output)?;
-    println!(
-        "{gaia} Gaia stars ({with_distance} with a distance, {too_faint} fainter than {max_mag}) \
-         and {bright} Hipparcos stars written to {} (epoch {epoch})",
-        output.display()
-    );
-    Ok(())
+    Ok(bright)
 }
 
 /// Build a colour-calibration catalog from Gaia DR3 photometry chunks
@@ -4530,17 +4539,16 @@ pub fn build_manifest(
     use seiza_download::{BundleManifest, BundleManifestDocument, ManifestFile};
     use std::collections::BTreeMap;
 
-    let content_addressed = if version.starts_with("catalog-bundle-v4-") {
+    let dr4 = version.starts_with("catalog-bundle-v5-");
+    let content_addressed = if dr4 || version.starts_with("catalog-bundle-v4-") {
         true
     } else if version.starts_with("catalog-bundle-v2-") {
         false
     } else {
-        bail!(
-            "unsupported bundle version {version}; expected catalog-bundle-v2-* or catalog-bundle-v4-*"
-        );
+        bail!("unsupported bundle version {version}; expected a v2, v4 or v5 catalog bundle");
     };
     if artifact_dir.is_some() && !content_addressed {
-        bail!("staged alternate transports require a catalog-bundle-v4-* manifest");
+        bail!("staged alternate transports require a content-addressed catalog manifest");
     }
     if artifact_dir.is_some() && !(1..=22).contains(&zstd_level) {
         bail!("zstd compression level must be between 1 and 22");
@@ -4571,6 +4579,19 @@ pub fn build_manifest(
     } else {
         (BTreeMap::new(), BTreeMap::new())
     };
+    if dr4 {
+        use seiza_download::Dataset;
+        for dataset in [
+            Dataset::BlindGaia16,
+            Dataset::StarsDeepGaia17,
+            Dataset::StarsDeepGaia20,
+            Dataset::GaiaPhotometry,
+            Dataset::GaiaSpectra,
+        ] {
+            files.remove(dataset.file_name());
+            transports.retain(|(name, _), _| name != dataset.file_name());
+        }
+    }
 
     let mut entries: Vec<_> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok())

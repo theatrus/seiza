@@ -241,7 +241,11 @@ class MultiFrameTilt:
 
 class StarCatalog:
     @staticmethod
-    def open(path: str | Path | None = None) -> StarCatalog: ...
+    def open(
+        path: str | Path | None = None,
+        *,
+        proper_motions: str | Path | None = None,
+    ) -> StarCatalog: ...
     @staticmethod
     def from_stars(stars: Sequence[tuple[float, float, float]]) -> StarCatalog: ...
     def star_count(self) -> int: ...
@@ -1774,6 +1778,7 @@ def fetch_catalogs(
     datasets: str | Sequence[str] | None = None,
     *,
     cache_dir: str | Path | None = None,
+    gaia_release: Literal["dr4", "dr3"] | None = None,
 ) -> dict[str, Path]: ...
 def fit_background(
     image: npt.NDArray[np.float32],

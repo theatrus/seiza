@@ -29,3 +29,8 @@ def test_blind_index_directory_without_index_raises(tmp_path):
 def test_blind_index_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError, match="does not exist"):
         seiza.BlindIndex.open(tmp_path / "nope.idx")
+
+
+def test_catalog_download_rejects_an_unknown_release(tmp_path):
+    with pytest.raises(ValueError, match="expected dr4 or dr3"):
+        seiza.fetch_catalogs(cache_dir=tmp_path, gaia_release="dr2")

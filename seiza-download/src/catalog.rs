@@ -2,8 +2,8 @@ use crate::bundle;
 use crate::error::io;
 use crate::hosted::{Hosted, HostedManifest, scoped_manifest_file};
 use crate::{
-    BundleManifestDocument, CatalogSet, DEFAULT_BUNDLE_BASE_URL, Dataset, Error,
-    LEGACY_V2_BUNDLE_BASE_URL, Result,
+    BundleManifestDocument, CatalogSet, DEFAULT_BUNDLE_BASE_URL, DR3_BUNDLE_BASE_URL, Dataset,
+    Error, LEGACY_V2_BUNDLE_BASE_URL, Result,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -230,21 +230,11 @@ impl CatalogBundle {
 }
 
 /// Configures a catalog manager without creating an async runtime.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CatalogManagerBuilder {
     cache_dir: Option<PathBuf>,
-    base_url: String,
+    base_url: Option<String>,
     policy: CachePolicy,
-}
-
-impl Default for CatalogManagerBuilder {
-    fn default() -> Self {
-        Self {
-            cache_dir: None,
-            base_url: DEFAULT_BUNDLE_BASE_URL.into(),
-            policy: CachePolicy::default(),
-        }
-    }
 }
 
 impl CatalogManagerBuilder {
@@ -254,7 +244,7 @@ impl CatalogManagerBuilder {
     }
 
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self.base_url = Some(base_url.into().trim_end_matches('/').to_string());
         self
     }
 
@@ -264,16 +254,25 @@ impl CatalogManagerBuilder {
     }
 
     pub fn build(self) -> Result<CatalogManager> {
-        let manifest_file = manifest_cache_file_name(&self.base_url);
-        Ok(CatalogManager {
-            hosted: Hosted::new(
-                self.cache_dir,
-                "catalogs",
-                self.base_url,
-                self.policy,
-                manifest_file,
-            )?,
-        })
+        let use_default = self.base_url.is_none();
+        let base_url = self
+            .base_url
+            .unwrap_or_else(|| DEFAULT_BUNDLE_BASE_URL.into());
+        let manifest_file = manifest_cache_file_name(&base_url);
+        let hosted = Hosted::new(
+            self.cache_dir,
+            "catalogs",
+            base_url,
+            self.policy,
+            manifest_file,
+        )?;
+        let legacy = use_default.then(|| {
+            hosted.at_endpoint(
+                DR3_BUNDLE_BASE_URL,
+                manifest_cache_file_name(DR3_BUNDLE_BASE_URL),
+            )
+        });
+        Ok(CatalogManager { hosted, legacy })
     }
 }
 
@@ -281,6 +280,7 @@ impl CatalogManagerBuilder {
 #[derive(Clone, Debug)]
 pub struct CatalogManager {
     hosted: Hosted,
+    legacy: Option<Hosted>,
 }
 
 impl CatalogManager {
@@ -300,13 +300,17 @@ impl CatalogManager {
     where
         F: Fn(DownloadEvent) + Send + Sync,
     {
-        let manifest: BundleManifestDocument = self.hosted.load_manifest(&report).await?;
+        let hosted = match &self.legacy {
+            Some(legacy) if set.requests_dr3_data() => legacy,
+            _ => &self.hosted,
+        };
+        let manifest: BundleManifestDocument = hosted.load_manifest(&report).await?;
         let plan = manifest.manifest.plan(set)?;
         let mut artifacts = BTreeMap::new();
 
         for file in plan {
             let transport = manifest.preferred_transport(&file.name);
-            let path = self.hosted.ensure_file(&file, transport, &report).await?;
+            let path = hosted.ensure_file(&file, transport, &report).await?;
             artifacts.insert(
                 file.name.clone(),
                 CatalogArtifact {
@@ -337,6 +341,9 @@ impl HostedManifest for BundleManifestDocument {
 
 fn manifest_cache_file_name(base_url: &str) -> String {
     if base_url == DEFAULT_BUNDLE_BASE_URL {
+        return "catalog-bundle-v5.json".into();
+    }
+    if base_url == DR3_BUNDLE_BASE_URL {
         return "catalog-bundle-v4.json".into();
     }
     if base_url == LEGACY_V2_BUNDLE_BASE_URL {
@@ -930,6 +937,10 @@ mod tests {
     fn manifest_caches_are_scoped_without_discarding_the_legacy_v2_path() {
         assert_eq!(
             manifest_cache_file_name(DEFAULT_BUNDLE_BASE_URL),
+            "catalog-bundle-v5.json"
+        );
+        assert_eq!(
+            manifest_cache_file_name(DR3_BUNDLE_BASE_URL),
             "catalog-bundle-v4.json"
         );
         assert_eq!(
