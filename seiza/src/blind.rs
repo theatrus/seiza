@@ -2317,6 +2317,18 @@ pub(crate) mod tests {
         let index = BlindIndex::open(&path).unwrap();
         index.validate().unwrap();
         assert_eq!(index.pattern_count(), built.pattern_count());
+        let compact_path = dir.join("compact.idx");
+        index.write_compact(&compact_path).unwrap();
+        let compact = BlindIndex::open(&compact_path).unwrap();
+        compact.validate().unwrap();
+        assert_eq!(patterns_by_key(&compact), patterns_by_key(&index));
+        assert!(compact_path.metadata().unwrap().len() < path.metadata().unwrap().len());
+        let restored = dir.join("restored.idx");
+        compact.write_to(&restored).unwrap();
+        assert_eq!(
+            std::fs::read(restored).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
         assert_eq!(index.index_mag_limit(), 16.0);
         assert_eq!(index.max_pattern_deg(), params.max_pattern_deg);
         assert_eq!(index.source_star_count(), catalog.star_count());

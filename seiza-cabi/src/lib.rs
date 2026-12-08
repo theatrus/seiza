@@ -20275,6 +20275,10 @@ mod tests {
         assert!(dr4.contains(&Dataset::GaiaDr4));
         assert!(dr4.contains(&Dataset::GaiaProperMotions));
         assert!(dr4.contains(&Dataset::StarDistances));
+        let compact = CatalogSetupPreset::from_raw(6).unwrap().datasets();
+        assert!(compact.contains(&Dataset::BlindGaia17));
+        assert!(compact.contains(&Dataset::GaiaProperMotions));
+        assert!(!compact.contains(&Dataset::BlindGaia13));
         let standard = CatalogSetupPreset::from_raw(5).unwrap().datasets();
         assert!(standard.contains(&Dataset::StarsDeepGaia17));
         assert!(standard.contains(&Dataset::BlindGaia16));

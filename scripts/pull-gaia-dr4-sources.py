@@ -2,7 +2,7 @@
 """Download validated Gaia DR4 science rows into resumable source-ID partitions."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import csv
 from http.client import IncompleteRead
 from itertools import islice
@@ -198,11 +198,15 @@ def main():
         parser.error(f"pixels at order {args.order} range from 0 to {count - 1}")
     remaining = iter(pixels)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        while batch := list(islice(remaining, args.workers)):
-            for _ in executor.map(
-                lambda pixel: pull_pixel(args.output, args.order, pixel, args.max_mag), batch,
-            ):
-                pass
+        def submit(pixel):
+            return executor.submit(pull_pixel, args.output, args.order, pixel, args.max_mag)
+
+        pending = {submit(pixel) for pixel in islice(remaining, args.workers)}
+        while pending:
+            finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for result in finished:
+                result.result()
+            pending.update(submit(pixel) for pixel in islice(remaining, len(finished)))
 
 
 if __name__ == "__main__":

@@ -34,3 +34,8 @@ def test_blind_index_missing_file_raises(tmp_path):
 def test_catalog_download_rejects_an_unknown_release(tmp_path):
     with pytest.raises(ValueError, match="expected dr4 or dr3"):
         seiza.fetch_catalogs(cache_dir=tmp_path, gaia_release="dr2")
+
+
+def test_compact_dr4_release_recognizes_the_g17_selection_before_downloading(tmp_path):
+    with pytest.raises(ValueError, match="unknown dataset"):
+        seiza.fetch_catalogs("missing.idx", cache_dir=tmp_path, gaia_release="dr4-g17")
