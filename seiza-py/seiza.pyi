@@ -2822,6 +2822,9 @@ class ColorCalibration:
 def gaia_photometry_cone(
     ra: float, dec: float, radius_deg: float, max_mag: float = 15.0
 ) -> list[dict[str, float | None]]: ...
+def gaia_dr4_catalog_cone(
+    path: str | Path, ra: float, dec: float, radius_deg: float, max_mag: float = 20.0
+) -> dict[str, Any]: ...
 def gaia_photometry_catalog_cone(
     path: str | Path,
     ra: float,

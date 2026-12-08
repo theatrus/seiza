@@ -3665,6 +3665,49 @@ pub unsafe extern "C" fn seiza_gaia_photometry_cone_json(
 }
 
 #[unsafe(no_mangle)]
+/// Query a regional Gaia DR4 catalog at epoch J2017.5, to Gaia G `max_mag`.
+/// Coordinates and radius are in degrees. A query extending outside the
+/// catalog's coverage fails. The owned JSON contains `coverage`, `epoch`,
+/// `wavelengthsNm` and `stars` with photometry, parallaxes, GSP-Phot distances
+/// and mean XP samples. Free the result or error with [`seiza_string_free`].
+///
+/// # Safety
+/// `catalog_path` must be a valid NUL-terminated path. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
+    catalog_path: *const c_char,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
+
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let path = required_str(catalog_path, "Gaia DR4 catalog path")?;
+        let catalog =
+            GaiaDr4Catalog::open(std::path::Path::new(&path)).map_err(|error| error.to_string())?;
+        let rows = catalog
+            .cone_search(GaiaDr4Cone {
+                ra,
+                dec,
+                radius_deg,
+                max_mag,
+            })
+            .map_err(|error| error.to_string())?;
+        owned_json(&serde_json::json!({
+            "coverage": catalog.coverage(),
+            "epoch": GaiaDr4Star::EPOCH,
+            "wavelengthsNm": GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
+            "stars": rows,
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
 /// down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
 /// installs (`stars-gaia-photometry.bin`), for

@@ -236,6 +236,11 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   The options also set the colour range of the stars the fits use, their
   outlier rejection, the fewest stars a fit accepts and the faintest
   calibrator, and the result lists every star it measured.
+  `seiza_gaia_dr4_catalog_cone_json` reads a regional Gaia DR4 science
+  catalog with photometry, parallaxes, GSP-Phot distances, and mean XP
+  spectra. The same file can supply Gaia data to
+  `seiza_color_calibrate_image_json` and
+  `seiza_color_calibrate_and_stretch_json`.
   `seiza_color_calibrate_image_json` places the Gaia stars itself, from rows
   or the local catalog, through the image's WCS JSON, and applies the gains
   in place; `seiza_color_calibrate_and_stretch_json` then display-stretches

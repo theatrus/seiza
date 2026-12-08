@@ -972,6 +972,16 @@ print(calibration.gains, calibration.red_fit, calibration.blue_fit)
 calibrated = calibration.apply(rgb)
 ```
 
+`gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
+[regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline.
+The result contains `coverage`, `epoch`, `wavelengths_nm`, and `stars`. Each
+star includes G, BP, RP, flux-to-error ratios, proper motions, and the
+measured parallax and error in mas. When available, `gsp_phot_distance`
+contains `distance_pc`, `lower_pc`, and `upper_pc`, and `xp` contains
+`flux` and `flux_error` samples. A query beyond the regional coverage raises
+`ValueError`. Pass the same file as `catalog` to `calibrate_color_image`
+or `calibrate_and_stretch` to use its DR4 photometry and mean XP spectra.
+
 `fit_bp_rp_range` (default `(0.0, 1.8)`) sets the color range of the stars
 used in the fits, `rejection_sigma` (default 3) sets outlier rejection,
 `minimum_stars` (default 20) sets the minimum stars required, and

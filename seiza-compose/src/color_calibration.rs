@@ -1132,8 +1132,11 @@ pub enum GaiaColors<'a> {
     /// The offline Gaia photometry catalog (`stars-gaia-photometry.bin`),
     /// already open. Its positions are at its own epoch.
     Catalog(&'a seiza::catalog::PhotometryCatalog),
-    /// The offline catalog at this path, the file or the directory that
-    /// holds it, or with `None` wherever Seiza's catalogs are installed.
+    /// Regional Gaia DR4 catalog containing the photometry and any XP
+    /// spectra at J2017.5.
+    Dr4Catalog(&'a seiza::catalog::gaia_dr4::GaiaDr4Catalog),
+    /// An offline catalog at this path, or with `None` wherever Seiza's
+    /// catalogs are installed. A Gaia DR4 catalog can be supplied as a file.
     CatalogPath(Option<&'a Path>),
     /// Sources the caller has, such as an archive query, at J2016.0 with
     /// proper motions; `epoch` is the observation's Julian year.
@@ -1317,6 +1320,69 @@ fn catalog_sources(
         .collect()
 }
 
+fn dr4_color_input(
+    catalog: &seiza::catalog::gaia_dr4::GaiaDr4Catalog,
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    options: &ColorCalibrationOptions,
+) -> std::result::Result<(Vec<GaiaColorSource>, ColorCalibrationOptions), ColorCalibrationSkip> {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Cone, GaiaDr4Spectrum};
+
+    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
+    let catalog_limit = catalog.coverage().max_mag;
+    let mut options = options.clone();
+    // The native blend test considers neighbours up to three magnitudes
+    // fainter. The catalog depth and fit depth are independent.
+    let fit_limit = options
+        .calibrator_max_g
+        .unwrap_or((catalog_limit - 3.0).min(20.0));
+    if !fit_limit.is_finite() || fit_limit > catalog_limit {
+        return Err(ColorCalibrationSkip::new(
+            ColorCalibrationSkipReason::InvalidOptions,
+            format!("Gaia DR4 catalog goes to G {catalog_limit}; the fit asks for G {fit_limit}"),
+        ));
+    }
+    options.calibrator_max_g = Some(fit_limit);
+    let rows = catalog
+        .cone_search(GaiaDr4Cone {
+            ra,
+            dec,
+            radius_deg,
+            max_mag: (fit_limit + 3.0).min(catalog_limit),
+        })
+        .map_err(|error| {
+            ColorCalibrationSkip::new(ColorCalibrationSkipReason::NoCatalog, error.to_string())
+        })?;
+    let mut spectra = Vec::new();
+    let mut sources = Vec::with_capacity(rows.len());
+    for row in rows {
+        let source_id = i64::try_from(row.source_id).ok();
+        sources.push(GaiaColorSource {
+            ra: row.ra,
+            dec: row.dec,
+            pmra: None,
+            pmdec: None,
+            g: row.g,
+            bp_rp: row.bp.zip(row.rp).map(|(bp, rp)| bp - rp),
+            ruwe: row.ruwe,
+            source_id,
+        });
+        if options.spectral.is_some()
+            && row.g <= fit_limit
+            && let Some(id) = source_id
+            && let Some(xp) = row.xp
+            && let Some(flux) = xp.flux.into_iter().collect::<Option<Vec<_>>>()
+            && let Ok(spectrum) =
+                crate::spectral::SampledSpectrum::new(&GaiaDr4Spectrum::WAVELENGTHS_NM, &flux)
+        {
+            spectra.push((id, None, spectrum));
+        }
+    }
+    options.star_spectra = std::sync::Arc::new(spectra.into_iter().collect());
+    Ok((sources, options))
+}
+
 /// Colour calibrate a linear RGB image in place against Gaia: place the
 /// Gaia stars through `wcs`, the image's own solution, fit the gains with
 /// [`calibrate_color`], and apply them. When calibration cannot run (no
@@ -1347,6 +1413,8 @@ pub fn calibrate_color_image(
         );
     };
     let (width, height) = (image.width, image.height);
+    let dr4_options;
+    let mut options = options;
     let (sources, epoch) = match gaia {
         GaiaColors::Catalog(catalog) => (
             catalog_sources(catalog, wcs, width, height, GaiaColorUse::Calibrate),
@@ -1365,19 +1433,35 @@ pub fn calibrate_color_image(
                     return skip(ColorCalibrationSkipReason::NoCatalog, error.to_string());
                 }
             };
-            let opened = match seiza::catalog::PhotometryCatalog::open(&path) {
-                Ok(catalog) => catalog,
-                Err(error) => {
-                    return skip(
-                        ColorCalibrationSkipReason::NoCatalog,
-                        format!("could not open {}: {error}", path.display()),
-                    );
-                }
-            };
-            (
-                catalog_sources(&opened, wcs, width, height, GaiaColorUse::Calibrate),
-                None,
-            )
+            match seiza::catalog::PhotometryCatalog::open(&path) {
+                Ok(catalog) => (catalog_sources(&catalog, wcs, width, height, GaiaColorUse::Calibrate), None),
+                Err(error) => match seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(&path) {
+                    Ok(catalog) => {
+                        return calibrate_color_image(
+                            image,
+                            Some(wcs),
+                            GaiaColors::Dr4Catalog(&catalog),
+                            options,
+                        );
+                    }
+                    Err(_) => {
+                        return skip(
+                            ColorCalibrationSkipReason::NoCatalog,
+                            format!("could not open {}: {error}", path.display()),
+                        );
+                    }
+                },
+            }
+        }
+        GaiaColors::Dr4Catalog(catalog) => {
+            let (sources, resolved_options) =
+                match dr4_color_input(catalog, wcs, width, height, options) {
+                    Ok(input) => input,
+                    Err(skip) => return ColorCalibrationOutcome::Skipped(skip),
+                };
+            dr4_options = resolved_options;
+            options = &dr4_options;
+            (sources, None)
         }
         GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
     };

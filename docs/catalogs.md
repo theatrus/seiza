@@ -56,6 +56,11 @@ distances, and star distances. A plain `download-data prebuilt` installs the sta
 bundle in the table. To add distance data to a smaller setup preset, use
 `--object-distances` or `--star-distances`.
 
+For a custom region, the [Gaia DR4 pilot](design/gaia-dr4.md) builds an offline
+science catalog to G = 20 with parallaxes, GSP-Phot distances, broadband
+photometry, and mean XP spectra. Seiza can query it or use it for color
+calibration and parallax scenes.
+
 ## Locations
 
 `--data` and `--index` accept explicit files or directories. Without them, the

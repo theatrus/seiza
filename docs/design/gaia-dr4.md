@@ -1,0 +1,154 @@
+# Regional Gaia DR4 science catalogs
+
+Build Seiza with `cargo build -p seiza-cli`, then generate a regional pilot
+catalog from a small Gaia DR4 cone. The script pins GaiaXPy so repeated
+builds use the same external XP calibration.
+
+```sh
+uv run scripts/build-gaia-dr4-pilot.py --seiza target/debug/seiza \
+  --output target/gaia-dr4-pilot/high-latitude --ra 192.86 --dec 27.13 \
+  --radius-deg 0.075
+
+target/debug/seiza catalog gaia-dr4 \
+  --data target/gaia-dr4-pilot/high-latitude/gaia-dr4.bin \
+  --ra 192.86 --dec 27.13 --radius-deg 0.05 --max-mag 20
+```
+
+The pilot gets the complete regional source list and GSP-Phot distances
+from ESA TAP. It finds the associated XP Parquet partitions by source ID
+and reads only row groups and columns that can contribute. Each completed
+file leaves a small checkpoint containing the matching rows. Repeat the
+same command to resume using the existing directory. GaiaXPy externally
+calibrates the mean XP spectra onto a 330–1050 nm grid in 10 nm steps.
+Missing XP samples and missing measurements are preserved. Positions are
+at the DR4 reference epoch J2017.5. The data come from ESA's Gaia mission
+and were processed by the Gaia Data Processing and Analysis Consortium.
+[ESA bulk repository][bulk] ·
+[GaiaXPy][gaiaxpy] · [Gaia data license][license]
+
+The file describes its sky and magnitude coverage. Cone queries crossing the
+catalog's boundary return an error. For image workflows, build a cone that
+contains the image corners with some margin. Pass the file to
+`color-calibrate --gaia-catalog` or to
+`parallax-video --star-distances` with `--gaia-max-mag 20`. Color
+calibration uses available XP spectra when run with filter and sensor
+curves. By default the DR4 color fit stops three magnitudes above the
+catalog limit, capped at G = 20, so that cataloged neighbors can disqualify
+blends. `--calibrator-max-g` overrides the fit limit. Stars still need
+sufficient image signal and isolation. Parallax scenes use published
+GSP-Phot distances where available.
+
+## Pilot benchmarks
+
+ESA archive measurements on December 7, 2026, using four workers per field.
+Transfer is the XP range payload, excluding the shared inventory and HTTP
+headers. Wall times include waiting for the first CLI build.
+The source count and XP count matched in each tested cone.
+
+| Field (ICRS) | Radius | Sources | Sources at G = 19–20 | XP transfer | Wall time | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Galactic plane (266.40°, −28.90°) | 0.015° | 36 | 7 | 139 MB | 52 s | 0.83 GiB |
+| High latitude (192.86°, +27.13°) | 0.075° | 24 | 8 | 158 MB | 52 s | 0.83 GiB |
+| RA wrap (0°, 0°) | 0.035° | 8 | 3 | 527 MB | 56 s | 1.01 GiB |
+
+ESA's size inventories total approximately 581 GB for `GaiaSource`,
+295 GB for `ApXp`, and 20.98 TB for `XpContinuousMeanSpectrum`. A separate
+metadata sample of one file per field put the selected astrometry and
+photometry columns at about 22% of the complete source files. The XP columns
+used to calibrate flux and its errors account for over 99% of the sampled XP
+files. The sample measures the cost of reading selected columns. The G = 20
+selection can further exclude some rows or row groups. The regional
+transfer-per-source rate depends heavily on cone geometry and file selection.
+
+The three built catalogs use roughly 841 bytes per selected source in
+populated tiles, including its sampled spectrum and errors. At one billion
+similar sources that is about 841 GB of payload before indexing and
+staging. Lossless Zstandard compression at level 3 reduced the trial tiles
+to about 85% of their original size. An all-sky run needs a compact production layout and a way to merge
+coverage across shards. Independently scaled signed 16-bit XP flux and
+error samples take 300 bytes per spectrum. A trial on the 68 pilot spectra
+changed fluxes integrated over three rectangular visible bands by at most
+0.072%. A production format needs validation against the instrument
+passbands and fainter, lower-signal spectra.
+
+For the bulk stage, process the source, distance, and
+XP partitions near the archive where possible and stage one region at a
+time. The regional TAP query is capped at 10,000 sources and intended for
+pilot work and archive comparisons.
+
+## Comparing magnitude limits
+
+Use the same cone at every depth. Start at G = 13 to compare DR4 with the
+current DR3 XP workflow. Extend to G = 15, 17, 19, and 20, passing each
+completed build to the next one with `--extend-from`. The builder verifies
+the earlier source records against the deeper query and reuses their XP
+results, including confirmed gaps. Each build remains independently
+queryable, with its own magnitude limit in the header.
+
+```sh
+root=target/gaia-dr4-depth
+previous=
+for depth in 13 15 17 19 20; do
+  output="$root/pleiades/g$depth"
+  options=()
+  if [[ -n "$previous" ]]; then
+    options=(--extend-from "$previous")
+  fi
+  uv run scripts/build-gaia-dr4-pilot.py --seiza target/debug/seiza \
+    --output "$output" --ra 56.75 --dec 24.12 --radius-deg 0.36 \
+    --max-mag "$depth" "${options[@]}"
+  target/debug/seiza catalog validate --data "$output/gaia-dr4.bin"
+  previous=$output
+done
+python3 scripts/compare-gaia-dr4-depth.py "$root" --seiza target/debug/seiza
+```
+
+The G = 13 baseline covers the Pleiades (56.75°, +24.12°, radius 0.36°),
+a field near the Galactic center (266.40°, −28.90°, radius 0.12°), and a
+cone across RA = 0 (radius 0.35°). It contains 132 stars, 129 with XP. The
+three missing Pleiades spectra also have no entry in ESA's DR4 XP summary.
+Gaia's cross-match yielded 128 unambiguous DR3 counterparts in the three
+fields. [DR3 cross-match][cross-match]
+
+| DR4 minus DR3 | Pairs | Median | 95th percentile absolute difference |
+| --- | ---: | ---: | ---: |
+| G | 128 | +0.0179 mag | 0.0414 mag |
+| BP − RP | 125 | +0.0063 mag | 0.0210 mag |
+| Parallax | 116 | −0.0390 mas | 0.2379 mas |
+| XP red minus green | 103 | +0.0192 mag | 0.0750 mag |
+| XP blue minus green | 103 | +0.0035 mag | 0.0323 mag |
+
+The XP comparison integrates GAVO's sampled DR3 spectra and GaiaXPy's
+sampled DR4 spectra over rectangular 400–500, 500–600, and 600–700 nm
+bands. The distance comparison pairs DR4 GSP-Phot estimates with
+Bailer-Jones geometric distances from DR3. Comparing image calibration
+gains calls for the same solved RGB exposure and instrument passbands at
+each depth.
+
+All 15 regional files validated, and every deeper file returned exactly the
+same source records and spectra for the earlier stars.
+
+| Added magnitude band | Cumulative sources | Added sources | Added with XP | Field median XP signal-to-noise at 550 nm | Field median parallax error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| G ≤ 13 | 132 | 132 | 129 | 118–149 | 0.009–0.010 mas |
+| 13 < G ≤ 15 | 452 | 320 | 312 | 47–74 | 0.016–0.018 mas |
+| 15 < G ≤ 17 | 1,371 | 919 | 912 | 17–21 | 0.039–0.043 mas |
+| 17 < G ≤ 19 | 3,697 | 2,326 | 2,262 | 5.3–7.1 | 0.110–0.121 mas |
+| 19 < G ≤ 20 | 5,562 | 1,865 | 1,814 | 1.5–2.2 | 0.264–0.299 mas |
+
+The proposed signed 16-bit flux packing was tested on the same three bands.
+The largest field-level 95th percentile color change was 0.00124 mag, in
+the faintest layer. The worst individual change was 0.071 mag at G = 18.85
+in the Galactic-plane field, where the mean blue-band flux was about
+0.006% of the peak sample in the spectrum. Every band with positive
+integrated flux that contributed to these colors stayed positive after
+packing.
+
+The depth ladder transferred 6.13 GB of XP ranges. Some Parquet row groups
+contributed to multiple layers. A production ingest can generate several
+depths in one pass over those groups after the regional checks.
+
+[bulk]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_archive/sec_cu9arch_changes_compared_with_previous_version/ssec_cu9arch_bulk_download.html
+[cross-match]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_cross_match/ssec_dm_dr3_neighbourhood.html
+[gaiaxpy]: https://gaia-dpci.github.io/GaiaXPy-website/
+[license]: https://www.cosmos.esa.int/web/gaia-users/license

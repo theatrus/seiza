@@ -120,6 +120,13 @@ def test_gaia_photometry_catalog_cone_reports_a_missing_catalog(tmp_path):
         seiza.gaia_photometry_catalog_cone(tmp_path / "absent.bin", 56.75, 24.1, 1.0)
 
 
+def test_gaia_dr4_catalog_cone_reports_an_invalid_index(tmp_path):
+    path = tmp_path / "gaia-dr4.bin"
+    path.write_bytes(b"SEIZAG41")
+    with pytest.raises(ValueError, match="not a complete SEIZAG41"):
+        seiza.gaia_dr4_catalog_cone(path, 0.0, 0.0, 0.01)
+
+
 AUTO_STRETCH = {
     "model": {"type": "auto-mtf", "target_median": 0.25, "shadows_clip": -2.8},
     "color_strategy": "linked",

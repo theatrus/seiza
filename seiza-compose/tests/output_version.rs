@@ -1096,3 +1096,144 @@ const SPECTRAL_CALIBRATION: &[f64] = &[
     4.6120776e3,
     5.8044111e3,
 ];
+
+#[test]
+fn faint_stars_keep_their_spectral_color_calibration() {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
+    use seiza_compose::spectral::{SampledSpectrum, SpectralModel};
+    use seiza_compose::{
+        ColorCalibrationOptions, GaiaColorSource, GaiaColors, calibrate_color_image,
+    };
+
+    let (width, height) = (144, 112);
+    let wcs = seiza::Wcs {
+        crval: (30.0, 10.0),
+        crpix: (72.0, 56.0),
+        cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
+        sip: None,
+    };
+    let model = SpectralModel::chroma_rgb_imx571();
+    let wavelengths = (0..73).map(|i| 330.0 + i as f32 * 10.0).collect::<Vec<_>>();
+    let mut pixels = [11.0_f32, 14.0, 16.0].repeat(width * height);
+    let mut sources = Vec::new();
+    let mut spectra = Vec::new();
+    for i in 0..16 {
+        let x = 20 + (i % 4) * 32;
+        let y = 18 + (i / 4) * 24;
+        let color = 0.35 + i as f32 * 0.08;
+        let flux = wavelengths
+            .iter()
+            .map(|nm| 0.9 + color * (nm - 550.0) / 1_000.0)
+            .collect::<Vec<_>>();
+        let spectrum = SampledSpectrum::new(&wavelengths, &flux).unwrap();
+        let [red, blue] = model.spectrum_colors(&spectrum, f64::from(color));
+        let intensity = 800.0 * 10.0_f64.powf(-0.4 * i as f64 / 30.0);
+        let heights = [
+            intensity * 0.7 * 10.0_f64.powf(-0.4 * red),
+            intensity,
+            intensity * 1.4 * 10.0_f64.powf(-0.4 * blue),
+        ];
+        for py in y - 7..=y + 7 {
+            for px in x - 7..=x + 7 {
+                let r2 = (px as f64 - x as f64).powi(2) + (py as f64 - y as f64).powi(2);
+                for (k, peak) in heights.iter().enumerate() {
+                    pixels[(py * width + px) * 3 + k] += (peak * (-r2 / 4.5).exp()) as f32;
+                }
+            }
+        }
+        let (ra, dec) = wcs.pixel_to_world(x as f64, y as f64);
+        let source_id = i as i64 + 1;
+        sources.push(GaiaColorSource {
+            ra,
+            dec,
+            pmra: None,
+            pmdec: None,
+            g: 19.5 + i as f32 / 30.0,
+            bp_rp: Some(color),
+            ruwe: Some(1.0),
+            source_id: Some(source_id),
+        });
+        spectra.push((source_id, None, spectrum));
+    }
+    let image = LinearImage::new(width, height, 3, pixels).unwrap();
+    let dry_rows = sources
+        .iter()
+        .zip(&spectra)
+        .map(|(source, (_, _, spectrum))| GaiaDr4Star {
+            source_id: source.source_id.unwrap() as u64,
+            ra: source.ra,
+            dec: source.dec,
+            g: source.g,
+            bp: source.bp_rp,
+            rp: Some(0.0),
+            ruwe: source.ruwe,
+            pmra: None,
+            pmdec: None,
+            parallax_mas: None,
+            parallax_error_mas: None,
+            g_flux_over_error: None,
+            bp_flux_over_error: None,
+            rp_flux_over_error: None,
+            gsp_phot_distance: None,
+            xp: Some(GaiaDr4Spectrum {
+                flux: spectrum
+                    .points()
+                    .iter()
+                    .map(|(_, flux)| Some(*flux))
+                    .collect(),
+                flux_error: vec![None; wavelengths.len()],
+            }),
+        })
+        .collect();
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_regional(
+        file.as_file_mut(),
+        GaiaDr4Cone {
+            ra: 30.0,
+            dec: 10.0,
+            radius_deg: 0.1,
+            max_mag: 20.0,
+        },
+        dry_rows,
+    )
+    .unwrap();
+    let catalog = GaiaDr4Catalog::open(file.path()).unwrap();
+    let options = ColorCalibrationOptions {
+        calibrator_max_g: Some(20.0),
+        aperture_radius: Some(4.0),
+        minimum_stars: 8,
+        spectral: Some(model),
+        star_spectra: std::sync::Arc::new(spectra.into_iter().collect()),
+        ..ColorCalibrationOptions::default()
+    };
+    for gaia in [
+        GaiaColors::Sources {
+            sources: &sources,
+            epoch: None,
+        },
+        GaiaColors::Dr4Catalog(&catalog),
+        GaiaColors::CatalogPath(Some(file.path())),
+    ] {
+        let mut image = image.clone();
+        let result = calibrate_color_image(&mut image, Some(&wcs), gaia, &options);
+        let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+        let output = [
+            f64::from(fit.gains[0]),
+            f64::from(fit.gains[2]),
+            fit.stars_with_spectra as f64,
+            f64::from(image.data[0]),
+            f64::from(image.data[1]),
+            f64::from(image.data[2]),
+        ];
+        check("FAINT_SPECTRAL_COLOR", &output, FAINT_SPECTRAL_COLOR);
+    }
+}
+
+const FAINT_SPECTRAL_COLOR: &[f64] = &[
+    1.6761497e0,
+    7.8317040e-1,
+    8.0000000e0,
+    1.4000000e1,
+    1.4000000e1,
+    1.4000000e1,
+];

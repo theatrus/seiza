@@ -28,6 +28,7 @@ mod common;
 mod continuum;
 mod deconvolution;
 mod emission;
+mod gaia_dr4;
 mod interrupt;
 mod master;
 mod model;
@@ -759,6 +760,13 @@ enum HeaderCommand {
 
 #[derive(Subcommand)]
 enum CatalogCommand {
+    /// Query a regional Gaia DR4 science catalog at epoch J2017.5
+    GaiaDr4 {
+        #[arg(long)]
+        data: PathBuf,
+        #[command(flatten)]
+        cone: gaia_dr4::ConeArgs,
+    },
     /// Resolve an object name, alias, or stable ID from objects.bin
     Object {
         #[command(flatten)]
@@ -1093,6 +1101,13 @@ enum DownloadSource {
 
 #[derive(Subcommand)]
 enum BuildDataSource {
+    /// Build a regional Gaia DR4 science catalog from prepared source rows
+    GaiaDr4 {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// An ASTAP .1476 star database directory (e.g. D80, Gaia DR3)
     Astap {
         /// Directory containing *.1476 files
@@ -1493,6 +1508,7 @@ fn main() -> Result<()> {
         }
         Command::DownloadData { source } => run_download_command(source),
         Command::BuildData { source } => match source {
+            BuildDataSource::GaiaDr4 { input, output } => gaia_dr4::build(&input, &output),
             BuildDataSource::Astap {
                 input,
                 output,
@@ -1703,6 +1719,7 @@ fn main() -> Result<()> {
             limit,
         } => cone(&data, ra, dec, radius, limit),
         Command::Catalog { query } => match query {
+            CatalogCommand::GaiaDr4 { data, cone } => gaia_dr4::query(&data, cone.into()),
             CatalogCommand::Object { args } => catalog_object(args),
             CatalogCommand::Objects { args } => catalog_objects(args),
             CatalogCommand::Distance { args } => catalog_distance(args),
@@ -2914,6 +2931,13 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
         .with_context(|| format!("failed to read catalog header from {}", path.display()))?;
 
     let summary = match &magic {
+        b"SEIZAG41" => {
+            let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(path)?;
+            format!(
+                "regional Gaia DR4 catalog: {} sources",
+                catalog.validate_regional()?
+            )
+        }
         b"SEIZASI1" => {
             let catalog = StarIdentifierCatalog::open(path)?;
             catalog.validate()?;

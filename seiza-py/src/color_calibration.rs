@@ -4,6 +4,7 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
 use seiza_compose::{
     ColorCalibration, ColorCalibrationOptions, ColorCalibrationOutcome, ColorFit, GaiaColorSource,
     GaiaColors, SOLAR_BP_RP, calibrate_and_stretch as rust_calibrate_and_stretch,
@@ -11,6 +12,87 @@ use seiza_compose::{
     place_gaia_sources,
 };
 use seiza_stretch::{StretchConfig, StretchStack};
+
+/// Read Gaia DR4 astrometry, photometry, and sampled XP from a local catalog.
+/// The result includes the epoch, wavelength grid, and sources in the cone.
+#[pyfunction]
+#[pyo3(signature = (path, ra, dec, radius_deg, max_mag=20.0))]
+fn gaia_dr4_catalog_cone(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+) -> PyResult<Py<PyDict>> {
+    let (coverage, stars) = py
+        .detach(|| {
+            let catalog = GaiaDr4Catalog::open(&path)?;
+            let stars = catalog
+                .cone_search(GaiaDr4Cone {
+                    ra,
+                    dec,
+                    radius_deg,
+                    max_mag,
+                })
+                .map_err(std::io::Error::other)?;
+            Ok::<_, std::io::Error>((catalog.coverage(), stars))
+        })
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let rows = stars
+        .into_iter()
+        .map(|star| -> PyResult<_> {
+            let row = PyDict::new(py);
+            row.set_item("source_id", star.source_id)?;
+            row.set_item("ra", star.ra)?;
+            row.set_item("dec", star.dec)?;
+            row.set_item("g", star.g)?;
+            row.set_item("bp", star.bp)?;
+            row.set_item("rp", star.rp)?;
+            row.set_item("g_flux_over_error", star.g_flux_over_error)?;
+            row.set_item("bp_flux_over_error", star.bp_flux_over_error)?;
+            row.set_item("rp_flux_over_error", star.rp_flux_over_error)?;
+            row.set_item("ruwe", star.ruwe)?;
+            row.set_item("pmra", star.pmra)?;
+            row.set_item("pmdec", star.pmdec)?;
+            row.set_item("parallax_mas", star.parallax_mas)?;
+            row.set_item("parallax_error_mas", star.parallax_error_mas)?;
+            let distance = star
+                .gsp_phot_distance
+                .map(|values| -> PyResult<_> {
+                    let distance = PyDict::new(py);
+                    distance.set_item("distance_pc", values.distance_parsecs)?;
+                    distance.set_item("lower_pc", values.lower_parsecs)?;
+                    distance.set_item("upper_pc", values.upper_parsecs)?;
+                    Ok(distance.unbind())
+                })
+                .transpose()?;
+            row.set_item("gsp_phot_distance", distance)?;
+            let xp = star
+                .xp
+                .map(|values| -> PyResult<_> {
+                    let xp = PyDict::new(py);
+                    xp.set_item("flux", values.flux)?;
+                    xp.set_item("flux_error", values.flux_error)?;
+                    Ok(xp.unbind())
+                })
+                .transpose()?;
+            row.set_item("xp", xp)?;
+            Ok(row.unbind())
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let result = PyDict::new(py);
+    let scope = PyDict::new(py);
+    scope.set_item("ra", coverage.ra)?;
+    scope.set_item("dec", coverage.dec)?;
+    scope.set_item("radius_deg", coverage.radius_deg)?;
+    scope.set_item("max_mag", coverage.max_mag)?;
+    result.set_item("coverage", scope)?;
+    result.set_item("epoch", GaiaDr4Star::EPOCH)?;
+    result.set_item("wavelengths_nm", GaiaDr4Spectrum::WAVELENGTHS_NM.to_vec())?;
+    result.set_item("stars", rows)?;
+    Ok(result.unbind())
+}
 
 /// Fetch Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
 /// down to G `max_mag` from the ESA Gaia archive.
@@ -877,6 +959,7 @@ fn neutralize_clipped<'py>(
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyColorCalibration>()?;
     module.add_function(wrap_pyfunction!(gaia_photometry_cone, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_dr4_catalog_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_photometry_catalog_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_spectra_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_black_body_temperature, module)?)?;

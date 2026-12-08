@@ -1267,6 +1267,24 @@ char *seiza_gaia_photometry_cone_json(double ra,
                                       char **error_out);
 
 /*
+ Query a regional Gaia DR4 catalog at epoch J2017.5, to Gaia G `max_mag`.
+ Coordinates and radius are in degrees. A query extending outside the
+ catalog's coverage fails. The owned JSON contains `coverage`, `epoch`,
+ `wavelengthsNm` and `stars` with photometry, parallaxes, GSP-Phot distances
+ and mean XP samples. Free the result or error with [`seiza_string_free`].
+
+ # Safety
+ `catalog_path` must be a valid NUL-terminated path. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_catalog_cone_json(const char *catalog_path,
+                                       double ra,
+                                       double dec,
+                                       double radius_deg,
+                                       float max_mag,
+                                       char **error_out);
+
+/*
  Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
  down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
  installs (`stars-gaia-photometry.bin`), for
