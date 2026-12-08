@@ -9,9 +9,9 @@
 use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{
     BatchStackOptions, CalibrationMasters, CancelSignal, CfaIntegration, Continue,
-    DefectDetectionOptions, Demosaic, DrizzleOptions, FileCalibration, FitsFrame,
-    FrameAcceptanceCriteria, FrameDisposition, FrameSelectionOptions, FrameWeighting, GpuOptions,
-    ImpulseFilterOptions, Interpolation, LinearImage, LiveStacker, MasterBuildOptions,
+    ContinuumClippingOrigin, DefectDetectionOptions, Demosaic, DrizzleOptions, FileCalibration,
+    FitsFrame, FrameAcceptanceCriteria, FrameDisposition, FrameSelectionOptions, FrameWeighting,
+    GpuOptions, ImpulseFilterOptions, Interpolation, LinearImage, LiveStacker, MasterBuildOptions,
     MasterFrameKind, NormalizationMode, RegistrationModel, RejectionMode, StackOptions,
     StackSnapshot, build_master_from_fits, detect_defects, write_master_fits_f32,
     write_processed_image_fits_f32,
@@ -787,6 +787,7 @@ fn continuum_linear_modes_keep_their_output() {
         transfer: ContinuumTransfer::Linear,
         saturation: Some(65535.0),
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     let mut sources = ContinuumSources {
         width: 256,
@@ -860,6 +861,7 @@ fn continuum_measured_from_pixels_keeps_its_output() {
         transfer: ContinuumTransfer::Linear,
         saturation: Some(65535.0),
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     let sources = ContinuumSources {
         width: 256,
@@ -4865,6 +4867,7 @@ fn emission_fixture() -> seiza_stacking::EmissionBlendLine {
         transfer: ContinuumTransfer::Linear,
         saturation: Some(1000.0),
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     EmissionBlendLine {
         plan: ContinuumPlan {
@@ -4948,7 +4951,10 @@ fn continuum_clipping_map_keeps_its_output() {
         &n,
         &[&b],
         &sources,
-        &masks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        &masks
+            .iter()
+            .map(|mask| Some(mask.as_slice()))
+            .collect::<Vec<_>>(),
         &positions,
         &options,
         &Default::default(),

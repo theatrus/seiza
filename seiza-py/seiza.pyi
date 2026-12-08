@@ -2167,12 +2167,16 @@ def measure_and_fit_continuum(
 
 def measure_and_fit_continuum_masked(
     narrowband: npt.NDArray[np.float32], references: Sequence[npt.NDArray[np.float32]],
-    sources: Mapping[str, Any], clipping_masks: Sequence[npt.NDArray[np.uint8]], *,
+    sources: Mapping[str, Any], clipping_masks: Sequence[npt.NDArray[np.uint8] | None], *,
     positions: Sequence[tuple[float, float]] | None = None,
     fit_options: Mapping[str, Any] | None = None,
     photometry_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Fit with exact producer clipping masks; no scalar ceiling is required."""
+    """Fit with clipping masks, None for an input without one; a masked input needs no scalar ceiling."""
+    ...
+
+def saturation_level(header: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The raw saturation level a FITS header declares and its source, or None."""
     ...
 
 def subtract_continuum(

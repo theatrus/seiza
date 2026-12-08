@@ -91,6 +91,7 @@ pub use report::{
 };
 mod residual_flat;
 mod saturation;
+pub use saturation::{SaturationLevel, SaturationSource, saturation_level};
 mod selection;
 mod sessions;
 pub use sessions::FileCalibrationSession;
@@ -110,11 +111,11 @@ pub use calibration_plan::{
     CalibrationPlanRequest, CalibrationRecord, FrameProbe, plan_calibration, probe_frame,
 };
 pub use continuum::{
-    ContinuumDiagnostics, ContinuumFitOptions, ContinuumFitOutcome, ContinuumOrigin,
-    ContinuumPhotometry, ContinuumPhotometryOptions, ContinuumPixelValidation, ContinuumPlan,
-    ContinuumPsfMatch, ContinuumPsfOptions, ContinuumSkipReason, ContinuumSource, ContinuumSources,
-    ContinuumStar, ContinuumStarDiagnostic, ContinuumTarget, ContinuumTransfer, fit_continuum,
-    measure_and_fit_continuum, measure_and_fit_continuum_masked, subtract_continuum,
+    ContinuumClippingOrigin, ContinuumDiagnostics, ContinuumFitOptions, ContinuumFitOutcome,
+    ContinuumOrigin, ContinuumPhotometry, ContinuumPhotometryOptions, ContinuumPixelValidation,
+    ContinuumPlan, ContinuumPsfMatch, ContinuumPsfOptions, ContinuumSkipReason, ContinuumSource,
+    ContinuumSources, ContinuumStar, ContinuumStarDiagnostic, ContinuumTarget, ContinuumTransfer,
+    fit_continuum, measure_and_fit_continuum, measure_and_fit_continuum_masked, subtract_continuum,
 };
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
 pub use defects::{DefectDetectionOptions, DefectMap, detect_defects};
