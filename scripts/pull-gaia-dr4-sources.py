@@ -124,6 +124,14 @@ def pull_pixel(root, order, pixel, max_mag):
             raise ValueError(f"{directory} does not match its science manifest")
         print(f"Reused order {order}, pixel {pixel}: {recorded['sources']} sources", flush=True)
         return
+    # A count or timeout can split the same cell differently on a later run.
+    # Once a child exists, finish the children so the raw ranges stay disjoint.
+    children = directory.parent.parent / f"order-{order + 1}"
+    if order < 12 and any(
+        (children / f"pixel-{child:08d}").is_dir() for child in range(pixel * 4, pixel * 4 + 4)
+    ):
+        pull_children(root, order, pixel, max_mag, "resuming existing child partitions")
+        return
     print(f"Querying order {order}, pixel {pixel} to G {max_mag:g}", flush=True)
     where = (
         f"WHERE g.source_id >= {lower} AND g.source_id < {upper} "
