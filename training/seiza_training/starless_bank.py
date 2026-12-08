@@ -98,8 +98,11 @@ from .store import Store
 # fitted. 15: as 14, with a comet in some of those windows (`TRAILED_HEAD_SHARE`,
 # `comet_light`), its head and tail kept in the starless truth: X42, trained
 # on 14, took the dashes off a comet stack but bit into the comet's head where
-# stars' tracks cross it.
-BANK_VERSION = 15
+# stars' tracks cross it. 16: no made galaxy as sharp as a star peaks past
+# `GALAXY_POINT_PEAK` times the noise: X44, trained on 15, kept bright stars
+# in its galaxies' layer, as half of 15's bright made galaxies were as
+# compact as its stars, most of those marked.
+BANK_VERSION = 16
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -260,6 +263,12 @@ GALAXY_MORE_FAINTER = (0.0, 3.0)
 GALAXY_REACH = 6.0
 GALAXY_BLUR = 3.0
 GALAXY_FINE = 2.0
+# A made galaxy whose peak is at least `GALAXY_POINT_SHARE` of a star's of
+# the same light (as sharp as a star, near enough) peaks at most
+# `GALAXY_POINT_PEAK` times the noise: the sky's bright galaxies are large,
+# and a bright point the truth keeps teaches a network to keep stars.
+GALAXY_POINT_SHARE = 0.5
+GALAXY_POINT_PEAK = 50.0
 # Large galaxies, as a near one fills a window and its bulge looks like a
 # bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
 # within the window's middle `LARGE_MIDDLE` of its side, its disc of
@@ -460,10 +469,13 @@ def blur_for(telescope: Telescope, x: float, y: float) -> np.ndarray:
 
 
 def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.ndarray, scale: tuple[float, float],
-                  telescope: Telescope, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+                  telescope: Telescope, rng: np.random.Generator, floor: float | None = None
+                  ) -> tuple[np.ndarray, np.ndarray]:
     """Galaxies for a composite of `shape` (the module's `GALAXY_*`): their
     light, noise-free, and the catalogue sources some carry, as (x, y,
-    magnitude, flux)."""
+    magnitude, flux). Over the noise `floor`, a galaxy as concentrated as
+    a star (`GALAXY_POINT_SHARE`) peaks at most `GALAXY_POINT_PEAK` times
+    it, dimmed with its sources to that."""
     height, width = shape
     light = np.zeros(shape, dtype=np.float64)
     listed: list[tuple[float, float, float, float]] = []
@@ -489,9 +501,19 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         size = 2 * max(half, 7) + 1
         shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
                                          oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
-        blurred = np.clip(stars.convolved(shape_light, cropped(blur_for(telescope, x, y), size)), 0.0, None)
+        blur = blur_for(telescope, x, y)
+        blurred = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
+        blurred = blurred / blurred.sum()
         flux = 10 ** (-0.4 * (slope * magnitude + zero))
-        add_star(light, blurred / blurred.sum(), x, y, flux)
+        peak = float(blurred.max())
+        if floor is not None and peak >= GALAXY_POINT_SHARE * float(blur.max()) \
+                and flux * peak > GALAXY_POINT_PEAK * floor:
+            # As sharp as a star and brighter than a compact galaxy shows:
+            # dimmed, so no bright point a catalogue marks is kept.
+            dimmer = GALAXY_POINT_PEAK * floor / (flux * peak)
+            flux *= dimmer
+            core += -2.5 * math.log10(dimmer) / slope
+        add_star(light, blurred, x, y, flux)
         if is_listed:
             listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
             if rng.random() < GALAXY_MORE_SHARE:
@@ -718,7 +740,7 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
                 for target in (light, halo_light):
                     add_star(target, ring, x, y, ring_flux)
         placed.append((x, y, listed_as, flux))
-    galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng)
+    galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng, floor)
     if large_at:
         large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng, most)
         galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
