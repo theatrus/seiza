@@ -285,6 +285,34 @@ def test_a_listed_galaxy_may_carry_more_sources_about_its_middle(monkeypatch):
             assert row[3] == pytest.approx(10 ** (-0.4 * (row[2] - 25.0)))
 
 
+def test_a_galaxy_as_sharp_as_a_star_is_no_brighter_than_a_compact_galaxy_shows(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (20.0, 20.0))
+    monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    finite = np.ones((600, 600), bool)
+    bright = np.array([10.0, 10.5, 11.0])
+    star_peak = float(bank.blur_for(telescope, 0.0, 0.0).max()) * 10 ** (-0.4 * (11.0 + 2.0 - 25.0))
+    assert star_peak > 10.0 * bank.GALAXY_POINT_PEAK
+
+    def made(disc):
+        monkeypatch.setattr(bank, "GALAXY_DISC", disc)
+        return bank.made_galaxies(finite.shape, finite, bright, (1.0, -25.0), telescope,
+                                  np.random.default_rng(8), floor=1.0)
+
+    light, listed = made((0.25, 0.3))
+    assert len(listed) == round(600 * 600 / 1e6 * 20.0)
+    for x, y, core, flux in listed:
+        peak = float(light[int(round(y)) - 3:int(round(y)) + 4, int(round(x)) - 3:int(round(x)) + 4].max())
+        assert 0.9 * bank.GALAXY_POINT_PEAK < peak < 1.05 * bank.GALAXY_POINT_PEAK
+        # Its source is dimmed with it, still fainter than the galaxy.
+        assert flux == pytest.approx(10 ** (-0.4 * (core - 25.0)))
+        assert core > 13.0
+    # A large galaxy is as bright as drawn.
+    light, listed = made((5.0, 6.0))
+    assert float(light.max()) > 2.0 * bank.GALAXY_POINT_PEAK
+    assert float(listed[:, 2].max()) <= 13.0 + bank.GALAXY_CORE[1]
+
+
 def test_a_points_plane_marks_each_star_by_its_light_share():
     placed = np.array([[10.2, 20.7, 12.0, 0.0], [30.0, 5.0, 14.5, 0.0], [-3.0, 5.0, 10.0, 0.0]])
     plane = bank.points_plane(placed, (40, 40))
