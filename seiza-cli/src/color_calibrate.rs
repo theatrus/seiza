@@ -228,6 +228,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
         "the DR4 catalog supplies its own XP spectra; omit --gaia-spectra"
     );
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp: args.white_bp_rp,
         aperture_radius: args.aperture,
         calibrator_max_g: args.calibrator_max_g,
@@ -517,6 +518,13 @@ fn report_calibration(calibration: &ColorCalibration) {
         calibration.stars_measured,
         calibration.stars_offered,
     );
+    if calibration.model == seiza_compose::ColorCalibrationModel::Spectral {
+        let [red, blue] = calibration.prediction_counts();
+        eprintln!(
+            "Fitted XP / color-model predictions: red {} / {}, blue {} / {}",
+            red[0], red[1], blue[0], blue[1]
+        );
+    }
     if calibration.stars_with_spectra > 0 {
         println!(
             "{} stars predicted from their Gaia XP spectra",

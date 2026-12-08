@@ -330,6 +330,12 @@ impl PyColorCalibration {
         self.inner.stars_with_spectra
     }
 
+    /// Numbers of fitted XP and BP−RP predictions, by red and blue fit.
+    #[getter]
+    fn prediction_counts(&self) -> [[usize; 2]; 2] {
+        self.inner.prediction_counts()
+    }
+
     /// Every cleanly measured star: a dict with `x`, `y`, `g`, `bp_rp`,
     /// `flux` (background-subtracted, aperture-corrected R, G, B), `used`
     /// (whether the red and the blue fit kept it) and `xp_spectrum` (whether
@@ -731,6 +737,7 @@ fn calibrate_color(
     let wcs = wcs.wcs.clone();
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -751,7 +758,7 @@ fn calibrate_color(
     Ok(PyColorCalibration { inner })
 }
 
-/// Colour calibrate a linear `(height, width, 3)` image against Gaia DR3
+/// Colour calibrate a linear `(height, width, 3)` image against Gaia
 /// star colours and return the calibrated copy with the outcome.
 ///
 /// `wcs` is the image's own solution (for an image made from a solved
@@ -806,6 +813,7 @@ fn calibrate_color_image<'py>(
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -899,6 +907,7 @@ fn calibrate_and_stretch(
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -956,7 +965,56 @@ fn neutralize_clipped<'py>(
     image_array(py, &image)
 }
 
+/// Render a solved, linear monochrome star layer with DR4 XP and BP−RP colors.
+#[pyfunction]
+#[pyo3(signature=(image,wcs,catalog,*,spectral=None,white_bp_rp=0.82,epoch=None,amount=1.0))]
+#[allow(clippy::too_many_arguments)]
+fn tint_dr4_stars<'py>(
+    py: Python<'py>,
+    image: PyReadonlyArrayDyn<'py, f32>,
+    wcs: PyRef<'_, PyWcs>,
+    catalog: std::path::PathBuf,
+    spectral: Option<Bound<'_, PyAny>>,
+    white_bp_rp: f64,
+    epoch: Option<f64>,
+    amount: f32,
+) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, usize, usize)> {
+    let image = linear_image(image)?;
+    if image.channels != 1 {
+        return Err(PyValueError::new_err("star layer must be mono"));
+    }
+    let wcs = wcs.wcs.clone();
+    let (model, _) = spectral_model(spectral)?;
+    let model = model.unwrap_or_else(seiza_compose::spectral::SpectralModel::chroma_rgb_imx571);
+    let (image, [xp, bp_rp]) = py
+        .detach(|| {
+            let catalog = GaiaDr4Catalog::open(&catalog).map_err(|err| err.to_string())?;
+            let patches =
+                seiza_compose::StarPatches::find_linear(&image.data, image.width, image.height);
+            let (tints, counts) = seiza_compose::StarTints::from_dr4(
+                &patches,
+                &catalog,
+                &wcs,
+                &model,
+                white_bp_rp,
+                epoch,
+            )
+            .map_err(|err| err.to_string())?;
+            let rgb = tints
+                .color(
+                    &patches,
+                    &image.data,
+                    amount,
+                    seiza_compose::TintChange::HueAndBrightness,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok::<_, String>((rgb, counts))
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((crate::arrays::into_image_array(py, image)?, xp, bp_rp))
+}
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(tint_dr4_stars, module)?)?;
     module.add_class::<PyColorCalibration>()?;
     module.add_function(wrap_pyfunction!(gaia_photometry_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_dr4_catalog_cone, module)?)?;

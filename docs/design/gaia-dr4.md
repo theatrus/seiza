@@ -203,6 +203,70 @@ The depth ladder transferred 6.13 GB of XP ranges. Some Parquet row groups
 contributed to multiple layers. A production ingest can generate several
 depths in one pass over those groups after the regional checks.
 
+## Published G13 and regional G17
+
+The all-sky G ≤ 13 bundle has 7,296,148 Gaia sources. There are 6,827,459
+published parallaxes and 7,254,795 GSP-Phot distance estimates in the raw
+rows. The runtime bundle includes 117,955 Hipparcos stars and 122 sampled
+XP spectra. Gaia advertises XP for 7,263,141 of the Gaia sources. The five
+new Gaia files total 1.64 GB uncompressed or 1.42 GB over zstd transfers.
+[Published v5 manifest](https://downloads.seiza.fyi/data/v5/manifest.json)
+
+The G ≤ 17 source pull is complete for nested HEALPix order-3 pixels 7, 304,
+and 450. The 60 raw shards contain 1,696,799 sources in 398 MB of CSV and
+are mirrored on S3 and Barium. All 37,676 G ≤ 13 rows in those pixels
+matched the all-sky pull field for field. The deeper pull added 207,267
+sources at 13 < G ≤ 15, 416,203 at 15 < G ≤ 16, and 1,035,653 at
+16 < G ≤ 17. Gaia advertises XP for 1,668,644 sources across these pixels.
+
+On a synthetic Pleiades exposure rendered from DR4 sources, both solvers
+recovered the field center and 3.5 arcsec/pixel image scale. The photometric
+and spectrophotometric calibrations each measured 39 stars. The spectral
+fit used 15 measured XP spectra. This exercises the runtime catalog paths.
+
+### Color fits on real images
+
+We ran both catalogs on the same solved linear RGB stacks, with a five-pixel
+aperture, G ≤ 12 calibrators and a minimum of four stars per fit. This explicit
+depth leaves one magnitude of neighbor coverage in the DR4 G13 bundle. The
+default leaves three. The M45 stack is broadband. The sparser M101 stack was
+taken with an L-eXtreme filter, so the two images exercise different responses.
+
+| Field | Catalog | Measured stars | Red / blue gain (green = 1) | Held-out median absolute residual, R/G and B/G (mag) |
+| --- | --- | ---: | --- | --- |
+| M45 | DR3 | 733 | 1.5740 / 1.3115 | 0.02859 / 0.03010 |
+| M45 | DR4 | 977 | 1.5785 / 1.3132 | 0.02883 / 0.03114 |
+| M101 | DR3 | 140 | 1.3182 / 1.5048 | 0.02477 / 0.03117 |
+| M101 | DR4 | 157 | 1.3203 / 1.5049 | 0.02564 / 0.03117 |
+
+Gains come from each normal calibration. For the residual comparison we paired
+unique measured centroids within one pixel, restricted both catalog colors to
+the fit range, and held out every fifth pair in sky-image order. The common
+unweighted color-line fit held out 129 of 644 pairs in M45 and 26 of 130 in
+M101. DR4 added usable measurements in both fields. The held-out residuals
+differed by at most 0.0011 mag, with no consistent decrease.
+[Reproduce the comparison](../../seiza-py/examples/compare_gaia_color.py)
+
+### Apertures, check stars and transparency
+
+Five pinned 20-second Seestar exposures in the V1337 Cas field solved with
+51–272 matches. We measured three-pixel apertures on the half-resolution green
+plane, transformed to Johnson V with AAVSO standards and DR4 BP−RP, and
+reserved AAVSO 000-BLT-667 as a check star. The four measurable check residuals
+were +0.045, +0.126, +0.389 and +0.462 mag. Six or seven comparisons survived
+per frame. Two DR4 sources lay inside the two-arcsecond target match radius,
+so the routine excluded the target on every frame. These data do not establish
+an individual V1337 Cas light curve or precision absolute V magnitudes.
+[Pinned exposures](../../seiza-py/examples/v1337-cas-v1.json) · [AAVSO comparison sequence](https://apps.aavso.org/vsp/api/chart/X43488DJR/) · [V1337 Cas coordinates](https://var.astro.cz/en/Stars/11027)
+
+For the two exposures 21 seconds apart, the catalog zero points gave a count-rate
+ratio of 0.793 ± 0.178 at BP−RP = 1. This is a diagnostic of total throughput
+under fixed camera settings. The uncertainty and check-star residuals do not
+support attributing this change to the atmosphere. A controlled two-panel test
+recovers an injected ratio of 0.600 at different exposure times with independent
+standards and rejects a saturated measurement, overlapping apertures, and a
+photometric outlier. The caller chooses whether to apply a scale.
+
 [bulk]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_archive/sec_cu9arch_changes_compared_with_previous_version/ssec_cu9arch_bulk_download.html
 [cross-match]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_cross_match/ssec_dm_dr3_neighbourhood.html
 [gaiaxpy]: https://gaia-dpci.github.io/GaiaXPy-website/

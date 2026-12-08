@@ -3375,6 +3375,7 @@ struct ColorCalibrationJson {
     stars_offered: usize,
     stars_measured: usize,
     stars_with_spectra: usize,
+    prediction_counts: [[usize; 2]; 2],
     measurements: Vec<ColorStarMeasurementJson>,
     /// The space the calibrated image is in, or null for the camera's
     /// channels.
@@ -3436,6 +3437,7 @@ impl ColorCalibrationOptionsJson {
     fn calibration_options(&self) -> seiza_compose::ColorCalibrationOptions {
         let defaults = seiza_compose::ColorCalibrationOptions::default();
         seiza_compose::ColorCalibrationOptions {
+            observation_epoch: self.observation_epoch,
             white_bp_rp: self.white_bp_rp.unwrap_or(defaults.white_bp_rp),
             fit_bp_rp_range: self
                 .fit_bp_rp_range
@@ -3481,6 +3483,7 @@ impl ColorCalibrationJson {
             stars_offered: calibration.stars_offered,
             stars_measured: calibration.stars_measured,
             stars_with_spectra: calibration.stars_with_spectra,
+            prediction_counts: calibration.prediction_counts(),
             measurements: calibration
                 .measurements
                 .iter()
@@ -3770,6 +3773,66 @@ pub unsafe extern "C" fn seiza_gaia_photometry_catalog_cone_json(
                 })
                 .collect::<Vec<_>>(),
         )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Render a linear mono star layer into interleaved RGB. WCS is FITS keyword JSON.
+/// Options take spectral, whiteBpRp and observationEpoch as for color calibration.
+/// Returns owned JSON counts of matched sources, xp and bpRp. Free with seiza_string_free.
+/// # Safety
+/// Input and output must be disjoint, readable width*height and writable
+/// 3*width*height floats. Strings must be NUL-terminated and error_out writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_tint_dr4_stars_json(
+    data: *const f32,
+    width: usize,
+    height: usize,
+    wcs_json: *const c_char,
+    catalog_path: *const c_char,
+    options_json: *const c_char,
+    amount: f32,
+    out: *mut f32,
+    out_length: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let count = display_length(width, height, 1)?;
+        if out.is_null() || out_length != display_length(width, height, 3)? {
+            return Err("invalid RGB output buffer".into());
+        }
+        let data = unsafe { required_f32_slice(data, count, "mono star layer")? };
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(Path::new(&required_str(
+            catalog_path,
+            "DR4 catalog",
+        )?))
+        .map_err(|e| e.to_string())?;
+        let options = ColorCalibrationOptionsJson::parse(options_json)?.calibration_options();
+        let model = options
+            .spectral
+            .unwrap_or_else(seiza_compose::spectral::SpectralModel::chroma_rgb_imx571);
+        let patches = seiza_compose::StarPatches::find_linear(data, width, height);
+        let (tints, [xp, bp_rp]) = seiza_compose::StarTints::from_dr4(
+            &patches,
+            &catalog,
+            &wcs,
+            &model,
+            f64::from(options.white_bp_rp),
+            options.observation_epoch,
+        )
+        .map_err(|e| e.to_string())?;
+        let rgb = tints
+            .color(
+                &patches,
+                data,
+                amount,
+                seiza_compose::TintChange::HueAndBrightness,
+            )
+            .map_err(|e| e.to_string())?;
+        unsafe { std::slice::from_raw_parts_mut(out, out_length) }.copy_from_slice(&rgb.data);
+        owned_json(&serde_json::json!({"xp":xp,"bpRp":bp_rp}))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -4077,8 +4140,8 @@ unsafe fn clipped_map_from_ffi(
 /// Gaia colours come from the offline catalog at `catalog_path` (the file
 /// or the directory that holds it; null looks in the standard places).
 /// `options_json` is as [`seiza_color_calibrate_json`] takes it; its
-/// `observationEpoch` applies to `gaia_json` sources only, since the
-/// catalog's positions are already at its own epoch.
+/// `observationEpoch` propagates supplied sources or file-backed DR4 astrometry
+/// to the observation year. The legacy photometry file stores fixed positions.
 ///
 /// When calibration cannot run, the image is left as it was. Either way
 /// the call returns owned JSON: `{"schemaVersion": 1, "status":

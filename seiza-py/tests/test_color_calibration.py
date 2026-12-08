@@ -43,6 +43,7 @@ def test_calibrate_color_recovers_the_camera_response():
     assert abs(r - 1 / 0.6) < 0.03
     assert abs(b - 1 / 1.4) < 0.02
     assert calibration.red_fit["stars"] >= 20
+    assert calibration.prediction_counts == [[0, calibration.red_fit["stars"]], [0, calibration.blue_fit["stars"]]]
     calibrated = calibration.apply(image)
     assert calibrated.shape == image.shape
     np.testing.assert_allclose(
@@ -123,6 +124,11 @@ def test_gaia_photometry_catalog_cone_reports_a_missing_catalog(tmp_path):
 def test_gaia_dr4_catalog_cone_reports_an_invalid_index(tmp_path):
     path = tmp_path / "gaia-dr4.bin"
     path.write_bytes(b"SEIZAG41")
+    wcs = seiza.Wcs.from_center_scale_rotation((30., 10.), (12., 12.), 1.)
+    with pytest.raises(ValueError, match="not a complete SEIZAG41"):
+        seiza.tint_dr4_stars(np.zeros((24,24),np.float32), wcs, path, epoch=2026.)
+    with pytest.raises(ValueError, match="not a complete SEIZAG41"):
+        seiza.place_dr4_apertures(path, wcs, [], match_arcsec=1., blend_arcsec=3.)
     with pytest.raises(ValueError, match="not a complete SEIZAG41"):
         seiza.gaia_dr4_catalog_cone(path, 0.0, 0.0, 0.01)
 

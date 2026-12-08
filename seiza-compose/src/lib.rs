@@ -84,7 +84,7 @@ pub use seiza_stacking::{Error, LinearImage, ReferenceRegion};
 /// The release of this crate whose composition output a build reproduces.
 /// It moves to the next minor version when a change alters any output, and
 /// `tests/output_version.rs` holds it to recorded results.
-pub const OUTPUT_VERSION: &str = "0.5.0";
+pub const OUTPUT_VERSION: &str = "0.10.0";
 
 pub use color::{
     ColorComposition, ColorNormalization, ColorOptions, ColorTransfer, ForaxxOptions,

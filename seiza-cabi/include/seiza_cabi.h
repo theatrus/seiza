@@ -1310,6 +1310,25 @@ char *seiza_gaia_photometry_catalog_cone_json(const char *catalog_path,
                                               char **error_out);
 
 /*
+ Render a linear mono star layer into interleaved RGB. WCS is FITS keyword JSON.
+ Options take spectral, whiteBpRp and observationEpoch as for color calibration.
+ Returns owned JSON counts of matched sources, xp and bpRp. Free with seiza_string_free.
+ # Safety
+ Input and output must be disjoint, readable width*height and writable
+ 3*width*height floats. Strings must be NUL-terminated and error_out writable or null.
+ */
+char *seiza_tint_dr4_stars_json(const float *data,
+                                size_t width,
+                                size_t height,
+                                const char *wcs_json,
+                                const char *catalog_path,
+                                const char *options_json,
+                                float amount,
+                                float *out,
+                                size_t out_length,
+                                char **error_out);
+
+/*
  Read the Gaia DR3 XP spectra of the stars on a `width` × `height` image
  from the local spectra catalog (`stars-gaia-spectra.bin`, which
  `seiza build-data gaia-spectra` builds). `catalog_path` is the catalog
@@ -1474,8 +1493,8 @@ bool seiza_color_neutralize_clipped(float *data,
  Gaia colours come from the offline catalog at `catalog_path` (the file
  or the directory that holds it; null looks in the standard places).
  `options_json` is as [`seiza_color_calibrate_json`] takes it; its
- `observationEpoch` applies to `gaia_json` sources only, since the
- catalog's positions are already at its own epoch.
+ `observationEpoch` propagates supplied sources or file-backed DR4 astrometry
+ to the observation year. The legacy photometry file stores fixed positions.
 
  When calibration cannot run, the image is left as it was. Either way
  the call returns owned JSON: `{"schemaVersion": 1, "status":
@@ -5234,6 +5253,46 @@ char *seiza_aperture_photometry_json(const float *data,
                                      const float *uncertainty,
                                      const char *request_json,
                                      char **error_out);
+
+/*
+ Fit calibrated magnitudes for aperture measurements in input order.
+ Request fields are measurements, catalog, passband and exposureSeconds.
+ Each catalog entry carries role, color (BP−RP), magnitude and error.
+ Returns calibration, comparisons, scatter and stars. Release with seiza_string_free.
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_calibrate_apertures_json(const char *request_json, char **error_out);
+
+/*
+ Compare two exposure-normalized catalog zero points. Returns [countRateRatio, standardError].
+ # Safety
+ Each JSON string must contain a calibration object returned by seiza_calibrate_apertures_json.
+ The strings must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_relative_throughput_json(const char *frame_json,
+                                     const char *reference_json,
+                                     char **error_out);
+
+/*
+ Place catalog standards on a solved field. Returns positions, DR4 IDs, quality
+ and records for seiza_calibrate_apertures_json. Uses FITS keyword WCS JSON.
+ # Safety
+ Strings must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_place_dr4_apertures_json(const char *catalog_path,
+                                     const char *wcs_json,
+                                     const char *request_json,
+                                     char **error_out);
+
+/*
+ Compare the same aperture stars on two images through the same passband.
+ Supply current and reference measurement arrays and their shared roles.
+ Returns offset, comparisons and per-star changes. Free with seiza_string_free.
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+ */
+char *seiza_differential_apertures_json(const char *request_json, char **error_out);
 
 /*
  Grade/group/match provided FITS/XISF files or a recursive library and prepare

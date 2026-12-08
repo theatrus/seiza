@@ -59,66 +59,79 @@ impl PyApertureFlags {
     frozen
 )]
 pub(crate) struct PyApertureMeasurement {
-    #[pyo3(get)]
-    x: f64,
-    #[pyo3(get)]
-    y: f64,
-    #[pyo3(get)]
-    flux: Option<f64>,
-    #[pyo3(get)]
-    flux_error: Option<f64>,
-    #[pyo3(get)]
-    magnitude: Option<f64>,
-    #[pyo3(get)]
-    magnitude_error: Option<f64>,
-    #[pyo3(get)]
-    background: Option<f64>,
-    #[pyo3(get)]
-    background_noise: Option<f64>,
-    #[pyo3(get)]
-    aperture_sum: Option<f64>,
-    #[pyo3(get)]
-    aperture_area: f64,
-    #[pyo3(get)]
-    annulus_pixels: usize,
-    #[pyo3(get)]
-    peak: Option<f64>,
-    #[pyo3(get)]
-    flags: PyApertureFlags,
+    inner: ApertureMeasurement,
 }
 
 impl From<ApertureMeasurement> for PyApertureMeasurement {
-    fn from(measurement: ApertureMeasurement) -> Self {
-        Self {
-            x: measurement.x,
-            y: measurement.y,
-            flux: measurement.flux,
-            flux_error: measurement.flux_error,
-            magnitude: measurement.magnitude,
-            magnitude_error: measurement.magnitude_error,
-            background: measurement.background,
-            background_noise: measurement.background_noise,
-            aperture_sum: measurement.aperture_sum,
-            aperture_area: measurement.aperture_area,
-            annulus_pixels: measurement.annulus_pixels,
-            peak: measurement.peak,
-            flags: measurement.flags.into(),
-        }
+    fn from(inner: ApertureMeasurement) -> Self {
+        Self { inner }
     }
 }
 
 #[pymethods]
 impl PyApertureMeasurement {
+    #[getter]
+    fn x(&self) -> f64 {
+        self.inner.x
+    }
+    #[getter]
+    fn y(&self) -> f64 {
+        self.inner.y
+    }
+    #[getter]
+    fn flux(&self) -> Option<f64> {
+        self.inner.flux
+    }
+    #[getter]
+    fn flux_error(&self) -> Option<f64> {
+        self.inner.flux_error
+    }
+    #[getter]
+    fn magnitude(&self) -> Option<f64> {
+        self.inner.magnitude
+    }
+    #[getter]
+    fn magnitude_error(&self) -> Option<f64> {
+        self.inner.magnitude_error
+    }
+    #[getter]
+    fn background(&self) -> Option<f64> {
+        self.inner.background
+    }
+    #[getter]
+    fn background_noise(&self) -> Option<f64> {
+        self.inner.background_noise
+    }
+    #[getter]
+    fn aperture_sum(&self) -> Option<f64> {
+        self.inner.aperture_sum
+    }
+    #[getter]
+    fn aperture_area(&self) -> f64 {
+        self.inner.aperture_area
+    }
+    #[getter]
+    fn annulus_pixels(&self) -> usize {
+        self.inner.annulus_pixels
+    }
+    #[getter]
+    fn peak(&self) -> Option<f64> {
+        self.inner.peak
+    }
+    #[getter]
+    fn flags(&self) -> PyApertureFlags {
+        self.inner.flags.into()
+    }
     fn __repr__(&self) -> String {
         let number = |value: Option<f64>| value.map_or("None".into(), |value| format!("{value}"));
         format!(
             "ApertureMeasurement(x={}, y={}, flux={}, flux_error={}, magnitude={}, flags={})",
-            self.x,
-            self.y,
-            number(self.flux),
-            number(self.flux_error),
-            number(self.magnitude),
-            self.flags.__repr__()
+            self.inner.x,
+            self.inner.y,
+            number(self.inner.flux),
+            number(self.inner.flux_error),
+            number(self.inner.magnitude),
+            self.flags().__repr__()
         )
     }
 }
@@ -288,7 +301,121 @@ fn aperture_photometry(
     Ok(measurements.into_iter().map(Into::into).collect())
 }
 
+/// Fit absolute magnitudes and a check-star residual from forced apertures.
+#[pyfunction]
+fn calibrate_apertures<'py>(
+    py: Python<'py>,
+    measurements: Vec<PyRef<'_, PyApertureMeasurement>>,
+    catalog: &Bound<'_, PyAny>,
+    passband: &str,
+    exposure_seconds: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let rows: Vec<seiza_stacking::EnsembleStar> =
+        crate::convert::from_python(catalog, "photometric standards")?;
+    let measurements = measurements
+        .iter()
+        .map(|m| m.inner.clone())
+        .collect::<Vec<_>>();
+    let fit = py
+        .detach(|| {
+            seiza_stacking::calibrate_apertures(&measurements, &rows, passband, exposure_seconds)
+        })
+        .map_err(|error: seiza_stacking::PhotometryError| {
+            PyValueError::new_err(error.to_string())
+        })?;
+    let result = crate::convert::to_python(py, &fit)?;
+    let calibration = result.get_item("calibration")?;
+    calibration.set_item("color_term", calibration.get_item("colorTerm")?)?;
+    calibration.del_item("colorTerm")?;
+    Ok(result)
+}
+/// This frame's count rate relative to the reference and its standard error.
+#[pyfunction]
+fn relative_throughput(
+    frame: &Bound<'_, PyAny>,
+    reference: &Bound<'_, PyAny>,
+) -> PyResult<(f64, f64)> {
+    let frame: seiza_stacking::PhotometricZeroPoint =
+        crate::convert::from_python(frame, "frame calibration")?;
+    let reference = crate::convert::from_python(reference, "reference calibration")?;
+    frame
+        .relative_throughput(&reference)
+        .map_err(|error: seiza_stacking::PhotometryError| PyValueError::new_err(error.to_string()))
+}
+
+/// Match standards to DR4 and place them on the solved image at the exposure epoch.
+#[pyfunction]
+#[pyo3(signature=(catalog,wcs,standards,*,match_arcsec,blend_arcsec,epoch=None,band="standard"))]
+#[allow(clippy::too_many_arguments)]
+fn place_dr4_apertures<'py>(
+    py: Python<'py>,
+    catalog: std::path::PathBuf,
+    wcs: PyRef<'_, crate::PyWcs>,
+    standards: &Bound<'_, PyAny>,
+    match_arcsec: f64,
+    blend_arcsec: f64,
+    epoch: Option<f64>,
+    band: &str,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let stars: Vec<seiza_stacking::ApertureStandard> =
+        crate::convert::from_python(standards, "aperture standards")?;
+    let options = seiza_stacking::ApertureMatchOptions {
+        match_arcsec,
+        blend_arcsec,
+        epoch,
+        band: band
+            .parse()
+            .map_err(|error: seiza_stacking::PhotometryError| {
+                PyValueError::new_err(error.to_string())
+            })?,
+    };
+    let wcs = wcs.wcs.clone();
+    let placed = py
+        .detach(|| {
+            let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(&catalog)
+                .map_err(|e| e.to_string())?;
+            seiza_stacking::place_dr4_apertures(&catalog, &wcs, &stars, &options)
+                .map_err(|e| e.to_string())
+        })
+        .map_err(PyValueError::new_err)?;
+    placed
+        .iter()
+        .map(|p| {
+            let row = crate::convert::to_python(py, p)?;
+            row.set_item("source_id", row.get_item("sourceId")?)?;
+            row.del_item("sourceId")?;
+            Ok(row)
+        })
+        .collect()
+}
+
+/// Current minus reference magnitudes relative to the same stable comparison stars.
+#[pyfunction]
+fn differential_apertures<'py>(
+    py: Python<'py>,
+    current: Vec<PyRef<'_, PyApertureMeasurement>>,
+    reference: Vec<PyRef<'_, PyApertureMeasurement>>,
+    roles: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let roles: Vec<seiza_stacking::PhotometricRole> =
+        crate::convert::from_python(roles, "photometric roles")?;
+    let measurements = |rows: Vec<PyRef<'_, PyApertureMeasurement>>| {
+        rows.iter().map(|m| m.inner.clone()).collect::<Vec<_>>()
+    };
+    let (current, reference) = (measurements(current), measurements(reference));
+    let fit = py
+        .detach(|| seiza_stacking::differential_apertures(&current, &reference, &roles))
+        .map_err(|error: seiza_stacking::PhotometryError| {
+            PyValueError::new_err(error.to_string())
+        })?;
+    crate::convert::to_python(py, &fit)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(calibrate_apertures, m)?)?;
+    m.add_function(wrap_pyfunction!(relative_throughput, m)?)?;
+    m.add_function(wrap_pyfunction!(place_dr4_apertures, m)?)?;
+    m.add_function(wrap_pyfunction!(differential_apertures, m)?)?;
     m.add_class::<PyApertureFlags>()?;
     m.add_class::<PyApertureMeasurement>()?;
     m.add_function(wrap_pyfunction!(aperture_photometry, m)?)?;
