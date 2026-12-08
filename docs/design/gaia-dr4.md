@@ -279,6 +279,60 @@ G17 solve matched 161 at 6.468 arcsec RMS. Their fitted centers agreed to
 0.23 arcsec and both recovered a scale of 4.469 arcsec/pixel. This wide
 field extends beyond pixel 7.
 
+### Compact G17 distribution
+
+The compact reader accepts earlier Gaia catalogs. The G17 core contains
+the native `SEIZAST2` positions, `SEIZAPM1` motions, `SEIZADI1` distances
+(including Hipparcos), `SEIZABI2` blind quads and `SEIZAG43` science
+columns. Science preserves the native numeric precision and missing values.
+Each sky tile has independent zstd blocks of up to 65,536 rows. Queries
+read only intersecting tiles. Each block groups like-significance bytes
+within a measurement column. Generation spools compressed blocks to disk
+so it can process the all-sky source rows one partition at a time.
+
+The [published regional manifest](https://downloads.seiza.fyi/data/v6/regions/2026-12-08/manifest.json)
+lists the five core file hashes, a zstd tar archive and an optional XP pack
+for each completed pilot. Resolve each artifact key relative to the manifest
+directory. Extract a core into its own directory. For spectra, place the
+listed XP file at its `install_path` beside `gaia-dr4.bin`. Each pack holds
+source IDs, flux and error on the original 73-wavelength grid, with separate
+signed 16-bit samples and float32 scales every 16 wavelengths. Missing samples
+have a reserved code. These first packs contain the 1,279 measured pilot
+spectra (720, 62 and 497 in pixels 7, 304 and 450). A source with unavailable
+or uninstalled XP still has its published photometry and astrometry.
+
+The three compact cores total 185.21 MB installed or 165.09 MB as downloads,
+plus 0.435 MB of optional XP. Decoded science columns agreed with the
+previous files on 993 queried stars. All 126,647 blind patterns and their
+bucket assignments agreed exactly. Checking quantized flux in four
+7-nm Gaussian passbands at 486.13, 500.7, 656.28 and 672.4 nm gave a
+0.00201% 95th-percentile change and a 0.01276% maximum over 4,885 sums
+with S/N above five. This checks quantization on the existing 10-nm grid.
+
+After the all-sky release appears at `/data/v6/manifest.json`, select it
+with `seiza setup --preset gaia-dr4-g17`, `download-data prebuilt
+--gaia-release dr4-g17`, Python `fetch_catalogs(gaia_release="dr4-g17")`,
+or C setup preset 6. Use the selected directory as `--data` or
+`SEIZA_CATALOG_DIR` when solving. The v5 G13 default stays available.
+Raw partitions are archived incrementally at
+`s3://downloads-seiza-fyi/raw/gaia-dr4/g17/` and
+`barium:/oldcesium/gaia-archive/gaia-dr4/g17/`. Full-precision XP pilot
+inputs are in the sibling `g17-xp-pilots/` archive.
+
+For acquisition, use `pull-gaia-dr4-sources.py --order 3 --all-sky
+--max-mag 17` with an output directory and run `archive-gaia-dr4-sources.py`
+on its `g17` subdirectory. `publish-gaia-dr4-g17.py allsky` waits for
+continuous full-sky source-ID coverage, matching mirrored partitions, and
+the independently counted 156,473,001 rows. It builds and validates the
+compact bundle, verifies uploaded SHA-256 hashes, reconstructs the G17
+blind index from the G13 upgrade, then publishes the versioned manifest and
+the initial v6 pointer. The upgrade metadata sits beside the revision manifest.
+Apply the upgrade with `python3 scripts/gaia-dr4-blind-delta.py apply
+blind-gaia13.idx upgrade.delta.zst blind-gaia17.idx`. Both the base and
+reconstructed target hashes are checked. An optional XP pack can also be
+generated independently from validated spectrum partitions with
+`seiza build-data gaia-dr4-xp-pack --pixel PIXEL --xp INPUT --output OUTPUT`.
+
 ### Compact-format trials on the three G17 shards
 
 The following trials use the same 1,696,799 source records and 126,647

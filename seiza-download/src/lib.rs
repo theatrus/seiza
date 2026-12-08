@@ -36,6 +36,9 @@ pub use models::{
 /// and may be absent. New clients never replace artifacts under those URLs.
 pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v5";
 
+/// Opt-in Gaia DR4 all-sky G≤17 compact bundle.
+pub const DR4_G17_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v6";
+
 /// The Gaia DR3 bundle, including the original deeper solver and XP catalogs.
 pub const DR3_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
 

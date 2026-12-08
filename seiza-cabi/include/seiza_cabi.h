@@ -3182,6 +3182,7 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
  spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
+ Preset `6` installs the compact Gaia DR4 G≤17 bundle.
 
  This builds its own blocking Tokio runtime for the download, so it must not
  be called from a thread already inside an async runtime; doing so panics,

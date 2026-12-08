@@ -1025,6 +1025,11 @@ print(calibration.gains, calibration.red_fit, calibration.blue_fit)
 calibrated = calibration.apply(rgb)
 ```
 
+Pass `gaia_release="dr4-g17"` to `fetch_catalogs()` for the v6 all-sky
+core. G17 science files read optional order-3 XP packs from the sibling
+`gaia-dr4.xp/` directory. Cone results include the sampled spectrum when
+a pack contains that source. The default release remains the G13 bundle.
+
 `gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
 [regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline.
 The result contains `coverage` (the bounding cone), `healpix_cell` (an order and

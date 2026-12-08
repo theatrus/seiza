@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use seiza::catalog::gaia_dr4::{
-    GaiaDr4Catalog, GaiaDr4Cell, GaiaDr4Cone, GaiaDr4Distance, GaiaDr4Spectrum, GaiaDr4Star,
+    GaiaDr4Catalog, GaiaDr4Cell, GaiaDr4CompactBuilder, GaiaDr4Cone, GaiaDr4Distance,
+    GaiaDr4Spectrum, GaiaDr4Star, write_xp_pack,
 };
 use seiza::catalog::{
     DistanceStar, ProperMotions, StarDistanceCatalog, StarDistanceCatalogBuilder, TileCatalog,
@@ -26,6 +27,9 @@ pub(crate) struct BundleArgs {
     /// Build one complete nested HEALPix cell from the raw partitions (ORDER/PIXEL).
     #[arg(long, value_parser = parse_cell)]
     cell: Option<GaiaDr4Cell>,
+    /// Write compact G17 science blocks, a fixed-key blind index and optional separate XP files.
+    #[arg(long)]
+    compact: bool,
     /// Original Hipparcos reduction CSV from the existing distance bundle.
     #[arg(long)]
     hipparcos: PathBuf,
@@ -261,6 +265,33 @@ fn read_spectra(dirs: &[PathBuf]) -> Result<HashMap<u64, GaiaDr4Spectrum>> {
     Ok(spectra)
 }
 
+#[derive(clap::Args)]
+pub(crate) struct XpPackArgs {
+    /// Order-3 NESTED pixel of the spectra.
+    #[arg(long)]
+    pixel: u64,
+    /// Directory with verified xp.json and xp.jsonl, repeatable.
+    #[arg(long, required = true)]
+    xp: Vec<PathBuf>,
+    /// Destination for the optional XP pack.
+    #[arg(long)]
+    output: PathBuf,
+}
+
+pub(crate) fn build_xp_pack(args: XpPackArgs) -> Result<()> {
+    let rows = read_spectra(&args.xp)?.into_iter().collect();
+    let dir = args
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staging = tempfile::NamedTempFile::new_in(dir)?;
+    write_xp_pack(BufWriter::new(staging.as_file_mut()), args.pixel, &rows)?;
+    staging.persist_noclobber(&args.output)?;
+    crate::common::wrote(&args.output, format_args!("{} DR4 XP spectra", rows.len()));
+    Ok(())
+}
+
 pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     ensure!(
         !args.output.exists(),
@@ -283,12 +314,30 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     );
     let total_sources: usize = partitions.iter().map(|(_, part)| part.sources).sum();
     ensure!(total_sources > 0, "bundle has no Gaia sources");
-    let mut stars = Vec::with_capacity(total_sources);
+    let parent = args
+        .output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = tempfile::tempdir_in(parent)?;
+    let mut compact = if args.compact {
+        Some(GaiaDr4CompactBuilder::new(
+            tempfile::tempfile_in(parent)?,
+            args.cell,
+            max_mag,
+        )?)
+    } else {
+        None
+    };
+    let mut xp_packs =
+        std::collections::BTreeMap::<u64, std::collections::BTreeMap<u64, GaiaDr4Spectrum>>::new();
+    let mut total = 0;
+    let mut stars = Vec::with_capacity(if args.compact { 0 } else { total_sources });
     for (index, (path, part)) in partitions.iter().enumerate() {
         verify(path, part.bytes, &part.sha256)?;
         let mut csv = csv::Reader::from_path(path)?;
         let mut previous = 0;
-        let before = stars.len();
+        let before = total;
         for row in csv.deserialize::<SourceRow>() {
             let row = row.with_context(|| format!("could not decode {}", path.display()))?;
             let id = row.source_id;
@@ -304,7 +353,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
                 path.display(),
             );
             previous = id;
-            let xp = spectra.remove(&id);
+            let mut xp = spectra.remove(&id);
             ensure!(
                 xp.is_none()
                     || matches!(row.has_xp.to_ascii_lowercase().as_str(), "true" | "t" | "1"),
@@ -313,6 +362,11 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
             let distance_pc = row
                 .distance_gspphot
                 .filter(|value| value.is_finite() && *value > 0.0);
+            if args.compact
+                && let Some(samples) = xp.take()
+            {
+                xp_packs.entry(id >> 53).or_default().insert(id, samples);
+            }
             let star = row.into_star(xp);
             solver.add_moving(star.ra, star.dec, star.g, star.pmra.zip(star.pmdec));
             distances.add(DistanceStar {
@@ -323,18 +377,22 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
                 hipparcos: false,
             });
             stars.push(star);
+            total += 1;
         }
         ensure!(
-            stars.len() - before == part.sources,
+            total - before == part.sources,
             "{} has an incomplete source partition",
             path.display()
         );
+        if let Some(writer) = compact.as_mut() {
+            writer.add_partition(std::mem::take(&mut stars))?;
+        }
         if (index + 1) % 32 == 0 || index + 1 == partitions.len() {
             println!(
                 "Read {}/{} raw partitions ({} Gaia sources)",
                 index + 1,
                 partitions.len(),
-                stars.len()
+                total
             );
         }
     }
@@ -343,19 +401,26 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
         "XP input includes sources outside the source partitions"
     );
 
-    let parent = args
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staging = tempfile::tempdir_in(parent)?;
     let science_path = staging.path().join("gaia-dr4.bin");
     let stars_path = staging.path().join("stars-gaia.bin");
     let motions_path = ProperMotions::path_for(&stars_path);
     let distances_path = staging.path().join("star-distances.bin");
     println!("Writing Gaia DR4 science catalog");
     let science = BufWriter::new(File::create(&science_path)?);
-    if let Some(cell) = args.cell {
+    if let Some(writer) = compact {
+        writer.write_to(science)?;
+        if !xp_packs.is_empty() {
+            let dir = science_path.with_extension("xp");
+            fs::create_dir(&dir)?;
+            for (pixel, pack) in xp_packs {
+                write_xp_pack(
+                    BufWriter::new(File::create(dir.join(format!("pixel-{pixel:08}.bin")))?),
+                    pixel,
+                    &pack,
+                )?;
+            }
+        }
+    } else if let Some(cell) = args.cell {
         GaiaDr4Catalog::write_cell(science, cell, max_mag, stars)?;
     } else {
         GaiaDr4Catalog::write_regional(
@@ -392,7 +457,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
 
     let blind_path = staging.path().join(format!("blind-gaia{max_mag}.idx"));
     println!("Building blind-solver index to G {max_mag}");
-    crate::build_blind_index_command(&stars_path, &blind_path, max_mag, 6.0)?;
+    crate::build_blind_index_command(&stars_path, &blind_path, max_mag, 6.0, args.compact)?;
     seiza::blind::BlindIndex::open(&blind_path)?.validate()?;
     fs::rename(staging.path(), &args.output)?;
     crate::common::wrote(

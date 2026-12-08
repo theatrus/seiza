@@ -51,6 +51,7 @@ pub(crate) struct SetupArgs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum SetupPreset {
     GaiaDr4,
+    GaiaDr4G17,
     SolverLite,
     SolverGaia,
     BlindDeep,
@@ -69,6 +70,7 @@ impl SetupPreset {
     fn cli_name(self) -> &'static str {
         match self {
             Self::GaiaDr4 => "gaia-dr4",
+            Self::GaiaDr4G17 => "gaia-dr4-g17",
             Self::SolverLite => "solver-lite",
             Self::SolverGaia => "solver-gaia",
             Self::BlindDeep => "blind-deep",
@@ -83,6 +85,16 @@ impl SetupPreset {
                 Dataset::StarsGaia,
                 Dataset::GaiaProperMotions,
                 Dataset::BlindGaia13,
+                Dataset::GaiaDr4,
+                Dataset::StarDistances,
+                Dataset::Objects,
+                Dataset::MinorBodies,
+                Dataset::Transients,
+            ],
+            Self::GaiaDr4G17 => &[
+                Dataset::StarsGaia,
+                Dataset::GaiaProperMotions,
+                Dataset::BlindGaia17,
                 Dataset::GaiaDr4,
                 Dataset::StarDistances,
                 Dataset::Objects,
@@ -143,6 +155,7 @@ impl SetupPreset {
 
     fn description(self) -> &'static str {
         match self {
+            Self::GaiaDr4G17 => "Gaia DR4 all-sky G≤17 compact bundle",
             Self::GaiaDr4 => "Gaia DR4 all-sky G≤13 solving, colour calibration and parallax",
             Self::SolverLite => {
                 "Telescope control and hinted solves: objects + Solar System + transients + compact Tycho-2 catalog"
@@ -215,16 +228,22 @@ fn run_setup(args: SetupArgs) -> Result<()> {
         };
         let output = args.output.clone().unwrap_or_else(|| {
             let root = default_catalog_dir();
-            if preset == SetupPreset::GaiaDr4
+            if matches!(preset, SetupPreset::GaiaDr4 | SetupPreset::GaiaDr4G17)
                 && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
                     .is_none_or(|value| value.is_empty())
             {
-                root.join(seiza::data_paths::GAIA_DR4_SUBDIRECTORY)
+                root.join(if preset == SetupPreset::GaiaDr4G17 {
+                    "gaia-dr4-g17"
+                } else {
+                    seiza::data_paths::GAIA_DR4_SUBDIRECTORY
+                })
             } else {
                 root
             }
         });
-        if preset == SetupPreset::GaiaDr4 && (args.gaia_photometry || args.gaia_spectra) {
+        if matches!(preset, SetupPreset::GaiaDr4 | SetupPreset::GaiaDr4G17)
+            && (args.gaia_photometry || args.gaia_spectra)
+        {
             anyhow::bail!(
                 "the Gaia DR4 package includes photometry and available XP spectra; the extra Gaia DR3 files install with a DR3 package"
             );
@@ -482,6 +501,7 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
         output,
         "  6. Gaia DR4 all-sky G≤13 solving, colour calibration and parallax (default)"
     )?;
+    writeln!(output, "  7. Gaia DR4 all-sky G≤17 compact bundle")?;
     write!(output, "\nChoose a package [6]: ")?;
     output.flush()?;
 
@@ -495,8 +515,9 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
         "3" => Ok(SetupPreset::BlindDeep),
         "4" => Ok(SetupPreset::BlindDeepGaia20),
         "5" => Ok(SetupPreset::All),
+        "7" => Ok(SetupPreset::GaiaDr4G17),
         "" | "6" => Ok(SetupPreset::GaiaDr4),
-        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 6"),
+        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 7"),
     }
 }
 

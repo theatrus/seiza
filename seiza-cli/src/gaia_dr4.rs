@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, BufWriter};
 use std::path::Path;
 
 mod bundle;
-pub(crate) use bundle::{BundleArgs, build_bundle};
+pub(crate) use bundle::{BundleArgs, XpPackArgs, build_bundle, build_xp_pack};
 
 #[derive(clap::Args)]
 pub(crate) struct ConeArgs {

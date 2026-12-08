@@ -13,6 +13,7 @@ wire format.
 | `/data/v2/` | frozen complete bundle with `SEIZAOB3` objects | v0.4.1 and v0.5 |
 | `/data/v4/` | Gaia DR3 with sectioned `SEIZAOB\0` objects | DR3 and v4-capable clients |
 | `/data/v5/` | standard Gaia DR4 all-sky G≤13 bundle with the same object format | v5-capable clients |
+| `/data/v6/` | opt-in Gaia DR4 all-sky G≤17 once the complete manifest is published | compact G17 readers |
 
 The complete bundle generation deliberately skips v3 because that path was
 already released for the standalone object-v3 transition. Bundle generations

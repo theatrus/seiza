@@ -1009,6 +1009,7 @@ fn solve_blind(
 fn dataset_by_file_name(name: &str) -> PyResult<seiza::downloads::Dataset> {
     use seiza::downloads::Dataset;
     const ALL: &[Dataset] = &[
+        Dataset::BlindGaia17,
         Dataset::BlindGaia13,
         Dataset::BlindGaia16,
         Dataset::GaiaDr4,
@@ -1059,11 +1060,12 @@ fn fetch_catalogs(
 
     let base_url = match gaia_release {
         None => None,
+        Some("dr4-g17") => Some(seiza::downloads::DR4_G17_BUNDLE_BASE_URL),
         Some("dr4") => Some(DEFAULT_BUNDLE_BASE_URL),
         Some("dr3") => Some(DR3_BUNDLE_BASE_URL),
         Some(value) => {
             return Err(PyValueError::new_err(format!(
-                "unknown Gaia release {value:?}; expected dr4 or dr3"
+                "unknown Gaia release {value:?}; expected dr4 or dr3 or dr4-g17"
             )));
         }
     };

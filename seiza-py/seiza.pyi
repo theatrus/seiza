@@ -1778,7 +1778,7 @@ def fetch_catalogs(
     datasets: str | Sequence[str] | None = None,
     *,
     cache_dir: str | Path | None = None,
-    gaia_release: Literal["dr4", "dr3"] | None = None,
+    gaia_release: Literal["dr4", "dr3", "dr4-g17"] | None = None,
 ) -> dict[str, Path]: ...
 def fit_background(
     image: npt.NDArray[np.float32],

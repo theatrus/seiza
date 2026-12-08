@@ -4539,13 +4539,14 @@ pub fn build_manifest(
     use seiza_download::{BundleManifest, BundleManifestDocument, ManifestFile};
     use std::collections::BTreeMap;
 
-    let dr4 = version.starts_with("catalog-bundle-v5-");
+    let deep = version.starts_with("catalog-bundle-v6-");
+    let dr4 = deep || version.starts_with("catalog-bundle-v5-");
     let content_addressed = if dr4 || version.starts_with("catalog-bundle-v4-") {
         true
     } else if version.starts_with("catalog-bundle-v2-") {
         false
     } else {
-        bail!("unsupported bundle version {version}; expected a v2, v4 or v5 catalog bundle");
+        bail!("unsupported bundle version {version}; expected a v2, v4, v5 or v6 catalog bundle");
     };
     if artifact_dir.is_some() && !content_addressed {
         bail!("staged alternate transports require a content-addressed catalog manifest");
@@ -4582,6 +4583,11 @@ pub fn build_manifest(
     if dr4 {
         use seiza_download::Dataset;
         for dataset in [
+            if deep {
+                Dataset::BlindGaia13
+            } else {
+                Dataset::BlindGaia17
+            },
             Dataset::BlindGaia16,
             Dataset::StarsDeepGaia17,
             Dataset::StarsDeepGaia20,

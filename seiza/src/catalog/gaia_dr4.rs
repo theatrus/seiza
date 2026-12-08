@@ -1,5 +1,10 @@
 //! Regional Gaia DR4 science catalogs with a memory-mapped sky index.
 
+mod compact;
+mod xp;
+pub use compact::GaiaDr4CompactBuilder;
+pub use xp::write_xp_pack;
+
 use super::{angular_separation_deg, tiles::Grid};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -185,6 +190,9 @@ pub enum GaiaDr4QueryError {
     /// The cone or its magnitude limit would extend outside the catalog.
     #[error("the query exceeds the Gaia DR4 catalog's sky or magnitude coverage")]
     OutsideCoverage,
+    /// A compact column block or optional XP pack could not be decoded.
+    #[error("invalid Gaia DR4 compact data: {0}")]
+    Compact(#[from] io::Error),
     /// A selected tile could not be decoded.
     #[error("invalid Gaia DR4 tile: {0}")]
     InvalidTile(#[from] postcard::Error),
@@ -196,6 +204,7 @@ pub enum GaiaDr4QueryError {
 /// upstream selection, including where some measurements are unavailable.
 pub struct GaiaDr4Catalog {
     map: memmap2::Mmap,
+    xp: xp::Packs,
     grid: Grid,
     coverage: GaiaDr4Cone,
     cell: Option<GaiaDr4Cell>,
@@ -310,13 +319,20 @@ impl GaiaDr4Catalog {
         let grid = Grid::new(BANDS);
         let tile_count = grid.n_tiles() as usize;
         let data_start = HEADER_SIZE + (tile_count + 1) * 8;
-        if map.len() < data_start || (&map[..8] != MAGIC && &map[..8] != CELL_MAGIC) {
+        if map.len() < data_start
+            || (&map[..8] != MAGIC && &map[..8] != CELL_MAGIC && &map[..8] != compact::MAGIC)
+        {
             return Err(invalid(
-                "not a complete SEIZAG41 or SEIZAG42 Gaia DR4 catalog",
+                "not a complete SEIZAG41, SEIZAG42 or SEIZAG43 Gaia DR4 catalog",
             ));
         }
         let read_f64 = |at| f64::from_le_bytes(map[at..at + 8].try_into().unwrap());
-        let cell = if &map[..8] == CELL_MAGIC {
+        let compact = &map[..8] == compact::MAGIC;
+        let whole_sky = compact && map[8..16] == u64::MAX.to_le_bytes();
+        if whole_sky && map[16..32] != [0; 16] {
+            return Err(invalid("invalid all-sky compact header"));
+        }
+        let cell = if &map[..8] == CELL_MAGIC || (compact && !whole_sky) {
             let word = |at| u64::from_le_bytes(map[at..at + 8].try_into().unwrap());
             if word(24) != 0 {
                 return Err(invalid("invalid Gaia DR4 HEALPix header"));
@@ -332,6 +348,13 @@ impl GaiaDr4Catalog {
         };
         let coverage = if let Some(cell) = cell {
             cell.bounds(read_f64(32) as f32)?
+        } else if whole_sky {
+            GaiaDr4Cone {
+                ra: 0.,
+                dec: 0.,
+                radius_deg: 180.,
+                max_mag: read_f64(32) as f32,
+            }
         } else {
             GaiaDr4Cone {
                 ra: read_f64(8),
@@ -353,6 +376,11 @@ impl GaiaDr4Catalog {
             return Err(invalid("invalid Gaia DR4 coverage or tile offsets"));
         }
         Ok(Self {
+            xp: if compact {
+                xp::Packs::open(path)?
+            } else {
+                Default::default()
+            },
             map,
             grid,
             coverage,
@@ -405,21 +433,29 @@ impl GaiaDr4Catalog {
                 star.g <= query.max_mag && query.contains_position(star.ra, star.dec)
             }));
         }
+        for star in &mut stars {
+            if let Some(spectrum) = self.xp.get(star.source_id)? {
+                star.xp = Some(spectrum);
+            }
+        }
         stars.sort_unstable_by(|a, b| a.g.total_cmp(&b.g).then(a.source_id.cmp(&b.source_id)));
         Ok(stars)
     }
 
-    fn read_tile(&self, tile: u32) -> postcard::Result<Vec<GaiaDr4Star>> {
+    fn read_tile(&self, tile: u32) -> Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
         let start = read_offset(&self.map, tile as usize) as usize;
         let end = read_offset(&self.map, tile as usize + 1) as usize;
         if start == end {
             return Ok(Vec::new());
         }
+        if &self.map[..8] == compact::MAGIC {
+            return Ok(compact::decode(&self.map[start..end])?);
+        }
         let (rows, remaining) = postcard::take_from_bytes(&self.map[start..end])?;
         if remaining.is_empty() {
             Ok(rows)
         } else {
-            Err(postcard::Error::DeserializeBadEncoding)
+            Err(postcard::Error::DeserializeBadEncoding.into())
         }
     }
 }
@@ -459,6 +495,52 @@ mod tests {
                 flux_error: vec![None; GaiaDr4Spectrum::WAVELENGTHS_NM.len()],
             }),
         }
+    }
+
+    #[test]
+    fn compact_blocks_preserve_science_and_load_an_optional_xp_pack() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("gaia-dr4.bin");
+        let cell = GaiaDr4Cell {
+            order: 3,
+            pixel: 304,
+        };
+        let mut original = star(cell.source_ids().unwrap().start + 1, 0.0, 16.);
+        original.dec = cell.bounds(17.).unwrap().dec;
+        let mut spectrum = original.xp.take().unwrap();
+        spectrum.flux[2] = None;
+        spectrum.flux[3] = Some(-2e-17);
+        let scratch = tempfile::tempfile().unwrap();
+        let mut writer = GaiaDr4CompactBuilder::new(scratch, None, 17.).unwrap();
+        writer.add_partition(vec![original.clone()]).unwrap();
+        writer.write_to(File::create(&path).unwrap()).unwrap();
+        let query = GaiaDr4Cone {
+            ra: 0.,
+            dec: original.dec,
+            radius_deg: 0.1,
+            max_mag: 17.,
+        };
+        let core = GaiaDr4Catalog::open(&path).unwrap();
+        assert_eq!(core.cone_search(query).unwrap(), vec![original.clone()]);
+        let dir = path.with_extension("xp");
+        std::fs::create_dir(&dir).unwrap();
+        let pack = dir.join("pixel-00000304.bin");
+        write_xp_pack(
+            File::create(&pack).unwrap(),
+            304,
+            &[(original.source_id, spectrum)].into(),
+        )
+        .unwrap();
+        let catalog = GaiaDr4Catalog::open(&path).unwrap();
+        let mut row = catalog.cone_search(query).unwrap().pop().unwrap();
+        let xp = row.xp.take().unwrap();
+        assert_eq!(row, original);
+        assert!(xp.flux_error.iter().all(Option::is_none));
+        assert!(xp.flux[2].is_none());
+        assert!((xp.flux[3].unwrap() + 2e-17).abs() < 1e-21);
+        drop(catalog);
+        std::fs::write(pack, b"short").unwrap();
+        assert!(GaiaDr4Catalog::open(&path).is_err());
     }
 
     #[test]

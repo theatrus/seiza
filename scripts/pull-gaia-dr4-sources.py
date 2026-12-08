@@ -42,7 +42,7 @@ def tap(query, output):
             return
         except (IncompleteRead, URLError, TimeoutError) as error:
             if attempt == 2 or (
-                isinstance(error, HTTPError) and error.code not in (429, 500, 502, 503, 504)
+                isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504)
             ):
                 raise
             time.sleep(2 ** (attempt + 1))
@@ -163,7 +163,12 @@ def pull_pixel(root, order, pixel, max_mag):
                 pending.replace(path)
             finally:
                 pending.unlink(missing_ok=True)
-    except (TruncatedResult, IncompleteRead) as error:
+    except HTTPError as error:
+        if error.code not in (408, 504):
+            raise
+        pull_children(root, order, pixel, max_mag, str(error))
+        return
+    except (TruncatedResult, IncompleteRead, TimeoutError) as error:
         pull_children(root, order, pixel, max_mag, str(error))
         return
     metadata = {**selection, **stats, "bytes": size, "sha256": sha256}

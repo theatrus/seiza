@@ -300,7 +300,16 @@ impl CatalogManager {
     where
         F: Fn(DownloadEvent) + Send + Sync,
     {
+        let deep;
         let hosted = match &self.legacy {
+            Some(_)
+                if set.requested_names().is_some()
+                    && set.contains(Dataset::BlindGaia17.file_name()) =>
+            {
+                let url = crate::DR4_G17_BUNDLE_BASE_URL;
+                deep = self.hosted.at_endpoint(url, manifest_cache_file_name(url));
+                &deep
+            }
             Some(legacy) if set.requests_dr3_data() => legacy,
             _ => &self.hosted,
         };

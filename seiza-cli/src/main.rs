@@ -945,6 +945,8 @@ enum GaiaArchiveArg {
 enum GaiaReleaseArg {
     /// Gaia DR4 all-sky G≤13 bundle.
     Dr4,
+    /// Gaia DR4 all-sky compact G≤17 bundle.
+    Dr4G17,
     /// Gaia DR3 bundle, including the legacy deeper solver and XP catalogs.
     Dr3,
 }
@@ -1114,6 +1116,8 @@ enum DownloadSource {
 enum BuildDataSource {
     /// Build a Gaia DR4 solver, calibration and parallax bundle for the whole sky or one cell
     GaiaDr4Bundle(gaia_dr4::BundleArgs),
+    /// Pack an optional order-3 Gaia DR4 XP spectral shard.
+    GaiaDr4XpPack(gaia_dr4::XpPackArgs),
     /// Build a regional Gaia DR4 science catalog from prepared source rows
     GaiaDr4 {
         #[arg(long)]
@@ -1302,14 +1306,14 @@ enum BuildDataSource {
         #[arg(long)]
         base_manifest: Option<PathBuf>,
         /// Version string and output layout: catalog-bundle-v2-* writes the
-        /// flat compatibility bundle; v4 and v5 use immutable content-addressed keys
+        /// flat compatibility bundle; v4 through v6 use immutable content-addressed keys
         #[arg(long)]
         version: String,
         /// Output manifest path
         #[arg(long)]
         output: PathBuf,
         /// Stage both uncompressed and zstd artifacts below this directory.
-        /// V4 and v5; the resulting content-addressed tree can be uploaded as
+        /// V4 through v6; the resulting content-addressed tree can be uploaded as
         /// one compatibility-safe publication step.
         #[arg(long)]
         artifact_dir: Option<PathBuf>,
@@ -1520,6 +1524,7 @@ fn main() -> Result<()> {
         }
         Command::DownloadData { source } => run_download_command(source),
         Command::BuildData { source } => match source {
+            BuildDataSource::GaiaDr4XpPack(args) => gaia_dr4::build_xp_pack(args),
             BuildDataSource::GaiaDr4Bundle(args) => gaia_dr4::build_bundle(args),
             BuildDataSource::GaiaDr4 { input, output } => gaia_dr4::build(&input, &output),
             BuildDataSource::Astap {
@@ -1632,7 +1637,7 @@ fn main() -> Result<()> {
             output,
             index_mag_limit,
             max_pattern_deg,
-        } => build_blind_index_command(&data, &output, index_mag_limit, max_pattern_deg),
+        } => build_blind_index_command(&data, &output, index_mag_limit, max_pattern_deg, false),
         Command::SolveBlind {
             image,
             data,
@@ -1769,6 +1774,7 @@ async fn download_prebuilt(
         seiza_download::CatalogManager::builder().policy(seiza_download::CachePolicy::ForceRefresh);
     if let Some(release) = release {
         builder = builder.base_url(match release {
+            GaiaReleaseArg::Dr4G17 => seiza_download::DR4_G17_BUNDLE_BASE_URL,
             GaiaReleaseArg::Dr4 => seiza_download::DEFAULT_BUNDLE_BASE_URL,
             GaiaReleaseArg::Dr3 => seiza_download::DR3_BUNDLE_BASE_URL,
         });
@@ -2958,7 +2964,7 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
         .with_context(|| format!("failed to read catalog header from {}", path.display()))?;
 
     let summary = match &magic {
-        b"SEIZAG41" | b"SEIZAG42" => {
+        b"SEIZAG41" | b"SEIZAG42" | b"SEIZAG43" => {
             let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(path)?;
             format!(
                 "regional Gaia DR4 catalog: {} sources",
@@ -2974,12 +2980,16 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
                 catalog.name_len()
             )
         }
+        b"SEIZADI1" => {
+            let catalog = seiza::catalog::StarDistanceCatalog::open(path)?;
+            format!("star distance catalog: {} entries", catalog.star_count())
+        }
         b"SEIZAST1" | b"SEIZAST2" => {
             let catalog = TileCatalog::open(path)?;
             catalog.validate()?;
             format!("star tile catalog: {} stars", catalog.star_count())
         }
-        b"SEIZABI1" => {
+        b"SEIZABI1" | b"SEIZABI2" => {
             let index = BlindIndex::open(path)?;
             index.validate()?;
             format!("blind-pattern index: {} patterns", index.pattern_count())
@@ -4515,6 +4525,7 @@ fn build_blind_index_command(
     output: &std::path::Path,
     index_mag_limit: f32,
     max_pattern_deg: f64,
+    compact: bool,
 ) -> Result<()> {
     use seiza::blind::{BlindIndex, BlindParams};
 
@@ -4533,9 +4544,12 @@ fn build_blind_index_command(
         started.elapsed().as_secs_f64()
     );
     let started = std::time::Instant::now();
-    index
-        .write_to(output)
-        .with_context(|| format!("failed to write {}", output.display()))?;
+    (if compact {
+        index.write_compact(output)
+    } else {
+        index.write_to(output)
+    })
+    .with_context(|| format!("failed to write {}", output.display()))?;
     println!(
         "wrote {} in {:.2}s",
         output.display(),

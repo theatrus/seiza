@@ -34,6 +34,19 @@ const REQUIRED_V5_FILES: &[&str] = &[
     "transients.bin",
 ];
 
+const REQUIRED_V6_FILES: &[&str] = &[
+    "blind-gaia17.idx",
+    "gaia-dr4.bin",
+    "minor-bodies.bin",
+    "objects.bin",
+    "star-distances.bin",
+    "stars-gaia.bin",
+    "stars-gaia.pm.bin",
+    "stars-lite-tycho2.bin",
+    "stars-lite-tycho2.ids.bin",
+    "transients.bin",
+];
+
 /// A known artifact in the current hosted bundle.
 ///
 /// Not every variant is part of the coherent [`REQUIRED_BUNDLE_FILES`] set:
@@ -49,6 +62,8 @@ pub enum Dataset {
     /// Blind-solver index for the Gaia DR4 G≤13 star tiles.
     BlindGaia13,
     BlindGaia16,
+    /// Compact DR4 G17 blind index.
+    BlindGaia17,
     /// Gaia DR4 astrometry, G/BP/RP photometry, and available XP spectra.
     GaiaDr4,
     /// Proper motions paired with the Gaia DR4 solver star tiles.
@@ -71,6 +86,7 @@ impl Dataset {
     pub const fn file_name(self) -> &'static str {
         match self {
             Self::BlindGaia13 => "blind-gaia13.idx",
+            Self::BlindGaia17 => "blind-gaia17.idx",
             Self::BlindGaia16 => "blind-gaia16.idx",
             Self::GaiaDr4 => "gaia-dr4.bin",
             Self::GaiaProperMotions => "stars-gaia.pm.bin",
@@ -298,9 +314,11 @@ impl BundleManifest {
             4
         } else if self.version.starts_with("catalog-bundle-v5-") {
             5
+        } else if self.version.starts_with("catalog-bundle-v6-") {
+            6
         } else {
             return Err(Error::Manifest(format!(
-                "unsupported version {}; expected a v2, v4 or v5 catalog bundle",
+                "unsupported version {}; expected a v2, v4, v5 or v6 catalog bundle",
                 self.version
             )));
         };
@@ -319,7 +337,7 @@ impl BundleManifest {
                         file.name
                     )));
                 }
-                4 | 5 => validate_content_key(file, "catalog artifact")?,
+                4..=6 => validate_content_key(file, "catalog artifact")?,
                 _ => {}
             }
             if !offered.insert(file.name.as_str()) {
@@ -365,7 +383,8 @@ impl BundleManifest {
         }
 
         let required = self.required_files();
-        let include_motions = self.version.starts_with("catalog-bundle-v5-")
+        let include_motions = (self.version.starts_with("catalog-bundle-v5-")
+            || self.version.starts_with("catalog-bundle-v6-"))
             && set.contains(Dataset::StarsGaia.file_name());
         let plan = self
             .files
@@ -393,7 +412,9 @@ impl BundleManifest {
     }
 
     fn required_files(&self) -> &'static [&'static str] {
-        if self.version.starts_with("catalog-bundle-v5-") {
+        if self.version.starts_with("catalog-bundle-v6-") {
+            REQUIRED_V6_FILES
+        } else if self.version.starts_with("catalog-bundle-v5-") {
             REQUIRED_V5_FILES
         } else {
             REQUIRED_BUNDLE_FILES
@@ -559,6 +580,37 @@ fn validate_transport_key(transport: &ManifestTransport) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn v6_requires_the_compact_blind_index_and_pairs_motions_with_positions() {
+        let doc = BundleManifest {
+            version: "catalog-bundle-v6-test".into(),
+            files: REQUIRED_V6_FILES
+                .iter()
+                .map(|&name| {
+                    let hash = "1".repeat(64);
+                    ManifestFile {
+                        name: name.into(),
+                        bytes: 42,
+                        sha256: hash.clone(),
+                        key: Some(format!("artifacts/{hash}/{name}")),
+                    }
+                })
+                .collect(),
+        };
+        doc.validate().unwrap();
+        assert_eq!(
+            doc.plan(&CatalogSet::dataset(Dataset::StarsGaia))
+                .unwrap()
+                .len(),
+            2
+        );
+        let mut missing = doc;
+        missing
+            .files
+            .retain(|file| file.name != Dataset::BlindGaia17.file_name());
+        assert!(missing.validate().is_err());
+    }
+
     #[test]
     fn dr4_requires_the_new_files_and_pairs_solver_tiles_with_motions() {
         let mut manifest = BundleManifest {
