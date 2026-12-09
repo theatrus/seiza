@@ -2093,7 +2093,8 @@ Nearly everything else is worse than X44:
   268), but it leaves the brightest stars' dashes nearly whole: the 99.9th
   percentile over the sky along the tracks is 12.2 times the noise, X44's
   5.9.
-- **A shift on every validation bank.** Means on version 16:
+- **Worse validation, a little everywhere and a lot in a few windows.**
+  Means on version 16:
 
   | | X44 | X45 |
   |---|---|---|
@@ -2104,16 +2105,22 @@ Nearly everything else is worse than X44:
   | galaxy error | 2.26 | 2.81 |
   | stray galaxy light | 0.38 | 0.71 |
 
-  On version 13 the structure error goes from 0.95 to 1.05, the sky error
-  from 0.54 to 0.80 and the spikes error from 2.34 to 3.44. X45 is worse
-  than X44 in 107 of 128 version 16 windows on stars and in 110 on sky
-  (version 13: 113 and 111), so the shift is the whole model's, not a few
-  windows'. Only its medians of cores (0.028 against 0.033) and structure
-  (0.285 against 0.320) are better.
+  Most of the rise in the stars and cores means comes from a few windows
+  of wide stars (below); without the worst of them, the stars error is
+  0.69 for X44 and 0.82 for X45. Elsewhere the shift is small but broad:
+  X45 is worse than X44 in 107 of 128 version 16 windows on stars and in
+  110 on sky, by 3% and 6% at the median, and on version 13 in 113 and
+  111, by 4% and 10%. The means there rise further (sky 0.54 to 0.80,
+  spikes 2.34 to 3.44), again carried by a few windows. The medians of
+  cores (0.028 against 0.033) and of structure on version 16 (0.285
+  against 0.320) are better; structure on version 13 is worse at the
+  median (0.262 against 0.240).
 - **Bright stars kept where stars are wide.** In one version 16 window,
   from a multi-night stack with its own PSF field (FWHM 7.6 px, β 1.91),
   X45 leaves every bright star in the starless image, up to 2,433 times the
-  noise above the truth (X44 180).
+  noise above the truth (X44 180); its stars error there is 137 against
+  X44's 7.8. Two more windows of wide stars (seeing 6.6 px, and a PSF
+  field with β 2.32) go from 1.1 to 6.6 and from 0.8 to 2.5.
 - **A galaxy layer in tiles.** The galaxy layer has square-edged patches in
   that window and in a comet window. On the Ultracat galaxy's stack it takes
   nebula into the layer the same way: a fifth of the light within 32 px of
