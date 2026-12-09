@@ -18,6 +18,12 @@ pub struct FileCalibrationSession {
     pub bias: Option<PathBuf>,
     pub dark: Option<PathBuf>,
     pub flat: Option<PathBuf>,
+    /// Use the calibrated monochrome flat to subtract its smooth sky imprint
+    /// instead of dividing the light. The value is the electronic pedestal
+    /// remaining in each light, in ADU; use zero after bias or dark subtraction.
+    /// None selects ordinary flat division. The light keeps its pedestal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_flat_pedestal_adu: Option<f32>,
     pub dark_exposure_seconds: Option<f64>,
     /// PSF Guard's fitted-pedestal fallback: a calibrated/normalized flat
     /// plus a synthetic constant bias applied to the lights. Requires no
@@ -40,6 +46,17 @@ impl FileCalibrationSession {
             .is_some_and(|v| !v.is_finite() || v <= 0.0)
         {
             return Err(error("normalized full scale must be positive and finite"));
+        }
+        if let Some(level) = self.sky_flat_pedestal_adu
+            && (!level.is_finite()
+                || level < 0.0
+                || self.flat.is_none()
+                || self.pedestal.is_some()
+                || (level != 0.0 && (self.bias.is_some() || self.dark.is_some())))
+        {
+            return Err(error(
+                "sky flat requires a flat, a finite nonnegative residual pedestal (zero with bias/dark), and no fitted division pedestal",
+            ));
         }
         if self.pedestal.is_some_and(|v| !v.is_finite() || v < 0.0)
             || (self.pedestal.is_some()
@@ -101,11 +118,12 @@ impl FileCalibrationSession {
             masters.flat_dark_subtracted = metadata.calibration_state.dark_subtracted;
             return Ok(masters);
         }
-        CalibrationMasters::from_fits_paths(
-            self.bias.as_deref(),
-            self.dark.as_deref(),
-            self.flat.as_deref(),
+        CalibrationMasters::from_frames(
+            self.bias.as_ref().map(FitsFrame::open).transpose()?,
+            self.dark.as_ref().map(FitsFrame::open).transpose()?,
+            self.flat.as_ref().map(FitsFrame::open).transpose()?,
             self.dark_exposure_seconds,
+            self.sky_flat_pedestal_adu,
         )
     }
 

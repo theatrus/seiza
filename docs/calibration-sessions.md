@@ -55,3 +55,49 @@ plans also saved each file's device identity, still open and are checked by
 size and modification time. Old contexts without session metadata retain their
 existing behavior. An older reader refuses a context carrying the new metadata
 rather than silently discarding assignments.
+
+### Correcting detector illumination in a monochrome mosaic
+
+A session can use a compatible, calibrated same-filter master flat to subtract
+the sky imprint from lights whose own flat is missing. Set `flat` to that
+donor and `sky_flat_pedestal_adu` to the electronic pedestal still present
+in the light. Use zero with a master bias or dark. The pedestal is excluded
+from the sky estimate and remains in the image. Omit the option in sessions
+that use ordinary flat division. `pedestal` is a separate recipe for division
+and cannot be combined with the additive correction.
+
+Seiza takes the median positive response in 32 × 32 detector cells,
+normalizes those cells to their median and interpolates between them.
+For each light it measures the median sky on a 32-pixel grid after bias
+and dark subtraction, excludes the residual pedestal, and subtracts that
+level times the flat's fractional response. This runs before registration
+and normalization, in planning, live integration and file replay. The usual
+master/light matching rules apply. The donor must be monochrome and record
+calibration or normalization. A fully masked donor cell cannot constrain
+the model.
+
+For the command-line monolithic stack, put the following in `sessions.json`.
+Assignments index the sessions in the original positional light order, even
+when Seiza chooses another light as its reference. Master paths are relative
+to the working directory.
+
+```json
+{
+  "sessions": [
+    {"bias": "bias.fits", "flat": "green-flat.fits"},
+    {"flat": "green-flat.fits", "sky_flat_pedestal_adu": 300.0}
+  ],
+  "assignments": [0, 0, 1, 1]
+}
+```
+
+```sh
+seiza stack --reference expand --calibration-sessions sessions.json \
+  --reintegrate --match-mosaic-backgrounds -o mosaic.fits \
+  panel-a-1.fits panel-a-2.fits panel-b-1.fits panel-b-2.fits
+```
+
+The C session key is `skyFlatPedestalAdu`. Rust and Python use
+`sky_flat_pedestal_adu`. Normal flat division also corrects source throughput.
+The additive option preserves spatial variation in stellar flux inherited from
+the detector. [Heart, M31 and Sadr comparisons](benchmarks/heart-mosaic-background/native/README.md).

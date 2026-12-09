@@ -195,6 +195,8 @@ struct CalibrationMetadata {
     dark_bayer: Option<BayerMetadata>,
     flat_response: Option<ImageMetadata>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    sky_flat_pedestal_adu: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     flat_signature: Option<FrameSignature>,
     flat_bayer: Option<BayerMetadata>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -700,6 +702,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
             .transpose()
             .map_err(|message| context_read_error(path, message))?,
         flat_response,
+        sky_flat_pedestal_adu: metadata.calibration.sky_flat_pedestal_adu,
         flat_signature: metadata.calibration.flat_signature.clone(),
         flat_dark_subtracted: metadata.calibration.flat_dark_subtracted,
         flat_bayer: metadata
@@ -967,6 +970,7 @@ impl From<&CalibrationMasters> for CalibrationMetadata {
             dark_scaling_safe: calibration.dark_scaling_safe,
             dark_signature: calibration.dark_signature.clone(),
             dark_bayer: calibration.dark_bayer.map(BayerMetadata::from),
+            sky_flat_pedestal_adu: calibration.sky_flat_pedestal_adu,
             flat_response: calibration.flat_response.as_ref().map(ImageMetadata::from),
             flat_signature: calibration.flat_signature.clone(),
             flat_dark_subtracted: calibration.flat_dark_subtracted,
@@ -1286,6 +1290,18 @@ pub(crate) fn validate_calibration(
         ("dark signal", calibration.dark_signal.as_ref()),
         ("flat response", calibration.flat_response.as_ref()),
     ];
+    if let Some(level) = calibration.sky_flat_pedestal_adu
+        && (!level.is_finite()
+            || level < 0.0
+            || calibration.flat_bayer.is_some()
+            || calibration
+                .flat_response
+                .as_ref()
+                .is_none_or(|im| im.channels != 1)
+            || (level != 0.0 && (calibration.has_bias() || calibration.has_dark())))
+    {
+        return Err("invalid sky flat calibration in context".into());
+    }
     let mut calibration_dimensions = None;
     for (name, image) in images
         .into_iter()

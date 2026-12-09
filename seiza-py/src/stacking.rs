@@ -2170,7 +2170,8 @@ impl PyLiveStacker {
 
     /// Plan and integrate original files under immutable per-light calibration
     /// sessions. Records use snake_case with the complete native tolerances,
-    /// including light_rotation. Push all lights; assignments survive resume.
+    /// including light_rotation. Set sky_flat_pedestal_adu alongside flat for
+    /// additive monochrome sky correction. Push all lights; assignments survive resume.
     /// Pipelines use one active set in input order. Manual master/gate changes
     /// and anonymous pixels are refused. Source changes invalidate the plan.
     #[staticmethod]

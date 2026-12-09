@@ -7117,10 +7117,12 @@ void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
  Plan an empty expanded stack with per-light calibration sessions.
  `paths_json` is an array of original file paths, `assignments_json` an
  equally long array of session indices, and `sessions_json` an array of
- `{bias, dark, flat, darkExposureSeconds, pedestal, normalizedFullScale,
+ `{bias, dark, flat, darkExposureSeconds, pedestal, skyFlatPedestalAdu, normalizedFullScale,
  tolerances}` records (paths may
  be omitted/null). Tolerances use camelCase and include the lightRotation
- basis. Omitted tolerances use the complete native default gate.
+ basis. Omitted tolerances use the native defaults. Set skyFlatPedestalAdu with a calibrated mono flat to subtract
+ detector sky illumination. It is the residual pedestal, zero after bias
+ or dark subtraction. Omit it for normal flat division.
 
  Assignments apply automatically when pushing these files, including after
  context restore. Manual master/gate changes and anonymous pixel pushes

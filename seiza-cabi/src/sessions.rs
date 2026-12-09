@@ -4,10 +4,12 @@ use super::*;
 /// Plan an empty expanded stack with per-light calibration sessions.
 /// `paths_json` is an array of original file paths, `assignments_json` an
 /// equally long array of session indices, and `sessions_json` an array of
-/// `{bias, dark, flat, darkExposureSeconds, pedestal, normalizedFullScale,
+/// `{bias, dark, flat, darkExposureSeconds, pedestal, skyFlatPedestalAdu, normalizedFullScale,
 /// tolerances}` records (paths may
 /// be omitted/null). Tolerances use camelCase and include the lightRotation
-/// basis. Omitted tolerances use the complete native default gate.
+/// basis. Omitted tolerances use the native defaults. Set skyFlatPedestalAdu with a calibrated mono flat to subtract
+/// detector sky illumination. It is the residual pedestal, zero after bias
+/// or dark subtraction. Omit it for normal flat division.
 ///
 /// Assignments apply automatically when pushing these files, including after
 /// context restore. Manual master/gate changes and anonymous pixel pushes
@@ -311,7 +313,27 @@ mod tests {
     fn a_session_stack_on_a_shared_reference_opens_through_the_c_api() {
         let root = tempfile::tempdir().unwrap();
         let paths = crate::tests::overlapping_panels(root.path());
-        let sessions = recipes(root.path(), &paths, false);
+        let mut sessions = recipes(root.path(), &paths, false);
+        // The second panel has a bias and an independently supplied sky flat.
+        let donor = root.path().join("donor.fits");
+        let mut response = seiza_stacking::FitsFrame::open(&paths[1]).unwrap().image;
+        for row in response.data.chunks_exact_mut(response.width) {
+            for (x, sample) in row.iter_mut().enumerate() {
+                *sample = 0.8 + 0.4 * x as f32 / response.width as f32;
+            }
+        }
+        seiza_stacking::write_processed_image_fits_f32(
+            &donor,
+            &response,
+            &[],
+            &[seiza_fits::WriteHeaderCard::new(
+                "FLATNORM",
+                HeaderValue::Logical(true),
+            )],
+        )
+        .unwrap();
+        sessions[1]["flat"] = serde_json::json!(donor);
+        sessions[1]["skyFlatPedestalAdu"] = serde_json::json!(0.0);
         let reference = CString::new(paths[0].as_str()).unwrap();
         let paths_json = CString::new(serde_json::to_string(&paths).unwrap()).unwrap();
         let sessions_json = CString::new(serde_json::to_string(&sessions).unwrap()).unwrap();

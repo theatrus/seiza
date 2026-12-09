@@ -3,6 +3,7 @@
 These are ordinary dictionaries at runtime; validation remains in Seiza core.
 Optional fields use the core's documented defaults.
 """
+from pathlib import Path
 from typing import Any, Literal, Mapping, NotRequired, Required, Sequence, TypedDict
 
 CalibrationAssociation = Literal["automatic", "one_set"]
@@ -160,6 +161,16 @@ class CalibrationApplication(TypedDict):
     sample_lights: list[str]
     pedestal_hint: float | None
 
+class FileCalibrationSession(TypedDict, total=False):
+    bias: str | Path | None
+    dark: str | Path | None
+    flat: str | Path | None
+    dark_exposure_seconds: float | None
+    pedestal: float | None
+    sky_flat_pedestal_adu: float | None
+    normalized_full_scale: float | None
+    tolerances: CalibrationTolerances
+
 class CalibrationSessionRecord(TypedDict):
     key: str
     tolerances: CalibrationTolerances
@@ -294,6 +305,7 @@ _calibration_exports = [
     'CalibrationTolerances',
     'CalibrationMasterRecipe',
     'CalibrationApplication',
+    'FileCalibrationSession',
     'CalibrationSessionRecord',
     'FlatAttempt',
     'CalibrationFlatRetryDecision',

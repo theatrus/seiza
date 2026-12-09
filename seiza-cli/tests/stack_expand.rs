@@ -1892,3 +1892,66 @@ fn expansion_refuses_real_lights_of_another_target() {
         }
     }
 }
+
+#[test]
+fn session_manifest_keeps_each_lights_calibration_when_the_reference_is_selected() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut paths = panels(directory.path());
+    paths.reverse();
+    let flat = directory.path().join("sky-flat.fits");
+    let response =
+        seiza_stacking::LinearImage::new(WIDTH, HEIGHT, 1, vec![1.0; WIDTH * HEIGHT]).unwrap();
+    seiza_stacking::write_processed_image_fits_f32(
+        &flat,
+        &response,
+        &[],
+        &[WriteHeaderCard::new("FLATNORM", HeaderValue::Logical(true))],
+    )
+    .unwrap();
+    let manifest = directory.path().join("sessions.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "sessions":[{}, {"flat":flat,"sky_flat_pedestal_adu":0.0}],
+            "assignments":[0,1,0]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let report = directory.path().join("report.json");
+    let run = Command::new(env!("CARGO_BIN_EXE_seiza"))
+        .arg("stack")
+        .args(&paths)
+        .args([
+            "--no-gpu",
+            "--reference",
+            "expand",
+            "--reintegrate",
+            "--defects",
+            "off",
+            "--calibration-sessions",
+        ])
+        .arg(manifest)
+        .arg("--output")
+        .arg(directory.path().join("out.fits"))
+        .arg("--report")
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    let ctx = &document["post_stack"]["context"];
+    assert_eq!(document["accepted_frames"], 3);
+    for frame in ctx["frames"].as_array().unwrap() {
+        let recipe = &ctx["calibrations"][frame["calibration_index"].as_u64().unwrap() as usize];
+        assert_eq!(
+            recipe["sky_flat_pedestal_adu"].as_f64(),
+            (frame["source"].as_str() == paths[1].to_str()).then_some(0.0)
+        );
+    }
+}

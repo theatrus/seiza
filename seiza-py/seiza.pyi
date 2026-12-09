@@ -985,7 +985,7 @@ class LiveStacker:
     @staticmethod
     def open_fits_expanding_sessions(
         paths: Sequence[str | Path],
-        sessions: Sequence[Mapping[str, Any]],
+        sessions: Sequence[FileCalibrationSession],
         assignments: Sequence[int],
         *,
         options: StackOptions | None = None,
@@ -996,7 +996,7 @@ class LiveStacker:
     def open_fits_sessions_with_reference_image(
         reference_image: str | Path,
         paths: Sequence[str | Path],
-        sessions: Sequence[Mapping[str, Any]],
+        sessions: Sequence[FileCalibrationSession],
         assignments: Sequence[int],
         channel_reference: int,
         *,
@@ -3536,6 +3536,16 @@ class CalibrationApplication(TypedDict):
     pedestal: float | None
     sample_lights: list[str]
     pedestal_hint: float | None
+
+class FileCalibrationSession(TypedDict, total=False):
+    bias: str | Path | None
+    dark: str | Path | None
+    flat: str | Path | None
+    dark_exposure_seconds: float | None
+    pedestal: float | None
+    sky_flat_pedestal_adu: float | None
+    normalized_full_scale: float | None
+    tolerances: CalibrationTolerances
 
 class CalibrationSessionRecord(TypedDict):
     key: str

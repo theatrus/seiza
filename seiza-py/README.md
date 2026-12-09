@@ -2615,6 +2615,12 @@ for path in paths:
     stacker.push_fits(path)
 ```
 
+For a monochrome panel missing its own flat, use a compatible donor, for
+example `{"flat": "green-donor.fits", "sky_flat_pedestal_adu": 300.0}`.
+This subtracts the detector's smooth sky imprint and retains the raw pedestal.
+Use zero for an already bias/dark-subtracted sky level when the session has
+a bias or dark master. Omit the key for ordinary flat division.
+
 Each session supplies a complete gate; omitted values use native defaults.
 A fitted-pedestal recipe supplies `flat` (already normalized) and `pedestal`,
 without bias or dark. `normalized_full_scale=65535` rescales only images that

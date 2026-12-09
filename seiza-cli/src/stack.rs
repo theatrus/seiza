@@ -10,7 +10,8 @@ use seiza_stacking::{
     NormalizationMode, RegistrationOptions, RejectionMode, StackOptions,
 };
 use seiza_stacking::{Continue, PipelineOptions};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,6 +149,11 @@ pub(crate) struct StackArgs {
     /// rich (extra source-analysis pass and SHA-256 checksums). Reporting never changes pixels.
     #[arg(long, value_enum)]
     report_level: Option<ReportLevel>,
+    /// Per-light calibration on an expanded canvas. JSON with sessions and
+    /// zero-based assignments in positional light order. Master paths are
+    /// relative to the current directory. Use with --reference expand.
+    #[arg(long, conflicts_with_all = ["bias", "dark", "flat", "dark_exposure_seconds", "reference_image", "reference_canvas", "joint_canvas", "light_rotation", "allow_flat_gain_offset_mismatch", "allow_flat_telescope_mismatch"])]
+    calibration_sessions: Option<PathBuf>,
     /// Integrated master bias FITS or XISF
     #[arg(long)]
     bias: Option<PathBuf>,
@@ -332,8 +338,17 @@ pub(crate) struct StackArgs {
     comet: crate::comet::CometArgs,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionManifest {
+    sessions: Vec<seiza_stacking::FileCalibrationSession>,
+    assignments: Vec<usize>,
+}
+
 #[derive(Serialize)]
 struct CalibrationReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions_manifest: Option<FileIdentity>,
     bias: Option<FileIdentity>,
     dark: Option<FileIdentity>,
     flat: Option<FileIdentity>,
@@ -486,7 +501,8 @@ fn normalization_or_default(chosen: Option<NormalizationArg>, expand: bool) -> N
 }
 
 pub(crate) fn run(options: StackArgs) -> Result<()> {
-    let recorded_angles = options.light_rotation.unwrap_or_default().is_recorded();
+    let recorded_angles = options.calibration_sessions.is_none()
+        && options.light_rotation.unwrap_or_default().is_recorded();
     stack(options).map_err(|error| {
         let flat_rotation = error.chain().any(|cause| {
             matches!(
@@ -513,6 +529,10 @@ fn stack(options: StackArgs) -> Result<()> {
     }
     if options.select && matches!(options.weighting, WeightingArg::Equal) {
         anyhow::bail!("--select weights frames by their noise; use --weighting inverse-noise");
+    }
+    if options.calibration_sessions.is_some() && !matches!(options.reference, ReferenceArg::Expand)
+    {
+        anyhow::bail!("--calibration-sessions requires --reference expand");
     }
     let expand = matches!(options.reference, ReferenceArg::Expand)
         || options.reference_canvas.is_some()
@@ -607,6 +627,10 @@ fn stack(options: StackArgs) -> Result<()> {
         .map(|(index, path)| (format!("light frame {}", index + 1), path.as_path()))
         .collect::<Vec<_>>();
     for (role, path) in [
+        (
+            "calibration sessions",
+            options.calibration_sessions.as_deref(),
+        ),
         ("master bias", options.bias.as_deref()),
         ("master dark", options.dark.as_deref()),
         ("master flat", options.flat.as_deref()),
@@ -633,15 +657,41 @@ fn stack(options: StackArgs) -> Result<()> {
         })
         .transpose()?
         .unwrap_or_default();
-    for path in extra_channels.iter().flat_map(|group| {
-        group
-            .paths
-            .iter()
-            .chain(group.bias.iter())
-            .chain(group.dark.iter())
-            .chain(group.flat.iter())
-    }) {
-        let mut roles = vec![("joint canvas input".into(), path.as_path())];
+    let manifest = options
+        .calibration_sessions
+        .as_ref()
+        .map(|path| -> Result<SessionManifest> {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let manifest: SessionManifest =
+                serde_json::from_slice(&bytes).context("invalid calibration sessions manifest")?;
+            if manifest.assignments.len() != options.images.len()
+                || manifest
+                    .assignments
+                    .iter()
+                    .any(|&i| i >= manifest.sessions.len())
+            {
+                anyhow::bail!("provide one valid calibration session index per positional light");
+            }
+            Ok(manifest)
+        })
+        .transpose()?;
+    let session_masters = manifest
+        .iter()
+        .flat_map(|m| &m.sessions)
+        .flat_map(|s| s.bias.iter().chain(&s.dark).chain(&s.flat));
+    for path in extra_channels
+        .iter()
+        .flat_map(|group| {
+            group
+                .paths
+                .iter()
+                .chain(group.bias.iter())
+                .chain(group.dark.iter())
+                .chain(group.flat.iter())
+        })
+        .chain(session_masters)
+    {
+        let mut roles = vec![("canvas input".into(), path.as_path())];
         for (role, output) in [
             ("stack output", Some(&options.output)),
             ("preview output", options.preview.as_ref()),
@@ -717,6 +767,11 @@ fn stack(options: StackArgs) -> Result<()> {
         .as_ref()
         .map(|_| {
             Ok::<_, anyhow::Error>(CalibrationReport {
+                sessions_manifest: options
+                    .calibration_sessions
+                    .as_deref()
+                    .map(file_identity)
+                    .transpose()?,
                 bias: options.bias.as_deref().map(file_identity).transpose()?,
                 dark: options.dark.as_deref().map(file_identity).transpose()?,
                 flat: options.flat.as_deref().map(file_identity).transpose()?,
@@ -883,7 +938,10 @@ fn stack(options: StackArgs) -> Result<()> {
     // from the lights themselves, beneath which the sky moves.
     let mut defect_report = None;
     if options.defects == DefectsArg::On
-        || (options.defects == DefectsArg::Auto && !calibration.has_dark())
+        || (options.defects == DefectsArg::Auto
+            && manifest.as_ref().map_or(!calibration.has_dark(), |m| {
+                m.assignments.iter().any(|&i| m.sessions[i].dark.is_none())
+            }))
     {
         let map = seiza_stacking::detect_defects(
             &ordered,
@@ -1058,24 +1116,39 @@ fn stack(options: StackArgs) -> Result<()> {
             .with_context(initialize)?
     } else if expand {
         crate::interrupt::install();
-        seiza_stacking::LiveStacker::with_expanding_reference(
-            &ordered,
-            calibration,
-            stack_options,
-            maximum_samples,
-            |path, count, width, height| {
-                println!(
-                    "plan       {count}/{} connected, {width}x{height}: {}",
-                    ordered.len(),
-                    path.display()
-                );
-                if crate::interrupt::interrupted() {
-                    Continue::No
-                } else {
-                    Continue::Yes
-                }
-            },
-        )
+        let progress = |path: &std::path::Path, count, width, height| {
+            println!(
+                "plan       {count}/{} connected, {width}x{height}: {}",
+                ordered.len(),
+                path.display()
+            );
+            if crate::interrupt::interrupted() {
+                Continue::No
+            } else {
+                Continue::Yes
+            }
+        };
+        if let Some(manifest) = manifest {
+            // Reference selection can move the best light to the front.
+            let by_path: HashMap<_, _> = options.images.iter().zip(manifest.assignments).collect();
+            let assignments: Vec<_> = ordered.iter().map(|path| by_path[path]).collect();
+            seiza_stacking::LiveStacker::open_fits_expanding_sessions(
+                &ordered,
+                &manifest.sessions,
+                &assignments,
+                stack_options,
+                maximum_samples,
+                progress,
+            )
+        } else {
+            seiza_stacking::LiveStacker::with_expanding_reference(
+                &ordered,
+                calibration,
+                stack_options,
+                maximum_samples,
+                progress,
+            )
+        }
         .with_context(initialize)?
     } else if options.reference_image.is_some() {
         let (stacker, used) = seiza_stacking::LiveStacker::with_reference_image_candidates(

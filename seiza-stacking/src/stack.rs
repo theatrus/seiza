@@ -3096,6 +3096,10 @@ fn stack_configuration_fingerprint(
     hasher.update([u8::from(calibration.dark_scaling_safe)]);
     hash_optional_signature(&mut hasher, calibration.dark_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.dark_bayer);
+    if let Some(pedestal) = calibration.sky_flat_pedestal_adu {
+        hasher.update(b"sky-flat-pedestal-adu-v1\0");
+        hasher.update(pedestal.to_le_bytes());
+    }
     hash_optional_image(&mut hasher, calibration.flat_response.as_ref());
     hash_optional_signature(&mut hasher, calibration.flat_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.flat_bayer);
