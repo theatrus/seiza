@@ -16770,6 +16770,123 @@ mod tests {
     }
 
     #[test]
+    fn registered_drizzle_json_doubles_the_grid_and_needs_a_source_per_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let size = 32;
+        let (mut inputs, mut sources, mut mappings) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, (dx, dy)) in [(0, 0), (1, 2), (-2, 1), (2, -1)].into_iter().enumerate() {
+            let data = (0..size * size)
+                .map(|pixel| {
+                    let (x, y) = ((pixel % size) as i32 + dx, (pixel / size) as i32 + dy);
+                    100.0 + (x as f32 * 0.5).sin() + (y as f32 * 0.3).cos()
+                })
+                .collect();
+            let source = LinearImage::new(size, size, 1, data).unwrap();
+            let mapping = RegisteredFrameMapping::new(
+                size,
+                size,
+                seiza_stacking::SimilarityTransform {
+                    scale: 1.0,
+                    rotation_radians: 0.0,
+                    translation_x: dx as f64,
+                    translation_y: dy as f64,
+                },
+                seiza_stacking::NormalizationMap::identity(&source),
+            )
+            .unwrap();
+            let registered = mapping
+                .extract_region(
+                    &source,
+                    ReferenceRegion {
+                        x: 0,
+                        y: 0,
+                        width: size,
+                        height: size,
+                    },
+                )
+                .unwrap();
+            let write = |name: String, image: &LinearImage| {
+                let path = directory.path().join(name);
+                seiza_stacking::write_processed_image_fits_f32(&path, image, &[], &[]).unwrap();
+                path
+            };
+            inputs.push(write(format!("registered-{index}.fits"), &registered));
+            sources.push(write(format!("source-{index}.fits"), &source));
+            mappings.push(serde_json::to_value(&mapping).unwrap());
+        }
+        let request = CString::new(
+            json!({
+                "inputs": inputs,
+                "sources": sources,
+                "mappings": mappings,
+                "scale": 2,
+                "gpu": {"enabled": false},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (mut snapshot, mut report, mut error) =
+            (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let drizzled = unsafe {
+            seiza_stack_integrate_and_drizzle_registered_json(
+                request.as_ptr(),
+                ptr::null(),
+                None,
+                ptr::null_mut(),
+                &mut snapshot,
+                &mut report,
+                &mut error,
+            )
+        };
+        assert!(error.is_null());
+        assert!(!drizzled.is_null() && !snapshot.is_null() && !report.is_null());
+        let result = &unsafe { &*drizzled }.result;
+        assert_eq!(
+            (result.image.width, result.image.height, result.scale),
+            (64, 64, 2)
+        );
+        let integrated = &unsafe { &*snapshot }.snapshot.image;
+        assert_eq!((integrated.width, integrated.height), (32, 32));
+        // Surface brightness is kept away from the edges.
+        let centre = result.image.data[32 * 64 + 32];
+        assert!(
+            (centre - integrated.data[16 * 32 + 16]).abs() < 1.5,
+            "{centre}"
+        );
+        let frames: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(report) }.to_str().unwrap()).unwrap();
+        assert_eq!(frames["frames"].as_array().unwrap().len(), 4);
+        unsafe {
+            seiza_string_free(report);
+            seiza_stack_snapshot_free(snapshot);
+            seiza_drizzle_result_free(drizzled);
+        }
+
+        for request in [
+            json!({"inputs": inputs, "sources": sources[..3], "mappings": mappings}),
+            json!({"inputs": inputs, "sources": sources, "mappings": mappings,
+                   "mosaicPanels": [0, 0, 1, 1]}),
+        ] {
+            let request = CString::new(request.to_string()).unwrap();
+            let mut error = ptr::null_mut();
+            let drizzled = unsafe {
+                seiza_stack_integrate_and_drizzle_registered_json(
+                    request.as_ptr(),
+                    ptr::null(),
+                    None,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut error,
+                )
+            };
+            assert!(drizzled.is_null());
+            assert!(!error.is_null());
+            unsafe { seiza_string_free(error) };
+        }
+    }
+
+    #[test]
     fn registered_mosaic_json_matches_backgrounds_and_preserves_coverage() {
         let directory = tempfile::tempdir().unwrap();
         let mut inputs = Vec::new();
@@ -24283,6 +24400,203 @@ pub unsafe extern "C" fn seiza_stack_integrate_registered_json(
     })
     .map_or(ptr::null_mut(), |snapshot| {
         Box::into_raw(Box::new(snapshot))
+    })
+}
+
+/// Frames already calibrated, registered and normalized onto one grid, with
+/// each one's calibrated source and mapping for a drizzle.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegisteredDrizzleRequest {
+    inputs: Vec<String>,
+    sources: Vec<String>,
+    mappings: Vec<RegisteredFrameMapping>,
+    #[serde(default = "one")]
+    scale: u32,
+    #[serde(default)]
+    drop_shrink: Option<f32>,
+    #[serde(default)]
+    rejection: MasterRejectionRequest,
+    #[serde(default)]
+    minimum_sigma: Option<f32>,
+    #[serde(default)]
+    frame_weights: Option<Vec<Vec<f32>>>,
+    #[serde(default)]
+    scratch_directory: Option<String>,
+    #[serde(default)]
+    gpu: seiza_stacking::GpuOptions,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[unsafe(no_mangle)]
+/// [`seiza_stack_integrate_registered_json`], also drizzling every input
+/// onto a grid `scale` (1 to 4) times finer than the inputs', as
+/// [`seiza_live_stacker_reintegrate_drizzled`] does for a live stack: for a
+/// host that registers and calibrates frames itself.
+///
+/// `request_json` holds what [`seiza_stack_integrate_registered_json`]
+/// takes, apart from `mosaicPanels`, which a drizzle does not support, and
+/// for each input, in the same order, `sources`, the path of the same frame
+/// calibrated but neither debayered nor resampled, and `mappings`, the
+/// mapping from that source onto the inputs' grid, with the normalization
+/// the input was given, in the core's versioned form (a pushed frame's
+/// `diagnostics.mapping`, or [`seiza_live_stacker_reference_mapping_json`]
+/// for the reference). Optional `scale` is
+/// 1 by default, and optional `dropShrink`, each drop's side in source
+/// pixels, defaults to 0.9 for monochrome and 1.0 for Bayer sources. After
+/// the integration each source is read once more and its pixels, shrunk to
+/// drops, carried through its mapping and spread over the output pixels they
+/// overlap. A pixel whose registered sample the integration rejected is
+/// left out, and each is normalized and weighted as its sample was. A Bayer
+/// source drops each photosite into its own colour.
+///
+/// Returns the drizzled result, and stores the integration in
+/// `*snapshot_out` when that is non-null; free each with its own `_free`
+/// function. `report_out`, `cancel`, `progress` and `context` work as for
+/// [`seiza_stack_integrate_registered_json`]; pass 2's input indices are
+/// spread over the bands and the drizzle. The drizzle adds about eight
+/// bytes per output sample to the integration's memory, and a quarter of a
+/// byte per sample per input for the rejections it follows. On failure the
+/// result, snapshot and report are null and `error_out` says why.
+///
+/// # Safety
+/// As for [`seiza_stack_integrate_registered_json`]. When non-null,
+/// `snapshot_out` must point to writable storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_stack_integrate_and_drizzle_registered_json(
+    request_json: *const c_char,
+    cancel: *const SeizaCancelSignal,
+    progress: SeizaStackReintegrateProgressCallback,
+    context: *mut c_void,
+    snapshot_out: *mut *mut SeizaStackSnapshot,
+    report_out: *mut *mut c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaDrizzleResult {
+    clear_error(error_out);
+    clear_error(report_out);
+    if !snapshot_out.is_null() {
+        unsafe { *snapshot_out = ptr::null_mut() };
+    }
+    // Raw pointers are not UnwindSafe; the callback runs on this thread and
+    // the context's lifetime is the caller's promise.
+    let context = context as usize;
+    let snapshot_out = snapshot_out as usize;
+    let report_out = report_out as usize;
+    ffi_result(error_out, || {
+        let request: RegisteredDrizzleRequest = parse_request(request_json, "registered drizzle")?;
+        let count = request.inputs.len();
+        if request.sources.len() != count || request.mappings.len() != count {
+            return Err(format!(
+                "{count} inputs need as many sources and mappings, not {} and {}",
+                request.sources.len(),
+                request.mappings.len()
+            ));
+        }
+        let paths: Vec<PathBuf> = request.inputs.iter().map(PathBuf::from).collect();
+        let sources: Vec<PathBuf> = request.sources.iter().map(PathBuf::from).collect();
+        let mut options = seiza_stacking::BatchStackOptions {
+            rejection: MasterRejectionOptions {
+                low_sigma: request.rejection.low_sigma,
+                high_sigma: request.rejection.high_sigma,
+            },
+            cancel: unsafe { cancel.as_ref() }
+                .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
+            frame_weights: request.frame_weights,
+            scratch_directory: request.scratch_directory.map(PathBuf::from),
+            gpu: request.gpu,
+            ..seiza_stacking::BatchStackOptions::default()
+        };
+        if let Some(minimum_sigma) = request.minimum_sigma {
+            options.minimum_sigma = minimum_sigma;
+        }
+        let drizzle = seiza_stacking::DrizzleOptions {
+            scale: request.scale,
+            drop_shrink: request.drop_shrink,
+        };
+        let mut reference_headers = None;
+        let mut acquisitions = vec![seiza_stacking::Acquisition::default(); count];
+        let mappings = request.mappings;
+        let (mut result, mut drizzled) =
+            seiza_stacking::integrate_and_drizzle_registered_frames_banded(
+                count,
+                &options,
+                &drizzle,
+                |index| {
+                    let frame = FitsFrame::open(&paths[index])?;
+                    acquisitions[index] = frame.acquisition();
+                    if reference_headers.is_none() && index == 0 {
+                        reference_headers = Some(frame.headers);
+                    }
+                    Ok(frame.image)
+                },
+                |index| {
+                    let frame = FitsFrame::open(&sources[index])?;
+                    Ok(seiza_stacking::DrizzleSource {
+                        image: frame.image,
+                        layout: frame.bayer,
+                        mapping: mappings[index].clone(),
+                    })
+                },
+                |pass, index, count| {
+                    if let Some(callback) = progress {
+                        let pass = match pass {
+                            seiza_stacking::BatchStackPass::Estimate => 0,
+                            seiza_stacking::BatchStackPass::Refine => 1,
+                            seiza_stacking::BatchStackPass::Integrate => 2,
+                        };
+                        unsafe { callback(pass, index, count, context as *mut c_void) };
+                    }
+                },
+            )
+            .map_err(stacking_message)?;
+        result.snapshot.acquisition = seiza_stacking::Acquisition::combined(&acquisitions);
+        drizzled.acquisition = result.snapshot.acquisition.clone();
+        let report_out = report_out as *mut *mut c_char;
+        if !report_out.is_null() {
+            let report = RegisteredIntegrationResponse {
+                schema_version: 1,
+                frames: request
+                    .inputs
+                    .iter()
+                    .zip(&result.frames)
+                    .map(|(path, frame)| RegisteredFrameResponse {
+                        path: path.clone(),
+                        finite_samples: frame.finite_samples,
+                        integrated_samples: frame.integrated_samples,
+                    })
+                    .collect(),
+            };
+            let report = owned_json(&report)?;
+            unsafe { *report_out = report };
+        }
+        let reference_headers = reference_headers.unwrap_or_default();
+        let mut protected = paths.clone();
+        protected.extend(sources);
+        let drizzled = SeizaDrizzleResult {
+            final_samples: Some(result.frames.clone()),
+            result: drizzled,
+            accepted_frames: result.snapshot.accepted_frames,
+            rejected_frames: result.snapshot.rejected_frames,
+            reference_headers: reference_headers.clone(),
+            input_paths: protected.clone(),
+        };
+        let snapshot_out = snapshot_out as *mut *mut SeizaStackSnapshot;
+        if !snapshot_out.is_null() {
+            let snapshot = SeizaStackSnapshot {
+                final_samples: Some(result.frames),
+                snapshot: result.snapshot,
+                reference_headers,
+                input_paths: protected,
+            };
+            unsafe { *snapshot_out = Box::into_raw(Box::new(snapshot)) };
+        }
+        Ok(drizzled)
+    })
+    .map_or(ptr::null_mut(), |drizzled| {
+        Box::into_raw(Box::new(drizzled))
     })
 }
 

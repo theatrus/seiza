@@ -160,6 +160,15 @@ loader receives `BatchStackPass` and the frame index and runs on each pass.
 Both give the same result to the bit. `BatchStackResult` includes the final mean, variance,
 coverage, rejection maps, and per-frame finite/integrated sample counts.
 
+`integrate_and_drizzle_registered_frames_banded` follows the same integration
+with a drizzle, as `LiveStacker::reintegrate_drizzled` follows its replay. A
+second loader returns each frame's calibrated source, neither debayered nor
+resampled, as a `DrizzleSource` with the mapping and normalization its
+registered image was made with. Each source is read once after the
+integration and its pixels are dropped onto a grid `DrizzleOptions::scale`
+times finer, leaving out those the integration rejected and weighting each
+as `BatchStackOptions::frame_weights` does. It refuses mosaic panels.
+
 The estimator uses leave-one-out sigma clipping rather than comparing a
 transient to statistics that include its own pixels. It removes sufficiently
 strong isolated early or late trails at three or more finite observations;

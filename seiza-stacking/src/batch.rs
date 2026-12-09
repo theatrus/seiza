@@ -233,18 +233,72 @@ pub fn integrate_registered_frames_banded(
     mut load: impl FnMut(usize) -> Result<LinearImage>,
     mut progress: impl FnMut(BatchStackPass, usize, usize),
 ) -> Result<BatchStackResult> {
+    integrate_registered_frames_banded_with(frame_count, options, &mut load, &mut progress, false)
+        .map(|banded| banded.result)
+}
+
+/// What [`integrate_registered_frames_banded_with`] integrated.
+pub(crate) struct BandedIntegration {
+    pub(crate) result: BatchStackResult,
+    /// Each frame's sample fates, when they were recorded.
+    pub(crate) fates: Option<Vec<PackedFates>>,
+    /// The bands the frames were read in, or `None` when they were
+    /// integrated whole.
+    pub(crate) bands: Option<usize>,
+}
+
+/// [`integrate_registered_frames_banded`], also recording each frame's
+/// sample fates for a drizzle when `drizzle` is set. Banded progress is then
+/// spread over the bands and as many units again as there are frames, which
+/// the drizzle reports as it takes each frame.
+pub(crate) fn integrate_registered_frames_banded_with(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    load: &mut dyn FnMut(usize) -> Result<LinearImage>,
+    progress: &mut dyn FnMut(BatchStackPass, usize, usize),
+    drizzle: bool,
+) -> Result<BandedIntegration> {
     validate_options(frame_count, options)?;
     let whole = |load: &mut dyn FnMut(usize) -> Result<LinearImage>,
                  progress: &mut dyn FnMut(BatchStackPass, usize, usize)| {
-        integrate_registered_frames(frame_count, options, |pass, index| {
-            progress(pass, index, frame_count);
-            load(index)
+        let mut fates = drizzle.then(|| vec![None; frame_count]);
+        let mut observe = |index: usize, frame: PackedFates| {
+            if let Some(fates) = fates.as_mut() {
+                fates[index] = Some(frame);
+            }
+            Ok(())
+        };
+        let result = integrate_registered_frames_observed(
+            frame_count,
+            options,
+            |pass, index| {
+                progress(pass, index, frame_count);
+                load(index)
+            },
+            drizzle.then_some(&mut observe as _),
+        )?;
+        let fates = fates
+            .map(|fates| {
+                fates
+                    .into_iter()
+                    .map(|frame| {
+                        frame.ok_or_else(|| {
+                            Error::Stack("a frame's rejections were never recorded".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        Ok(BandedIntegration {
+            result,
+            fates,
+            bands: None,
         })
     };
     let Some(mut frames) =
         crate::replay::LoadedFrames::new(options.scratch_directory.as_deref(), frame_count)?
     else {
-        return whole(&mut load, &mut progress);
+        return whole(load, progress);
     };
     let mut shape = None;
     let mut mosaic = None;
@@ -263,7 +317,7 @@ pub fn integrate_registered_frames_banded(
         }
         if !frames.keep(index, &image)? {
             drop((image, frames));
-            return whole(&mut load, &mut progress);
+            return whole(load, progress);
         }
     }
     let shape = shape.expect("a batch has at least one frame");
@@ -272,22 +326,31 @@ pub fn integrate_registered_frames_banded(
         source: &frames,
         corrections: corrections.as_ref(),
     };
+    let drizzle_units = if drizzle { frame_count } else { 0 };
     let mut reported = 0;
-    let (result, _) = integrate_bands(
+    let mut counted = 0;
+    let (result, fates) = integrate_bands(
         shape,
         frame_count,
         options,
         &source,
-        false,
+        drizzle,
         &mut |band, bands| {
-            let until = ((band + 1) * frame_count).div_ceil(bands).min(frame_count);
+            counted = bands;
+            let until = ((band + 1) * frame_count)
+                .div_ceil(bands + drizzle_units)
+                .min(frame_count);
             while reported < until {
                 progress(BatchStackPass::Integrate, reported, frame_count);
                 reported += 1;
             }
         },
     )?;
-    Ok(result)
+    Ok(BandedIntegration {
+        result,
+        fates,
+        bands: Some(counted),
+    })
 }
 
 /// [`integrate_bands`], first matching the backgrounds of the panels

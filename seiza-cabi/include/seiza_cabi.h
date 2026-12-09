@@ -4610,6 +4610,49 @@ SeizaStackSnapshot *seiza_stack_integrate_registered_json(const char *request_js
                                                           char **error_out);
 
 /*
+ [`seiza_stack_integrate_registered_json`], also drizzling every input
+ onto a grid `scale` (1 to 4) times finer than the inputs', as
+ [`seiza_live_stacker_reintegrate_drizzled`] does for a live stack: for a
+ host that registers and calibrates frames itself.
+
+ `request_json` holds what [`seiza_stack_integrate_registered_json`]
+ takes, apart from `mosaicPanels`, which a drizzle does not support, and
+ for each input, in the same order, `sources`, the path of the same frame
+ calibrated but neither debayered nor resampled, and `mappings`, the
+ mapping from that source onto the inputs' grid, with the normalization
+ the input was given, in the core's versioned form (a pushed frame's
+ `diagnostics.mapping`, or [`seiza_live_stacker_reference_mapping_json`]
+ for the reference). Optional `scale` is
+ 1 by default, and optional `dropShrink`, each drop's side in source
+ pixels, defaults to 0.9 for monochrome and 1.0 for Bayer sources. After
+ the integration each source is read once more and its pixels, shrunk to
+ drops, carried through its mapping and spread over the output pixels they
+ overlap. A pixel whose registered sample the integration rejected is
+ left out, and each is normalized and weighted as its sample was. A Bayer
+ source drops each photosite into its own colour.
+
+ Returns the drizzled result, and stores the integration in
+ `*snapshot_out` when that is non-null; free each with its own `_free`
+ function. `report_out`, `cancel`, `progress` and `context` work as for
+ [`seiza_stack_integrate_registered_json`]; pass 2's input indices are
+ spread over the bands and the drizzle. The drizzle adds about eight
+ bytes per output sample to the integration's memory, and a quarter of a
+ byte per sample per input for the rejections it follows. On failure the
+ result, snapshot and report are null and `error_out` says why.
+
+ # Safety
+ As for [`seiza_stack_integrate_registered_json`]. When non-null,
+ `snapshot_out` must point to writable storage for one pointer.
+ */
+SeizaDrizzleResult *seiza_stack_integrate_and_drizzle_registered_json(const char *request_json,
+                                                                      const SeizaCancelSignal *cancel,
+                                                                      SeizaStackReintegrateProgressCallback progress,
+                                                                      void *context,
+                                                                      SeizaStackSnapshot **snapshot_out,
+                                                                      char **report_out,
+                                                                      char **error_out);
+
+/*
  Choose one background surface for the channels of one image that were
  fitted one at a time.
 
