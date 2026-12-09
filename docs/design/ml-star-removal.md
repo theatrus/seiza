@@ -2151,6 +2151,88 @@ X46 shares X45's faults, the bank did. If it has X44's few faults, apart
 from the bright stars, the spread between two runs of one recipe is this
 large.
 
+#### Twenty-sixth run: X46, X45 with seed 1 (2026-12-09)
+
+X46 is X45 with seed 1, nothing else changed. The seed also draws the
+validation windows used during training, so its final 0.275 (against a
+baseline of 1.060 on those draws) cannot be set beside X45's 0.132. On all
+128 version 16 validation windows, the medians:
+
+| | X44 | X45 | X46 |
+|---|---|---|---|
+| stars error | 0.447 | 0.459 | 0.485 |
+| sky error | 0.083 | 0.088 | 0.106 |
+| cores | 0.033 | 0.028 | 0.013 |
+| structure error | 0.320 | 0.285 | 0.236 |
+| galaxies kept | 0.980 | 0.968 | 0.919 |
+| galaxy error | 1.43 | 1.56 | 1.96 |
+| stray galaxy light | 0.016 | 0.020 | 0.059 |
+
+Two runs of one recipe differ as much as successive banks did. The mean
+structure error on the version 13 windows is 1.05 for X45 and 0.88 for
+X46; from X41 to X42 to X44 it went 0.60, 0.78, 0.95. So the structure
+those runs seemed to lose is within the spread of one recipe, and a single
+run with one thing changed, as planned for X47 to X50, cannot show an
+effect of that size. X47 was stopped six minutes in, and the rest of that
+plan with it.
+
+Some of X45's faults are its seed's. X46 does not share them:
+
+- **Wide stars.** In the window of wide stars X45 left whole (2,433 times
+  the noise above the truth), X46 leaves at most 91 (X44 180).
+- **Comet dashes.** On the Lemmon red stack the 99.9th percentile along
+  the star tracks is 5.6 times the noise (X45 12.2, X44 5.9).
+- **Compact galaxies.** IC 4277, IC 4021 and IC 4011 keep 98 to 100% of
+  their light (X45 70 to 74%).
+- **The Coma pair's core.** Within 32 px of (1808, 1008) X46's starless
+  image keeps 505,000 of the input's 652,000 noise-pixels above the sky
+  (X44 555,000, X45 146,000). The compact source at (4112, 2256) keeps 91%
+  (X45 40%).
+
+Others follow the bank: both version 16 runs have them, and X44 does not.
+
+- **The Ultracat galaxy's bright stars are taken.** Through the runtime X46
+  leaves 8 to 24 times the noise at six of the seven stars in the table
+  above, and 77 at (5742, 4285) (X45 3 to 7, and 223).
+- **The galaxy layer takes nebula, sky and comet.** X46 takes much more
+  than X45. Within 32 px of (6992, 688) on the Ultracat galaxy's stack its
+  galaxy layer holds two thirds of the light (X45 a fifth, X44 0.3%), and
+  at (7312, 1168) nine tenths (X45 2%). On another Ultracat stack it cuts a
+  nebula arc at (5840, 3344) out of the starless image. The starless image
+  has holes where the layer took the nebula. With the galaxies kept, the
+  default, the sum is whole; a separate `galaxies` output would carry
+  nebula in blotches. In the validation windows the layer holds a comet's
+  coma, with dark dashes where the stars crossed it, and in another the sky
+  with holes at the stars.
+- **Bright star cores survive sharpening.** On the sharpened Coma stack the
+  two brightest stars' cores are left at 71 and 206 times the noise (X45
+  128 and 22, X44 9.6 and 12). On the sharpened Ultracat galaxy's stack,
+  71 of the 8 px blocks along bright ridges hold over 300 noise-pixels,
+  and 8 over 1,000 (X45 21 and 6, X44 4 and none).
+
+And some are X46's own:
+
+- **The comet is dimmed.** X46 keeps 82% of the comet's light within 60 px
+  of the nucleus and 85% within 200 px, and the nucleus peaks at 223 times
+  the noise where the stack's peaks at 268 (X44 99% and 97%, X45 98% and
+  94%).
+- **An edge-on galaxy loses a fifth.** NGC 4738 in the Coma Cluster (37 by
+  5 px) keeps 79% of its light; every other run kept 99% or more.
+- **Light added.** On the Ultracat galaxy's stack the stars output falls
+  below −10 times the noise in six blocks, 433 noise-pixels in all (X45 62,
+  X44 31).
+
+So bank 16 fixes the bright stars it was cut for, but in both of its runs
+the galaxy layer takes light that is not a galaxy's, and bright cores
+survive sharpening. Bank 16 dims the made galaxies so that none is as sharp
+as a star, which leaves the galaxy layer only faint, diffuse targets, much
+like nebula; but X45 and X46 also changed the sharpened bank, from version
+13 to version 16 (trailed and comet windows), so either could be the
+cause. X51 is X44's recipe and banks with seed 1. With X44 it gives two
+runs on each bank, and shows which of X44's traits (the Ultracat galaxy's
+bright stars kept, the comet kept whole, a clean galaxy layer) belong to
+its banks.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
