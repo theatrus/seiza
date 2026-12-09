@@ -120,7 +120,8 @@ pub use continuum::{
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
 pub use defects::{DefectDetectionOptions, DefectMap, detect_defects};
 pub use drizzle::{
-    DrizzleOptions, DrizzleResult, DrizzleSource, integrate_and_drizzle_registered_frames_banded,
+    BAYER_DROP_SHRINK, DrizzleOptions, DrizzleResult, DrizzleSource, MAX_DRIZZLE_SCALE,
+    MONOCHROME_DROP_SHRINK, integrate_and_drizzle_registered_frames_banded,
 };
 pub use emission::{
     EmissionBlendLine, EmissionBlendOptions, EmissionNegativePolicy, add_rgb_contribution,

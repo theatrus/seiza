@@ -119,6 +119,23 @@
 #define SEIZA_SNR_MAX_CHANNELS 3
 
 /*
+ The largest drizzle `scale` a request accepts.
+ */
+#define SEIZA_DRIZZLE_MAX_SCALE 4
+
+/*
+ The drop size a drizzle gives a monochrome frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_MONOCHROME_DROP_SHRINK 0.9
+
+/*
+ The drop size a drizzle gives a Bayer frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_BAYER_DROP_SHRINK 1.0
+
+/*
  Which numeric fields of a [`SeizaFrameSignature`] were actually recorded.
 
  A cleared bit means "not recorded", which is not the same as zero: a camera

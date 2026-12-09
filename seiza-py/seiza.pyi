@@ -33,6 +33,12 @@ STRETCH_OUTPUT_VERSION: str
 """The ``seiza-stretch`` crate version, not the Seiza release, whose stretch
 output this build reproduces. Key cached stretched images on it; it moves only
 when that output changes."""
+DRIZZLE_MAX_SCALE: int
+"""The largest drizzle ``scale`` the drizzle calls accept."""
+DRIZZLE_MONOCHROME_DROP_SHRINK: float
+"""The drop size a drizzle gives a monochrome frame without ``drop_shrink``."""
+DRIZZLE_BAYER_DROP_SHRINK: float
+"""The drop size a drizzle gives a Bayer frame without ``drop_shrink``."""
 EXTERNAL_EXCHANGE_VERSION: int
 """The version of the map that puts an image on the 0 to 1 external tools work
 on and takes their result back (``rc_astro_process_image``,

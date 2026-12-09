@@ -16770,6 +16770,19 @@ mod tests {
     }
 
     #[test]
+    fn the_drizzle_constants_are_seizas() {
+        assert_eq!(SEIZA_DRIZZLE_MAX_SCALE, seiza_stacking::MAX_DRIZZLE_SCALE);
+        assert_eq!(
+            SEIZA_DRIZZLE_MONOCHROME_DROP_SHRINK,
+            seiza_stacking::MONOCHROME_DROP_SHRINK
+        );
+        assert_eq!(
+            SEIZA_DRIZZLE_BAYER_DROP_SHRINK,
+            seiza_stacking::BAYER_DROP_SHRINK
+        );
+    }
+
+    #[test]
     fn registered_drizzle_json_doubles_the_grid_and_needs_a_source_per_input() {
         let directory = tempfile::tempdir().unwrap();
         let size = 32;
@@ -21076,6 +21089,15 @@ pub unsafe extern "C" fn seiza_calibration_build_master_json(
 
 /// The most channels a measurement reports separately: mono or debayered RGB.
 pub const SEIZA_SNR_MAX_CHANNELS: usize = 3;
+
+/// The largest drizzle `scale` a request accepts.
+pub const SEIZA_DRIZZLE_MAX_SCALE: u32 = 4;
+/// The drop size a drizzle gives a monochrome frame when the request has no
+/// `dropShrink`.
+pub const SEIZA_DRIZZLE_MONOCHROME_DROP_SHRINK: f32 = 0.9;
+/// The drop size a drizzle gives a Bayer frame when the request has no
+/// `dropShrink`.
+pub const SEIZA_DRIZZLE_BAYER_DROP_SHRINK: f32 = 1.0;
 
 /// One reading of an accumulator, in the stack's own units. Only ratios
 /// between readings of the same stack mean anything.

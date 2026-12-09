@@ -21,17 +21,30 @@ use crate::registration::PolynomialWarp;
 use crate::{Error, LinearImage, NormalizationMap, RegisteredFrameMapping, Result};
 use rayon::prelude::*;
 
+/// The largest [`DrizzleOptions::scale`].
+pub const MAX_DRIZZLE_SCALE: u32 = 4;
+
+/// The drop size [`DrizzleOptions::drop_shrink`] `None` gives a monochrome
+/// frame: WBPP's.
+pub const MONOCHROME_DROP_SHRINK: f32 = 0.9;
+
+/// The drop size [`DrizzleOptions::drop_shrink`] `None` gives a Bayer
+/// frame: WBPP's. Its photosites of one colour already leave gaps between
+/// them, so its drops are not shrunk.
+pub const BAYER_DROP_SHRINK: f32 = 1.0;
+
 /// Drizzle output scale and drop size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrizzleOptions {
     /// Output pixels per reference pixel along each axis: 1 keeps the
-    /// reference grid, 2 doubles its resolution. At most 4.
+    /// reference grid, 2 doubles its resolution. At most
+    /// [`MAX_DRIZZLE_SCALE`].
     pub scale: u32,
     /// Drop side as a fraction of a source pixel, in `(0, 1]`. Smaller drops
     /// keep more resolution and need more frames, with more dithering, to
-    /// cover every output pixel. `None` uses WBPP's defaults: 0.9 for a
-    /// monochrome frame and 1.0 for a Bayer frame, whose photosites of one
-    /// colour already leave gaps between them.
+    /// cover every output pixel. `None` uses WBPP's defaults:
+    /// [`MONOCHROME_DROP_SHRINK`] for a monochrome frame and
+    /// [`BAYER_DROP_SHRINK`] for a Bayer frame.
     pub drop_shrink: Option<f32>,
 }
 
@@ -48,8 +61,10 @@ impl Default for DrizzleOptions {
 impl DrizzleOptions {
     /// Check the scale and drop size.
     pub fn validate(&self) -> Result<()> {
-        if !(1..=4).contains(&self.scale) {
-            return Err(Error::Stack("drizzle scale must be 1 to 4".into()));
+        if !(1..=MAX_DRIZZLE_SCALE).contains(&self.scale) {
+            return Err(Error::Stack(format!(
+                "drizzle scale must be 1 to {MAX_DRIZZLE_SCALE}"
+            )));
         }
         if let Some(shrink) = self.drop_shrink
             && !(shrink.is_finite() && shrink > 0.0 && shrink <= 1.0)
@@ -303,7 +318,11 @@ impl DrizzleAccumulator {
                 let shrink = self
                     .options
                     .drop_shrink
-                    .unwrap_or(if frame.layout.is_some() { 1.0 } else { 0.9 });
+                    .unwrap_or(if frame.layout.is_some() {
+                        BAYER_DROP_SHRINK
+                    } else {
+                        MONOCHROME_DROP_SHRINK
+                    });
                 Ok((
                     ForwardMap::new(
                         frame.mapping,
