@@ -2197,13 +2197,13 @@ Others follow the bank: both version 16 runs have them, and X44 does not.
 - **The galaxy layer takes nebula, sky and comet.** X46 takes much more
   than X45. Within 32 px of (6992, 688) on the Ultracat galaxy's stack its
   galaxy layer holds two thirds of the light (X45 a fifth, X44 0.3%), and
-  at (7312, 1168) nine tenths (X45 2%). On another Ultracat stack it cuts a
-  nebula arc at (5840, 3344) out of the starless image. The starless image
-  has holes where the layer took the nebula. With the galaxies kept, the
-  default, the sum is whole; a separate `galaxies` output would carry
-  nebula in blotches. In the validation windows the layer holds a comet's
-  coma, with dark dashes where the stars crossed it, and in another the sky
-  with holes at the stars.
+  at (7312, 1168) nine tenths (X45 2%). Worse, the starless image itself,
+  galaxies kept, has holes there: X46 takes a fifth of the nebula's light
+  at (7312, 1168) and a seventh at (6992, 688) out with the stars (X45 a
+  twentieth and a tenth, X44 under 1%), and on another Ultracat stack all of a
+  nebula arc's at (5840, 3344). In the validation windows the layer holds a
+  comet's coma, with dark dashes where the stars crossed it, and in another
+  the sky with holes at the stars.
 - **Bright star cores survive sharpening.** On the sharpened Coma stack the
   two brightest stars' cores are left at 71 and 206 times the noise (X45
   128 and 22, X44 9.6 and 12). On the sharpened Ultracat galaxy's stack,
