@@ -227,7 +227,15 @@ fn main(
                 let next_weight = weight_sum + w;
                 let weighted_delta = (value - mean) * w;
                 let next_mean = mean + weighted_delta / next_weight;
-                m2 = m2 + weighted_delta * (value - next_mean);
+                if (params.cell > 0u) {
+                    // A tiny rim weight followed by a full weight can round
+                    // next_mean to value. Use the pre-update difference for
+                    // the equivalent central moment in single precision.
+                    let delta = value - mean;
+                    m2 += (weight_sum / next_weight) * weighted_delta * delta;
+                } else {
+                    m2 += weighted_delta * (value - next_mean);
+                }
                 mean = next_mean;
                 weight_sum = next_weight;
             } else {
