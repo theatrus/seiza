@@ -2025,7 +2025,7 @@ sharpening tool, the light dug below the input. Two things stay or grow:
   568 against 130), and the limit on added light now holds in five 8 px
   blocks (969 noise-pixels in all, to 47 times the noise beside a star at
   (9530, 6290)), where it held in none for X42. After the sharpening tool,
-  the two brightest stars of the IC 1396 stack leave cores of 9 and 10 times
+  the two brightest stars of the Coma stack leave cores of 9 and 10 times
   the noise, where X42 left 0.3 and 960.
 
 So X44 is the run for comet stacks, and on plain stacks it trades a little
@@ -2061,6 +2061,88 @@ thing changed:
 
 Each is measured on the version 16, 15, 14 and 13 validation windows, as
 X45 is.
+
+#### Twenty-fifth run: X45 on bank 16 (2026-12-09)
+
+X45 ended at 0.132 on validation against the baseline's 0.411, with no
+restore. Version 16's validation windows are version 15's draws with only
+the made galaxies dimmed; X44 ended at 0.120 on version 15.
+
+Bank 16 did what it was cut for. Through the runtime on the Ultracat
+galaxy's stack, the light left at the seven bright stars X42 and X44 kept:
+
+| star | X42 | X44 | X45 |
+|---|---|---|---|
+| (8650, 5682) | 11 | 91 | 6 |
+| (9397, 5476) | 13 | 36 | 4 |
+| (9290, 5554) | 151 | 206 | 7 |
+| (9406, 4844) | 48 | 312 | 3 |
+| (9197, 6319) | 130 | 435 | 4 |
+| (9115, 5453) | 9 | 10 | 4 |
+| (5742, 4285) | 967 | 1,324 | 223 |
+
+The light it adds there (the stars output below −10 times the noise) is
+62 noise-pixels, on runtime inputs rebuilt on 2026-12-08 where X44's is 31
+(969 on the inputs above), and none on the other two Ultracat stacks.
+
+Nearly everything else is worse than X44:
+
+- **Star dashes on the comet stack.** On the Lemmon red stack X45 keeps the
+  comet (98% of its light within 60 px of the nucleus and 94% within
+  200 px, X44 99% and 97%; the nucleus 266 times the noise, the stack's
+  268), but it leaves the brightest stars' dashes nearly whole: the 99.9th
+  percentile over the sky along the tracks is 12.2 times the noise, X44's
+  5.9.
+- **A shift on every validation bank.** Means on version 16:
+
+  | | X44 | X45 |
+  |---|---|---|
+  | stars error | 0.75 | 1.88 |
+  | cores | 0.50 | 1.97 |
+  | sky error | 0.63 | 0.74 |
+  | structure error | 1.01 | 1.12 |
+  | galaxy error | 2.26 | 2.81 |
+  | stray galaxy light | 0.38 | 0.71 |
+
+  On version 13 the structure error goes from 0.95 to 1.05, the sky error
+  from 0.54 to 0.80 and the spikes error from 2.34 to 3.44. X45 is worse
+  than X44 in 107 of 128 version 16 windows on stars and in 110 on sky
+  (version 13: 113 and 111), so the shift is the whole model's, not a few
+  windows'. Only its medians of cores (0.028 against 0.033) and structure
+  (0.285 against 0.320) are better.
+- **Bright stars kept where stars are wide.** In one version 16 window,
+  from a multi-night stack with its own PSF field (FWHM 7.6 px, β 1.91),
+  X45 leaves every bright star in the starless image, up to 2,433 times the
+  noise above the truth (X44 180).
+- **A galaxy layer in tiles.** The galaxy layer has square-edged patches in
+  that window and in a comet window. On the Ultracat galaxy's stack it takes
+  nebula into the layer the same way: a fifth of the light within 32 px of
+  (6992, 688), where X44's layer holds 0.3%.
+
+The whole-image sheets add two more:
+
+- **Compact galaxies taken.** IC 4277 on the M51 field (62 by 7 px), and
+  IC 4021 and IC 4011 in the Coma Cluster (8 px), keep 70 to 74% of their
+  light; every earlier run kept 96% or more. The Coma galaxy pair's
+  unlisted saturated core at (1808, 1008) is taken as X41 took it: 65,500
+  noise-pixels of unlisted light, against X44's 10,600 and X38's 33. A
+  compact unlisted source at (4112, 2256), which every earlier run kept,
+  loses 60% (2,800 noise-pixels, X44 105).
+- **Bright star cores left after sharpening.** On the Coma stack after the
+  sharpening tool, the brightest star's core is left at 128 times the noise
+  (X44 9.6). On the Ultracat galaxy's stack, six 8 px blocks of bright
+  ridge hold over 1,000 noise-pixels each (X44 none).
+
+The rest is level with X44: on the C925 galaxy field the unlisted light is
+1.05% of all the light taken (X44 1.00%), and the far halos and the other
+galaxies are unchanged.
+
+So X45 takes the bright stars X44 kept, but it is not the more careful
+model. It takes compact galaxies too, and keeps stars elsewhere. X46 is
+X45 with seed 1, and it shows whether bank 16 or the seed did this. If
+X46 shares X45's faults, the bank did. If it has X44's few faults, apart
+from the bright stars, the spread between two runs of one recipe is this
+large.
 
 ## Runtime
 
