@@ -2506,3 +2506,60 @@ def test_match_linear_masks_and_refuses() -> None:
         seiza.match_linear(image[:8, :8].copy(), reference[:8, :8].copy())
     with pytest.raises(seiza.StackError, match="too little signal"):
         seiza.match_linear(_master(1.0, 0.0, 1.0, 5), _master(1.0, 0.0, 1.0, 6))
+
+
+def test_detector_sky_flat_preserves_pedestal_in_expanded_replay(tmp_path):
+    paths = overlapping_panels(tmp_path)
+    y, x = np.indices(fits.getdata(paths[0]).shape)
+    response = (1.0 - 0.3 * ((x - 96) / 96)**2 - 0.15 * ((y - 80) / 80)**2).astype(np.float32)
+    flat = tmp_path / "donor.fits"
+    fits.writeto(flat, response, fits.Header({"FLATNORM": True}))
+    for path in paths:
+        data = fits.getdata(path, memmap=False)
+        fits.writeto(path, 300 + data * response, overwrite=True)
+    options = seiza.StackOptions(normalization="none", rejection="none", minimum_overlap=0.1)
+    def replay(session):
+        stack = seiza.LiveStacker.open_fits_expanding_sessions(paths, [session], [0]*len(paths), options=options)
+        for path in paths:
+            assert stack.push_fits(path).accepted
+        return stack.reintegrate(sigma_low=100, sigma_high=100).image
+    session = {"flat": flat, "sky_flat_pedestal_adu": 300}
+    ordinary = seiza.LiveStacker.open_fits_sessions(paths, [session], [0] * len(paths), options=options)
+    assert ordinary.reference_integrated and ordinary.accepted_frames == 1
+    reference = ordinary.snapshot().image
+    assert reference.shape == (y.shape[0], x.shape[1])
+    assert np.nanpercentile(np.abs(reference - fits.getdata(paths[0])), 90) > 5
+    with pytest.raises(seiza.StackError):
+        seiza.LiveStacker.open_fits_sessions(paths, [session], [], options=options)
+    detected = seiza.detect_defects(paths, sessions=[session], assignments=[0]*len(paths))
+    assert detected.frames == len(paths)
+    raw = replay({})
+    sky = replay({"flat": flat, "sky_flat_pedestal_adu": 300})
+    assert 350 < np.nanmedian(sky) < 450
+    assert np.nanpercentile(np.abs(sky - raw), 90) > 5
+    with pytest.raises(seiza.StackError, match="sky flat"):
+        replay({"sky_flat_pedestal_adu": 300})
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_session_checkpoint_replays_relative_lights_from_another_directory(tmp_path, monkeypatch, expand):
+    original = overlapping_panels(tmp_path)[0]
+    data = fits.getdata(original)
+    fits.writeto(tmp_path / "second.fits", data)
+    response = np.ones_like(data)
+    response[:, :32] = 0.8
+    fits.writeto(tmp_path / "donor.fits", response, fits.Header({"FLATNORM": True}))
+    session = {"flat": "donor.fits", "sky_flat_pedestal_adu": 0.0}
+    lights = [original.name, "second.fits"]
+    checkpoint = tmp_path / "stack.context"
+    monkeypatch.chdir(tmp_path)
+    opener = (seiza.LiveStacker.open_fits_expanding_sessions if expand
+              else seiza.LiveStacker.open_fits_sessions)
+    stack = opener(lights, [session], [0, 0])
+    for light in (lights if expand else lights[1:]):
+        assert stack.push_fits(light).accepted
+    expected = stack.reintegrate().image
+    stack.save_context(checkpoint)
+    monkeypatch.chdir(tmp_path.parent)
+    restored = seiza.LiveStacker.open_context(checkpoint)
+    np.testing.assert_array_equal(restored.reintegrate().image, expected)

@@ -1,4 +1,4 @@
-# Calibration sessions in expanded mosaics
+# Calibration sessions in ordinary stacks and expanded mosaics
 
 Canvas planning, registration and integration must see the same calibrated sky.
 `LiveStacker::open_fits_expanding_sessions` accepts original light paths,
@@ -6,6 +6,12 @@ Canvas planning, registration and integration must see the same calibrated sky.
 exports `seiza_live_stacker_open_fits_expanding_sessions`; Python exposes
 `LiveStacker.open_fits_expanding_sessions`. The returned stack is empty.
 Push every original light, including the anchor, in its original order.
+
+For ordinary stacking, `LiveStacker::open_fits_sessions` takes the same
+paths, sessions and assignments. The first light supplies the fixed grid
+and is already integrated. Push the remaining lights. C exposes
+`seiza_live_stacker_open_fits_sessions` and Python exposes
+`LiveStacker.open_fits_sessions`.
 
 A session holds optional master bias, dark and flat paths, a dark exposure
 override, complete matching tolerances and optional input scaling. An absent
@@ -55,3 +61,74 @@ plans also saved each file's device identity, still open and are checked by
 size and modification time. Old contexts without session metadata retain their
 existing behavior. An older reader refuses a context carrying the new metadata
 rather than silently discarding assignments.
+
+### Correcting detector illumination in a monochrome mosaic
+
+For one set of monochrome lights sharing a donor flat, pass the flat and the
+remaining electronic pedestal directly. This ordinary stack chooses its
+reference automatically and keeps that light’s image dimensions:
+
+```sh
+seiza stack --flat green-donor.fits --sky-flat-pedestal-adu 300 \
+  -o green-stack.fits lights/G/*.fits
+```
+
+Add `--reference expand` to cover multiple pointings, or `--reintegrate`
+for three-pass rejection. Use `0` ADU when this stack subtracts the pedestal
+with a master bias or dark. Supply raw lights for the correction. Seiza
+refuses lights whose headers already record bias, dark, or flat calibration.
+The direct option also works with an external reference image.
+Joint multi-filter canvas planning and reuse of saved canvas geometry use
+their own calibration interfaces.
+
+A session can use a compatible, calibrated same-filter master flat to subtract
+the sky imprint from lights whose own flat is missing. Set `flat` to that
+donor and `sky_flat_pedestal_adu` to the electronic pedestal still present
+in the light. Use zero with a master bias or dark. The pedestal is excluded
+from the sky estimate and remains in the image. Omit the option in sessions
+that use ordinary flat division. `pedestal` is a separate recipe for division
+and cannot be combined with the additive correction.
+
+Seiza takes the median positive response in 32 × 32 detector cells,
+normalizes those cells to their median and interpolates between them.
+For each light it measures the median sky on a 32-pixel grid after bias
+and dark subtraction, excludes the residual pedestal, and subtracts that
+level times the flat's fractional response. This runs before registration
+and normalization, in planning, live integration and file replay. The usual
+master/light matching rules apply. The donor must be monochrome and record
+calibration or normalization. A fully masked donor cell cannot constrain
+the model.
+
+When lights need different recipes, use a manifest on an ordinary or expanded grid. For example, put the following in `sessions.json`.
+Assignments index the sessions in the original positional light order, even
+when Seiza chooses another light as its reference. Master paths are relative
+to the working directory.
+
+```json
+{
+  "sessions": [
+    {"bias": "bias.fits", "flat": "green-flat.fits"},
+    {"flat": "green-flat.fits", "sky_flat_pedestal_adu": 300.0}
+  ],
+  "assignments": [0, 0, 1, 1]
+}
+```
+
+```sh
+seiza stack --reference expand --calibration-sessions sessions.json \
+  --reintegrate --match-mosaic-backgrounds -o mosaic.fits \
+  panel-a-1.fits panel-a-2.fits panel-b-1.fits panel-b-2.fits
+```
+
+The CLI also learns the hot-pixel map from session-calibrated lights when
+defect detection is enabled. Rust hosts can use `detect_session_defects`;
+Python accepts the same `sessions` and `assignments` in `detect_defects`.
+
+To fit a further quadratic gradient to the finished stack, run
+`seiza background mosaic.fits --model polynomial --degree 2 --output mosaic-background.fits`.
+Compare both outputs where the field contains broad nebulosity.
+
+The C session key is `skyFlatPedestalAdu`. Rust and Python use
+`sky_flat_pedestal_adu`. Normal flat division also corrects source throughput.
+The additive option preserves spatial variation in stellar flux inherited from
+the detector. [Heart, M31 and Sadr comparisons](benchmarks/heart-mosaic-background/native/README.md).

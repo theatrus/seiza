@@ -2168,9 +2168,35 @@ impl PyLiveStacker {
         })
     }
 
+    /// Open a fixed-size stack from files with per-light calibration.
+    /// The first light sets the grid and is integrated. Push the remaining
+    /// lights. Session records and assignments follow open_fits_expanding_sessions.
+    #[staticmethod]
+    #[pyo3(signature = (paths, sessions, assignments, *, options=None))]
+    fn open_fits_sessions(
+        py: Python<'_>,
+        paths: Vec<PathBuf>,
+        sessions: &Bound<'_, PyAny>,
+        assignments: Vec<usize>,
+        options: Option<PyRef<'_, PyStackOptions>>,
+    ) -> PyResult<Self> {
+        let sessions: Vec<seiza_stacking::FileCalibrationSession> = crate::convert::from_python(
+            &crate::convert::with_fspaths(sessions)?,
+            "calibration sessions",
+        )?;
+        let options = options
+            .as_ref()
+            .map_or_else(StackOptions::default, |o| o.inner.clone());
+        let inner = py
+            .detach(|| LiveStacker::open_fits_sessions(&paths, &sessions, &assignments, options))
+            .map_err(stack_error)?;
+        Ok(Self { inner: Some(inner) })
+    }
+
     /// Plan and integrate original files under immutable per-light calibration
     /// sessions. Records use snake_case with the complete native tolerances,
-    /// including light_rotation. Push all lights; assignments survive resume.
+    /// including light_rotation. Set sky_flat_pedestal_adu alongside flat for
+    /// additive monochrome sky correction. Push all lights; assignments survive resume.
     /// Pipelines use one active set in input order. Manual master/gate changes
     /// and anonymous pixels are refused. Source changes invalidate the plan.
     #[staticmethod]
@@ -3396,9 +3422,11 @@ fn stack_fits(
 /// ``sigma`` from its same-colour neighbours, the same way, in
 /// ``persistence`` of those lights, and its neighbours do not rise as a
 /// star's do; the lights must have moved on the sensor, by dithering or
-/// drift, for a star to be told from a defect. A light that cannot be read
-/// or calibrated, or of another size than the first, is passed over, and
-/// fewer than three examined lights give an empty map. Give the map to
+/// drift, for a star to be told from a defect. Shared-master detection skips
+/// lights it cannot read or calibrate. With ``sessions`` and ``assignments``,
+/// a read or calibration failure for an assigned sample raises StackError.
+/// Both skip lights of a different size and return an empty map for fewer
+/// than three examined lights. Give the map to
 /// :class:`StackOptions` to have it repaired in every light. ``gpu``, a
 /// :class:`GpuOptions`, says whether each light is screened on the GPU.
 #[pyfunction]
@@ -3412,7 +3440,9 @@ fn stack_fits(
     sigma=5.0,
     persistence=0.6,
     maximum_frames=16,
-    gpu=None
+    gpu=None,
+    sessions=None,
+    assignments=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn detect_defects(
@@ -3426,6 +3456,8 @@ fn detect_defects(
     persistence: f32,
     maximum_frames: usize,
     gpu: Option<PyGpuOptions>,
+    sessions: Option<&Bound<'_, PyAny>>,
+    assignments: Option<Vec<usize>>,
 ) -> PyResult<PyDefectMap> {
     validate_exposure_override(dark.as_ref(), dark_exposure_seconds, "dark")?;
     let options = DefectDetectionOptions {
@@ -3434,7 +3466,30 @@ fn detect_defects(
         maximum_frames,
         gpu: PyGpuOptions::or_default(gpu),
     };
+    let plan = match (sessions, assignments) {
+        (None, None) => None,
+        (Some(sessions), Some(indices)) if bias.is_none() && dark.is_none() && flat.is_none() => {
+            let recipes: Vec<seiza_stacking::FileCalibrationSession> = crate::convert::from_python(
+                &crate::convert::with_fspaths(sessions)?,
+                "calibration sessions",
+            )?;
+            Some((recipes, indices))
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "provide both sessions and assignments and omit shared masters for session defect detection",
+            ));
+        }
+    };
     py.detach(move || {
+        if let Some((sessions, assignments)) = plan {
+            return seiza_stacking::detect_session_defects(
+                &images,
+                &sessions,
+                &assignments,
+                &options,
+            );
+        }
         let calibration = load_calibration(bias, dark, flat, dark_exposure_seconds)?;
         seiza_stacking::detect_defects(&images, &calibration, &options)
     })

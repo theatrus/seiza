@@ -1346,6 +1346,12 @@ including A→B→A sequences. It returns an empty stack; push all original ligh
 See [session planning](../docs/calibration-sessions.md) for recipes, scaling,
 checkpoint/replay guarantees and bounded preparation.
 
+For a monochrome session missing its own flat, assign a calibrated donor to
+`flat` and set `sky_flat_pedestal_adu` to the residual electronic pedestal,
+or zero with bias/dark masters. The stack subtracts the donor's smooth sky
+imprint before registration. Other sessions can continue using normal flat
+division. [Configuration and CLI example](../docs/calibration-sessions.md#correcting-detector-illumination-in-a-monochrome-mosaic).
+
 ### Graded file calibration
 
 `FileCalibration` coordinates analysis, native evidence, master dependencies,

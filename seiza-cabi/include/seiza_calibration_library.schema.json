@@ -2013,6 +2013,14 @@
             "null"
           ]
         },
+        "skyFlatPedestalAdu": {
+          "description": "Use the calibrated monochrome flat to subtract its smooth sky imprint\ninstead of dividing the light. The value is the electronic pedestal\nremaining in each light, in ADU; use zero after bias or dark subtraction.\nNone selects ordinary flat division. The light keeps its pedestal.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "tolerances": {
           "$ref": "#/$defs/MatchTolerances",
           "default": {

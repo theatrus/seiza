@@ -1,3 +1,5 @@
+mod sky_flat;
+
 use crate::{BayerLayout, Error, FitsFrame, FrameSourceRole, LinearImage, Result};
 use rayon::prelude::*;
 use seiza_calibration::{
@@ -88,6 +90,9 @@ pub struct CalibrationMasters {
     pub(crate) dark_signature: Option<FrameSignature>,
     pub(crate) dark_bayer: Option<BayerLayout>,
     pub(crate) flat_response: Option<LinearImage>,
+    // Some means flat_response contains fractional sky illumination, and
+    // stores the residual electronic pedestal to exclude from the sky level.
+    pub(crate) sky_flat_pedestal_adu: Option<f32>,
     pub(crate) flat_signature: Option<FrameSignature>,
     pub(crate) flat_bayer: Option<BayerLayout>,
     pub(crate) flat_dark_subtracted: bool,
@@ -138,6 +143,16 @@ impl CalibrationMasters {
         flat: Option<FitsFrame>,
         dark_exposure_seconds: Option<f64>,
     ) -> Result<Self> {
+        Self::from_frames(bias, dark, flat, dark_exposure_seconds, None)
+    }
+
+    pub(crate) fn from_frames(
+        bias: Option<FitsFrame>,
+        dark: Option<FitsFrame>,
+        flat: Option<FitsFrame>,
+        dark_exposure_seconds: Option<f64>,
+        sky_flat_pedestal_adu: Option<f32>,
+    ) -> Result<Self> {
         let flat_dark_subtracted = flat
             .as_ref()
             .is_some_and(|frame| header_bool(frame, "DARKSUB") == Some(true));
@@ -167,7 +182,7 @@ impl CalibrationMasters {
         let (bias, bias_signature) = bias.unzip();
         let (dark, dark_signature) = dark.unzip();
         let (flat, flat_signature) = flat.unzip();
-        let mut masters = Self::new(bias, dark, flat)?;
+        let mut masters = Self::prepare(bias, dark, flat, sky_flat_pedestal_adu)?;
         masters.bias_signature = bias_signature;
         masters.dark_signature = dark_signature;
         masters.flat_signature = flat_signature;
@@ -188,6 +203,15 @@ impl CalibrationMasters {
         bias: Option<LinearImage>,
         dark: Option<MasterDark>,
         flat: Option<MasterFlat>,
+    ) -> Result<Self> {
+        Self::prepare(bias, dark, flat, None)
+    }
+
+    fn prepare(
+        bias: Option<LinearImage>,
+        dark: Option<MasterDark>,
+        flat: Option<MasterFlat>,
+        sky_flat_pedestal_adu: Option<f32>,
     ) -> Result<Self> {
         if dark.as_ref().is_some_and(|dark| {
             dark.exposure_seconds
@@ -268,6 +292,10 @@ impl CalibrationMasters {
         }
         let flat_response = flat
             .map(|mut flat| {
+                if sky_flat_pedestal_adu.is_some() {
+                    sky_flat::prepare(&mut flat)?;
+                    return Ok(flat.image);
+                }
                 if !flat.calibrated
                     && let Some(bias) = &bias
                 {
@@ -293,6 +321,7 @@ impl CalibrationMasters {
             flat_response,
             flat_signature,
             flat_bayer,
+            sky_flat_pedestal_adu,
             flat_dark_subtracted: false,
         })
     }
@@ -492,6 +521,7 @@ impl CalibrationMasters {
                 }
                 MasterKind::Flat => {
                     kept.flat_response = None;
+                    kept.sky_flat_pedestal_adu = None;
                     kept.flat_signature = None;
                     kept.flat_bayer = None;
                     kept.flat_dark_subtracted = false;
@@ -620,6 +650,16 @@ impl CalibrationMasters {
                 ));
                 continue;
             };
+            if kind == MasterKind::Flat
+                && self.sky_flat_pedestal_adu.is_some()
+                && light.bayer_pattern.is_some()
+            {
+                refusals.push(refusal(
+                    Problem::Sensor,
+                    "additive sky correction requires a monochrome light".into(),
+                ));
+                continue;
+            }
             // Loading keeps an independently calibrated response usable by
             // an opted-in stack. Without the opt-in, missing light metadata
             // must not hide a known disagreement between its masters.
@@ -755,6 +795,11 @@ impl CalibrationMasters {
                 "light exposure must be a positive finite number".into(),
             ));
         }
+        if self.sky_flat_pedestal_adu.is_some() && (bayer.is_some() || image.channels != 1) {
+            return Err(Error::Calibration(
+                "additive sky correction requires a monochrome light".into(),
+            ));
+        }
         for master in self
             .bias
             .iter()
@@ -787,6 +832,34 @@ impl CalibrationMasters {
             }
         }
 
+        let scale = match (exposure_seconds, self.dark_exposure_seconds) {
+            (Some(light), Some(master)) if master > 0.0 => (light / master) as f32,
+            (None, Some(_)) => {
+                return Err(Error::Calibration(
+                    "light exposure is required when scaling a master dark".into(),
+                ));
+            }
+            _ => 1.0,
+        };
+        let sky_level = self
+            .sky_flat_pedestal_adu
+            .map(|pedestal| {
+                sky_flat::level(
+                    image,
+                    |i| {
+                        let mut v = image.data[i];
+                        if let Some(b) = &self.bias {
+                            v -= b.data[i];
+                        }
+                        if let Some(d) = &self.dark_signal {
+                            v -= scale * d.data[i];
+                        }
+                        v
+                    },
+                    pedestal,
+                )
+            })
+            .transpose()?;
         if let Some(bias) = &self.bias {
             image
                 .data
@@ -795,15 +868,6 @@ impl CalibrationMasters {
                 .for_each(|(value, bias_value)| *value -= *bias_value);
         }
         if let Some(dark) = &self.dark_signal {
-            let scale = match (exposure_seconds, self.dark_exposure_seconds) {
-                (Some(light), Some(master)) if master > 0.0 => (light / master) as f32,
-                (None, Some(_)) => {
-                    return Err(Error::Calibration(
-                        "light exposure is required when scaling a master dark".into(),
-                    ));
-                }
-                _ => 1.0,
-            };
             image
                 .data
                 .par_iter_mut()
@@ -811,6 +875,14 @@ impl CalibrationMasters {
                 .for_each(|(value, dark_value)| *value -= scale * *dark_value);
         }
         if let Some(flat) = &self.flat_response {
+            if let Some(level) = sky_level {
+                image
+                    .data
+                    .par_iter_mut()
+                    .zip(&flat.data)
+                    .for_each(|(v, r)| *v -= level * r);
+                return Ok(());
+            }
             image
                 .data
                 .par_iter_mut()

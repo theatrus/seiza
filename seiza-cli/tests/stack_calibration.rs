@@ -1125,3 +1125,131 @@ fn rotation_and_normalization_gain_limits_reach_the_stack() {
         assert!(!result.status.success(), "{refused:?}");
     }
 }
+
+#[test]
+fn shared_detector_sky_flag_matches_session_replay_on_both_grids() {
+    let dir = tempfile::tempdir().unwrap();
+    let lights = write_lights(dir.path());
+    let flat = dir.path().join("donor.fits");
+    let response: Vec<_> = (0..WIDTH * HEIGHT)
+        .map(|i| if i % WIDTH < 32 { 0.5 } else { 1.0 })
+        .collect();
+    seiza_image_io::save_f32(
+        &flat,
+        WIDTH,
+        HEIGHT,
+        F32ImageData::Mono(&response),
+        &seiza_image_io::SaveOptions {
+            headers: &[WriteHeaderCard::new("FLATNORM", HeaderValue::Logical(true))],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let manifest = dir.path().join("sessions.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "sessions": [{"flat": flat, "sky_flat_pedestal_adu": 0.0}], "assignments": [0, 0]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for grid in ["auto", "first", "expand"] {
+        let mut results = Vec::new();
+        for direct in [true, false] {
+            let out = dir.path().join(format!("{grid}-{direct}.fits"));
+            let report = out.with_extension("json");
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_seiza"));
+            cmd.arg("stack")
+                .args(&lights)
+                .args([
+                    "--no-gpu",
+                    "--reference",
+                    grid,
+                    "--reintegrate",
+                    "--defects",
+                    "on",
+                    "--output",
+                ])
+                .arg(&out)
+                .arg("--report")
+                .arg(&report);
+            if direct {
+                cmd.arg("--flat")
+                    .arg(&flat)
+                    .args(["--sky-flat-pedestal-adu", "0"]);
+            } else {
+                cmd.arg("--calibration-sessions").arg(&manifest);
+            }
+            let run = cmd.output().unwrap();
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+            assert_eq!(doc["accepted_frames"], 2);
+            assert_eq!(doc["reference_integrated"], grid != "expand");
+            let ctx = &doc["post_stack"]["context"];
+            for frame in ctx["frames"].as_array().unwrap() {
+                assert_eq!(
+                    ctx["calibrations"][frame["calibration_index"].as_u64().unwrap() as usize]["sky_flat_pedestal_adu"],
+                    0.0
+                );
+            }
+            let pixels = seiza_stacking::FitsFrame::open(out).unwrap().image;
+            if grid != "expand" {
+                assert_eq!((pixels.width, pixels.height), (WIDTH, HEIGHT));
+            }
+            results.push(
+                pixels
+                    .data
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(results[0], results[1]);
+    }
+}
+
+#[test]
+fn a_session_masters_hard_link_cannot_be_a_stack_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let lights = write_lights(directory.path());
+    let dark = directory.path().join("master-dark.fits");
+    write_master_dark(&dark, Some(-10.0));
+    let original = std::fs::read(&dark).unwrap();
+    let manifest = directory.path().join("sessions.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "sessions": [{"dark": dark}], "assignments": [0, 0],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let preview = directory.path().join("preview.png");
+    std::fs::hard_link(&dark, &preview).unwrap();
+    let output = directory.path().join("stack.fits");
+    let result = Command::new(env!("CARGO_BIN_EXE_seiza"))
+        .arg("stack")
+        .args(&lights)
+        .args(["--reference", "first", "--calibration-sessions"])
+        .arg(manifest)
+        .arg("--output")
+        .arg(&output)
+        .arg("--preview")
+        .arg(&preview)
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success(),
+        "accepted an output hard-linked to the master"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("same file"), "{stderr}");
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&preview).unwrap(), original);
+}
