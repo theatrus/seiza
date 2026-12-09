@@ -14,19 +14,74 @@ use crate::{BayerLayout, FitsFrame, LinearImage, Result};
 use rayon::prelude::*;
 use seiza_fits::HeaderValue;
 
+/// What gave a frame's saturation level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaturationSource {
+    /// The `SATURATE` header.
+    Saturate,
+    /// The `SATLEVEL` header.
+    Satlevel,
+    /// The largest value the frame's integer FITS encoding holds: its
+    /// `BITPIX`, `BSCALE` and `BZERO`.
+    Encoding,
+}
+
+impl std::fmt::Display for SaturationSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Saturate => "saturate",
+            Self::Satlevel => "satlevel",
+            Self::Encoding => "encoding",
+        })
+    }
+}
+
+impl std::str::FromStr for SaturationSource {
+    type Err = crate::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        match text {
+            "saturate" => Ok(Self::Saturate),
+            "satlevel" => Ok(Self::Satlevel),
+            "encoding" => Ok(Self::Encoding),
+            other => Err(crate::Error::InvalidImage(format!(
+                "a saturation source is saturate, satlevel or encoding, not {other:?}"
+            ))),
+        }
+    }
+}
+
+/// A frame's raw saturation level, in the units its headers describe, and
+/// what gave it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SaturationLevel {
+    /// The level, in the frame's raw units.
+    pub level: f32,
+    /// What gave the level.
+    pub source: SaturationSource,
+}
+
 /// A frame's raw saturation ceiling from its headers: `SATURATE` or
 /// `SATLEVEL`, or else the largest value its integer FITS encoding holds.
-/// Never an observed range, which a frame need not reach.
-pub(crate) fn saturation_level(headers: &[(String, HeaderValue)]) -> Option<f32> {
+/// Never an observed range, such as `DATAMAX`, which a frame need not
+/// reach. `None` for a floating-point frame that declares no level.
+pub fn saturation_level(headers: &[(String, HeaderValue)]) -> Option<SaturationLevel> {
     let number = |name: &str| {
         headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .and_then(|(_, value)| value.as_f64())
     };
-    for name in ["SATURATE", "SATLEVEL"] {
+    for (name, source) in [
+        ("SATURATE", SaturationSource::Saturate),
+        ("SATLEVEL", SaturationSource::Satlevel),
+    ] {
         if let Some(level) = number(name).filter(|value| value.is_finite() && *value > 0.0) {
-            return (level <= f64::from(f32::MAX)).then_some(level as f32);
+            return (level <= f64::from(f32::MAX)).then_some(SaturationLevel {
+                level: level as f32,
+                source,
+            });
         }
     }
     let bits = number("BITPIX")?;
@@ -48,7 +103,15 @@ pub(crate) fn saturation_level(headers: &[(String, HeaderValue)]) -> Option<f32>
         && level.is_finite()
         && level > 0.0
         && level <= f64::from(f32::MAX))
-    .then_some(level as f32)
+    .then_some(SaturationLevel {
+        level: level as f32,
+        source: SaturationSource::Encoding,
+    })
+}
+
+/// [`saturation_level`]'s level alone.
+pub(crate) fn ceiling(headers: &[(String, HeaderValue)]) -> Option<f32> {
+    saturation_level(headers).map(|saturation| saturation.level)
 }
 
 /// Which pixels of a frame clipped: ones there and zeros elsewhere, on a
@@ -170,7 +233,7 @@ fn listed_capacity(pixels: usize) -> usize {
 /// its saturation ceiling, within half a unit. `None` when the ceiling is
 /// unknown or no sample reaches it, which costs a frame nothing further.
 pub(crate) fn raw_clip_mask(frame: &FitsFrame) -> Option<RawClip> {
-    let level = saturation_level(&frame.headers)? - 0.5;
+    let level = ceiling(&frame.headers)? - 0.5;
     let image = &frame.image;
     let (width, height, channels) = (image.width, image.height, image.channels);
     let clipped = |pixel: &[f32]| pixel.iter().any(|&value| value >= level);
@@ -320,9 +383,31 @@ mod tests {
             ("BITPIX".into(), HeaderValue::Integer(16)),
             ("BZERO".into(), HeaderValue::Float(32768.0)),
         ]);
-        assert_eq!(saturation_level(&headers), Some(65535.0));
+        let level = |level, source| Some(SaturationLevel { level, source });
+        assert_eq!(
+            saturation_level(&headers),
+            level(65535.0, SaturationSource::Encoding)
+        );
+        headers.push(("SATLEVEL".into(), HeaderValue::Integer(62000)));
+        assert_eq!(
+            saturation_level(&headers),
+            level(62000.0, SaturationSource::Satlevel)
+        );
         headers.push(("SATURATE".into(), HeaderValue::Float(60000.0)));
-        assert_eq!(saturation_level(&headers), Some(60000.0));
+        assert_eq!(
+            saturation_level(&headers),
+            level(60000.0, SaturationSource::Saturate)
+        );
+        for source in [
+            SaturationSource::Saturate,
+            SaturationSource::Satlevel,
+            SaturationSource::Encoding,
+        ] {
+            assert_eq!(
+                source.to_string().parse::<SaturationSource>().unwrap(),
+                source
+            );
+        }
     }
 
     #[test]

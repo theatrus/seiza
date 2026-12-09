@@ -33,6 +33,7 @@ pub fn saturated_field() -> (
         transfer: ContinuumTransfer::Linear,
         saturation: Some(1000.0),
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     let sources = ContinuumSources {
         width,

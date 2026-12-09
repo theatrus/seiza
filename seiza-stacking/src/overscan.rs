@@ -418,7 +418,7 @@ impl FitsFrame {
             return Ok(None);
         }
         let correction = overscan.measure(&self.image)?;
-        let saturation = crate::saturation::saturation_level(&self.headers);
+        let saturation = crate::saturation::ceiling(&self.headers);
         let region = correction.image;
         let mut trimmed = self.image.crop(crate::ReferenceRegion {
             x: region.x,

@@ -4793,10 +4793,13 @@ char *seiza_continuum_measure_fit_json(const float *data,
                                        char **error_out);
 
 /*
- Measure with producer-derived clipping masks. Like seiza_continuum_measure_fit_json,
- with one planar byte mask per input (NB then references). Zero is usable,
- one is clipped. Each source declares clippingRevision; saturation may be omitted.
- Returns the same fitted/skipped JSON and never changes either input buffer.
+ Measure with clipping masks. Like seiza_continuum_measure_fit_json, with
+ one planar byte mask per input (NB then references). Zero is usable, one
+ is clipped. Seiza reads the mask of each source that declares
+ clippingRevision, and ignores the planes of the others; a source with a
+ mask may omit saturation. A source whose mask was measured from the
+ finished stack declares clippingOrigin "measured". Returns the same
+ fitted/skipped JSON and never changes either input buffer.
 
  # Safety
  data points to width*height*planes floats and clipping_masks to the same
@@ -4810,6 +4813,22 @@ char *seiza_continuum_measure_masked_fit_json(const float *data,
                                               const uint8_t *clipping_masks,
                                               const char *request_json,
                                               char **error_out);
+
+/*
+ The raw saturation level a frame's FITS headers declare, and what gave
+ it: `SATURATE`, `SATLEVEL`, or else the largest value the frame's
+ integer encoding (`BITPIX`, `BSCALE`, `BZERO`) holds; never an observed
+ range such as `DATAMAX`. headers_json is an object of keyword to value,
+ each a string, number or bool; other values are left out. Returns
+ `{"level": 65535.0, "source": "encoding"}`, with source `saturate`,
+ `satlevel` or `encoding`, or `null` for a frame that declares no level.
+ Free the result with seiza_string_free.
+
+ # Safety
+ headers_json is a NUL-terminated UTF-8 object; error_out, if non-null,
+ points to writable pointer storage.
+ */
+char *seiza_saturation_level_json(const char *headers_json, char **error_out);
 
 /*
  Apply a continuum plan, preserving signed linear residuals and coverage.

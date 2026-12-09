@@ -7,6 +7,7 @@ fn sources(count: usize) -> ContinuumSources {
         transfer: ContinuumTransfer::Linear,
         saturation: Some(1e6),
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     ContinuumSources {
         width: 256,
@@ -660,7 +661,10 @@ fn matching_dilates_producer_clipping_across_kernel_support() {
         &n,
         &[&b],
         &sources,
-        &masks.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        &masks
+            .iter()
+            .map(|mask| Some(mask.as_slice()))
+            .collect::<Vec<_>>(),
         &positions,
         &options,
         &photo,
@@ -674,6 +678,139 @@ fn matching_dilates_producer_clipping_across_kernel_support() {
         diagnostics.rejected[&ContinuumSkipReason::Saturated] >= 17,
         "{diagnostics:?}"
     );
+}
+
+/// The saturated field's clipping masks, one per input: its samples at
+/// 1000 or more.
+fn saturated_masks(images: [&LinearImage; 2]) -> Vec<Vec<u8>> {
+    images
+        .iter()
+        .map(|image| image.data.iter().map(|v| u8::from(*v >= 1000.0)).collect())
+        .collect()
+}
+
+#[test]
+fn a_measured_mask_lets_the_fit_run_but_not_psf_matching() {
+    let (n, b, positions, mut sources, options) = profile_fixture::saturated_field();
+    let masks = saturated_masks([&n, &b]);
+    let masks: Vec<_> = masks.iter().map(|mask| Some(mask.as_slice())).collect();
+    for source in std::iter::once(&mut sources.narrowband).chain(&mut sources.references) {
+        source.saturation = None;
+        source.clipping_revision = Some("measured-v1".into());
+        source.clipping_origin = ContinuumClippingOrigin::Measured;
+        assert!(!source.clipping_known_exactly());
+    }
+    let outcome = measure_and_fit_continuum_masked(
+        &n,
+        &[&b],
+        &sources,
+        &masks,
+        &positions,
+        &options,
+        &Default::default(),
+    )
+    .unwrap();
+    let diagnostics = match outcome {
+        ContinuumFitOutcome::Fitted { plan } => {
+            assert_eq!(
+                plan.sources.narrowband.clipping_origin,
+                ContinuumClippingOrigin::Measured
+            );
+            plan.diagnostics.unwrap()
+        }
+        ContinuumFitOutcome::Skipped { diagnostics, .. } => diagnostics,
+    };
+    assert!(
+        diagnostics.rejected[&ContinuumSkipReason::Saturated] >= 16,
+        "{diagnostics:?}"
+    );
+    let matching = ContinuumPhotometryOptions {
+        psf_matching: Some(Default::default()),
+        ..Default::default()
+    };
+    let error = measure_and_fit_continuum_masked(
+        &n,
+        &[&b],
+        &sources,
+        &masks,
+        &positions,
+        &options,
+        &matching,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("every original source"), "{error}");
+}
+
+#[test]
+fn only_sources_with_a_clipping_revision_take_a_mask() {
+    let (n, b, positions, mut sources, options) = profile_fixture::saturated_field();
+    let masks = saturated_masks([&n, &b]);
+    sources.narrowband.saturation = None;
+    sources.narrowband.clipping_revision = Some("producer-v1".into());
+    // The reference keeps its saturation level and has no mask.
+    assert!(sources.references[0].saturation.is_some());
+    let fit = |masks: &[Option<&[u8]>]| {
+        measure_and_fit_continuum_masked(
+            &n,
+            &[&b],
+            &sources,
+            masks,
+            &positions,
+            &options,
+            &Default::default(),
+        )
+    };
+    let outcome = fit(&[Some(&masks[0]), None]).unwrap();
+    let diagnostics = match outcome {
+        ContinuumFitOutcome::Fitted { plan } => plan.diagnostics.unwrap(),
+        ContinuumFitOutcome::Skipped { diagnostics, .. } => diagnostics,
+    };
+    assert!(
+        diagnostics.rejected[&ContinuumSkipReason::Saturated] >= 16,
+        "{diagnostics:?}"
+    );
+    // A mask for a source without a revision, or none for one with it.
+    for wrong in [
+        [Some(masks[0].as_slice()), Some(masks[1].as_slice())],
+        [None, None],
+        [None, Some(masks[1].as_slice())],
+    ] {
+        let error = fit(&wrong).unwrap_err().to_string();
+        assert!(error.contains("none for the others"), "{error}");
+    }
+    let error = fit(&[Some(&masks[0])]).unwrap_err().to_string();
+    assert!(error.contains("none for the others"), "{error}");
+}
+
+#[test]
+fn a_clipping_origin_is_written_only_when_measured_and_needs_a_revision() {
+    let mut sources = sources(1);
+    let json = serde_json::to_value(&sources).unwrap();
+    assert!(json["narrowband"].get("clippingOrigin").is_none(), "{json}");
+    sources.narrowband.clipping_origin = ContinuumClippingOrigin::Measured;
+    assert!(
+        fit_continuum(&stars(&[0.35], 40), &sources, &Default::default()).is_err(),
+        "a measured origin without a clipping revision is refused"
+    );
+    sources.narrowband.clipping_revision = Some("measured-v1".into());
+    let json = serde_json::to_value(&sources).unwrap();
+    assert_eq!(json["narrowband"]["clippingOrigin"], "measured");
+    let read: ContinuumSources = serde_json::from_value(json).unwrap();
+    assert_eq!(read, sources);
+    for origin in [
+        ContinuumClippingOrigin::Producer,
+        ContinuumClippingOrigin::Measured,
+    ] {
+        assert_eq!(
+            origin
+                .to_string()
+                .parse::<ContinuumClippingOrigin>()
+                .unwrap(),
+            origin
+        );
+    }
+    assert!("guessed".parse::<ContinuumClippingOrigin>().is_err());
 }
 
 #[test]

@@ -2415,14 +2415,28 @@ line transmission. A broadband reference can contain emission itself, so the
 result is an emission residual rather than calibrated pure line flux.
 
 
-### Use producer clipping masks and add emission
+### Use clipping masks and add emission
 
 When no physical working-unit saturation ceiling is known, set each source's
 `clipping_revision` and call `measure_and_fit_continuum_masked(narrowband,
 references, sources, clipping_masks, *, positions=None, fit_options=None,
 photometry_options=None)`. Supply a C-contiguous uint8 mono mask for each input,
-narrowband first: 0 is usable and 1 is clipped. The masks select stars; they do
-not alter pixels or signed subtraction. Automatic measurement examines up to
+narrowband first: 0 is usable and 1 is clipped. Pass `None` for an input whose
+source has no `clipping_revision`, such as one with a `saturation` level alone.
+The masks select stars; they do not alter pixels or signed subtraction.
+
+A mask the stacker recorded is exact. When you measured a mask from the
+finished stack's stars instead, set the source's `clipping_origin` to
+`"measured"`. The fit accepts a measured mask, but automatic PSF matching
+(`photometry_options={"psf_matching": ...}`) refuses it: matching widens every
+clipped sample, so it needs the stacker's mask or a physical ceiling.
+
+`saturation_level(header)` reads the raw saturation level a FITS header
+declares, as an astropy `Header` or a dict: `SATURATE`, then `SATLEVEL`, then
+the largest value the integer encoding (`BITPIX`, `BSCALE`, `BZERO`) holds. It
+returns `{"level": 65535.0, "source": "encoding"}`, with `source` one of
+`"saturate"`, `"satlevel"` and `"encoding"`, or `None` when the header declares
+no level. It never reads an observed range such as `DATAMAX`. Automatic measurement examines up to
 4096 candidates independently of the usable-star budget, applies eligibility
 checks before that budget, samples across stellar brightness, and checks the
 fit against the complete eligible pool. `eligibleStars`, `sampledStars` and

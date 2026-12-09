@@ -104,6 +104,38 @@ def test_producer_clipping_maps_replace_guessed_scalar_saturation():
     with pytest.raises(ValueError, match='binary'):
         seiza.measure_and_fit_continuum_masked(n, [b], context, [np.full_like(masks[0], 2), masks[1]], positions=positions)
 
+    # A reference with a saturation level alone passes no mask.
+    mixed = copy.deepcopy(context)
+    del mixed['references'][0]['clipping_revision']
+    mixed['references'][0]['saturation'] = 1000
+    out = seiza.measure_and_fit_continuum_masked(n, [b], mixed, [masks[0], None],
+        positions=positions, fit_options={'max_stars': 16})
+    assert out['status'] == 'fitted', out
+    assert out['plan']['coefficients'] == pytest.approx([0.35], abs=1e-6)
+    with pytest.raises(ValueError, match='none for the others'):
+        seiza.measure_and_fit_continuum_masked(n, [b], mixed, masks, positions=positions)
+
+    # A measured mask fits, and the plan records where it came from; PSF
+    # matching refuses it.
+    measured = copy.deepcopy(context)
+    for source in [measured['narrowband'], *measured['references']]:
+        source['clipping_origin'] = 'measured'
+    out = seiza.measure_and_fit_continuum_masked(n, [b], measured, masks,
+        positions=positions, fit_options={'max_stars': 16})
+    assert out['status'] == 'fitted', out
+    assert out['plan']['sources']['narrowband']['clippingOrigin'] == 'measured'
+    with pytest.raises(ValueError, match='PSF matching'):
+        seiza.measure_and_fit_continuum_masked(n, [b], measured, masks, positions=positions,
+            photometry_options={'psf_matching': {}})
+
+
+def test_saturation_level_reads_declared_levels_only():
+    assert seiza.saturation_level({'BITPIX': 16, 'BZERO': 32768.0, 'DATAMAX': 70000}) == \
+        {'level': 65535.0, 'source': 'encoding'}
+    assert seiza.saturation_level({'BITPIX': -32, 'SATLEVEL': 62000}) == \
+        {'level': 62000.0, 'source': 'satlevel'}
+    assert seiza.saturation_level({'BITPIX': -32}) is None
+
 
 def test_pixel_profiles_reject_rings_and_matching_is_replayed():
     yy, xx = np.mgrid[:240, :400]

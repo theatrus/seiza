@@ -4,8 +4,9 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{
-    ContinuumFitOptions, ContinuumFitOutcome, ContinuumOrigin, ContinuumPhotometryOptions,
-    ContinuumPlan, ContinuumSource, ContinuumSources, ContinuumStar, ContinuumTransfer, FitsFrame,
+    ContinuumClippingOrigin, ContinuumFitOptions, ContinuumFitOutcome, ContinuumOrigin,
+    ContinuumPhotometryOptions, ContinuumPlan, ContinuumSource, ContinuumSources, ContinuumStar,
+    ContinuumTransfer, FitsFrame,
 };
 use std::path::{Path, PathBuf};
 
@@ -112,6 +113,8 @@ fn source(
                 identity.sha256
             )
         }),
+        // A mask given on the command line is the stacker's record.
+        clipping_origin: ContinuumClippingOrigin::Producer,
     })
 }
 
@@ -275,7 +278,7 @@ pub(crate) fn run(args: ContinuumArgs) -> Result<()> {
                     &photometry,
                 )?
             } else {
-                let masks: Vec<_> = masks.iter().map(Vec::as_slice).collect();
+                let masks: Vec<_> = masks.iter().map(|mask| Some(mask.as_slice())).collect();
                 seiza_stacking::measure_and_fit_continuum_masked(
                     &narrowband.image,
                     &images,

@@ -117,10 +117,13 @@ pub unsafe extern "C" fn seiza_continuum_measure_fit_json(
     .unwrap_or(ptr::null_mut())
 }
 
-/// Measure with producer-derived clipping masks. Like seiza_continuum_measure_fit_json,
-/// with one planar byte mask per input (NB then references). Zero is usable,
-/// one is clipped. Each source declares clippingRevision; saturation may be omitted.
-/// Returns the same fitted/skipped JSON and never changes either input buffer.
+/// Measure with clipping masks. Like seiza_continuum_measure_fit_json, with
+/// one planar byte mask per input (NB then references). Zero is usable, one
+/// is clipped. Seiza reads the mask of each source that declares
+/// clippingRevision, and ignores the planes of the others; a source with a
+/// mask may omit saturation. A source whose mask was measured from the
+/// finished stack declares clippingOrigin "measured". Returns the same
+/// fitted/skipped JSON and never changes either input buffer.
 ///
 /// # Safety
 /// data points to width*height*planes floats and clipping_masks to the same
@@ -146,7 +149,13 @@ pub unsafe extern "C" fn seiza_continuum_measure_masked_fit_json(
             return Err("Continuum clipping masks are null".into());
         }
         let mask_data = unsafe { std::slice::from_raw_parts(clipping_masks, length) };
-        let masks: Vec<_> = mask_data.chunks_exact(width * height).collect();
+        let sources =
+            std::iter::once(&request.sources.narrowband).chain(&request.sources.references);
+        let masks: Vec<_> = mask_data
+            .chunks_exact(width * height)
+            .zip(sources)
+            .map(|(mask, source)| source.clipping_revision.is_some().then_some(mask))
+            .collect();
         let references: Vec<_> = images[1..].iter().collect();
         let outcome = seiza_stacking::measure_and_fit_continuum_masked(
             &images[0],
@@ -159,6 +168,47 @@ pub unsafe extern "C" fn seiza_continuum_measure_masked_fit_json(
         )
         .map_err(color_request_error)?;
         owned_json(&outcome)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// The raw saturation level a frame's FITS headers declare, and what gave
+/// it: `SATURATE`, `SATLEVEL`, or else the largest value the frame's
+/// integer encoding (`BITPIX`, `BSCALE`, `BZERO`) holds; never an observed
+/// range such as `DATAMAX`. headers_json is an object of keyword to value,
+/// each a string, number or bool; other values are left out. Returns
+/// `{"level": 65535.0, "source": "encoding"}`, with source `saturate`,
+/// `satlevel` or `encoding`, or `null` for a frame that declares no level.
+/// Free the result with seiza_string_free.
+///
+/// # Safety
+/// headers_json is a NUL-terminated UTF-8 object; error_out, if non-null,
+/// points to writable pointer storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_saturation_level_json(
+    headers_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let headers: serde_json::Map<String, Value> =
+            parse_request(headers_json, "saturation level")?;
+        let cards: Vec<(String, HeaderValue)> = headers
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let value = match value {
+                    Value::Bool(value) => HeaderValue::Logical(value),
+                    Value::Number(number) => match number.as_i64() {
+                        Some(value) => HeaderValue::Integer(value),
+                        None => HeaderValue::Float(number.as_f64()?),
+                    },
+                    Value::String(value) => HeaderValue::String(value),
+                    _ => return None,
+                };
+                Some((key.to_ascii_uppercase(), value))
+            })
+            .collect();
+        owned_json(&seiza_stacking::saturation_level(&cards))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -207,6 +257,29 @@ pub unsafe extern "C" fn seiza_continuum_subtract_json(
 mod tests {
     use super::*;
     #[test]
+    fn the_saturation_level_json_matches_the_core() {
+        let level = |headers: &str| {
+            let headers = CString::new(headers).unwrap();
+            let mut error = ptr::null_mut();
+            let output = unsafe { seiza_saturation_level_json(headers.as_ptr(), &mut error) };
+            assert!(error.is_null());
+            let value: serde_json::Value =
+                unsafe { serde_json::from_str(CStr::from_ptr(output).to_str().unwrap()).unwrap() };
+            unsafe { seiza_string_free(output) };
+            value
+        };
+        assert_eq!(
+            level(r#"{"bitpix": 16, "BZERO": 32768.0, "DATAMAX": 70000}"#),
+            serde_json::json!({"level": 65535.0, "source": "encoding"})
+        );
+        assert_eq!(
+            level(r#"{"BITPIX": -32, "SATURATE": 50000, "COMMENT": null}"#),
+            serde_json::json!({"level": 50000.0, "source": "saturate"})
+        );
+        assert_eq!(level(r#"{"BITPIX": -32}"#), serde_json::Value::Null);
+    }
+
+    #[test]
     fn json_fit_matches_core_and_image_measurement_returns_a_structured_skip() {
         use seiza_stacking::{ContinuumFitOutcome, ContinuumPhotometry, ContinuumTransfer};
         let source = |name: &str| seiza_stacking::ContinuumSource {
@@ -215,6 +288,7 @@ mod tests {
             transfer: ContinuumTransfer::Linear,
             saturation: Some(65535.0),
             clipping_revision: None,
+            clipping_origin: Default::default(),
         };
         let sources = ContinuumSources {
             width: 256,
@@ -325,7 +399,7 @@ mod tests {
             &narrowband,
             &[&reference],
             &masked_sources,
-            &[&masks[..256 * 256], &masks[256 * 256..]],
+            &[Some(&masks[..256 * 256]), Some(&masks[256 * 256..])],
             &positions,
             &Default::default(),
             &Default::default(),

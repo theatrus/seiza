@@ -84,7 +84,7 @@ pub(super) struct SaturationSeeds {
 fn saturation_level(frame: &FitsFrame, options: &FlatStarMaskingOptions) -> Option<f32> {
     options
         .saturation_level
-        .or_else(|| crate::saturation::saturation_level(&frame.headers))
+        .or_else(|| crate::saturation::ceiling(&frame.headers))
 }
 
 pub(super) fn saturation_seeds(

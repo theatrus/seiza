@@ -9,6 +9,7 @@ fn line() -> EmissionBlendLine {
         transfer: ContinuumTransfer::Linear,
         saturation: None,
         clipping_revision: None,
+        clipping_origin: ContinuumClippingOrigin::Producer,
     };
     EmissionBlendLine {
         plan: ContinuumPlan {

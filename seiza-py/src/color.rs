@@ -82,7 +82,7 @@ impl ColorOutput {
 
 /// A FITS header (an astropy `Header` or a dict) as cards. Values that are
 /// not a bool, int, float or string are left out.
-fn header_cards(header: &Bound<'_, PyAny>) -> PyResult<Vec<(String, HeaderValue)>> {
+pub(crate) fn header_cards(header: &Bound<'_, PyAny>) -> PyResult<Vec<(String, HeaderValue)>> {
     let mut cards = Vec::new();
     for item in header.call_method0("items")?.try_iter()? {
         let (key, value): (String, Bound<'_, PyAny>) = item?.extract()?;

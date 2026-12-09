@@ -13,6 +13,54 @@ pub enum ContinuumTransfer {
     Display,
 }
 
+/// Where a source's clipping mask came from.
+///
+/// The stacker's record of which samples came from clipped raw pixels is
+/// exact. A mask measured from the finished stack's stars is an estimate:
+/// flat-fielding moves a clipped core below the stack's top, and seeing and
+/// dithering round its flat top. A measured mask lets the fit leave the
+/// stars it marks out, but it does not stand in for the stacker's record or
+/// a physical ceiling where Seiza needs every clipped sample, as automatic
+/// PSF matching does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuumClippingOrigin {
+    /// Recorded by the stacker that made the samples.
+    #[default]
+    Producer,
+    /// Measured from the finished stack.
+    Measured,
+}
+
+impl ContinuumClippingOrigin {
+    fn is_producer(&self) -> bool {
+        *self == Self::Producer
+    }
+}
+
+impl std::fmt::Display for ContinuumClippingOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Producer => "producer",
+            Self::Measured => "measured",
+        })
+    }
+}
+
+impl std::str::FromStr for ContinuumClippingOrigin {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        match text {
+            "producer" => Ok(Self::Producer),
+            "measured" => Ok(Self::Measured),
+            _ => Err(invalid(
+                "A continuum clipping origin is \"producer\" or \"measured\"",
+            )),
+        }
+    }
+}
+
 /// Identity and physical saturation level of the exact prepared samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +72,7 @@ pub struct ContinuumSource {
     /// Saturation in these samples' units, never an observed image maximum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saturation: Option<f64>,
-    /// Exact producer-supplied clipping-mask revision when no scalar ceiling is known.
+    /// Exact clipping-mask revision when the source has a clipping mask.
     #[serde(
         default,
         rename = "clippingRevision",
@@ -32,6 +80,26 @@ pub struct ContinuumSource {
         skip_serializing_if = "Option::is_none"
     )]
     pub clipping_revision: Option<String>,
+    /// Where the clipping mask came from: the stacker unless it was
+    /// measured from the finished stack. Applies only with a clipping
+    /// revision.
+    #[serde(
+        default,
+        rename = "clippingOrigin",
+        alias = "clipping_origin",
+        skip_serializing_if = "ContinuumClippingOrigin::is_producer"
+    )]
+    pub clipping_origin: ContinuumClippingOrigin,
+}
+
+impl ContinuumSource {
+    /// Whether the source's clipped samples are known exactly: from a
+    /// physical saturation ceiling, or from the stacker's clipping mask.
+    pub fn clipping_known_exactly(&self) -> bool {
+        self.saturation.is_some()
+            || (self.clipping_revision.is_some()
+                && self.clipping_origin == ContinuumClippingOrigin::Producer)
+    }
 }
 
 /// Common grid and concrete sources. Reference order defines coefficient order.
@@ -397,6 +465,13 @@ fn validate_sources(sources: &ContinuumSources) -> Result<()> {
                 "Declare each continuum input's physical saturation level or an exact clipping-mask revision",
             ));
         }
+        if source.clipping_origin != ContinuumClippingOrigin::Producer
+            && source.clipping_revision.is_none()
+        {
+            return Err(invalid(
+                "A continuum input's clipping origin applies only with its clipping-mask revision",
+            ));
+        }
     }
     Ok(())
 }
@@ -748,7 +823,7 @@ pub fn fit_continuum(
         .any(|source| source.saturation.is_none() && source.clipping_revision.is_none())
     {
         return Err(invalid(
-            "Automatic continuum fitting requires a physical saturation ceiling or producer clipping mask for every source",
+            "Automatic continuum fitting requires a physical saturation ceiling or a clipping mask for every source",
         ));
     }
     validate_options(options)?;
@@ -962,21 +1037,24 @@ pub fn measure_and_fit_continuum(
     options: &ContinuumFitOptions,
     photometry: &ContinuumPhotometryOptions,
 ) -> Result<ContinuumFitOutcome> {
+    let unmasked = vec![None; references.len() + 1];
     measure_and_fit_inner(
-        narrowband, references, sources, None, positions, options, photometry,
+        narrowband, references, sources, &unmasked, positions, options, photometry,
     )
 }
 
-/// Measure with producer-derived saturation/clipping masks on the exact grid.
-/// One byte plane per input (NB then references), zero usable and one clipped.
-/// Masks need exact revisions in sources; scalar saturation may then be absent.
-/// Masks affect stellar eligibility, not subtraction samples or flux scales.
+/// Measure with clipping masks on the exact grid: one entry per input (NB
+/// then references), each a byte plane with zero usable and one clipped, or
+/// `None` for an input without a mask. An input has a mask exactly when its
+/// source declares a clipping revision; scalar saturation may then be
+/// absent. Masks affect stellar eligibility, not subtraction samples or
+/// flux scales.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_and_fit_continuum_masked(
     narrowband: &LinearImage,
     references: &[&LinearImage],
     sources: &ContinuumSources,
-    clipping_masks: &[&[u8]],
+    clipping_masks: &[Option<&[u8]>],
     positions: &[[f64; 2]],
     options: &ContinuumFitOptions,
     photometry: &ContinuumPhotometryOptions,
@@ -985,7 +1063,7 @@ pub fn measure_and_fit_continuum_masked(
         narrowband,
         references,
         sources,
-        Some(clipping_masks),
+        clipping_masks,
         positions,
         options,
         photometry,
@@ -997,7 +1075,7 @@ fn measure_and_fit_inner(
     narrowband: &LinearImage,
     references: &[&LinearImage],
     sources: &ContinuumSources,
-    clipping_masks: Option<&[&[u8]]>,
+    clipping_masks: &[Option<&[u8]>],
     positions: &[[f64; 2]],
     options: &ContinuumFitOptions,
     photometry: &ContinuumPhotometryOptions,
@@ -1007,23 +1085,22 @@ fn measure_and_fit_inner(
     let source_list: Vec<_> = std::iter::once(&sources.narrowband)
         .chain(&sources.references)
         .collect();
-    match clipping_masks {
-        Some(masks)
-            if masks.len() == source_list.len()
-                && masks.iter().all(|mask| {
-                    mask.len() == sources.width * sources.height && mask.iter().all(|v| *v <= 1)
-                })
-                && source_list
-                    .iter()
-                    .all(|source| source.clipping_revision.is_some()) => {}
-        None if source_list
+    let masks_match = clipping_masks.len() == source_list.len()
+        && clipping_masks
             .iter()
-            .all(|source| source.clipping_revision.is_none()) => {}
-        _ => {
-            return Err(invalid(
-                "Continuum clipping masks need one binary plane and exact mask revision per source",
-            ));
-        }
+            .zip(&source_list)
+            .all(|(mask, source)| match mask {
+                Some(mask) => {
+                    source.clipping_revision.is_some()
+                        && mask.len() == sources.width * sources.height
+                        && mask.iter().all(|v| *v <= 1)
+                }
+                None => source.clipping_revision.is_none(),
+            });
+    if !masks_match {
+        return Err(invalid(
+            "Continuum clipping masks need one binary plane, with an exact mask revision, for each source that declares one, and none for the others",
+        ));
     }
     if photometry
         .max_pixel_residual
@@ -1085,10 +1162,12 @@ fn measure_and_fit_inner(
     } else {
         positions.iter().take(max_candidates).copied().collect()
     };
+    // PSF matching widens every clipped sample, so it needs them all: a
+    // mask measured from the finished stack is not enough.
     if photometry.psf_matching.is_some()
-        && source_list
+        && !source_list
             .iter()
-            .any(|source| source.saturation.is_none() && source.clipping_revision.is_none())
+            .all(|source| source.clipping_known_exactly())
     {
         return Err(invalid(
             "Automatic continuum PSF matching requires a physical saturation ceiling or producer clipping mask for every original source",
@@ -1120,7 +1199,7 @@ fn measure_and_fit_inner(
                         image,
                         *position,
                         source.saturation,
-                        clipping_masks.map(|m| m[i]),
+                        clipping_masks[i],
                         options,
                         photometry,
                     )
@@ -1201,7 +1280,7 @@ fn measure_and_fit_inner(
                     .enumerate()
                     .map(|(p, v)| {
                         u8::from(
-                            clipping_masks.is_some_and(|m| m[i][p] != 0)
+                            clipping_masks[i].is_some_and(|m| m[p] != 0)
                                 || source.saturation.is_some_and(|s| {
                                     f64::from(*v) >= s * options.saturation_fraction
                                 }),
@@ -1216,14 +1295,17 @@ fn measure_and_fit_inner(
                 )
             })
             .collect();
-        let masks: Vec<_> = expanded_masks.iter().map(Vec::as_slice).collect();
+        let masks: Vec<_> = expanded_masks
+            .iter()
+            .map(|mask| Some(mask.as_slice()))
+            .collect();
         let mut geometry = photometry.clone();
         geometry.psf_matching = None;
         let mut outcome = measure_and_fit_inner(
             &prepared[0],
             &prepared[1..].iter().collect::<Vec<_>>(),
             &report.prepared_sources,
-            Some(&masks),
+            &masks,
             &positions,
             options,
             &geometry,
@@ -1272,7 +1354,7 @@ fn measure_and_fit_inner(
                             image,
                             *position,
                             source.saturation,
-                            clipping_masks.map(|m| m[i]),
+                            clipping_masks[i],
                             options.saturation_fraction,
                             photometry.aperture_radius,
                         )
@@ -1284,7 +1366,7 @@ fn measure_and_fit_inner(
                 narrowband,
                 *position,
                 sources.narrowband.saturation,
-                clipping_masks.map(|masks| masks[0]),
+                clipping_masks[0],
                 options,
                 photometry,
             )?;
@@ -1297,7 +1379,7 @@ fn measure_and_fit_inner(
                         image,
                         *position,
                         source.saturation,
-                        clipping_masks.map(|masks| masks[i + 1]),
+                        clipping_masks[i + 1],
                         options,
                         photometry,
                     )
@@ -1718,6 +1800,8 @@ fn prepared_psf_sources(
     {
         source.revision = format!("{}:{revision}:{i}", source.revision);
         source.clipping_revision = Some(format!("{revision}:clipping:{i}"));
+        // Made from the stacker's masks and physical ceilings alone.
+        source.clipping_origin = ContinuumClippingOrigin::Producer;
         source.saturation = None;
     }
     Ok(prepared)
