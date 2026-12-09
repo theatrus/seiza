@@ -86,7 +86,21 @@ impl LiveStacker {
     /// Capture the existing ledger and actual options without reading images.
     /// This describes admitted inputs, not a log of failed admission attempts.
     pub fn report_context(&self) -> StackReportContext {
-        let (frames, calibrations) = self.ledger.report_records();
+        let (frames, mut calibrations) = self.ledger.report_records();
+        if let Some(sessions) = &self.file_sessions {
+            for (i, record) in calibrations.iter_mut().enumerate() {
+                if let Ok(session) = sessions.recipe(i as u32)
+                    && let Some(level) = session.sky_flat_pedestal_adu
+                {
+                    record["sky_flat_pedestal_adu"] = level.into();
+                }
+            }
+        } else if let Some(level) = self.calibration.sky_flat_pedestal_adu {
+            // A shared master set is held in memory. Its ledger entry is
+            // the active one, even after checkpoint restore.
+            calibrations[self.ledger.current_calibration() as usize]["sky_flat_pedestal_adu"] =
+                level.into();
+        }
         let reference_image = self.reference_image_path().map(PathBuf::from).or_else(|| {
             if self.reference_is_integrated() {
                 frames.first().and_then(|frame| frame.source.clone())

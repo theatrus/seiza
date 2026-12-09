@@ -1275,7 +1275,7 @@ impl LiveStacker {
         {
             return Err(Error::Stack("expansion planning cancelled".into()));
         }
-        let mut file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
         let mut options = Self::expanding_options(options)?;
         options.match_tolerances = file_plan.sessions[assignments[0]].tolerances;
         let cache = crate::sessions::PlanningSessions::new(&file_plan);
@@ -1288,19 +1288,7 @@ impl LiveStacker {
         )?;
         drop(cache);
         let calibration = file_plan.load_session(assignments[0])?;
-        let record = file_plan.sessions[assignments[0]].record();
-        file_plan.bind(0, assignments[0]);
-        let mut stacker = Self::from_expansion(plan, calibration, options)?;
-        stacker.ledger.set_current_calibration(record);
-        stacker.file_sessions = Some(file_plan);
-        stacker.configuration_fingerprint = stack_configuration_fingerprint(
-            &stacker.options,
-            &stacker.calibration,
-            stacker.input_mode,
-            stacker.file_sessions.as_ref(),
-        )?;
-        stacker.active_file_session = Some(assignments[0]);
-        Ok(stacker)
+        Self::from_expansion(plan, calibration, options)?.with_file_plan(file_plan, assignments[0])
     }
 
     /// The lens distortion an expanded canvas was planned through, when
@@ -1767,6 +1755,51 @@ impl LiveStacker {
         Ok(stacker)
     }
 
+    /// Open an ordinary fixed-size stack with per-light file calibration.
+    /// The first light sets the grid and is already integrated using its
+    /// session. Push the remaining paths. Assignments index `sessions` in
+    /// path order and survive reintegration and checkpoint restore.
+    pub fn open_fits_sessions(
+        paths: &[PathBuf],
+        sessions: &[crate::FileCalibrationSession],
+        assignments: &[usize],
+        mut options: StackOptions,
+    ) -> Result<Self> {
+        let plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let reference_path = absolute_light_path(&paths[0])?;
+        let index = plan.assignment(&reference_path)?;
+        let session = &plan.sessions[index];
+        options.match_tolerances = session.tolerances;
+        let calibration = plan.load_session(index)?;
+        let mut reference = FitsFrame::open(&reference_path)?;
+        if let Some(scale) = session.normalized_full_scale {
+            reference.rescale_declared_unit_bounds(scale);
+        }
+        plan.assignment(&reference_path)?;
+        let mut stacker = Self::new(reference, calibration, options)?;
+        stacker.record_input_path(&reference_path);
+        stacker.with_file_plan(plan, index)
+    }
+
+    fn with_file_plan(
+        mut self,
+        mut plan: crate::sessions::FileSessionPlan,
+        index: usize,
+    ) -> Result<Self> {
+        self.ledger
+            .set_current_calibration(plan.sessions[index].record());
+        plan.bind(self.ledger.current_calibration(), index);
+        self.configuration_fingerprint = stack_configuration_fingerprint(
+            &self.options,
+            &self.calibration,
+            self.input_mode,
+            Some(&plan),
+        )?;
+        self.file_sessions = Some(plan);
+        self.active_file_session = Some(index);
+        Ok(self)
+    }
+
     /// [`Self::with_reference_image`] from FITS or XISF paths, with the
     /// duplicate-input and output-path protection of [`Self::open_fits`].
     ///
@@ -1870,7 +1903,7 @@ impl LiveStacker {
                 "the channel reference must be one of the lights".into(),
             ));
         }
-        let mut file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
         if file_plan.is_master(reference_image_path) {
             return Err(Error::Calibration(
                 "the reference image aliases a calibration master".into(),
@@ -1894,17 +1927,7 @@ impl LiveStacker {
             options,
         )?;
         stacker.reference_image_path = Some(path_identity(reference_image_path));
-        stacker.ledger.set_current_calibration(session.record());
-        file_plan.bind(stacker.ledger.current_calibration(), reference_session);
-        stacker.file_sessions = Some(file_plan);
-        stacker.configuration_fingerprint = stack_configuration_fingerprint(
-            &stacker.options,
-            &stacker.calibration,
-            stacker.input_mode,
-            stacker.file_sessions.as_ref(),
-        )?;
-        stacker.active_file_session = Some(reference_session);
-        Ok(stacker)
+        stacker.with_file_plan(file_plan, reference_session)
     }
 
     /// Assign more lights to session `session` of this stack's file
@@ -2290,7 +2313,7 @@ impl LiveStacker {
     /// reject this path so later inputs cannot skip the caller's preparation.
     pub fn push(&mut self, mut frame: FitsFrame) -> Result<FrameDisposition> {
         self.require_fits_input_mode()?;
-        if let Some(scale) = self.select_file_session(frame.source.as_deref())? {
+        if let Some(scale) = self.select_file_session(frame.source.as_mut())? {
             frame.rescale_declared_unit_bounds(scale);
         }
         // Before the clip mask, so the mask covers the pixels that are kept.
@@ -2832,13 +2855,18 @@ impl LiveStacker {
         Ok(())
     }
 
-    fn select_file_session(&mut self, path: Option<&Path>) -> Result<Option<f32>> {
+    fn select_file_session(&mut self, path: Option<&mut PathBuf>) -> Result<Option<f32>> {
         let Some(plan) = &self.file_sessions else {
             return Ok(None);
         };
         let path = path.ok_or_else(|| {
             Error::Calibration("a session-planned stack requires original file inputs".into())
         })?;
+        // The ledger must resolve these files when another process or working
+        // directory reopens the plan.
+        if path.is_relative() {
+            *path = absolute_light_path(path)?;
+        }
         if plan.is_duplicate(path) {
             return Err(Error::Stack(format!(
                 "FITS frame {} is the same file as an earlier light of this calibration plan",
@@ -2875,6 +2903,17 @@ impl LiveStacker {
         self.rejected_frames += 1;
         FrameDisposition::Rejected(reason)
     }
+}
+
+// Preserve the extension the caller used to select the image decoder, even
+// when the path is a symbolic link to a differently named file.
+fn absolute_light_path(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).map_err(|error| {
+        Error::Stack(format!(
+            "could not resolve light path {}: {error}",
+            path.display()
+        ))
+    })
 }
 
 /// The identities of `paths`, refusing any two that name the same file.
@@ -3096,6 +3135,10 @@ fn stack_configuration_fingerprint(
     hasher.update([u8::from(calibration.dark_scaling_safe)]);
     hash_optional_signature(&mut hasher, calibration.dark_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.dark_bayer);
+    if let Some(pedestal) = calibration.sky_flat_pedestal_adu {
+        hasher.update(b"sky-flat-pedestal-adu-v1\0");
+        hasher.update(pedestal.to_le_bytes());
+    }
     hash_optional_image(&mut hasher, calibration.flat_response.as_ref());
     hash_optional_signature(&mut hasher, calibration.flat_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.flat_bayer);

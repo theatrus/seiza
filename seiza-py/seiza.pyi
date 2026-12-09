@@ -989,9 +989,14 @@ class LiveStacker:
         cancel: Callable[[], bool] | None = None,
     ) -> LiveStacker: ...
     @staticmethod
+    def open_fits_sessions(
+        paths: Sequence[str | Path], sessions: Sequence[FileCalibrationSession],
+        assignments: Sequence[int], *, options: StackOptions | None = None,
+    ) -> LiveStacker: ...
+    @staticmethod
     def open_fits_expanding_sessions(
         paths: Sequence[str | Path],
-        sessions: Sequence[Mapping[str, Any]],
+        sessions: Sequence[FileCalibrationSession],
         assignments: Sequence[int],
         *,
         options: StackOptions | None = None,
@@ -1002,7 +1007,7 @@ class LiveStacker:
     def open_fits_sessions_with_reference_image(
         reference_image: str | Path,
         paths: Sequence[str | Path],
-        sessions: Sequence[Mapping[str, Any]],
+        sessions: Sequence[FileCalibrationSession],
         assignments: Sequence[int],
         channel_reference: int,
         *,
@@ -2429,6 +2434,8 @@ def detect_defects(
     persistence: float = 0.6,
     maximum_frames: int = 16,
     gpu: GpuOptions | None = None,
+    sessions: Sequence[FileCalibrationSession] | None = None,
+    assignments: Sequence[int] | None = None,
 ) -> DefectMap: ...
 def select_frames(
     scores: Sequence[ReferenceScore | None],
@@ -3558,6 +3565,16 @@ class CalibrationApplication(TypedDict):
     pedestal: float | None
     sample_lights: list[str]
     pedestal_hint: float | None
+
+class FileCalibrationSession(TypedDict, total=False):
+    bias: str | Path | None
+    dark: str | Path | None
+    flat: str | Path | None
+    dark_exposure_seconds: float | None
+    pedestal: float | None
+    sky_flat_pedestal_adu: float | None
+    normalized_full_scale: float | None
+    tolerances: Mapping[str, Any]
 
 class CalibrationSessionRecord(TypedDict):
     key: str

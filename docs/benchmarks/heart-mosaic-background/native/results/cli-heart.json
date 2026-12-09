@@ -1,0 +1,50 @@
+{
+  "G": {
+    "missing": {
+      "accepted": 8,
+      "tiles": 98,
+      "sky_spread_adu": 3.3555381774902315,
+      "crop_center_xy": [
+        3217,
+        3855
+      ],
+      "after_quadratic_sky_spread_adu": 3.292046356201169,
+      "panel_1_3_disagreement_adu": 0.39891410061921323
+    },
+    "sky": {
+      "accepted": 8,
+      "tiles": 98,
+      "sky_spread_adu": 3.629755401611334,
+      "crop_center_xy": [
+        3217,
+        3855
+      ],
+      "after_quadratic_sky_spread_adu": 3.6439758300781193,
+      "panel_1_3_disagreement_adu": 0.3059373991805997
+    }
+  },
+  "B": {
+    "missing": {
+      "accepted": 8,
+      "tiles": 98,
+      "sky_spread_adu": 3.761721801757858,
+      "crop_center_xy": [
+        8227,
+        3890
+      ],
+      "after_quadratic_sky_spread_adu": 3.866299438476574,
+      "panel_1_3_disagreement_adu": 0.3947247351479253
+    },
+    "sky": {
+      "accepted": 8,
+      "tiles": 98,
+      "sky_spread_adu": 3.8379058837890625,
+      "crop_center_xy": [
+        8227,
+        3890
+      ],
+      "after_quadratic_sky_spread_adu": 3.9389862060546648,
+      "panel_1_3_disagreement_adu": 0.30021397005667005
+    }
+  }
+}

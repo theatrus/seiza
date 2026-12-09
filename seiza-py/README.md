@@ -2614,6 +2614,16 @@ is required between panels; normalization needs overlap within each filter.
 
 ### Expanded mosaics with calibration sessions
 
+For an ordinary fixed-size stack, pass Python records and paths directly.
+The first light is already integrated using its session:
+
+```python
+session = {"flat": donor_flat, "sky_flat_pedestal_adu": 300.0}
+stack = seiza.LiveStacker.open_fits_sessions(paths, [session], [0] * len(paths))
+for path in paths[1:]:
+    stack.push_fits(path)
+```
+
 `LiveStacker.open_fits_expanding_sessions` prepares every original light with
 its assigned calibration before planning the canvas. It returns an empty stack;
 push every original file, including the anchor, in its original order:
@@ -2629,6 +2639,14 @@ stacker = seiza.LiveStacker.open_fits_expanding_sessions(
 for path in paths:
     stacker.push_fits(path)
 ```
+
+For a monochrome panel missing its own flat, use a compatible donor, for
+example `{"flat": "green-donor.fits", "sky_flat_pedestal_adu": 300.0}`.
+This subtracts the detector's smooth sky imprint and retains the raw pedestal.
+Use zero for an already bias/dark-subtracted sky level when the session has
+a bias or dark master. Omit the key for ordinary flat division.
+
+Pass the same `sessions` and `assignments` to `seiza.detect_defects(paths, sessions=sessions, assignments=indices)` to learn a defect map after each light’s assigned calibration.
 
 Each session supplies a complete gate; omitted values use native defaults.
 A fitted-pedestal recipe supplies `flat` (already normalized) and `pedestal`,

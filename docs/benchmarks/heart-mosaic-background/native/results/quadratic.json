@@ -1,0 +1,54 @@
+{
+  "G": {
+    "missing": {
+      "tiles": 1237,
+      "offset": 0.093841552734375,
+      "p90_minus_p10": 1.9447052001953127,
+      "faint_spread": 1.2563659667968636,
+      "right_faint_spread": 1.6727478027343636,
+      "right_tiles": 140
+    },
+    "sky": {
+      "tiles": 1237,
+      "offset": -0.28302001953125,
+      "p90_minus_p10": 2.184994506835938,
+      "faint_spread": 1.1350585937499886,
+      "right_faint_spread": 1.13934326171875,
+      "right_tiles": 140
+    },
+    "divide": {
+      "tiles": 1237,
+      "offset": -0.2755584716796875,
+      "p90_minus_p10": 2.140655517578125,
+      "faint_spread": 1.0965698242187614,
+      "right_faint_spread": 1.106265258789108,
+      "right_tiles": 140
+    }
+  },
+  "B": {
+    "missing": {
+      "tiles": 1237,
+      "offset": 0.05975341796875,
+      "p90_minus_p10": 1.525598144531251,
+      "faint_spread": 1.219366455078159,
+      "right_faint_spread": 1.69012451171875,
+      "right_tiles": 140
+    },
+    "sky": {
+      "tiles": 1237,
+      "offset": -0.1483612060546875,
+      "p90_minus_p10": 1.8851165771484384,
+      "faint_spread": 1.0710510253906023,
+      "right_faint_spread": 1.0027709960937727,
+      "right_tiles": 140
+    },
+    "divide": {
+      "tiles": 1237,
+      "offset": -0.1190338134765625,
+      "p90_minus_p10": 1.8460296630859376,
+      "faint_spread": 1.0495117187500114,
+      "right_faint_spread": 1.009667968749966,
+      "right_tiles": 140
+    }
+  }
+}

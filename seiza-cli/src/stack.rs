@@ -1,6 +1,7 @@
 use crate::preview::{PreviewTransfer, write_preview};
 use crate::provenance::{
-    ReportFileIdentity as FileIdentity, validate_path_roles, write_json_atomic,
+    ReportFileIdentity as FileIdentity, validate_output_paths, validate_path_roles,
+    write_json_atomic,
 };
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
@@ -10,7 +11,8 @@ use seiza_stacking::{
     NormalizationMode, RegistrationOptions, RejectionMode, StackOptions,
 };
 use seiza_stacking::{Continue, PipelineOptions};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,6 +150,11 @@ pub(crate) struct StackArgs {
     /// rich (extra source-analysis pass and SHA-256 checksums). Reporting never changes pixels.
     #[arg(long, value_enum)]
     report_level: Option<ReportLevel>,
+    /// Per-light calibration for an ordinary or expanded stack. JSON with
+    /// sessions and zero-based assignments in positional light order. Use
+    /// --flat and --sky-flat-pedestal-adu for a single shared sky correction.
+    #[arg(long, conflicts_with_all = ["bias", "dark", "flat", "dark_exposure_seconds", "reference_image", "reference_canvas", "joint_canvas", "light_rotation", "allow_flat_gain_offset_mismatch", "allow_flat_telescope_mismatch"])]
+    calibration_sessions: Option<PathBuf>,
     /// Integrated master bias FITS or XISF
     #[arg(long)]
     bias: Option<PathBuf>,
@@ -157,6 +164,11 @@ pub(crate) struct StackArgs {
     /// Integrated master flat FITS or XISF in the light frame's raw sampling
     #[arg(long)]
     flat: Option<PathBuf>,
+    /// Subtract detector sky illumination using --flat as a calibrated
+    /// monochrome donor. Give the electronic pedestal remaining in each
+    /// light in ADU (zero after bias or dark subtraction).
+    #[arg(long, requires = "flat", conflicts_with_all = ["calibration_sessions", "joint_canvas", "reference_canvas"], value_name = "ADU")]
+    sky_flat_pedestal_adu: Option<f32>,
     /// Allow a master flat with different gain or offset only when its
     /// calibration headers record DARKSUB=T. Other matching checks still apply
     #[arg(long, requires = "flats")]
@@ -332,11 +344,22 @@ pub(crate) struct StackArgs {
     comet: crate::comet::CometArgs,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionManifest {
+    sessions: Vec<seiza_stacking::FileCalibrationSession>,
+    assignments: Vec<usize>,
+}
+
 #[derive(Serialize)]
 struct CalibrationReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions_manifest: Option<FileIdentity>,
     bias: Option<FileIdentity>,
     dark: Option<FileIdentity>,
     flat: Option<FileIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sky_flat_pedestal_adu: Option<f32>,
     dark_exposure_seconds: Option<f64>,
     /// The flat-matching options, present only when set, so other reports
     /// are unchanged.
@@ -486,7 +509,8 @@ fn normalization_or_default(chosen: Option<NormalizationArg>, expand: bool) -> N
 }
 
 pub(crate) fn run(options: StackArgs) -> Result<()> {
-    let recorded_angles = options.light_rotation.unwrap_or_default().is_recorded();
+    let recorded_angles = options.calibration_sessions.is_none()
+        && options.light_rotation.unwrap_or_default().is_recorded();
     stack(options).map_err(|error| {
         let flat_rotation = error.chain().any(|cause| {
             matches!(
@@ -606,24 +630,35 @@ fn stack(options: StackArgs) -> Result<()> {
         .enumerate()
         .map(|(index, path)| (format!("light frame {}", index + 1), path.as_path()))
         .collect::<Vec<_>>();
-    for (role, path) in [
+    let masters = [
         ("master bias", options.bias.as_deref()),
         ("master dark", options.dark.as_deref()),
         ("master flat", options.flat.as_deref()),
+    ];
+    for (role, path) in masters.into_iter().chain([
+        (
+            "calibration sessions",
+            options.calibration_sessions.as_deref(),
+        ),
+        ("reference canvas", options.reference_canvas.as_deref()),
+        ("joint canvas manifest", options.joint_canvas.as_deref()),
+    ]) {
+        if let Some(path) = path {
+            path_roles.push((role.into(), path));
+        }
+    }
+    validate_path_roles(path_roles.iter().cloned())?;
+    let outputs: Vec<_> = [
         ("stack output", Some(options.output.as_path())),
         ("preview output", options.preview.as_deref()),
         ("report output", options.report.as_deref()),
         ("HTML report output", options.report_html.as_deref()),
         ("clipped map output", options.clipped.as_deref()),
-        ("reference canvas", options.reference_canvas.as_deref()),
-        ("joint canvas manifest", options.joint_canvas.as_deref()),
         ("saved canvas", options.save_canvas.as_deref()),
-    ] {
-        if let Some(path) = path {
-            path_roles.push((role.into(), path));
-        }
-    }
-    validate_path_roles(path_roles)?;
+    ]
+    .into_iter()
+    .filter_map(|(role, path)| Some((role, path?)))
+    .collect();
     let extra_channels: Vec<seiza_stacking::CanvasChannel> = options
         .joint_canvas
         .as_ref()
@@ -633,48 +668,86 @@ fn stack(options: StackArgs) -> Result<()> {
         })
         .transpose()?
         .unwrap_or_default();
-    for path in extra_channels.iter().flat_map(|group| {
-        group
-            .paths
-            .iter()
-            .chain(group.bias.iter())
-            .chain(group.dark.iter())
-            .chain(group.flat.iter())
-    }) {
-        let mut roles = vec![("joint canvas input".into(), path.as_path())];
-        for (role, output) in [
-            ("stack output", Some(&options.output)),
-            ("preview output", options.preview.as_ref()),
-            ("report output", options.report.as_ref()),
-            ("HTML report output", options.report_html.as_ref()),
-            ("clipped map output", options.clipped.as_ref()),
-            ("saved canvas", options.save_canvas.as_ref()),
-        ] {
-            if let Some(output) = output {
-                roles.push((role.into(), output.as_path()));
+    let shared_sky =
+        options
+            .sky_flat_pedestal_adu
+            .map(|level| seiza_stacking::FileCalibrationSession {
+                bias: options.bias.clone(),
+                dark: options.dark.clone(),
+                flat: options.flat.clone(),
+                sky_flat_pedestal_adu: Some(level),
+                dark_exposure_seconds: options.dark_exposure_seconds,
+                tolerances: seiza_calibration::MatchTolerances {
+                    light_rotation: options.light_rotation.unwrap_or_default(),
+                    allow_flat_gain_offset_mismatch: options.allow_flat_gain_offset_mismatch,
+                    allow_flat_telescope_mismatch: options.allow_flat_telescope_mismatch,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+    let manifest = options
+        .calibration_sessions
+        .as_ref()
+        .map(|path| -> Result<SessionManifest> {
+            let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            let manifest: SessionManifest =
+                serde_json::from_slice(&bytes).context("invalid calibration sessions manifest")?;
+            if manifest.assignments.len() != options.images.len()
+                || manifest
+                    .assignments
+                    .iter()
+                    .any(|&i| i >= manifest.sessions.len())
+            {
+                anyhow::bail!("provide one valid calibration session index per positional light");
             }
-        }
-        validate_path_roles(roles)?;
+            Ok(manifest)
+        })
+        .transpose()?
+        .or_else(|| {
+            shared_sky
+                .as_ref()
+                .filter(|_| expand)
+                .map(|session| SessionManifest {
+                    sessions: vec![session.clone()],
+                    assignments: vec![0; options.images.len()],
+                })
+        });
+    let session_masters = manifest
+        .iter()
+        .flat_map(|m| &m.sessions)
+        .flat_map(|s| s.bias.iter().chain(&s.dark).chain(&s.flat));
+    let mut inputs: Vec<_> = path_roles
+        .iter()
+        .map(|(role, path)| (role.as_str(), *path))
+        .collect();
+    inputs.extend(session_masters.map(|path| ("session master", path.as_path())));
+    for group in &extra_channels {
+        inputs.extend(
+            group
+                .paths
+                .iter()
+                .chain(&group.bias)
+                .chain(&group.dark)
+                .chain(&group.flat)
+                .map(|path| ("joint canvas input", path.as_path())),
+        );
     }
     if let Some(reference) = options.reference_image.as_deref() {
-        // Sharing the reference with a light is intentional; outputs and
-        // calibration masters must still be distinct from it.
-        let mut roles = vec![("reference image".into(), reference)];
-        for (role, path) in [
-            ("master bias", options.bias.as_deref()),
-            ("master dark", options.dark.as_deref()),
-            ("master flat", options.flat.as_deref()),
-            ("stack output", Some(options.output.as_path())),
-            ("preview output", options.preview.as_deref()),
-            ("report output", options.report.as_deref()),
-            ("HTML report output", options.report_html.as_deref()),
-        ] {
-            if let Some(path) = path {
-                roles.push((role.into(), path));
+        // The reference may also be a light, but cannot be a shared master.
+        for (role, path) in masters {
+            if let Some(path) = path
+                && seiza_stacking::paths_refer_to_same_file(reference, path)
+            {
+                anyhow::bail!(
+                    "reference image {} refers to the same file as {role} {}",
+                    reference.display(),
+                    path.display()
+                );
             }
         }
-        validate_path_roles(roles)?;
+        inputs.push(("reference image", reference));
     }
+    validate_output_paths(&inputs, &outputs)?;
     if matches!(options.rejection, RejectionArg::DeltaSigma) {
         if !options.sigma_low.is_finite()
             || options.sigma_low <= 0.0
@@ -717,9 +790,15 @@ fn stack(options: StackArgs) -> Result<()> {
         .as_ref()
         .map(|_| {
             Ok::<_, anyhow::Error>(CalibrationReport {
+                sessions_manifest: options
+                    .calibration_sessions
+                    .as_deref()
+                    .map(file_identity)
+                    .transpose()?,
                 bias: options.bias.as_deref().map(file_identity).transpose()?,
                 dark: options.dark.as_deref().map(file_identity).transpose()?,
                 flat: options.flat.as_deref().map(file_identity).transpose()?,
+                sky_flat_pedestal_adu: options.sky_flat_pedestal_adu,
                 dark_exposure_seconds: options.dark_exposure_seconds,
                 allow_flat_gain_offset_mismatch: options.allow_flat_gain_offset_mismatch,
                 allow_flat_telescope_mismatch: options.allow_flat_telescope_mismatch,
@@ -727,19 +806,36 @@ fn stack(options: StackArgs) -> Result<()> {
             })
         })
         .transpose()?;
-    let bias = load_master(options.bias.as_ref())?;
-    let dark = load_master(options.dark.as_ref())?;
-    let flat = load_master(options.flat.as_ref())?;
-    if let (Some(report), Some(dark)) = (&mut calibration_report, &dark) {
-        report.dark_exposure_seconds = options.dark_exposure_seconds.or(dark.exposure_seconds);
+    let dark_metadata = options
+        .dark
+        .as_deref()
+        .map(|path| -> Result<_> {
+            let header = seiza_image_io::read_header(path)
+                .with_context(|| format!("failed to read calibration master {}", path.display()))?;
+            Ok(seiza_stacking::FrameMetadata::from_headers(&header.cards))
+        })
+        .transpose()?;
+    if let (Some(report), Some(dark)) = (&mut calibration_report, &dark_metadata) {
+        report.dark_exposure_seconds = options
+            .dark_exposure_seconds
+            .or(dark.signature.exposure_seconds);
     }
-    let dark_records_temperature = dark
+    let dark_records_temperature = dark_metadata
         .as_ref()
-        .map(|dark| known_temperature(&dark.metadata()).is_some());
-    // From the decoded frames, not their pixels: each master's headers say
-    // what it was shot at, and every light is checked against that.
-    let calibration =
-        CalibrationMasters::from_fits_frames(bias, dark, flat, options.dark_exposure_seconds)?;
+        .map(|dark| known_temperature(dark).is_some());
+    let calibration = if manifest.is_some() {
+        // The plan opens the masters for each assigned session.
+        CalibrationMasters::default()
+    } else if let Some(session) = &shared_sky {
+        CalibrationMasters::try_from(session)?
+    } else {
+        CalibrationMasters::from_fits_frames(
+            load_master(options.bias.as_ref())?,
+            load_master(options.dark.as_ref())?,
+            load_master(options.flat.as_ref())?,
+            options.dark_exposure_seconds,
+        )?
+    };
 
     let normalization = match normalization_arg {
         NormalizationArg::None => NormalizationMode::None,
@@ -879,20 +975,35 @@ fn stack(options: StackArgs) -> Result<()> {
         }
         ordered.insert(0, chosen);
     }
+    // Keep assignments paired with their lights if reference selection moves the anchor.
+    let assignments = manifest
+        .as_ref()
+        .map(|m| {
+            let by_path: HashMap<_, _> = options.images.iter().zip(&m.assignments).collect();
+            ordered
+                .iter()
+                .map(|path| *by_path[path])
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     // Without a master dark the lights keep their hot pixels: learn them
     // from the lights themselves, beneath which the sky moves.
     let mut defect_report = None;
     if options.defects == DefectsArg::On
-        || (options.defects == DefectsArg::Auto && !calibration.has_dark())
+        || (options.defects == DefectsArg::Auto
+            && manifest.as_ref().map_or(!calibration.has_dark(), |m| {
+                assignments.iter().any(|&i| m.sessions[i].dark.is_none())
+            }))
     {
-        let map = seiza_stacking::detect_defects(
-            &ordered,
-            &calibration,
-            &seiza_stacking::DefectDetectionOptions {
-                gpu: stack_options.gpu,
-                ..seiza_stacking::DefectDetectionOptions::default()
-            },
-        )?;
+        let detection = seiza_stacking::DefectDetectionOptions {
+            gpu: stack_options.gpu,
+            ..Default::default()
+        };
+        let map = if let Some(m) = &manifest {
+            seiza_stacking::detect_session_defects(&ordered, &m.sessions, &assignments, &detection)?
+        } else {
+            seiza_stacking::detect_defects(&ordered, &calibration, &detection)?
+        };
         println!(
             "defects    {} sensor pixel(s) from {} light(s)",
             map.len(),
@@ -1058,24 +1169,36 @@ fn stack(options: StackArgs) -> Result<()> {
             .with_context(initialize)?
     } else if expand {
         crate::interrupt::install();
-        seiza_stacking::LiveStacker::with_expanding_reference(
-            &ordered,
-            calibration,
-            stack_options,
-            maximum_samples,
-            |path, count, width, height| {
-                println!(
-                    "plan       {count}/{} connected, {width}x{height}: {}",
-                    ordered.len(),
-                    path.display()
-                );
-                if crate::interrupt::interrupted() {
-                    Continue::No
-                } else {
-                    Continue::Yes
-                }
-            },
-        )
+        let progress = |path: &std::path::Path, count, width, height| {
+            println!(
+                "plan       {count}/{} connected, {width}x{height}: {}",
+                ordered.len(),
+                path.display()
+            );
+            if crate::interrupt::interrupted() {
+                Continue::No
+            } else {
+                Continue::Yes
+            }
+        };
+        if let Some(manifest) = manifest {
+            seiza_stacking::LiveStacker::open_fits_expanding_sessions(
+                &ordered,
+                &manifest.sessions,
+                &assignments,
+                stack_options,
+                maximum_samples,
+                progress,
+            )
+        } else {
+            seiza_stacking::LiveStacker::with_expanding_reference(
+                &ordered,
+                calibration,
+                stack_options,
+                maximum_samples,
+                progress,
+            )
+        }
         .with_context(initialize)?
     } else if options.reference_image.is_some() {
         let (stacker, used) = seiza_stacking::LiveStacker::with_reference_image_candidates(
@@ -1103,6 +1226,15 @@ fn stack(options: StackArgs) -> Result<()> {
         ordered.insert(0, chosen);
         println!("normalize  {} (channel reference)", ordered[0].display());
         stacker
+    } else if let Some(m) = manifest {
+        drop(reference); // The file plan checks and reads its own reference.
+        seiza_stacking::LiveStacker::open_fits_sessions(
+            &ordered,
+            &m.sessions,
+            &assignments,
+            stack_options,
+        )
+        .with_context(initialize)?
     } else {
         seiza_stacking::LiveStacker::new(reference, calibration, stack_options)
             .with_context(initialize)?

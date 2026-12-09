@@ -1576,6 +1576,33 @@ fn a_stack_repairing_learned_defects_keeps_its_output() {
     )
     .unwrap();
     assert!(!defects.is_empty());
+    // An electronic hot pixel present only in the raw lights and their bias
+    // must disappear from learning after the assigned master removes it.
+    let hot = WIDTH * 8 + 8;
+    let mut bias_image = LinearImage::new(WIDTH, HEIGHT, 1, vec![0.0; WIDTH * HEIGHT]).unwrap();
+    bias_image.data[hot] = 4096.0;
+    let bias = directory.path().join("defect-bias.fits");
+    write_processed_image_fits_f32(&bias, &bias_image, &[], &[]).unwrap();
+    let mut raw_paths = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let mut frame = FitsFrame::open(path).unwrap();
+        frame.image.data[hot] += 4096.0;
+        let raw = directory.path().join(format!("hot-{i}.fits"));
+        write_processed_image_fits_f32(&raw, &frame.image, &frame.headers, &[]).unwrap();
+        raw_paths.push(raw);
+    }
+    let session = seiza_stacking::FileCalibrationSession {
+        bias: Some(bias),
+        ..Default::default()
+    };
+    let session_defects = seiza_stacking::detect_session_defects(
+        &raw_paths,
+        &[session],
+        &vec![0; raw_paths.len()],
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(session_defects.pixels(), defects.pixels());
     let options = StackOptions {
         defects: Some(defects),
         ..StackOptions::default()
@@ -4625,6 +4652,120 @@ fn session_planning_matches_calibrated_sky_and_replays_after_resume() {
     admit(reopened.push_fits(&paths[2]).unwrap());
 }
 
+/// A matched panel and a panel with the donor's sky imprint and a retained
+/// electronic pedestal. Measure the sky across the latter after file replay.
+#[test]
+fn detector_sky_on_a_mixed_session_canvas_keeps_its_output() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = mosaic_panels(&root);
+    let (w, h) = MOSAIC_PANEL;
+    let response = LinearImage::new(
+        w,
+        h,
+        1,
+        (0..w * h)
+            .map(|i| {
+                let x = (i % w) as f32 / w as f32 - 0.5;
+                let y = (i / w) as f32 / h as f32 - 0.5;
+                1.0 - 0.7 * x * x - 0.45 * y * y + 0.12 * x
+            })
+            .collect(),
+    )
+    .unwrap();
+    let flat = root.path().join("response.fits");
+    write_processed_image_fits_f32(
+        &flat,
+        &response,
+        &[],
+        &[WriteHeaderCard::new("FLATNORM", HeaderValue::Logical(true))],
+    )
+    .unwrap();
+    for path in &paths {
+        let mut raw = FitsFrame::open(path).unwrap().image;
+        for (v, r) in raw.data.iter_mut().zip(&response.data) {
+            *v = *v * *r + 300.0;
+        }
+        write_processed_image_fits_f32(path, &raw, &[], &[]).unwrap();
+    }
+    let matched = seiza_stacking::FileCalibrationSession {
+        flat: Some(flat.clone()),
+        pedestal: Some(300.0),
+        ..Default::default()
+    };
+    let missing = seiza_stacking::FileCalibrationSession {
+        flat: Some(flat),
+        sky_flat_pedestal_adu: Some(300.0),
+        ..Default::default()
+    };
+    let mut opts = StackOptions {
+        normalization: NormalizationMode::None,
+        rejection: RejectionMode::None,
+        ..Default::default()
+    };
+    opts.acceptance.minimum_overlap_fraction = 0.1;
+    let mut stack = LiveStacker::open_fits_expanding_sessions(
+        &paths,
+        &[matched, missing],
+        &[0, 0, 1, 1],
+        opts,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    for path in &paths {
+        admit(stack.push_fits(path).unwrap());
+    }
+    let live = stack.snapshot().unwrap();
+    let context = root.path().join("mixed.stack");
+    stack.save_context(&context).unwrap();
+    let stack = LiveStacker::open_context(&context).unwrap();
+    let report = stack.report_context();
+    for (index, frame) in report.frames.iter().enumerate() {
+        let recipe = &report.calibrations[frame.calibration_index as usize];
+        assert_eq!(
+            recipe.get("sky_flat_pedestal_adu").and_then(|v| v.as_f64()),
+            (index >= 2).then_some(300.0)
+        );
+    }
+    let replay = stack
+        .reintegrate(
+            &BatchStackOptions {
+                rejection: seiza_stacking::MasterRejectionOptions {
+                    low_sigma: 100.0,
+                    high_sigma: 100.0,
+                },
+                ..Default::default()
+            },
+            |_, _, _| {},
+        )
+        .unwrap()
+        .snapshot;
+    assert_eq!(live.coverage, replay.coverage);
+    let sky = |im: &LinearImage| {
+        [0.63, 0.77, 0.91].map(|frac| {
+            let x = (frac * im.width as f64) as usize;
+            let mut tile: Vec<_> = (65..97)
+                .flat_map(|y| {
+                    im.data[y * im.width + x..y * im.width + x + 16]
+                        .iter()
+                        .copied()
+                })
+                .collect();
+            tile.sort_by(f32::total_cmp);
+            f64::from(tile[tile.len() / 5])
+        })
+    };
+    let values = sky(&replay.image);
+    check(
+        "MIXED_DETECTOR_SKY",
+        &values,
+        &[3.9574951e2, 3.9668146e2, 3.9790118e2],
+    );
+    for (a, b) in sky(&live.image).into_iter().zip(values) {
+        assert!((a - b).abs() < 0.1, "{a} {b}");
+    }
+}
+
 #[test]
 fn fitted_pedestal_sessions_share_a_flat_and_keep_their_replay_recipes() {
     let root = tempfile::tempdir().unwrap();
@@ -5787,3 +5928,79 @@ const COMET_STACK: &[f64] = &[
     1.0739223e2,
     1.0934538e2,
 ];
+
+/// A normal two-light stack with a known detector imprint beneath the stars.
+/// The median response is one and the median measured pedestal-plus-sky is 400.
+#[test]
+fn detector_sky_on_an_integrated_reference_keeps_its_output() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = [(0.0, 0.0), (2.0, 1.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (dx, dy))| {
+            let mut light = mono_field(dx, dy, 1.0, i);
+            for pixel in &mut light.data {
+                *pixel += 300.0;
+            }
+            for y in (0..HEIGHT).step_by(32) {
+                for x in (0..WIDTH).step_by(32) {
+                    light.data[y * WIDTH + x] = 400.0;
+                }
+            }
+            for (index, pixel) in light.data.iter_mut().enumerate() {
+                let x = (index % WIDTH) as f32;
+                *pixel -= 50.0 * (1.0 - (x - 15.5) / 32.0).clamp(0.0, 1.0);
+            }
+            write_raw(&root, "light", i, light.data, "LIGHT")
+        })
+        .collect::<Vec<_>>();
+    let options = StackOptions {
+        normalization: NormalizationMode::None,
+        rejection: RejectionMode::None,
+        ..Default::default()
+    };
+    let flat = root.path().join("donor.fits");
+    let response = LinearImage::new(
+        WIDTH,
+        HEIGHT,
+        1,
+        (0..WIDTH * HEIGHT)
+            .map(|i| if i % WIDTH < 32 { 0.5 } else { 1.0 })
+            .collect(),
+    )
+    .unwrap();
+    write_processed_image_fits_f32(
+        &flat,
+        &response,
+        &[],
+        &[WriteHeaderCard::new("FLATNORM", HeaderValue::Logical(true))],
+    )
+    .unwrap();
+    let session = seiza_stacking::FileCalibrationSession {
+        flat: Some(flat),
+        sky_flat_pedestal_adu: Some(300.0),
+        ..Default::default()
+    };
+    let mut stack = LiveStacker::open_fits_sessions(&paths, &[session], &[0, 0], options).unwrap();
+    assert_eq!(stack.view().accepted_frames, 1);
+    admit(stack.push_fits(&paths[1]).unwrap());
+    let image = stack.snapshot().unwrap().image;
+    let checkpoint = root.path().join("ordinary.stack");
+    stack.save_context(&checkpoint).unwrap();
+    let stack = LiveStacker::open_context(&checkpoint).unwrap();
+    assert_eq!(stack.report_context().frames.len(), 2);
+    let replay = stack
+        .reintegrate(&BatchStackOptions::default(), |_, _, _| {})
+        .unwrap();
+    for x in [8, 34, 88] {
+        assert!(
+            (replay.snapshot.image.data[70 * WIDTH + x] - image.data[70 * WIDTH + x]).abs() < 0.01
+        );
+    }
+    let samples = [8, 34, 88].map(|x| f64::from(image.data[70 * WIDTH + x]));
+    check(
+        "normal detector sky",
+        &samples,
+        &[4.0183405e2, 4.0405328e2, 4.0476782e2],
+    );
+}

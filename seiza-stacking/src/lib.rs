@@ -118,7 +118,7 @@ pub use continuum::{
     fit_continuum, measure_and_fit_continuum, measure_and_fit_continuum_masked, subtract_continuum,
 };
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
-pub use defects::{DefectDetectionOptions, DefectMap, detect_defects};
+pub use defects::{DefectDetectionOptions, DefectMap, detect_defects, detect_session_defects};
 pub use drizzle::{
     BAYER_DROP_SHRINK, DrizzleOptions, DrizzleResult, DrizzleSource, MAX_DRIZZLE_SCALE,
     MONOCHROME_DROP_SHRINK, integrate_and_drizzle_registered_frames_banded,
@@ -238,7 +238,7 @@ pub const EXTERNAL_EXCHANGE_VERSION: u32 = 4;
 /// folds back onto the frame far beyond it, which 0.40.0 sampled (#307). The
 /// value stayed at "0.40.0" because no cache keyed on it predates 0.42.0,
 /// the first release to export it.
-pub const OUTPUT_VERSION: &str = "0.75.0";
+pub const OUTPUT_VERSION: &str = "0.76.0";
 
 /// Anything that can go wrong while calibrating, registering, normalizing, or
 /// stacking frames.

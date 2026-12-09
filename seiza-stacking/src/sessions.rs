@@ -18,6 +18,12 @@ pub struct FileCalibrationSession {
     pub bias: Option<PathBuf>,
     pub dark: Option<PathBuf>,
     pub flat: Option<PathBuf>,
+    /// Use the calibrated monochrome flat to subtract its smooth sky imprint
+    /// instead of dividing the light. The value is the electronic pedestal
+    /// remaining in each light, in ADU; use zero after bias or dark subtraction.
+    /// None selects ordinary flat division. The light keeps its pedestal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sky_flat_pedestal_adu: Option<f32>,
     pub dark_exposure_seconds: Option<f64>,
     /// PSF Guard's fitted-pedestal fallback: a calibrated/normalized flat
     /// plus a synthetic constant bias applied to the lights. Requires no
@@ -27,6 +33,16 @@ pub struct FileCalibrationSession {
     /// Guard's image loader does with 65535 ADU. None preserves stored units.
     pub normalized_full_scale: Option<f32>,
     pub tolerances: MatchTolerances,
+}
+
+impl TryFrom<&FileCalibrationSession> for CalibrationMasters {
+    type Error = Error;
+
+    /// Load the validated recipe for stacking with one shared set of masters.
+    fn try_from(session: &FileCalibrationSession) -> Result<Self> {
+        session.check()?;
+        session.load()
+    }
 }
 
 impl FileCalibrationSession {
@@ -40,6 +56,17 @@ impl FileCalibrationSession {
             .is_some_and(|v| !v.is_finite() || v <= 0.0)
         {
             return Err(error("normalized full scale must be positive and finite"));
+        }
+        if let Some(level) = self.sky_flat_pedestal_adu
+            && (!level.is_finite()
+                || level < 0.0
+                || self.flat.is_none()
+                || self.pedestal.is_some()
+                || (level != 0.0 && (self.bias.is_some() || self.dark.is_some())))
+        {
+            return Err(error(
+                "sky flat requires a flat, a finite nonnegative residual pedestal (zero with bias/dark), and no fitted division pedestal",
+            ));
         }
         if self.pedestal.is_some_and(|v| !v.is_finite() || v < 0.0)
             || (self.pedestal.is_some()
@@ -101,11 +128,12 @@ impl FileCalibrationSession {
             masters.flat_dark_subtracted = metadata.calibration_state.dark_subtracted;
             return Ok(masters);
         }
-        CalibrationMasters::from_fits_paths(
-            self.bias.as_deref(),
-            self.dark.as_deref(),
-            self.flat.as_deref(),
+        CalibrationMasters::from_frames(
+            self.bias.as_ref().map(FitsFrame::open).transpose()?,
+            self.dark.as_ref().map(FitsFrame::open).transpose()?,
+            self.flat.as_ref().map(FitsFrame::open).transpose()?,
             self.dark_exposure_seconds,
+            self.sky_flat_pedestal_adu,
         )
     }
 
@@ -540,6 +568,16 @@ impl<'a> PlanningSessions<'a> {
         options: &crate::StackOptions,
         bin: u32,
     ) -> Result<(FitsFrame, Option<crate::BayerLayout>)> {
+        let (masters, tolerances) = self.for_light(path, &mut frame)?;
+        crate::stack::prepare_light_at(frame, &masters, &tolerances, options, bin)
+            .map_err(crate::stack::LightFailure::into_error)
+    }
+
+    pub(crate) fn for_light(
+        &self,
+        path: &Path,
+        frame: &mut FitsFrame,
+    ) -> Result<(Arc<CalibrationMasters>, MatchTolerances)> {
         let index = self.plan.assignment(path)?;
         let session = &self.plan.sessions[index];
         if let Some(scale) = session.normalized_full_scale {
@@ -555,8 +593,7 @@ impl<'a> PlanningSessions<'a> {
             }
             Arc::clone(&cache.as_ref().expect("loaded session").1)
         };
-        crate::stack::prepare_light_at(frame, &masters, &session.tolerances, options, bin)
-            .map_err(crate::stack::LightFailure::into_error)
+        Ok((masters, session.tolerances))
     }
 }
 

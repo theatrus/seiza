@@ -1,0 +1,269 @@
+{
+  "FullG": {
+    "canvas": [
+      11359,
+      7710
+    ],
+    "shared_fraction_of_covered_grid": 0.2033523581472235,
+    "panels": [
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-28"
+        ],
+        "median_center_px": [
+          8234.390271135422,
+          5594.862552875618
+        ]
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-27"
+        ],
+        "median_center_px": [
+          3228.723758311153,
+          5552.367910107103
+        ],
+        "master_flat": {
+          "file": "flat-1a1cb20c1f2e2cc915ae98113f25bda5ee7e412971d62341128964f827d424a8.fits",
+          "date": "2026-11-11T13:36:48.1487690",
+          "inputs": 10
+        }
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-31"
+        ],
+        "median_center_px": [
+          8189.175111197968,
+          2200.563902337461
+        ]
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-11-01"
+        ],
+        "median_center_px": [
+          3214.858200020866,
+          2225.4664596476787
+        ]
+      }
+    ]
+  },
+  "FullB": {
+    "canvas": [
+      11371,
+      7766
+    ],
+    "shared_fraction_of_covered_grid": 0.2025372131626594,
+    "panels": [
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-28"
+        ],
+        "median_center_px": [
+          8246.541326522414,
+          5588.177116890165
+        ]
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-27"
+        ],
+        "median_center_px": [
+          3212.997233791281,
+          5567.072431725846
+        ],
+        "master_flat": {
+          "file": "flat-d77ad83eea67bf1e930d5769faeaccd2f5e1bb05f4234bc2db70aaa3a7bb257c.fits",
+          "date": "2026-11-11T13:37:26.1838475",
+          "inputs": 10
+        }
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-10-31"
+        ],
+        "median_center_px": [
+          8205.892004763358,
+          2190.0929039257758
+        ]
+      },
+      {
+        "lights": 60,
+        "nights": [
+          "2025-11-01"
+        ],
+        "median_center_px": [
+          3216.130829745447,
+          2227.602767190822
+        ]
+      }
+    ]
+  },
+  "M31": {
+    "canvas": [
+      6326,
+      4371
+    ],
+    "shared_fraction_of_covered_grid": 0.9710893512851897,
+    "panels": [
+      {
+        "lights": 27,
+        "nights": [
+          "2026-12-06",
+          "2026-12-07"
+        ],
+        "median_center_px": [
+          3164.314907081674,
+          2195.47114349802
+        ],
+        "master_flat": {
+          "file": "flat-dc70410ae45ab26375d87086e17604403c8658521b6bd632890ba54d51f99374.fits",
+          "date": "2026-12-08T13:11:00.9655745",
+          "inputs": 4
+        }
+      },
+      {
+        "lights": 10,
+        "nights": [
+          "2026-11-25",
+          "2026-11-27",
+          "2026-11-28"
+        ],
+        "median_center_px": [
+          3154.55476167048,
+          2244.4283990929634
+        ],
+        "master_flat": {
+          "file": "flat-b5926c601ee009f8db3774638e40c86191aeec12699b43d4c99433a381992c8d.fits",
+          "date": "2026-11-28T13:05:04.8773671",
+          "inputs": 5
+        }
+      }
+    ],
+    "center_separation_px": 49.92067020620095,
+    "registration": {
+      "accepted": 37,
+      "rejected": 1,
+      "min_stars": 358,
+      "max_rms_px": 0.12729866334322076
+    },
+    "flat_ratio_abs_percent_p50_p90_p99": [
+      0.5302160978317261,
+      1.3016337156295779,
+      2.0679904818534856
+    ]
+  },
+  "M31-strip": {
+    "canvas": [
+      6326,
+      4371
+    ],
+    "shared_fraction_of_covered_grid": 0.20023408728324563,
+    "panels": [
+      {
+        "lights": 27,
+        "nights": [
+          "2026-12-06",
+          "2026-12-07"
+        ],
+        "median_center_px": [
+          3164.314907081674,
+          2195.47114349802
+        ],
+        "master_flat": {
+          "file": "flat-dc70410ae45ab26375d87086e17604403c8658521b6bd632890ba54d51f99374.fits",
+          "date": "2026-12-08T13:11:00.9655745",
+          "inputs": 4
+        }
+      },
+      {
+        "lights": 10,
+        "nights": [
+          "2026-11-25",
+          "2026-11-27",
+          "2026-11-28"
+        ],
+        "median_center_px": [
+          3154.55476167048,
+          2244.4283990929634
+        ],
+        "master_flat": {
+          "file": "flat-b5926c601ee009f8db3774638e40c86191aeec12699b43d4c99433a381992c8d.fits",
+          "date": "2026-11-28T13:05:04.8773671",
+          "inputs": 5
+        }
+      }
+    ],
+    "center_separation_px": 49.92067020620095,
+    "registration": {
+      "accepted": 37,
+      "rejected": 1,
+      "min_stars": 358,
+      "max_rms_px": 0.12729866334322076
+    },
+    "flat_ratio_abs_percent_p50_p90_p99": [
+      0.5302160978317261,
+      1.3016337156295779,
+      2.0679904818534856
+    ]
+  },
+  "Sadr": {
+    "canvas": [
+      8161,
+      6263
+    ],
+    "shared_fraction_of_covered_grid": 0.22952486401197117,
+    "panels": [
+      {
+        "lights": 8,
+        "nights": [
+          "2025-07-25"
+        ],
+        "median_center_px": [
+          5023.567951696329,
+          2099.8111388065076
+        ],
+        "master_flat": {
+          "file": "ha-flat-0.fits",
+          "date": "2025-07-24T00:43:04.537",
+          "inputs": 8
+        }
+      },
+      {
+        "lights": 8,
+        "nights": [
+          "2025-07-26"
+        ],
+        "median_center_px": [
+          3209.392652059603,
+          4049.319567966563
+        ],
+        "master_flat": {
+          "file": "ha-flat-1.fits",
+          "date": "2025-07-24T00:43:05.781",
+          "inputs": 7
+        }
+      }
+    ],
+    "center_separation_px": 2663.0462131134927,
+    "registration": {
+      "accepted": 16,
+      "rejected": 0,
+      "min_stars": 475,
+      "max_rms_px": 0.04600534623961001
+    },
+    "flat_ratio_abs_percent_p50_p90_p99": [
+      0.41938722133636475,
+      1.0314106941223145,
+      1.6374871730804443
+    ]
+  }
+}

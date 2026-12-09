@@ -1,0 +1,314 @@
+{
+  "hold-0-divide": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 0.00015234947204589844,
+      "p90_minus_p10": 0.007104396820068359,
+      "faint_spread": 3.2990493774414062,
+      "right_faint_spread": 1.4643506050109867,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.0033528326115137663,
+      "pair_medians": {
+        "1-2": 0.0033528326115137663
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.0021296570907298395,
+      "pair_medians": {
+        "1-2": 0.0021296570907298395
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": 0.0034075581428094637,
+      "absolute_p90_pct": 0.1780930278997941
+    },
+    "single_panel_stellar": {
+      "stars": 1,
+      "median_pct": 0.006899578624897096,
+      "absolute_p90_pct": 0.006899578624897096
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 193,
+        "median_pct": 0.010896330810528099,
+        "absolute_p90_pct": 0.19524522612539574
+      },
+      "outer": {
+        "stars": 153,
+        "median_pct": 0.0003866061498269957,
+        "absolute_p90_pct": 0.15544358102811628
+      }
+    }
+  },
+  "hold-0-missing": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": -0.0024831295013427734,
+      "p90_minus_p10": 0.16544332504272463,
+      "faint_spread": 3.4642735481262203,
+      "right_faint_spread": 1.5318961143493652,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.06322486816045716,
+      "pair_medians": {
+        "1-2": 0.06322486816045716
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.06866985556714444,
+      "pair_medians": {
+        "1-2": 0.06866985556714444
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": -0.04469698327925764,
+      "absolute_p90_pct": 0.8396111761711357
+    },
+    "single_panel_stellar": {
+      "stars": 1,
+      "median_pct": -1.2054713541231776,
+      "absolute_p90_pct": 1.2054713541231776
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 193,
+        "median_pct": 0.634251865195834,
+        "absolute_p90_pct": 1.0098637281266232
+      },
+      "outer": {
+        "stars": 153,
+        "median_pct": -0.3243741141704226,
+        "absolute_p90_pct": 0.6442175034812371
+      }
+    }
+  },
+  "hold-0-sky": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 0.003438711166381836,
+      "p90_minus_p10": 0.025263261795043956,
+      "faint_spread": 3.297842884063721,
+      "right_faint_spread": 1.4621715545654315,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.005531429543648333,
+      "pair_medians": {
+        "1-2": 0.005531429543648333
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.005356273090240071,
+      "pair_medians": {
+        "1-2": 0.005356273090240071
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": -0.038533643097715675,
+      "absolute_p90_pct": 0.8378671279576457
+    },
+    "single_panel_stellar": {
+      "stars": 1,
+      "median_pct": -1.1743621701460927,
+      "absolute_p90_pct": 1.1743621701460927
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 193,
+        "median_pct": 0.6394695011926688,
+        "absolute_p90_pct": 1.0135850168498317
+      },
+      "outer": {
+        "stars": 153,
+        "median_pct": -0.3276413524232913,
+        "absolute_p90_pct": 0.6452266032335532
+      }
+    }
+  },
+  "hold-1-divide": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 2.384185791015625e-05,
+      "p90_minus_p10": 0.007479667663574221,
+      "faint_spread": 3.2924672126770016,
+      "right_faint_spread": 1.4882514953613288,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.005540814454511119,
+      "pair_medians": {
+        "1-2": 0.005540814454511119
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.0026898930346474417,
+      "pair_medians": {
+        "1-2": 0.0026898930346474417
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": -0.0021621373107627573,
+      "absolute_p90_pct": 0.08209695883421131
+    },
+    "single_panel_stellar": {
+      "stars": 3,
+      "median_pct": 0.13570093894543778,
+      "absolute_p90_pct": 0.13760460152531184
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 192,
+        "median_pct": -0.0006724606247621168,
+        "absolute_p90_pct": 0.07953939056935644
+      },
+      "outer": {
+        "stars": 151,
+        "median_pct": -0.0030246773782494074,
+        "absolute_p90_pct": 0.08011693170844048
+      }
+    }
+  },
+  "hold-1-missing": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 0.0021467208862304688,
+      "p90_minus_p10": 0.09820690155029298,
+      "faint_spread": 3.3690149307250987,
+      "right_faint_spread": 1.509495735168457,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.07767270157263062,
+      "pair_medians": {
+        "1-2": 0.07767270157263062
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.08187541914409213,
+      "pair_medians": {
+        "1-2": 0.08187541914409213
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": -0.0005287242512308499,
+      "absolute_p90_pct": 0.5196514996383783
+    },
+    "single_panel_stellar": {
+      "stars": 3,
+      "median_pct": -1.1056931325533426,
+      "absolute_p90_pct": 1.1972075615075606
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 192,
+        "median_pct": 0.3368898254314856,
+        "absolute_p90_pct": 0.5465695457125541
+      },
+      "outer": {
+        "stars": 151,
+        "median_pct": -0.19344379711639936,
+        "absolute_p90_pct": 0.5169321078633771
+      }
+    }
+  },
+  "hold-1-sky": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 0.00170135498046875,
+      "p90_minus_p10": 0.012026548385620119,
+      "faint_spread": 3.2902643203735344,
+      "right_faint_spread": 1.4713809967041023,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.007690385231339173,
+      "pair_medians": {
+        "1-2": 0.007690385231339173
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.005540777978426787,
+      "pair_medians": {
+        "1-2": 0.005540777978426787
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": -7.240991140022857e-09,
+      "absolute_p90_pct": 0.5087762104563809
+    },
+    "single_panel_stellar": {
+      "stars": 3,
+      "median_pct": -1.1117106114171715,
+      "absolute_p90_pct": 1.1331996518679954
+    },
+    "stellar_by_detector_radius": {
+      "inner": {
+        "stars": 192,
+        "median_pct": 0.3327138192816492,
+        "absolute_p90_pct": 0.5391173954806106
+      },
+      "outer": {
+        "stars": 151,
+        "median_pct": -0.19280009305122636,
+        "absolute_p90_pct": 0.49683415584370616
+      }
+    }
+  },
+  "reference": {
+    "sky_tiles": {
+      "tiles": 352,
+      "offset": 0.0,
+      "p90_minus_p10": 0.0,
+      "faint_spread": 3.2966694831848145,
+      "right_faint_spread": 1.4766836166381836,
+      "right_tiles": 40
+    },
+    "matched_sky": {
+      "cells": 6127,
+      "median": 0.0,
+      "pair_medians": {
+        "1-2": 0.0
+      }
+    },
+    "coarse_matched_sky": {
+      "cells": 360,
+      "median": 0.0,
+      "pair_medians": {
+        "1-2": 0.0
+      }
+    },
+    "mask_changes": 0,
+    "stellar": {
+      "stars": 674,
+      "median_pct": 0.0,
+      "absolute_p90_pct": 0.0
+    }
+  }
+}

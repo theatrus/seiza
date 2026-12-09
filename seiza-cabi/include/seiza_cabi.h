@@ -1620,6 +1620,9 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  Learn a sensor's hot and dead pixels from its lights, as the CLI's
  `--defects` does, for lights with no master dark to subtract them.
 
+ For per-light calibration, include `sessions` and `assignments` in
+ `options_json` using the expanding-session opener’s JSON format, and
+ leave the shared masters empty. Each light is screened after its recipe.
  `paths_json` is a JSON array of FITS or XISF light paths. Up to
  `maximum_frames` of them, evenly spaced, are read and calibrated with the
  optional bias, dark and flat masters (`dark_exposure_seconds` as for
@@ -1631,8 +1634,10 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  are `seiza_stacking::DefectDetectionOptions`'s: `"sigma"` (5),
  `"persistence"` (0.6, the fraction of lights), `"maximum_frames"` (16,
  at least 3) and `"gpu"`, as for [`seiza_live_stacker_open_fits`], whose
- `"defects"` screens each light on the GPU. A light that cannot be read or calibrated, or of another
- size than the first, is passed over.
+ `"defects"` screens each light on the GPU. Shared-master detection skips
+ lights it cannot read or calibrate. Session detection returns an error if
+ an assigned sample cannot be read or calibrated with its recipe. Both
+ skip lights whose dimensions differ from the first examined light.
 
  Returns owned schema-1 JSON whose `defects` holds `width`, `height`,
  `frames` (the lights examined) and `pixels`, ascending raw-frame indices
@@ -7175,13 +7180,30 @@ char *seiza_satellite_catalog_tracks_json(const SeizaSatelliteCatalog *catalog,
 void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
 
 /*
+ Open an ordinary fixed-size stack. The first light is integrated using its
+ assigned calibration. Push the remaining lights. Paths, sessions and
+ assignment arrays have the same format as the expanded session opener.
+
+ # Safety
+ The three required JSON pointers must name NUL-terminated UTF-8 strings.
+ `options_json` may be null. A non-null `error_out` must be writable.
+ */
+SeizaLiveStacker *seiza_live_stacker_open_fits_sessions(const char *paths_json,
+                                                        const char *sessions_json,
+                                                        const char *assignments_json,
+                                                        const char *options_json,
+                                                        char **error_out);
+
+/*
  Plan an empty expanded stack with per-light calibration sessions.
  `paths_json` is an array of original file paths, `assignments_json` an
  equally long array of session indices, and `sessions_json` an array of
- `{bias, dark, flat, darkExposureSeconds, pedestal, normalizedFullScale,
+ `{bias, dark, flat, darkExposureSeconds, pedestal, skyFlatPedestalAdu, normalizedFullScale,
  tolerances}` records (paths may
  be omitted/null). Tolerances use camelCase and include the lightRotation
- basis. Omitted tolerances use the complete native default gate.
+ basis. Omitted tolerances use the native defaults. Set skyFlatPedestalAdu with a calibrated mono flat to subtract
+ detector sky illumination. It is the residual pedestal, zero after bias
+ or dark subtraction. Omit it for normal flat division.
 
  Assignments apply automatically when pushing these files, including after
  context restore. Manual master/gate changes and anonymous pixel pushes
