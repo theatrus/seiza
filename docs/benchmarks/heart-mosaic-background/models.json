@@ -1,0 +1,244 @@
+{
+  "R": {
+    "canvas": {
+      "tiles": 286,
+      "adu": {
+        "original": 2.366729736328125,
+        "polynomial": 0.892822265625,
+        "multiscale": 0.9205169677734375,
+        "radial_basis": 0.449432373046875
+      }
+    },
+    "right_join": {
+      "tiles": 30,
+      "adu": {
+        "original": 1.4705047607421875,
+        "polynomial": 0.7493652343750341,
+        "multiscale": 0.7589294433593636,
+        "radial_basis": 0.4871063232421875
+      }
+    }
+  },
+  "G": {
+    "canvas": {
+      "tiles": 286,
+      "adu": {
+        "original": 2.07562255859375,
+        "polynomial": 1.1640777587890625,
+        "multiscale": 1.005218505859375,
+        "radial_basis": 0.31378173828125
+      }
+    },
+    "right_join": {
+      "tiles": 30,
+      "adu": {
+        "original": 2.045468139648449,
+        "polynomial": 0.9371917724609489,
+        "multiscale": 0.7794525146484261,
+        "radial_basis": 0.39576416015626137
+      }
+    }
+  },
+  "B": {
+    "canvas": {
+      "tiles": 287,
+      "adu": {
+        "original": 1.8303100585937955,
+        "polynomial": 1.1952636718750114,
+        "multiscale": 0.9718261718749659,
+        "radial_basis": 0.32204589843752274
+      }
+    },
+    "right_join": {
+      "tiles": 30,
+      "adu": {
+        "original": 1.916778564453125,
+        "polynomial": 1.1626800537109148,
+        "multiscale": 0.8584381103515852,
+        "radial_basis": 0.36968688964844887
+      }
+    }
+  },
+  "injection_blue": [
+    {
+      "method": "polynomial",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 2.424407958984375
+    },
+    {
+      "method": "polynomial",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 3000,
+      "injected": 2.4148669242858887,
+      "recovered": 2.364715576171875
+    },
+    {
+      "method": "polynomial",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 1200,
+      "injected": 2.4252634048461914,
+      "recovered": 2.4263458251953125
+    },
+    {
+      "method": "polynomial",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 3000,
+      "injected": 2.417276382446289,
+      "recovered": 2.275146484375
+    },
+    {
+      "method": "polynomial",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 2.416290283203125
+    },
+    {
+      "method": "polynomial",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 3000,
+      "injected": 2.425553321838379,
+      "recovered": 2.0605621337890625
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 2.414154052734375
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 3000,
+      "injected": 2.4148669242858887,
+      "recovered": 1.692535400390625
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 1200,
+      "injected": 2.4252634048461914,
+      "recovered": 2.4006805419921875
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 3000,
+      "injected": 2.417276382446289,
+      "recovered": 1.51190185546875
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 2.360626220703125
+    },
+    {
+      "method": "multiscale",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 3000,
+      "injected": 2.425553321838379,
+      "recovered": 1.72808837890625
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 2.53546142578125
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        3200,
+        2450
+      ],
+      "fwhm": 3000,
+      "injected": 2.4148669242858887,
+      "recovered": 0.39434814453125
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 1200,
+      "injected": 2.4252634048461914,
+      "recovered": 2.50567626953125
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        7700,
+        5500
+      ],
+      "fwhm": 3000,
+      "injected": 2.417276382446289,
+      "recovered": 0.17584228515625
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 1200,
+      "injected": 2.4255738258361816,
+      "recovered": 1.931243896484375
+    },
+    {
+      "method": "radial_basis",
+      "center": [
+        5600,
+        3900
+      ],
+      "fwhm": 3000,
+      "injected": 2.425553321838379,
+      "recovered": 0.1901092529296875
+    }
+  ]
+}
