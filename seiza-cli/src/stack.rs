@@ -934,6 +934,17 @@ fn stack(options: StackArgs) -> Result<()> {
         }
         ordered.insert(0, chosen);
     }
+    // Keep assignments paired with their lights if reference selection moves the anchor.
+    let assignments = manifest
+        .as_ref()
+        .map(|m| {
+            let by_path: HashMap<_, _> = options.images.iter().zip(&m.assignments).collect();
+            ordered
+                .iter()
+                .map(|path| *by_path[path])
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     // Without a master dark the lights keep their hot pixels: learn them
     // from the lights themselves, beneath which the sky moves.
     let mut defect_report = None;
@@ -943,14 +954,15 @@ fn stack(options: StackArgs) -> Result<()> {
                 m.assignments.iter().any(|&i| m.sessions[i].dark.is_none())
             }))
     {
-        let map = seiza_stacking::detect_defects(
-            &ordered,
-            &calibration,
-            &seiza_stacking::DefectDetectionOptions {
-                gpu: stack_options.gpu,
-                ..seiza_stacking::DefectDetectionOptions::default()
-            },
-        )?;
+        let detection = seiza_stacking::DefectDetectionOptions {
+            gpu: stack_options.gpu,
+            ..Default::default()
+        };
+        let map = if let Some(m) = &manifest {
+            seiza_stacking::detect_session_defects(&ordered, &m.sessions, &assignments, &detection)?
+        } else {
+            seiza_stacking::detect_defects(&ordered, &calibration, &detection)?
+        };
         println!(
             "defects    {} sensor pixel(s) from {} light(s)",
             map.len(),
@@ -1129,9 +1141,6 @@ fn stack(options: StackArgs) -> Result<()> {
             }
         };
         if let Some(manifest) = manifest {
-            // Reference selection can move the best light to the front.
-            let by_path: HashMap<_, _> = options.images.iter().zip(manifest.assignments).collect();
-            let assignments: Vec<_> = ordered.iter().map(|path| by_path[path]).collect();
             seiza_stacking::LiveStacker::open_fits_expanding_sessions(
                 &ordered,
                 &manifest.sessions,

@@ -353,8 +353,45 @@ pub fn detect_defects(
     calibration: &CalibrationMasters,
     options: &DefectDetectionOptions,
 ) -> Result<DefectMap> {
+    detect_from(paths.len(), options, |index| {
+        let Some(mut frame) = FitsFrame::open(&paths[index]).ok() else {
+            return Ok(None);
+        };
+        Ok(calibration
+            .apply(&mut frame.image, frame.exposure_seconds, frame.bayer)
+            .ok()
+            .map(|()| frame))
+    })
+}
+
+/// Learn sensor defects after applying each original light's assigned file
+/// calibration, including its declared intensity scale and matching gate.
+/// Assignments index `sessions` in the same order as `paths`.
+pub fn detect_session_defects(
+    paths: &[PathBuf],
+    sessions: &[crate::FileCalibrationSession],
+    assignments: &[usize],
+    options: &DefectDetectionOptions,
+) -> Result<DefectMap> {
+    let plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+    let cache = crate::sessions::PlanningSessions::new(&plan);
+    detect_from(paths.len(), options, |index| {
+        let path = &paths[index];
+        let mut frame = FitsFrame::open(path)?;
+        let (masters, tolerances) = cache.for_light(path, &mut frame)?;
+        masters.validate_light_frame_with(&frame, &tolerances)?;
+        masters.apply(&mut frame.image, frame.exposure_seconds, frame.bayer)?;
+        Ok(Some(frame))
+    })
+}
+
+fn detect_from(
+    count: usize,
+    options: &DefectDetectionOptions,
+    read: impl Fn(usize) -> Result<Option<FitsFrame>> + Sync,
+) -> Result<DefectMap> {
     options.validate()?;
-    let chosen = evenly_spaced(paths.len(), options.maximum_frames);
+    let chosen = evenly_spaced(count, options.maximum_frames);
     let mut detector = DefectDetector::new(*options);
     // A few frames at once keeps the cores busy while each is read.
     let concurrency = rayon::current_num_threads().clamp(1, 4);
@@ -362,19 +399,22 @@ pub fn detect_defects(
         let found = batch
             .par_iter()
             .map(|&index| {
-                let mut frame = FitsFrame::open(&paths[index]).ok()?;
-                calibration
-                    .apply(&mut frame.image, frame.exposure_seconds, frame.bayer)
-                    .ok()?;
-                let deviations =
-                    frame_deviations(&frame.image, frame.bayer, options.sigma, &options.gpu)?;
-                Some((
-                    (frame.image.width, frame.image.height, frame.image.channels),
-                    frame.exposure_seconds,
-                    deviations,
-                ))
+                let Some(frame) = read(index)? else {
+                    return Ok(None);
+                };
+                Ok(
+                    frame_deviations(&frame.image, frame.bayer, options.sigma, &options.gpu).map(
+                        |deviations| {
+                            (
+                                (frame.image.width, frame.image.height, frame.image.channels),
+                                frame.exposure_seconds,
+                                deviations,
+                            )
+                        },
+                    ),
+                )
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         for (geometry, exposure, deviations) in found.into_iter().flatten() {
             detector.add(geometry, exposure, deviations);
         }

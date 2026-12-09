@@ -97,6 +97,10 @@ seiza stack --reference expand --calibration-sessions sessions.json \
   panel-a-1.fits panel-a-2.fits panel-b-1.fits panel-b-2.fits
 ```
 
+The CLI also learns the hot-pixel map from session-calibrated lights when
+defect detection is enabled. Rust hosts can use `detect_session_defects`;
+Python accepts the same `sessions` and `assignments` in `detect_defects`.
+
 To fit a further quadratic gradient to the finished stack, run
 `seiza background mosaic.fits --model polynomial --degree 2 --output mosaic-background.fits`.
 Compare both outputs where the field contains broad nebulosity.

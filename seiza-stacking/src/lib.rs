@@ -118,7 +118,7 @@ pub use continuum::{
     fit_continuum, measure_and_fit_continuum, measure_and_fit_continuum_masked, subtract_continuum,
 };
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
-pub use defects::{DefectDetectionOptions, DefectMap, detect_defects};
+pub use defects::{DefectDetectionOptions, DefectMap, detect_defects, detect_session_defects};
 pub use drizzle::{DrizzleOptions, DrizzleResult};
 pub use emission::{
     EmissionBlendLine, EmissionBlendOptions, EmissionNegativePolicy, add_rgb_contribution,

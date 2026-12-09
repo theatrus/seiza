@@ -2423,6 +2423,8 @@ def detect_defects(
     persistence: float = 0.6,
     maximum_frames: int = 16,
     gpu: GpuOptions | None = None,
+    sessions: Sequence[FileCalibrationSession] | None = None,
+    assignments: Sequence[int] | None = None,
 ) -> DefectMap: ...
 def select_frames(
     scores: Sequence[ReferenceScore | None],

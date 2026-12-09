@@ -1576,6 +1576,33 @@ fn a_stack_repairing_learned_defects_keeps_its_output() {
     )
     .unwrap();
     assert!(!defects.is_empty());
+    // An electronic hot pixel present only in the raw lights and their bias
+    // must disappear from learning after the assigned master removes it.
+    let hot = WIDTH * 8 + 8;
+    let mut bias_image = LinearImage::new(WIDTH, HEIGHT, 1, vec![0.0; WIDTH * HEIGHT]).unwrap();
+    bias_image.data[hot] = 4096.0;
+    let bias = directory.path().join("defect-bias.fits");
+    write_processed_image_fits_f32(&bias, &bias_image, &[], &[]).unwrap();
+    let mut raw_paths = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let mut frame = FitsFrame::open(path).unwrap();
+        frame.image.data[hot] += 4096.0;
+        let raw = directory.path().join(format!("hot-{i}.fits"));
+        write_processed_image_fits_f32(&raw, &frame.image, &frame.headers, &[]).unwrap();
+        raw_paths.push(raw);
+    }
+    let session = seiza_stacking::FileCalibrationSession {
+        bias: Some(bias),
+        ..Default::default()
+    };
+    let session_defects = seiza_stacking::detect_session_defects(
+        &raw_paths,
+        &[session],
+        &vec![0; raw_paths.len()],
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(session_defects.pixels(), defects.pixels());
     let options = StackOptions {
         defects: Some(defects),
         ..StackOptions::default()

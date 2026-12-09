@@ -1928,7 +1928,7 @@ fn session_manifest_keeps_each_lights_calibration_when_the_reference_is_selected
             "expand",
             "--reintegrate",
             "--defects",
-            "off",
+            "on",
             "--calibration-sessions",
         ])
         .arg(manifest)

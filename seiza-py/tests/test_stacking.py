@@ -2523,6 +2523,9 @@ def test_detector_sky_flat_preserves_pedestal_in_expanded_replay(tmp_path):
         for path in paths:
             assert stack.push_fits(path).accepted
         return stack.reintegrate(sigma_low=100, sigma_high=100).image
+    session = {"flat": flat, "sky_flat_pedestal_adu": 300}
+    detected = seiza.detect_defects(paths, sessions=[session], assignments=[0]*len(paths))
+    assert detected.frames == len(paths)
     raw = replay({})
     sky = replay({"flat": flat, "sky_flat_pedestal_adu": 300})
     assert 350 < np.nanmedian(sky) < 450

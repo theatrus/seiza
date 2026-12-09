@@ -2621,6 +2621,8 @@ This subtracts the detector's smooth sky imprint and retains the raw pedestal.
 Use zero for an already bias/dark-subtracted sky level when the session has
 a bias or dark master. Omit the key for ordinary flat division.
 
+Pass the same `sessions` and `assignments` to `seiza.detect_defects(paths, sessions=sessions, assignments=indices)` to learn a defect map after each light’s assigned calibration.
+
 Each session supplies a complete gate; omitted values use native defaults.
 A fitted-pedestal recipe supplies `flat` (already normalized) and `pedestal`,
 without bias or dark. `normalized_full_scale=65535` rescales only images that

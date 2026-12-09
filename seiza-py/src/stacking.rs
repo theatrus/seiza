@@ -3413,7 +3413,9 @@ fn stack_fits(
     sigma=5.0,
     persistence=0.6,
     maximum_frames=16,
-    gpu=None
+    gpu=None,
+    sessions=None,
+    assignments=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn detect_defects(
@@ -3427,6 +3429,8 @@ fn detect_defects(
     persistence: f32,
     maximum_frames: usize,
     gpu: Option<PyGpuOptions>,
+    sessions: Option<&Bound<'_, PyAny>>,
+    assignments: Option<Vec<usize>>,
 ) -> PyResult<PyDefectMap> {
     validate_exposure_override(dark.as_ref(), dark_exposure_seconds, "dark")?;
     let options = DefectDetectionOptions {
@@ -3435,7 +3439,30 @@ fn detect_defects(
         maximum_frames,
         gpu: PyGpuOptions::or_default(gpu),
     };
+    let plan = match (sessions, assignments) {
+        (None, None) => None,
+        (Some(sessions), Some(indices)) if bias.is_none() && dark.is_none() && flat.is_none() => {
+            let recipes: Vec<seiza_stacking::FileCalibrationSession> = crate::convert::from_python(
+                &crate::convert::with_fspaths(sessions)?,
+                "calibration sessions",
+            )?;
+            Some((recipes, indices))
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "provide both sessions and assignments and omit shared masters for session defect detection",
+            ));
+        }
+    };
     py.detach(move || {
+        if let Some((sessions, assignments)) = plan {
+            return seiza_stacking::detect_session_defects(
+                &images,
+                &sessions,
+                &assignments,
+                &options,
+            );
+        }
         let calibration = load_calibration(bias, dark, flat, dark_exposure_seconds)?;
         seiza_stacking::detect_defects(&images, &calibration, &options)
     })

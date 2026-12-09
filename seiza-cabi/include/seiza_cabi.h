@@ -1603,6 +1603,9 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  Learn a sensor's hot and dead pixels from its lights, as the CLI's
  `--defects` does, for lights with no master dark to subtract them.
 
+ For per-light calibration, include `sessions` and `assignments` in
+ `options_json` using the expanding-session opener’s JSON format, and
+ leave the shared masters empty. Each light is screened after its recipe.
  `paths_json` is a JSON array of FITS or XISF light paths. Up to
  `maximum_frames` of them, evenly spaced, are read and calibrated with the
  optional bias, dark and flat masters (`dark_exposure_seconds` as for

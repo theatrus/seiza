@@ -4326,6 +4326,9 @@ pub unsafe extern "C" fn seiza_stack_select_frames_json(
 /// Learn a sensor's hot and dead pixels from its lights, as the CLI's
 /// `--defects` does, for lights with no master dark to subtract them.
 ///
+/// For per-light calibration, include `sessions` and `assignments` in
+/// `options_json` using the expanding-session opener’s JSON format, and
+/// leave the shared masters empty. Each light is screened after its recipe.
 /// `paths_json` is a JSON array of FITS or XISF light paths. Up to
 /// `maximum_frames` of them, evenly spaced, are read and calibrated with the
 /// optional bias, dark and flat masters (`dark_exposure_seconds` as for
@@ -4390,21 +4393,44 @@ pub unsafe extern "C" fn seiza_stack_detect_defects_json(
         } else {
             required_str(options_json, "defect detection options JSON")?
         };
-        let options = if options.trim().is_empty() {
-            seiza_stacking::DefectDetectionOptions::default()
+        let mut value: serde_json::Value = if options.trim().is_empty() {
+            serde_json::json!({})
         } else {
             serde_json::from_str(&options)
-                .map_err(|error| format!("invalid defect detection options JSON: {error}"))?
+                .map_err(|e| format!("invalid defect detection options JSON: {e}"))?
         };
-        let calibration = seiza_stacking::CalibrationMasters::from_fits_paths(
-            bias_path.as_deref(),
-            dark_path.as_deref(),
-            flat_path.as_deref(),
-            dark_exposure_seconds,
-        )
-        .map_err(|error| error.to_string())?;
-        let defects = seiza_stacking::detect_defects(&paths, &calibration, &options)
-            .map_err(|error| error.to_string())?;
+        let fields = value
+            .as_object_mut()
+            .ok_or("defect detection options must be an object")?;
+        let sessions = fields.remove("sessions");
+        let assignments = fields.remove("assignments");
+        let options = serde_json::from_value(value)
+            .map_err(|e| format!("invalid defect detection options JSON: {e}"))?;
+        let defects = match (sessions, assignments) {
+            (Some(sessions), Some(assignments)) => {
+                if bias_path.is_some() || dark_path.is_some() || flat_path.is_some() {
+                    return Err("use session masters or shared masters for defect detection".into());
+                }
+                let sessions: Vec<seiza_stacking::FileCalibrationSession> =
+                    serde_json::from_value(crate::flat_groups::field_names(sessions, false))
+                        .map_err(|e| format!("invalid calibration sessions: {e}"))?;
+                let assignments: Vec<usize> = serde_json::from_value(assignments)
+                    .map_err(|e| format!("invalid session assignments: {e}"))?;
+                seiza_stacking::detect_session_defects(&paths, &sessions, &assignments, &options)
+            }
+            (None, None) => {
+                let calibration = seiza_stacking::CalibrationMasters::from_fits_paths(
+                    bias_path.as_deref(),
+                    dark_path.as_deref(),
+                    flat_path.as_deref(),
+                    dark_exposure_seconds,
+                )
+                .map_err(|e| e.to_string())?;
+                seiza_stacking::detect_defects(&paths, &calibration, &options)
+            }
+            _ => return Err("provide both sessions and assignments for defect detection".into()),
+        }
+        .map_err(|e| e.to_string())?;
         owned_json(&DefectMapResponse {
             schema_version: 1,
             defects,
@@ -11856,8 +11882,14 @@ mod tests {
         assert_eq!(returned, expected);
         assert_eq!(returned.excess().len(), hot.len());
 
-        // Screened on the CPU alone, the same map.
-        let cpu = CString::new(r#"{"gpu": {"enabled": false}}"#).unwrap();
+        // A session-planned CPU screen gives the same map.
+        let cpu = CString::new(
+            serde_json::json!({
+                "gpu": {"enabled": false}, "sessions": [{}], "assignments": vec![0; paths.len()]
+            })
+            .to_string(),
+        )
+        .unwrap();
         let raw = unsafe {
             seiza_stack_detect_defects_json(
                 paths_json.as_ptr(),

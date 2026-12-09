@@ -558,6 +558,16 @@ impl<'a> PlanningSessions<'a> {
         options: &crate::StackOptions,
         bin: u32,
     ) -> Result<(FitsFrame, Option<crate::BayerLayout>)> {
+        let (masters, tolerances) = self.for_light(path, &mut frame)?;
+        crate::stack::prepare_light_at(frame, &masters, &tolerances, options, bin)
+            .map_err(crate::stack::LightFailure::into_error)
+    }
+
+    pub(crate) fn for_light(
+        &self,
+        path: &Path,
+        frame: &mut FitsFrame,
+    ) -> Result<(Arc<CalibrationMasters>, MatchTolerances)> {
         let index = self.plan.assignment(path)?;
         let session = &self.plan.sessions[index];
         if let Some(scale) = session.normalized_full_scale {
@@ -573,8 +583,7 @@ impl<'a> PlanningSessions<'a> {
             }
             Arc::clone(&cache.as_ref().expect("loaded session").1)
         };
-        crate::stack::prepare_light_at(frame, &masters, &session.tolerances, options, bin)
-            .map_err(crate::stack::LightFailure::into_error)
+        Ok((masters, session.tolerances))
     }
 }
 
