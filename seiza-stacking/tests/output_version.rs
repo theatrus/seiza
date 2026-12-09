@@ -447,12 +447,12 @@ const CLIPPED_BAYER_MAP: &[f64] = &[
     3.9800000e2,
 ];
 const MOSAIC_BACKGROUND_REFERENCE: &[f64] = &[
-    2.5156472e2,
-    5.0320327e2,
+    2.5156199e2,
+    5.0320250e2,
     5.8666670e3,
     9.9539192e1,
     1.0163221e2,
-    1.0005928e2,
+    1.0005929e2,
     2.8398230e2,
     1.1400816e2,
     1.0038542e2,
@@ -472,7 +472,7 @@ const MOSAIC_BACKGROUND_REFERENCE: &[f64] = &[
     1.5108200e2,
     6.1617413e2,
     1.2052737e2,
-    1.1996631e2,
+    1.2005831e2,
     4.5942349e2,
     2.6497351e2,
 ];
@@ -1689,9 +1689,9 @@ fn registered_mosaic_backgrounds_keep_their_output() {
 }
 
 const REGISTERED_MOSAIC_BACKGROUNDS: &[f64] = &[
-    1.1783483e2,
-    1.1948582e2,
-    2.1829887e2,
+    1.1783455e2,
+    1.1948559e2,
+    2.1830006e2,
     1.0593355e2,
     1.0802983e2,
     1.0996722e2,
@@ -1699,14 +1699,14 @@ const REGISTERED_MOSAIC_BACKGROUNDS: &[f64] = &[
     1.1455039e2,
     1.0586729e2,
     1.1042613e2,
-    1.1471807e2,
+    1.1472067e2,
     1.1176486e2,
     1.1382815e2,
-    1.0600124e2,
-    1.4850890e2,
-    1.9072472e2,
-    1.1453160e2,
-    1.1306136e2,
+    1.0600143e2,
+    1.4850937e2,
+    1.9072087e2,
+    1.1453159e2,
+    1.1306311e2,
     1.0557236e2,
     1.2173323e2,
     1.3830853e2,
@@ -1717,6 +1717,81 @@ const REGISTERED_MOSAIC_BACKGROUNDS: &[f64] = &[
     1.0831870e2,
     1.1044353e2,
     1.1217282e2,
+];
+
+/// A native-scale mono canvas with two dithered exposures per pointing.
+/// The panels share fine sky structure, and a weak curved offset is buried
+/// in individual noisy samples near their edges.
+#[test]
+fn faint_residuals_at_native_mosaic_edges_keep_their_output() {
+    let (width, height) = (4352, 256);
+    let origins = [0, 3, 1899, 1902];
+    let frames = origins
+        .iter()
+        .enumerate()
+        .map(|(frame, &left)| {
+            let data = (0..width * height)
+                .map(|pixel| {
+                    let (x, y) = (pixel % width, pixel / width);
+                    if !(left..left + 2450).contains(&x) {
+                        return f32::NAN;
+                    }
+                    let sky = 80.0 + (x as f32 * 0.03 + y as f32 * 0.07).sin() * 7.0;
+                    let offset = if frame >= 2 {
+                        (y as f32 * 0.025).cos() * 2.0
+                    } else {
+                        0.0
+                    };
+                    sky + offset + noise(pixel, frame, 6.0)
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let stack =
+        seiza_stacking::integrate_registered_frames(4, &options, |_, i| Ok(frames[i].clone()))
+            .unwrap();
+    let mut steps = Vec::new();
+    for (edge, continuing) in [(1900, 0), (2451, 2)] {
+        for start in (0..height).step_by(32) {
+            let mut delta = Vec::new();
+            for y in start..start + 32 {
+                for x in edge - 8..edge {
+                    let p = y * width + x;
+                    let step = |data: &[f32]| data[p + 16] - data[p];
+                    let trend =
+                        (step(&frames[continuing].data) + step(&frames[continuing + 1].data)) * 0.5;
+                    delta.push(step(&stack.snapshot.image.data) - trend);
+                }
+            }
+            steps.push(f64::from(seiza_stats::median_in_place(&mut delta).unwrap()));
+        }
+    }
+    check("NATIVE_MOSAIC_STEPS", &steps, NATIVE_MOSAIC_STEPS);
+    // The planted 2 ADU offset should leave less than 0.75 ADU on either edge.
+    assert!(steps.iter().all(|step| step.abs() < 0.75), "{steps:?}");
+}
+const NATIVE_MOSAIC_STEPS: &[f64] = &[
+    5.0157738e-1,
+    5.1261902e-1,
+    -2.4752235e-1,
+    -3.5970497e-1,
+    -2.6713181e-1,
+    -4.1870117e-2,
+    5.2881050e-1,
+    6.6720009e-1,
+    1.6309166e-1,
+    1.4329147e-1,
+    -2.6961327e-1,
+    -3.4288979e-1,
+    -2.6642799e-1,
+    -1.0303116e-1,
+    5.6756973e-2,
+    2.4032211e-1,
 ];
 
 /// Extended emission fills the overlap: only a relative constant is
@@ -1865,14 +1940,14 @@ fn registered_mosaic_paired_samples_keep_their_output() {
     );
 }
 const REGISTERED_MOSAIC_PAIRED_SAMPLES: &[f64] = &[
-    4.4585402e2,
-    4.7241108e2,
+    4.4586290e2,
+    4.7241952e2,
     1.3886158e3,
     1.8723769e2,
     1.8748378e2,
     6.0814319e2,
     4.8958960e2,
-    3.8584720e2,
+    3.8584637e2,
     2.8545847e2,
     7.2622266e2,
     6.0822565e2,
@@ -1882,7 +1957,7 @@ const REGISTERED_MOSAIC_PAIRED_SAMPLES: &[f64] = &[
     7.2630511e2,
     6.0830811e2,
     4.8771036e2,
-    3.8255017e2,
+    3.8254321e2,
     2.8529355e2,
     7.2638757e2,
     1.0900000e2,

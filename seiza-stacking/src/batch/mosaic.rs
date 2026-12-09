@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, VecDeque};
 const TERMS: usize = 3;
 const SIDE: usize = 8;
 const POINTS: usize = SIDE * SIDE;
+// A 5 x 5 aperture samples nine sites of the probe's parity. In cells at
+// least 32 pixels wide it fits between successive pairs of probes.
+const APERTURE_RADIUS: usize = 2;
+const APERTURE_MIN_CELL: usize = 32;
 const SAMPLE_BYTES: usize = 128 * 1024 * 1024;
 /// The fewest matching samples a cell's residual is measured from: half its
 /// sample positions.
@@ -39,6 +43,8 @@ const SLOPE_PENALTY: f64 = 0.03;
 #[derive(Clone, Copy, Default)]
 struct Sample {
     sum: f64,
+    // NaN when any contributing exposure lacks part of this aperture.
+    aperture_sum: f64,
     weight: f64,
 }
 impl Sample {
@@ -129,11 +135,22 @@ impl Samples {
                 continue;
             }
             check_cancelled(options)?;
-            band.resize(rows * width * channels, 0.0);
-            source.read(index, top, &mut band)?;
-            self.add_rows(index, row, row + 1, top, &band, options);
+            let margin = self.aperture_radius();
+            let first = top.saturating_sub(margin);
+            let end = (top + rows + margin).min(height);
+            band.resize((end - first) * width * channels, 0.0);
+            source.read(index, first, &mut band)?;
+            self.add_rows(index, row, row + 1, first, &band, options);
         }
         Ok(())
+    }
+
+    fn aperture_radius(&self) -> usize {
+        if self.cell >= APERTURE_MIN_CELL {
+            APERTURE_RADIUS
+        } else {
+            0
+        }
     }
 
     /// Add frame `index`'s samples in rows of cells `first..last`, from
@@ -150,6 +167,7 @@ impl Samples {
         let channels = self.shape.2;
         let panel = self.frame_panels[index];
         let (shape, cell, columns) = (self.shape, self.cell, self.columns);
+        let radius = self.aperture_radius();
         let cells = columns * POINTS * channels;
         self.samples[panel][first * cells..last * cells]
             .par_chunks_mut(POINTS * channels)
@@ -159,7 +177,8 @@ impl Samples {
                 for point in 0..POINTS {
                     let (x, y) = position(shape, cell, columns, tile, point);
                     for channel in 0..channels {
-                        let value = data[((y - top) * shape.0 + x) * channels + channel];
+                        let at = ((y - top) * shape.0 + x) * channels + channel;
+                        let value = data[at];
                         if !value.is_finite() {
                             continue;
                         }
@@ -169,6 +188,18 @@ impl Samples {
                             .map_or(1.0, |w| f64::from(w[index][channel]));
                         let sample = &mut samples[point * channels + channel];
                         sample.sum += f64::from(value) * weight;
+                        if radius != 0 {
+                            let average = if x >= radius
+                                && x + radius < shape.0
+                                && y >= radius
+                                && y + radius < shape.1
+                            {
+                                aperture_mean(data, at, channels, shape.0)
+                            } else {
+                                f64::from(value)
+                            };
+                            sample.aperture_sum += average * weight;
+                        }
                         sample.weight += weight;
                     }
                 }
@@ -218,7 +249,31 @@ impl Samples {
         Some((phi, median_f64(&mut differences)))
     }
 
-    pub(super) fn finish(self, options: &BatchStackOptions) -> Result<Corrections> {
+    /// Use patch means only where every contributing exposure and panel
+    /// measured the complete patch. At a dither boundary or a channel hole,
+    /// compare all panels at the original centre pixel instead.
+    fn select_apertures(&mut self) {
+        if self.aperture_radius() == 0 {
+            return;
+        }
+        let mut complete = vec![true; self.samples[0].len()];
+        for samples in &self.samples {
+            for (full, sample) in complete.iter_mut().zip(samples) {
+                *full &= sample.aperture_sum.is_finite();
+            }
+        }
+        for samples in &mut self.samples {
+            for (sample, &full) in samples.iter_mut().zip(&complete) {
+                if full {
+                    sample.sum = sample.aperture_sum;
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish(mut self, options: &BatchStackOptions) -> Result<Corrections> {
+        check_cancelled(options)?;
+        self.select_apertures();
         let channels = self.shape.2;
         let means = self
             .samples
@@ -259,7 +314,8 @@ impl Samples {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let mut residuals = vec![vec![f32::NAN; self.columns * self.rows * channels]; means.len()];
+        let mut residuals =
+            vec![vec![CellResidual::missing(); self.columns * self.rows * channels]; means.len()];
         for tile in 0..self.columns * self.rows {
             if tile % self.columns == 0 {
                 check_cancelled(options)?;
@@ -275,18 +331,20 @@ impl Samples {
                         x as f64 / self.shape.0 as f64 - 0.5,
                         y as f64 / self.shape.1 as f64 - 0.5,
                     ];
+                    let mut contributors = 0;
                     let mut total = 0.0;
                     let mut weight = 0.0;
-                    for panel in 0..means.len() {
+                    for (panel, distance) in distances.iter().enumerate() {
                         let sample = self.at(panel, tile, point, channel);
                         if let Some(value) = sample.mean() {
-                            let w = (distances[panel][channel][tile] / 8.0).min(1.0).powi(2)
-                                * sample.weight;
+                            let w =
+                                (distance[channel][tile] / 8.0).min(1.0).powi(2) * sample.weight;
+                            contributors += 1;
                             total += w * (value + dot(&planes[panel][channel], &phi));
                             weight += w;
                         }
                     }
-                    if weight == 0.0 {
+                    if contributors < 2 {
                         continue;
                     }
                     for panel in 0..means.len() {
@@ -297,28 +355,27 @@ impl Samples {
                     }
                 }
                 for panel in 0..means.len() {
-                    // A sliver of a panel's edge is too few samples to tell
-                    // sky from a star, and its cell's centre lies beyond the
-                    // panel, where interpolation would lean on it hardest:
-                    // it takes its neighbours' residual instead.
-                    if differences[panel].len() >= RESIDUAL_SAMPLES {
-                        // The median of differences, never of panel
-                        // brightness. Panels whose gains differ by a few
-                        // percent leave that share of every shared star in
-                        // their differences, all of one sign, and a dense
-                        // field puts some in most samples of a cell. A mean
-                        // clipped about the median still averaged those
-                        // wings in: tens of ADU in a cell, under skies that
-                        // agreed to a tenth. It also rejects a sampled
-                        // cosmic ray without clipping shared stars.
-                        residuals[panel][tile * channels + channel] =
-                            significant(&mut differences[panel]) as f32;
-                    }
+                    let at = tile * channels + channel;
+                    let paired = &mut differences[panel];
+                    // A singly covered cell anchors the correction at zero. A
+                    // partly shared cell needs enough *paired* samples, or the
+                    // rim inherits a better measured correction in extend().
+                    residuals[panel][at] = if paired.len() >= RESIDUAL_SAMPLES {
+                        CellResidual::measure(paired)
+                    } else if paired.is_empty() && means[panel][at].is_finite() {
+                        CellResidual::default()
+                    } else {
+                        CellResidual::missing()
+                    };
                 }
             }
         }
-        for residual in &mut residuals {
-            extend(residual, self.columns, self.rows, channels);
+        let mut maps = Vec::with_capacity(residuals.len());
+        for panel in residuals {
+            check_cancelled(options)?;
+            let mut values = residual_map(&panel, self.columns, self.rows, channels);
+            extend(&mut values, self.columns, self.rows, channels);
+            maps.push(values);
         }
         Ok(Corrections {
             shape: self.shape,
@@ -327,7 +384,7 @@ impl Samples {
             rows: self.rows,
             frame_panels: self.frame_panels,
             planes,
-            residuals,
+            residuals: maps,
         })
     }
 
@@ -571,29 +628,113 @@ fn median_f64(values: &mut [f64]) -> f64 {
 
 /// How many of its own standard errors a cell's residual must reach to be
 /// applied nearly whole.
-const RESIDUAL_SIGMAS: f64 = 3.0;
+const RESIDUAL_SIGMAS: f32 = 3.0;
 
-/// The median of a cell's differences, shrunk by how far it stands above its
-/// own noise. A panel of a few short exposures measures a cell's residual no
-/// better than its samples' scatter over the root of their count, and a
-/// residual applied at that size prints the scatter into the stack as blotches
-/// a cell wide: on 121 twenty-second colour frames it raised the background's
-/// mottle by a tenth to a third. A residual under `RESIDUAL_SIGMAS` standard
-/// errors is noise and becomes zero; one well above keeps nearly all of itself.
-fn significant(differences: &mut [f64]) -> f64 {
-    let center = median_f64(differences);
-    let count = differences.len() as f64;
-    for value in differences.iter_mut() {
+/// A paired cell median and its standard error in the panel's sample units.
+#[derive(Clone, Copy, Default)]
+struct CellResidual {
+    value: f32,
+    error: f32,
+}
+
+impl CellResidual {
+    fn missing() -> Self {
+        Self {
+            value: f32::NAN,
+            error: f32::NAN,
+        }
+    }
+
+    fn measure(differences: &mut [f64]) -> Self {
+        let center = median_f64(differences);
+        for value in differences.iter_mut() {
+            *value = (*value - center).abs();
+        }
+        let error = 1.2533 * 1.4826 * median_f64(differences) / (differences.len() as f64).sqrt();
+        Self {
+            value: center as f32,
+            error: error as f32,
+        }
+    }
+
+    /// Shrink the residual toward a locally supported level. Noise below
+    /// three standard errors contributes no fine structure to the map.
+    fn shrink(self, level: f32) -> f32 {
+        let delta = self.value - level;
+        let threshold = RESIDUAL_SIGMAS * self.error;
+        if delta.abs() <= threshold {
+            level
+        } else {
+            level + delta * (1.0 - (threshold / delta).powi(2))
+        }
+    }
+}
+
+/// A weak offset repeated across an overlap can be measured even when an
+/// individual cell cannot distinguish it from noise. Estimate a local level
+/// from adjacent measured cells, then retain significant detail about it.
+/// Missing cells are extended only after every measured cell has been fitted.
+fn residual_map(cells: &[CellResidual], columns: usize, rows: usize, channels: usize) -> Vec<f32> {
+    cells
+        .iter()
+        .enumerate()
+        .map(|(at, cell)| {
+            if !cell.value.is_finite() || cell.error == 0.0 {
+                return cell.value;
+            }
+            let (tile, channel) = (at / channels, at % channels);
+            let (x, y) = (tile % columns, tile / columns);
+            let mut values = [0.0; 9];
+            let mut errors = [0.0; 9];
+            let mut count = 0;
+            for yy in y.saturating_sub(1)..=(y + 1).min(rows - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(columns - 1) {
+                    let neighbor = cells[(yy * columns + xx) * channels + channel];
+                    if neighbor.error > 0.0 {
+                        values[count] = neighbor.value;
+                        errors[count] = neighbor.error;
+                        count += 1;
+                    }
+                }
+            }
+            let level = neighborhood_level(&mut values[..count], &mut errors[..count]);
+            cell.shrink(level)
+        })
+        .collect()
+}
+
+/// Keep a common residual only when it exceeds both the cells' measurement
+/// noise and their observed scatter. Four cells supply support at a corner.
+fn neighborhood_level(values: &mut [f32], errors: &mut [f32]) -> f32 {
+    if values.len() < 4 {
+        return 0.0;
+    }
+    let center = median(values);
+    for value in values.iter_mut() {
         *value = (*value - center).abs();
     }
-    // A median's standard error is 1.2533 times a mean's.
-    let error = 1.2533 * 1.4826 * median_f64(differences) / count.sqrt();
-    let threshold = RESIDUAL_SIGMAS * error;
-    if center.abs() <= threshold {
-        0.0
-    } else {
-        center * (1.0 - (threshold / center).powi(2))
+    let scatter = 1.4826 * median(values);
+    let noise = median(errors);
+    let error = 1.2533 * noise.max(scatter) / (values.len() as f32).sqrt();
+    CellResidual {
+        value: center,
+        error,
     }
+    .shrink(0.0)
+}
+
+/// Mean over the nine like-parity sites. A nonfinite neighbour marks the
+/// aperture unusable, while the centre sample remains available separately.
+fn aperture_mean(data: &[f32], at: usize, channels: usize, width: usize) -> f64 {
+    let dx = APERTURE_RADIUS * channels;
+    let dy = dx * width;
+    let mut sum = 0.0;
+    for row in [at - dy, at, at + dy] {
+        for site in [row - dx, row, row + dx] {
+            sum += f64::from(data[site]);
+        }
+    }
+    sum / 9.0
 }
 
 fn position(
@@ -996,12 +1137,80 @@ mod tests {
         // 64 samples scattering by 29 ADU measure their cell to 4.5 ADU: a
         // residual of 5 is noise, and one of 60 is not.
         let mut quiet = (0..POINTS).map(|_| 5.0 + noise()).collect::<Vec<_>>();
-        assert_eq!(significant(&mut quiet), 0.0);
+        assert_eq!(CellResidual::measure(&mut quiet).shrink(0.0), 0.0);
         let mut offset = (0..POINTS).map(|_| 60.0 + noise()).collect::<Vec<_>>();
-        let kept = significant(&mut offset);
+        let kept = CellResidual::measure(&mut offset).shrink(0.0);
         assert!((45.0..70.0).contains(&kept), "kept {kept}");
         // Samples that agree keep their residual whole.
-        assert_eq!(significant(&mut [2.5; POINTS]), 2.5);
+        assert_eq!(CellResidual::measure(&mut [2.5; POINTS]).shrink(0.0), 2.5);
+    }
+
+    #[test]
+    fn adjacent_cells_support_a_weak_offset_only_when_their_levels_agree() {
+        let mut cells = [CellResidual {
+            value: 0.0,
+            error: 1.0,
+        }; 9];
+        cells[4].value = 2.0;
+        assert_eq!(residual_map(&cells, 3, 3, 1)[4], 0.0);
+        for cell in &mut cells {
+            cell.value = 2.0;
+        }
+        let supported = residual_map(&cells, 3, 3, 1)[4];
+        assert!((1.0..2.0).contains(&supported));
+        // A scatter larger than the cells' individual errors sets the threshold.
+        for (cell, offset) in cells
+            .iter_mut()
+            .zip([-8., -7., -6., -5., 2., 8., 9., 10., 11.])
+        {
+            cell.value = offset;
+        }
+        assert_eq!(residual_map(&cells, 3, 3, 1)[4], 0.0);
+    }
+
+    #[test]
+    fn native_apertures_share_channel_support_across_band_boundaries() {
+        struct ImageBand<'a>(&'a LinearImage);
+        impl BandSource for ImageBand<'_> {
+            fn read(&self, _: usize, top: usize, band: &mut [f32]) -> Result<()> {
+                let start = top * self.0.width * self.0.channels;
+                band.copy_from_slice(&self.0.data[start..start + band.len()]);
+                Ok(())
+            }
+        }
+        let (width, height, channels) = (4352, 80, 3);
+        let ids = [0, 0, 1];
+        let mut whole = Samples::new((width, height, channels), &ids);
+        let mut banded = Samples::new(whole.shape, &ids);
+        let tile = whole.columns + 2;
+        let (x, y) = whole.position(tile, 0);
+        assert_eq!(y, whole.cell);
+        let mut frame = LinearImage::new(
+            width,
+            height,
+            channels,
+            vec![10.0; width * height * channels],
+        )
+        .unwrap();
+        let neighbor = ((y - 2) * width + x + 2) * channels;
+        frame.data[neighbor..neighbor + channels].fill(910.0);
+        let options = BatchStackOptions::default();
+        for i in 0..ids.len() {
+            if i == 1 {
+                frame.data[neighbor] = f32::NAN;
+            } else {
+                frame.data[neighbor] = 910.0;
+            }
+            whole.add(i, &frame, &options).unwrap();
+            banded.add_bands(i, &ImageBand(&frame), &options).unwrap();
+        }
+        for samples in [&mut whole, &mut banded] {
+            samples.select_apertures();
+            for panel in 0..2 {
+                assert_eq!(samples.at(panel, tile, 0, 0).mean(), Some(10.0));
+                assert_eq!(samples.at(panel, tile, 0, 1).mean(), Some(110.0));
+            }
+        }
     }
 
     // These backgrounds are planes, even though their differences also

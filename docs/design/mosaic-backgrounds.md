@@ -52,8 +52,11 @@ with matching disabled.
 Each input contributes a bounded lattice of weighted samples to its panel.
 Samples retain their pixel positions and independent channel support until
 panels are compared. Partial edge cells contribute wherever the panels have
-matching finite samples. The lattice includes adjacent pixel pairs to retain both parities of
-alternating channel masks. A cell's difference between two panels is the
+matching finite samples. Adjacent pixel pairs sample both parities of
+alternating channel masks. In cells at least 32 pixels wide, each probe
+averages nine pixels of the same parity in a 5 × 5 aperture. If a contributing
+exposure lacks any of those pixels, every panel uses the centre pixel for
+that probe and channel. A cell's difference between two panels is the
 median of its paired differences, so shared stars and emission cancel first
 and what is left of them cannot pull it. Panels whose gains differ by a few
 percent leave that share of every shared star in their differences, all of
@@ -82,20 +85,21 @@ parameters. Flat-fielding belongs to calibration.
 
 At each matching sample position, corrected panel values form a common
 background weighted by distance from each channel's footprint edge and the
-recorded frame weights. Only differences from this common value are averaged
-into residual cells and interpolated. A cell's residual is the median of its
-samples' differences, so neither a sampled transient hit nor a star the
-panels' gains disagree about can spread into a smooth correction. A cell
-holding matching samples at fewer than half its positions, a sliver of a
-panel's edge, measures none and takes its neighbours' residual: its few
-samples are the frame's outermost pixels, and its centre lies beyond the
-panel, where interpolation would lean on it hardest. On two panels of a dense
-field such slivers held 20 to 40 ADU under skies that agreed, and bent the
-panel's last eight columns by 10 ADU. A residual is also shrunk by how far it
-stands above its own noise, the scatter of its samples' differences over the
-root of their count: under three standard errors it is zero, and well above
-it keeps nearly all of itself. A panel of a few short exposures otherwise
-prints that scatter into the stack as blotches a cell wide.
+recorded frame weights. Each cell takes the median of its panel's differences
+from that common background. This limits the influence of sampled transient
+hits and stars whose intensities differ between panels. A cell with 1 to 31
+paired probes inherits a neighbouring correction. A covered cell without any
+paired probes anchors the residual at zero.
+
+The scatter of the paired differences gives each cell median a standard
+error. A repeated weak offset can be measurable even when each cell alone
+falls below three standard errors. A 3 × 3 neighbourhood with at least four
+measured, noisy cells estimates their common level. Its uncertainty uses the
+larger of their typical measurement error and the scatter between their
+medians. Each cell retains significant detail about that level. This keeps
+isolated fluctuations in a few short exposures from becoming cell-wide
+blotches.
+
 Corrections respect the input samples' per-channel support. Full-resolution
 samples still undergo Seiza's usual weighted rejection; changing their
 backgrounds can change rejection decisions and output holes.
@@ -115,11 +119,12 @@ doubled stars or an incorrect stellar flux scale.
 ## Cost
 
 Cells are at least 16 pixels wide, increased to keep the longest grid side
-at most 128 cells. Each cell reads at most 64 sample positions per frame.
+at most 128 cells. Each cell retains 64 probe positions per frame.
 The grid spacing also increases with panel and channel count to keep the
 aggregate weighted sample arrays within 128 MiB. Each retained position uses
-16 bytes per panel and channel. Cell means, distances and corrections need
-another 16 bytes per cell per panel and channel while fitting.
+24 bytes per panel and channel for its weight and two weighted sums. The
+fit also holds the cell means, distances, residual medians and errors, and
+the resulting correction maps.
 
 The plane solve has three unknowns per panel and one dense matrix per channel.
 It holds about 40 bytes per usable cell in each pairwise overlap while clipping
@@ -150,3 +155,33 @@ tests exercise the same panel-ID option and reject mismatched ID counts.
 
 [Real-data validation of the opt-in matcher](mosaic-background-validation.md)
 records both improvements and regressions on the author's five datasets.
+
+## Heart mosaic on one canvas
+
+The four-panel Heart mosaic on the Astrobin mount had 180 accepted OIII lights
+and 240 each in R, G and B. Each filter was reintegrated at native resolution
+using the saved job's per-exposure registration, normalization, calibration and
+weights. Both runs used the same registered lights and rejection settings.
+A separate run through expanding-canvas planning, admission and reintegration
+accepted 36 of 36 OIII lights at 4× binning.
+
+For each panel, locate the boundary at half its fully exposed weight on an
+8 × 8 binned grid. Measure the step between two points across that boundary
+and subtract the sky gradient over the same points in the other panels with
+at least 80% coverage on both sides. Take the median signed step along each
+256-native-pixel segment with at least 16 measurements. The table summarizes
+the absolute segment steps in linear ADU before and after the change.
+
+| Filter | 32 px median | 32 px 90th percentile | 128 px median | 128 px 90th percentile |
+| --- | ---: | ---: | ---: | ---: |
+| OIII | 0.154 → 0.131 | 0.512 → 0.486 | 0.123 → 0.100 | 0.431 → 0.243 |
+| R | 0.169 → 0.105 | 0.347 → 0.234 | 0.130 → 0.106 | 0.352 → 0.217 |
+| G | 0.147 → 0.101 | 0.392 → 0.242 | 0.150 → 0.088 | 0.385 → 0.244 |
+| B | 0.122 → 0.091 | 0.350 → 0.271 | 0.104 → 0.081 | 0.381 → 0.263 |
+
+All four runs preserved the native finite-pixel masks. Faint panel outlines
+remain visible in a fixed stretch. The saved job used a dark for OIII, no
+masters for R, and flats only for panel 2 in G and B. The overlaps also have
+greater exposure depth. In dim OIII sky the typical native pixel noise was
+2.31 ADU where one panel had full coverage and 1.69 ADU where two did, with
+either matcher.
