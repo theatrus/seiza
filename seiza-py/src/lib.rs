@@ -1652,7 +1652,10 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "DRIZZLE_MONOCHROME_DROP_SHRINK",
         seiza_stacking::MONOCHROME_DROP_SHRINK,
     )?;
-    m.add("DRIZZLE_BAYER_DROP_SHRINK", seiza_stacking::BAYER_DROP_SHRINK)?;
+    m.add(
+        "DRIZZLE_BAYER_DROP_SHRINK",
+        seiza_stacking::BAYER_DROP_SHRINK,
+    )?;
     // The map external tools see; what a cache of their results keys on.
     m.add(
         "EXTERNAL_EXCHANGE_VERSION",
