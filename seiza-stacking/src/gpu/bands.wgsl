@@ -202,8 +202,6 @@ fn main(
         var weight_sum = 0.0;
         var coverage = 0u;
         var rejected = 0u;
-        var blend_mean = 0.0;
-        var blend_mass = 0.0;
         for (var frame = 0u; frame < frames; frame++) {
             let value = values[frame * params.samples + at];
             if (!finite(value)) {
@@ -221,14 +219,13 @@ fn main(
             }
             coverage += 1u;
             atomicAdd(&local_counts[2u * frame + 1u], 1u);
-            if (params.cell > 0u) {
-                let w = weight.x * feather_of(frame, at);
-                blend_mass += w;
-                blend_mean += (value - blend_mean) * w / blend_mass;
-            }
-            if (params.weighted == 1u) {
-                let next_weight = weight_sum + weight.x;
-                let weighted_delta = (value - mean) * weight.x;
+            if (params.weighted == 1u || params.cell > 0u) {
+                var w = weight.x;
+                if (params.cell > 0u) {
+                    w *= feather_of(frame, at);
+                }
+                let next_weight = weight_sum + w;
+                let weighted_delta = (value - mean) * w;
                 let next_mean = mean + weighted_delta / next_weight;
                 m2 = m2 + weighted_delta * (value - next_mean);
                 mean = next_mean;
@@ -239,10 +236,6 @@ fn main(
                 m2 = m2 + delta * (value - next_mean);
                 mean = next_mean;
             }
-        }
-        if (params.cell > 0u) {
-            mean = blend_mean;
-            weight_sum = blend_mass;
         }
         moments_out[at] = vec4<f32>(mean, m2, weight_sum, 0.0);
         tallies_out[at] = vec2<u32>(coverage, rejected);

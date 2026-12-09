@@ -11,7 +11,7 @@
 //! <https://github.com/theatrus/mega-merge-mosaic/blob/9beb27a710aef1e53b93a0a737764b0d93649d2f/crates/mmm-core/src/blend.rs#L795-L906>.
 //! This implementation uses Seiza's registered samples and integration paths.
 mod feather;
-pub(crate) use feather::{BlendMean, BlendRun, Feather};
+pub(crate) use feather::{BlendRun, Feather};
 
 use super::{BandSource, BatchStackOptions, check_cancelled};
 use crate::{Error, LinearImage, Result};

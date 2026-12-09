@@ -121,6 +121,14 @@ impl Feather {
         self.maps[(panel * self.rows * self.columns + tile) * self.channels + channel]
     }
 
+    pub(crate) fn run(&self, frame: usize, start: usize) -> BlendRun<'_> {
+        BlendRun {
+            grid: self,
+            frame,
+            start,
+        }
+    }
+
     fn factor(&self, frame: usize, sample: usize) -> f32 {
         let p = sample / self.channels;
         let grid = |v: usize, n: usize| {
@@ -144,35 +152,15 @@ impl Feather {
     }
 }
 
-/// Kept separately from the ordinary sample variance, which describes
-/// observations under their statistical frame weights.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BlendMean {
-    mean: f32,
-    mass: f32,
-}
-
+/// Spatial weights for one contiguous run of a registered observation.
+#[derive(Clone, Copy)]
 pub(crate) struct BlendRun<'a> {
-    pub(crate) grid: &'a Feather,
-    pub(crate) frame: usize,
-    pub(crate) start: usize,
-    pub(crate) pixels: &'a mut [BlendMean],
+    grid: &'a Feather,
+    frame: usize,
+    start: usize,
 }
 impl BlendRun<'_> {
-    pub(crate) fn take(&mut self, at: usize, sample: f32, weight: f64) {
-        let w = weight * f64::from(self.grid.factor(self.frame, self.start + at));
-        let pixel = &mut self.pixels[at];
-        let mass = f64::from(pixel.mass) + w;
-        pixel.mean =
-            (f64::from(pixel.mean) + (f64::from(sample) - f64::from(pixel.mean)) * w / mass) as f32;
-        pixel.mass = mass as f32;
-    }
-}
-impl BlendMean {
-    pub(crate) fn store(pixels: &[Self], means: &mut [f32], weights: &mut [f32]) {
-        for ((p, m), w) in pixels.iter().zip(means).zip(weights) {
-            *m = p.mean;
-            *w = p.mass;
-        }
+    pub(crate) fn factor(&self, at: usize) -> f64 {
+        f64::from(self.grid.factor(self.frame, self.start + at))
     }
 }

@@ -1782,6 +1782,53 @@ const DITHERED_HORIZONTAL_RIM: &[f64] = &[
     -1.0144043e-1,
 ];
 
+/// The two panels agree on the sky level but have different scatter. Both
+/// observations of the top panel share the same taper at the shallow rim.
+#[test]
+fn a_feathered_mosaic_reports_the_variance_of_its_weighted_mean() {
+    let (width, height) = (128, 256);
+    let frames: Vec<_> = [98.0, 102.0, 96.0, 104.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let data = (0..width * height)
+                .map(|p| {
+                    let y = p / width;
+                    if (i < 2 && y < 160) || (i >= 2 && y >= 64) {
+                        value
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect();
+    let opts = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let result =
+        seiza_stacking::integrate_registered_frames(4, &opts, |_, i| Ok(frames[i].clone()))
+            .unwrap()
+            .snapshot;
+    let at = 152 * width + width / 2;
+    assert_eq!(result.coverage[at], 4);
+    let mass = result.weight_sum.as_ref().unwrap()[at];
+    assert!(mass > 2.0 && mass < 3.9, "{mass}");
+    // The lower pair has unit weights and deviations ±4. The upper pair
+    // contributes the remaining mass, with deviations ±2.
+    let expected_variance = (32.0 + (mass - 2.0) * 4.0) / 3.0;
+    assert!((result.variance.data[at] - expected_variance).abs() < 0.0001);
+    let summary = [result.image.data[at], mass, result.variance.data[at]].map(f64::from);
+    check(
+        "FEATHERED_MOSAIC_VARIANCE",
+        &summary,
+        FEATHERED_MOSAIC_VARIANCE,
+    );
+}
+const FEATHERED_MOSAIC_VARIANCE: &[f64] = &[1.0000000e2, 2.3027968e0, 1.1070403e1];
+
 /// A native-scale mono canvas with two dithered exposures per pointing.
 /// The panels share fine sky structure, and a weak curved offset is buried
 /// in individual noisy samples near their edges.

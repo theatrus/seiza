@@ -117,9 +117,8 @@ retains full depth, a four-cell smoothstep tapers the shallower panel toward
 its rim. Each cell is scaled so its strongest contributor keeps unit taper.
 The same taper sets the shared background target and blends the samples
 that survive rejection. Bilinear interpolation gives each sample its weight
-on the native canvas. Coverage still counts accepted exposures, variance
-uses their statistical frame weights, and the weight-sum image records
-the effective weights used for the mean.
+on the native canvas. Coverage counts accepted exposures. The mean, variance and weight sum
+use the same effective weights, so partial stacks can pool their moments.
 
 Mega Merge Mosaic's Feather implementation builds distance weights from fully
 covered cells to keep a panel's partial rim from imposing a sharp edge. Seiza
@@ -146,8 +145,7 @@ panel pairs and retained sample positions.
 
 The banded path gathers summaries while loading each input into scratch;
 full-resolution correction runs as bands are read for integration.
-CPU blending keeps two additional floats per active sample for the
-weighted mean and accumulated weight. The GPU keeps its per-panel taper grids
+The GPU keeps its per-panel taper grids
 resident across bands. The whole-frame fallback makes an additional input read to fit backgrounds and
 checks that every later read matches those original samples.
 
@@ -220,3 +218,28 @@ changes across the overlap. In dim OIII sky, single-panel noise measured
 2.31 ADU with either version. In sky fully covered by two panels, it rose
 from 1.69 to 1.74 ADU with the taper. The saved job used a dark for OIII, no
 masters for R, and flats only on panel 2 for G and B.
+
+### Gradient removal on the RGB stacks
+
+Seiza's `background` command ran on each native linear stack with its default
+automatic model and full-strength additive subtraction. It selected a quadratic
+for all three filters. R retained 93 of 95 sample windows and G and B retained
+all 95. All three corrected images kept their finite-pixel masks.
+
+The table measures the spread in faint sky across fixed 512 × 512 pixel tiles.
+For each tile with at least 98% finite 8 × 8 block means, we used the blocks
+between its original 10th and 20th percentiles and measured those same blocks
+after correction. Values are the 90th minus the 10th percentile of tile
+medians, in linear ADU. The right-hand region includes 30 tiles per filter.
+
+| Filter | Whole canvas | Right-hand join |
+| --- | ---: | ---: |
+| R | 2.37 → 0.89 | 1.47 → 0.75 |
+| G | 2.08 → 1.16 | 2.05 → 0.94 |
+| B | 1.83 → 1.20 | 1.92 → 1.16 |
+
+The upper and lower right edges measured at most 0.021 ADU across 32 pixels
+after extraction. Broad shading remains in the fixed-stretch comparison,
+especially in blue. Diffuse emission also contributes to the measured spread.
+
+[RGB stacks before and after gradient removal](../images/mosaic/heart-canvas-rgb-gradients.jpg)

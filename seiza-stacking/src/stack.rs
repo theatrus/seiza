@@ -731,7 +731,8 @@ pub struct StackSnapshot {
     /// Current mean image; zero-coverage samples are masked with `NaN`.
     pub image: LinearImage,
     /// Per-sample variance of the integrated observations. With frame
-    /// weighting it is the variance of a weight-1 frame.
+    /// weighting it is the variance of a weight-1 frame. Mosaic integration
+    /// uses the same tapered weights here as in the mean and weight sum.
     pub variance: LinearImage,
     /// Accepted observation count for every image sample.
     pub coverage: Vec<u32>,

@@ -12,7 +12,7 @@
 //! same order, as in [`super::integrate_registered_frames`], so the result
 //! is the same to the bit.
 
-use super::mosaic::{BlendMean, BlendRun, Feather};
+use super::mosaic::Feather;
 use super::{
     BatchFrameDiagnostics, BatchStackOptions, BatchStackResult, ChannelWeights, FirstEstimate,
     Moments, OutputChunk, Outputs, PackedFates, Rejection, SampleFate, check_cancelled,
@@ -255,7 +255,6 @@ struct Band<'a, const C: usize> {
 
 /// A task's working space for one tile.
 struct TileScratch {
-    blended: Vec<BlendMean>,
     /// The frames that reach the tile, in order.
     reaching: Vec<usize>,
     first: Vec<FirstEstimate>,
@@ -394,7 +393,7 @@ impl Run<'_> {
                         .chunks_mut(context.start..context.start + band_samples, tile)
                         .enumerate()
                         .for_each_init(
-                            || TileScratch::new(tile, frame_count, source.feather().is_some()),
+                            || TileScratch::new(tile, frame_count),
                             |scratch, (index, mut output)| {
                                 context.tile::<WEIGHTED>(scratch, index * tile, &mut output);
                             },
@@ -498,9 +497,8 @@ impl Run<'_> {
 }
 
 impl TileScratch {
-    fn new(tile: usize, frame_count: usize, feather: bool) -> Self {
+    fn new(tile: usize, frame_count: usize) -> Self {
         Self {
-            blended: vec![BlendMean::default(); if feather { tile } else { 0 }],
             reaching: Vec::with_capacity(frame_count),
             first: vec![FirstEstimate::default(); tile],
             kept: vec![Moments::default(); tile],
@@ -768,15 +766,9 @@ impl<const C: usize> Band<'_, C> {
             absolute % SampleFate::PER_WORD,
         );
         let fate_words = (offset + len).div_ceil(SampleFate::PER_WORD);
-        scratch.blended.fill(BlendMean::default());
         for (&index, keep) in reaching.iter().zip(keep.chunks(words)) {
             let (frame, weights) = (self.frames[index], &self.weights[index]);
-            let blend = self.feather.map(|grid| BlendRun {
-                grid,
-                frame: index,
-                start: absolute,
-                pixels: &mut scratch.blended[..len],
-            });
+            let blend = self.feather.map(|grid| grid.run(index, absolute));
             scratch.counts[index] = match self.fates {
                 Some(fates) => {
                     // A byte per fate keeps the stores independent; they
@@ -817,7 +809,6 @@ impl<const C: usize> Band<'_, C> {
                 ),
             };
         }
-        BlendMean::store(&scratch.blended, output.mean, output.weight);
         for &frame in reaching {
             let (finite, integrated) = scratch.counts[frame];
             self.counts[frame]

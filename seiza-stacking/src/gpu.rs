@@ -4182,6 +4182,12 @@ mod tests {
                             (a - b).abs() < 1e-4 * a.max(1.0),
                             "{what} weight at {at}: {a} vs {b}"
                         );
+                        let v = cpu.snapshot.variance.data[at];
+                        let g = gpu.snapshot.variance.data[at];
+                        assert!(
+                            (v - g).abs() < 0.001 * v.max(1.0),
+                            "{what} variance at {at}: {v} vs {g}"
+                        );
                     }
                 }
             }

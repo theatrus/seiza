@@ -605,8 +605,6 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
 
     // Integrate the samples the second estimate keeps.
     let mut outputs = Outputs::new(samples, WEIGHTED || feather.is_some());
-    let mut blended =
-        vec![mosaic::BlendMean::default(); if feather.is_some() { samples } else { 0 }];
     let mut frames = Vec::with_capacity(frame_count);
     for (index, (weights, &checksum)) in weights.iter().zip(&checksums).enumerate() {
         let image = load_matching(
@@ -618,27 +616,15 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
             checksum,
         )?;
         let keep = std::mem::take(&mut keep[index]);
-        let blend_chunks = match feather {
-            Some(grid) => rayon::iter::Either::Left(blended.par_chunks_mut(chunk).enumerate().map(
-                |(run, pixels)| {
-                    Some(mosaic::BlendRun {
-                        grid,
-                        frame: index,
-                        start: run * chunk,
-                        pixels,
-                    })
-                },
-            )),
-            None => rayon::iter::Either::Right(
-                (0..samples.div_ceil(chunk)).into_par_iter().map(|_| None),
-            ),
-        };
         let chunks = outputs
             .chunks_mut(0..samples, chunk)
             .zip(kept.par_chunks(chunk))
             .zip(image.data.par_chunks(chunk))
             .zip(keep.par_chunks(chunk / 64))
-            .zip(blend_chunks);
+            .enumerate()
+            .map(|(run, chunk_data)| {
+                (chunk_data, feather.map(|grid| grid.run(index, run * chunk)))
+            });
         let sum =
             |left: (usize, usize), right: (usize, usize)| (left.0 + right.0, left.1 + right.1);
         let (finite_samples, integrated_samples) = match &mut observe {
@@ -683,7 +669,6 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
         });
     }
     check_cancelled(options)?;
-    mosaic::BlendMean::store(&blended, &mut outputs.mean, &mut outputs.weight);
     outputs.finish(width, height, channels, frame_count, frames)
 }
 
@@ -911,7 +896,7 @@ pub(crate) fn integrate_chunk<const C: usize, const WEIGHTED: bool>(
     samples: &[f32],
     keep: &[u64],
     weights: &ChannelWeights<C>,
-    mut blend: Option<mosaic::BlendRun<'_>>,
+    blend: Option<mosaic::BlendRun<'_>>,
     rejection: &Rejection,
     mut record: impl FnMut(usize, SampleFate),
 ) -> (usize, usize) {
@@ -935,14 +920,14 @@ pub(crate) fn integrate_chunk<const C: usize, const WEIGHTED: bool>(
                     output.rejected[at] += 1;
                     SampleFate::Rejected
                 } else {
-                    if let Some(blend) = &mut blend {
-                        blend.take(at, sample, weight);
-                    }
                     integrated += 1;
                     output.coverage[at] += 1;
                     let mean = &mut output.mean[at];
                     let variance = &mut output.variance[at];
-                    if WEIGHTED {
+                    if WEIGHTED || blend.is_some() {
+                        // All returned moments use the same integration weight.
+                        // Rejection above still uses inverse noise variance.
+                        let weight = blend.map_or(weight, |run| weight * run.factor(at));
                         let integrated_weight = &mut output.weight[at];
                         let next_weight = f64::from(*integrated_weight) + weight;
                         let weighted_delta = (f64::from(sample) - f64::from(*mean)) * weight;
