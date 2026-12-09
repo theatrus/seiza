@@ -16875,10 +16875,33 @@ mod tests {
             seiza_drizzle_result_free(drizzled);
         }
 
+        // A drizzle takes the mosaic's panels as the integration does.
+        let request = CString::new(
+            json!({"inputs": inputs, "sources": sources, "mappings": mappings,
+                   "mosaicPanels": [0, 0, 1, 1]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut error = ptr::null_mut();
+        let drizzled = unsafe {
+            seiza_stack_integrate_and_drizzle_registered_json(
+                request.as_ptr(),
+                ptr::null(),
+                None,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut error,
+            )
+        };
+        assert!(error.is_null());
+        assert!(!drizzled.is_null());
+        unsafe { seiza_drizzle_result_free(drizzled) };
+
         for request in [
             json!({"inputs": inputs, "sources": sources[..3], "mappings": mappings}),
             json!({"inputs": inputs, "sources": sources, "mappings": mappings,
-                   "mosaicPanels": [0, 0, 1, 1]}),
+                   "mosaicPanels": [0, 0, 1]}),
         ] {
             let request = CString::new(request.to_string()).unwrap();
             let mut error = ptr::null_mut();
@@ -24444,6 +24467,8 @@ struct RegisteredDrizzleRequest {
     #[serde(default)]
     frame_weights: Option<Vec<Vec<f32>>>,
     #[serde(default)]
+    mosaic_panels: Option<Vec<u32>>,
+    #[serde(default)]
     scratch_directory: Option<String>,
     #[serde(default)]
     gpu: seiza_stacking::GpuOptions,
@@ -24460,8 +24485,7 @@ fn one() -> u32 {
 /// host that registers and calibrates frames itself.
 ///
 /// `request_json` holds what [`seiza_stack_integrate_registered_json`]
-/// takes, apart from `mosaicPanels`, which a drizzle does not support, and
-/// for each input, in the same order, `sources`, the path of the same frame
+/// takes and, for each input, in the same order, `sources`, the path of the same frame
 /// calibrated but neither debayered nor resampled, and `mappings`, the
 /// mapping from that source onto the inputs' grid, with the normalization
 /// the input was given, in the core's versioned form (a pushed frame's
@@ -24473,7 +24497,9 @@ fn one() -> u32 {
 /// drops, carried through its mapping and spread over the output pixels they
 /// overlap. A pixel whose registered sample the integration rejected is
 /// left out, and each is normalized and weighted as its sample was. A Bayer
-/// source drops each photosite into its own colour.
+/// source drops each photosite into its own colour. With `mosaicPanels`
+/// each pixel also takes the background correction and seam blending its
+/// registered sample took.
 ///
 /// Returns the drizzled result, and stores the integration in
 /// `*snapshot_out` when that is non-null; free each with its own `_free`
@@ -24527,6 +24553,7 @@ pub unsafe extern "C" fn seiza_stack_integrate_and_drizzle_registered_json(
             cancel: unsafe { cancel.as_ref() }
                 .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
             frame_weights: request.frame_weights,
+            mosaic_panels: request.mosaic_panels,
             scratch_directory: request.scratch_directory.map(PathBuf::from),
             gpu: request.gpu,
             ..seiza_stacking::BatchStackOptions::default()

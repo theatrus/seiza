@@ -4,7 +4,7 @@ use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 
 mod bands;
 mod mosaic;
-pub(crate) use mosaic::Feather;
+pub(crate) use mosaic::{Corrections, Feather, FrameCorrection};
 #[cfg(test)]
 mod reference;
 
@@ -245,6 +245,9 @@ pub(crate) struct BandedIntegration {
     /// The bands the frames were read in, or `None` when they were
     /// integrated whole.
     pub(crate) bands: Option<usize>,
+    /// How the frames' panel backgrounds were matched and blended, when
+    /// [`BatchStackOptions::mosaic_panels`] names panels.
+    pub(crate) corrections: Option<Corrections>,
 }
 
 /// [`integrate_registered_frames_banded`], also recording each frame's
@@ -268,7 +271,7 @@ pub(crate) fn integrate_registered_frames_banded_with(
             }
             Ok(())
         };
-        let result = integrate_registered_frames_observed(
+        let (result, corrections) = integrate_registered_frames_corrected(
             frame_count,
             options,
             |pass, index| {
@@ -293,6 +296,7 @@ pub(crate) fn integrate_registered_frames_banded_with(
             result,
             fates,
             bands: None,
+            corrections,
         })
     };
     let Some(mut frames) =
@@ -350,6 +354,7 @@ pub(crate) fn integrate_registered_frames_banded_with(
         result,
         fates,
         bands: Some(counted),
+        corrections,
     })
 }
 
@@ -482,9 +487,22 @@ const CHUNK_PIXELS: usize = 1024;
 pub(crate) fn integrate_registered_frames_observed(
     frame_count: usize,
     options: &BatchStackOptions,
-    mut load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
+    load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
     observe: Option<RejectionObserver<'_>>,
 ) -> Result<BatchStackResult> {
+    integrate_registered_frames_corrected(frame_count, options, load, observe)
+        .map(|(result, _)| result)
+}
+
+/// [`integrate_registered_frames_observed`], also returning the corrections
+/// that matched the backgrounds of the panels
+/// [`BatchStackOptions::mosaic_panels`] names, when it names any.
+pub(crate) fn integrate_registered_frames_corrected(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    mut load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
+    observe: Option<RejectionObserver<'_>>,
+) -> Result<(BatchStackResult, Option<Corrections>)> {
     validate_options(frame_count, options)?;
     if let Some(panels) = &options.mosaic_panels {
         let mut samples = None;
@@ -505,7 +523,7 @@ pub(crate) fn integrate_registered_frames_observed(
             mosaic_panels: None,
             ..options.clone()
         };
-        return integrate_registered_frames_plain(
+        let result = integrate_registered_frames_plain(
             frame_count,
             &plain_options,
             corrections.feather.as_ref(),
@@ -516,9 +534,11 @@ pub(crate) fn integrate_registered_frames_observed(
                 Ok(image)
             },
             observe,
-        );
+        )?;
+        return Ok((result, Some(corrections)));
     }
     integrate_registered_frames_plain(frame_count, options, None, load, observe)
+        .map(|result| (result, None))
 }
 
 fn integrate_registered_frames_plain(

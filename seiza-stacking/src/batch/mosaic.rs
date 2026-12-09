@@ -863,7 +863,9 @@ fn extend(values: &mut [f32], columns: usize, rows: usize, channels: usize) {
     }
 }
 
-pub(super) struct Corrections {
+/// The background matching and seam blending a mosaic's integration gave
+/// each frame's registered samples.
+pub(crate) struct Corrections {
     pub(super) feather: Option<Feather>,
     shape: (usize, usize, usize),
     cell: usize,
@@ -879,7 +881,7 @@ impl Corrections {
     }
 
     fn apply_at(&self, index: usize, first: usize, data: &mut [f32]) {
-        let (width, height, channels) = self.shape;
+        let (width, _, channels) = self.shape;
         let panel = self.frame_panels[index];
         const RUN: usize = 4096;
         data.par_chunks_mut(RUN)
@@ -891,30 +893,71 @@ impl Corrections {
                     }
                     let sample = first + run * RUN + sample;
                     let (pixel, c) = (sample / channels, sample % channels);
-                    let (x, y) = (pixel % width, pixel / width);
-                    let phi = [
-                        1.0,
-                        x as f64 / width as f64 - 0.5,
-                        y as f64 / height as f64 - 0.5,
-                    ];
-                    let gx = ((x as f64 + 0.5) / self.cell as f64 - 0.5)
-                        .clamp(0.0, (self.columns - 1) as f64);
-                    let gy = ((y as f64 + 0.5) / self.cell as f64 - 0.5)
-                        .clamp(0.0, (self.rows - 1) as f64);
-                    let (xx, yy) = (gx as usize, gy as usize);
-                    let (fx, fy) = (gx - xx as f64, gy - yy as f64);
-                    let at = |x: usize, y: usize| {
-                        f64::from(self.residuals[panel][(y * self.columns + x) * channels + c])
-                    };
-                    let a = at(xx, yy) * (1.0 - fx) + at((xx + 1).min(self.columns - 1), yy) * fx;
-                    let b = at(xx, (yy + 1).min(self.rows - 1)) * (1.0 - fx)
-                        + at((xx + 1).min(self.columns - 1), (yy + 1).min(self.rows - 1)) * fx;
-                    *value = (f64::from(*value)
-                        + dot(&self.planes[panel][c], &phi)
-                        + a * (1.0 - fy)
-                        + b * fy) as f32;
+                    *value = self.corrected(panel, pixel % width, pixel / width, c, *value);
                 }
             });
+    }
+
+    /// `value`, a sample of `panel` at registered pixel `(x, y)` in
+    /// `channel`, with the panel's background plane and residual there
+    /// added.
+    #[inline]
+    fn corrected(&self, panel: usize, x: usize, y: usize, channel: usize, value: f32) -> f32 {
+        let (width, height, channels) = self.shape;
+        let phi = [
+            1.0,
+            x as f64 / width as f64 - 0.5,
+            y as f64 / height as f64 - 0.5,
+        ];
+        let gx = ((x as f64 + 0.5) / self.cell as f64 - 0.5).clamp(0.0, (self.columns - 1) as f64);
+        let gy = ((y as f64 + 0.5) / self.cell as f64 - 0.5).clamp(0.0, (self.rows - 1) as f64);
+        let (xx, yy) = (gx as usize, gy as usize);
+        let (fx, fy) = (gx - xx as f64, gy - yy as f64);
+        let at = |x: usize, y: usize| {
+            f64::from(self.residuals[panel][(y * self.columns + x) * channels + channel])
+        };
+        let a = at(xx, yy) * (1.0 - fx) + at((xx + 1).min(self.columns - 1), yy) * fx;
+        let b = at(xx, (yy + 1).min(self.rows - 1)) * (1.0 - fx)
+            + at((xx + 1).min(self.columns - 1), (yy + 1).min(self.rows - 1)) * fx;
+        (f64::from(value) + dot(&self.planes[panel][channel], &phi) + a * (1.0 - fy) + b * fy)
+            as f32
+    }
+
+    /// What the integration did to frame `index`'s registered samples, for
+    /// a drizzle that places the frame's source pixels on them.
+    pub(crate) fn frame(&self, index: usize) -> FrameCorrection<'_> {
+        FrameCorrection {
+            corrections: self,
+            index,
+        }
+    }
+}
+
+/// One frame's share of a mosaic's [`Corrections`].
+#[derive(Clone, Copy)]
+pub(crate) struct FrameCorrection<'a> {
+    corrections: &'a Corrections,
+    index: usize,
+}
+impl FrameCorrection<'_> {
+    /// `value`, a normalized sample at the frame's registered pixel
+    /// `(x, y)` in `channel`, with its panel's background matched as the
+    /// integration matched the registered sample there.
+    #[inline]
+    pub(crate) fn background(&self, x: usize, y: usize, channel: usize, value: f32) -> f32 {
+        let panel = self.corrections.frame_panels[self.index];
+        self.corrections.corrected(panel, x, y, channel, value)
+    }
+
+    /// The factor the integration scaled the weight of the frame's
+    /// registered sample at `(x, y)` in `channel` by, where its panel hands
+    /// over to a deeper one; 1 away from such a seam.
+    #[inline]
+    pub(crate) fn blend(&self, x: usize, y: usize, channel: usize) -> f32 {
+        let (width, _, channels) = self.corrections.shape;
+        self.corrections.feather.as_ref().map_or(1.0, |feather| {
+            feather.factor(self.index, (y * width + x) * channels + channel)
+        })
     }
 }
 

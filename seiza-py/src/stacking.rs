@@ -3893,10 +3893,11 @@ fn integrate_registered_frames(
 /// sources), are carried through its mapping and spread over the output
 /// pixels they overlap. A pixel the integration rejected is left out, and
 /// each is normalized and weighted as its registered sample was; a Bayer
-/// source drops each photosite into its own colour. The other arguments
-/// work as for :func:`integrate_registered_frames`; a drizzle does not
-/// support ``mosaic_panels``. Returns the integration, the drizzled stack
-/// and what rejection did with each input.
+/// source drops each photosite into its own colour. With ``mosaic_panels``
+/// each pixel also takes the background correction and seam blending its
+/// registered sample took. The other arguments work as for
+/// :func:`integrate_registered_frames`. Returns the integration, the
+/// drizzled stack and what rejection did with each input.
 #[pyfunction]
 #[pyo3(signature = (
     images,
@@ -3909,6 +3910,7 @@ fn integrate_registered_frames(
     sigma_high=3.0,
     minimum_sigma=None,
     frame_weights=None,
+    mosaic_panels=None,
     scratch_directory=None,
     cancel=None,
     gpu=None
@@ -3925,6 +3927,7 @@ fn integrate_and_drizzle_registered_frames(
     sigma_high: f32,
     minimum_sigma: Option<f32>,
     frame_weights: Option<Vec<Vec<f32>>>,
+    mosaic_panels: Option<Vec<u32>>,
     scratch_directory: Option<PathBuf>,
     cancel: Option<Py<PyAny>>,
     gpu: Option<PyGpuOptions>,
@@ -3953,6 +3956,7 @@ fn integrate_and_drizzle_registered_frames(
     let mut options = batch_options(sigma_low, sigma_high, scratch_directory)?;
     options.cancel = Some(signal);
     options.frame_weights = frame_weights;
+    options.mosaic_panels = mosaic_panels;
     options.gpu = PyGpuOptions::or_default(gpu);
     if let Some(minimum_sigma) = minimum_sigma {
         options.minimum_sigma = minimum_sigma;

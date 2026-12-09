@@ -167,7 +167,9 @@ resampled, as a `DrizzleSource` with the mapping and normalization its
 registered image was made with. Each source is read once after the
 integration and its pixels are dropped onto a grid `DrizzleOptions::scale`
 times finer, leaving out those the integration rejected and weighting each
-as `BatchStackOptions::frame_weights` does. It refuses mosaic panels.
+as `BatchStackOptions::frame_weights` does. With
+`BatchStackOptions::mosaic_panels`, each pixel also takes the background
+correction and seam blending its registered sample took.
 
 The estimator uses leave-one-out sigma clipping rather than comparing a
 transient to statistics that include its own pixels. It removes sufficiently

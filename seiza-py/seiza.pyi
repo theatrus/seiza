@@ -2516,6 +2516,7 @@ def integrate_and_drizzle_registered_frames(
     sigma_high: float = 3.0,
     minimum_sigma: float | None = None,
     frame_weights: Sequence[Sequence[float]] | None = None,
+    mosaic_panels: Sequence[int] | None = None,
     scratch_directory: str | Path | None = None,
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,

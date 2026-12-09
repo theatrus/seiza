@@ -1994,6 +1994,15 @@ def test_registered_frames_drizzle_from_their_sources(tmp_path):
     # reference row 5 is output rows 10 and 11.
     assert np.nanmax(drizzled.image[10:12, 8:40]) < 110.0
 
+    # A drizzle takes the mosaic's panels as the integration does.
+    panels = [0, 0, 0, 1, 1]
+    stack, drizzled, _ = seiza.integrate_and_drizzle_registered_frames(
+        images, sources, mappings, mosaic_panels=panels
+    )
+    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels)
+    assert np.array_equal(stack.image, alone.image, equal_nan=True)
+    assert drizzled.image.shape == (size, size)
+
     with pytest.raises(ValueError, match="sources and mappings"):
         seiza.integrate_and_drizzle_registered_frames(images, sources[:4], mappings)
     with pytest.raises(ValueError, match="drizzle scale"):

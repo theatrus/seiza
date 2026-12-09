@@ -1859,6 +1859,92 @@ const DITHERED_HORIZONTAL_RIM: &[f64] = &[
     -1.0144043e-1,
 ];
 
+/// The mosaic of the partially exposed rim, drizzled at twice the scale by
+/// the host's final pass: each drop takes its registered sample's panel
+/// correction and seam blending.
+#[test]
+fn a_drizzled_mosaic_with_a_partially_exposed_rim_keeps_its_output() {
+    let (width, height) = (96, 160);
+    let frames: Vec<_> = (0..6)
+        .map(|frame| {
+            let data = (0..width * height)
+                .map(|pixel| {
+                    let (x, y) = (pixel % width, pixel / width);
+                    let (start, end, offset) = match frame {
+                        0 | 1 => (0, 99, 4.0),
+                        2 | 3 => (0, 116, -4.0),
+                        _ => (60, height, 0.0),
+                    };
+                    if !(start..end).contains(&y) {
+                        return f32::NAN;
+                    }
+                    80.0 + (0.14 * x as f32 + 0.04 * y as f32).sin() * 5.0
+                        + offset
+                        + noise(pixel, frame, 1.0)
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect();
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let (_, drizzled) = seiza_stacking::integrate_and_drizzle_registered_frames_banded(
+        frames.len(),
+        &options,
+        &DrizzleOptions {
+            scale: 2,
+            drop_shrink: None,
+        },
+        |index| Ok(frames[index].clone()),
+        |index| {
+            Ok(seiza_stacking::DrizzleSource {
+                image: frames[index].clone(),
+                layout: None,
+                mapping: seiza_stacking::RegisteredFrameMapping::identity(&frames[index]),
+            })
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+    check(
+        "DRIZZLED_MOSAIC_RIM",
+        &summary(&drizzled.image),
+        DRIZZLED_MOSAIC_RIM,
+    );
+}
+const DRIZZLED_MOSAIC_RIM: &[f64] = &[
+    7.9223390e1,
+    7.9312805e1,
+    8.6494553e1,
+    8.3707565e1,
+    7.4610703e1,
+    8.2378609e1,
+    7.6484871e1,
+    7.9184608e1,
+    8.1126610e1,
+    7.7169769e1,
+    8.4088631e1,
+    7.5374008e1,
+    8.5184578e1,
+    7.6280334e1,
+    8.4564346e1,
+    7.8403221e1,
+    8.1705971e1,
+    8.1601044e1,
+    7.6078857e1,
+    8.2477455e1,
+    7.3965767e1,
+    8.2984009e1,
+    7.4215210e1,
+    8.0098251e1,
+    7.4429169e1,
+    7.7719124e1,
+    7.8325333e1,
+    7.5424255e1,
+];
+
 /// The two panels agree on the sky level but have different scatter. Both
 /// observations of the top panel share the same taper at the shallow rim.
 #[test]

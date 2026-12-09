@@ -2025,6 +2025,7 @@ impl Replay<'_> {
                                 normalization: &maps[position],
                                 fates,
                                 weight,
+                                panel: None,
                             },
                         )
                         .collect::<Vec<_>>();
@@ -2178,6 +2179,7 @@ impl Replay<'_> {
                                         normalization: &job.normalization,
                                         fates: &job.fates,
                                         weight: &job.weight,
+                                        panel: None,
                                     })?;
                                     Ok::<_, Error>(accumulator)
                                 })?;
