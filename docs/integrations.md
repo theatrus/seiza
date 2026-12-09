@@ -66,3 +66,15 @@ ranking and uses the table's coordinate system. See the
 - [seiza-server](https://github.com/theatrus/seiza-server): submit queued solves
   through a web interface or astrometry.net-compatible HTTP API. The hosted
   instance is [seiza.fyi](https://seiza.fyi).
+
+## Powered by Seiza
+
+Download the [Powered by Seiza badge](images/powered-by-seiza.png). Bundle it
+with your app so it works offline. The image is 584 × 192 pixels. Display it
+at 146 × 48 and link to the [Seiza website](https://seiza.fyi/).
+
+For a GitHub README, place the image beside the README and use the following link.
+
+```html
+<a href="https://seiza.fyi/"><img src="powered-by-seiza.png" width="146" height="48" alt="Powered by Seiza"></a>
+```
