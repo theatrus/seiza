@@ -2909,10 +2909,12 @@ impl LiveStacker {
 // when the path is a symbolic link to a differently named file.
 fn absolute_light_path(path: &Path) -> Result<PathBuf> {
     std::path::absolute(path).map_err(|error| {
-        Error::Stack(format!("could not resolve light path {}: {error}", path.display()))
+        Error::Stack(format!(
+            "could not resolve light path {}: {error}",
+            path.display()
+        ))
     })
 }
-
 
 /// The identities of `paths`, refusing any two that name the same file.
 fn distinct_input_paths<'a>(
