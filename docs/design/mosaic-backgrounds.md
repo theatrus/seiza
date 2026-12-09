@@ -170,14 +170,16 @@ For each panel, locate the boundary at half its fully exposed weight on an
 and subtract the sky gradient over the same points in the other panels with
 at least 80% coverage on both sides. Take the median signed step along each
 256-native-pixel segment with at least 16 measurements. The table summarizes
-the absolute segment steps in linear ADU before and after the change.
+the absolute segment steps in linear ADU before and after the change. Each
+filter links to a preview with the original matcher on the left and the
+revised matcher on the right. Both halves use the original stack's stretch.
 
 | Filter | 32 px median | 32 px 90th percentile | 128 px median | 128 px 90th percentile |
 | --- | ---: | ---: | ---: | ---: |
-| OIII | 0.154 → 0.131 | 0.512 → 0.486 | 0.123 → 0.100 | 0.431 → 0.243 |
-| R | 0.169 → 0.105 | 0.347 → 0.234 | 0.130 → 0.106 | 0.352 → 0.217 |
-| G | 0.147 → 0.101 | 0.392 → 0.242 | 0.150 → 0.088 | 0.385 → 0.244 |
-| B | 0.122 → 0.091 | 0.350 → 0.271 | 0.104 → 0.081 | 0.381 → 0.263 |
+| [OIII](../images/mosaic/heart-canvas-oiii.jpg) | 0.154 → 0.131 | 0.512 → 0.486 | 0.123 → 0.100 | 0.431 → 0.243 |
+| [R](../images/mosaic/heart-canvas-r.jpg) | 0.169 → 0.105 | 0.347 → 0.234 | 0.130 → 0.106 | 0.352 → 0.217 |
+| [G](../images/mosaic/heart-canvas-g.jpg) | 0.147 → 0.101 | 0.392 → 0.242 | 0.150 → 0.088 | 0.385 → 0.244 |
+| [B](../images/mosaic/heart-canvas-b.jpg) | 0.122 → 0.091 | 0.350 → 0.271 | 0.104 → 0.081 | 0.381 → 0.263 |
 
 All four runs preserved the native finite-pixel masks. Faint panel outlines
 remain visible in a fixed stretch. The saved job used a dark for OIII, no
