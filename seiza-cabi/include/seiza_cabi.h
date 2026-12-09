@@ -3182,7 +3182,9 @@ char *seiza_catalog_status_json(const char *catalog_directory, char **error_out)
  spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
  synchronous and must run off the UI thread. Progress JSON is valid only for
  the duration of each callback.
- Preset `6` installs the compact Gaia DR4 G≤17 bundle.
+ Preset `6` installs the compact Gaia DR4 G≤17 bundle. Preset `7` installs
+ its solver and annotations, with G≤16 pattern stars and G≤17 verification.
+ Preset `8` pairs the same DR4 index with DR4 G≤20 verification.
 
  This builds its own blocking Tokio runtime for the download, so it must not
  be called from a thread already inside an async runtime; doing so panics,
@@ -3198,6 +3200,20 @@ bool seiza_catalog_setup(const char *catalog_directory,
                          SeizaCatalogSetupProgressCallback progress,
                          void *context,
                          char **error_out);
+
+/*
+ Download a named DR4 regional XP or science file from the shared manifest.
+ Uses the same directory selection, integrity checks and callbacks as G17 setup.
+
+ # Safety
+ `file_name` must point to a NUL-terminated UTF-8 filename. Other pointers
+ and callback lifetimes follow [`seiza_catalog_setup`].
+ */
+bool seiza_catalog_setup_regional_file(const char *catalog_directory,
+                                       const char *file_name,
+                                       SeizaCatalogSetupProgressCallback progress,
+                                       void *context,
+                                       char **error_out);
 
 /*
  Opens and renders an image for the C ABI.

@@ -55,12 +55,12 @@ def source_bounds(order, pixel):
     return pixel << shift, (pixel + 1) << shift
 
 
-def inspect_science(path, lower, upper, max_mag):
+def inspect_science(path, lower, upper, max_mag, solver_extension=False):
     total = xp = parallaxes = distances = 0
     previous = lower - 1
     with path.open(newline="") as stream:
         rows = csv.DictReader(stream)
-        if rows.fieldnames != FIELDS:
+        if rows.fieldnames != (["source_id", "ref_epoch", "ra", "dec", "phot_g_mean_mag"] if solver_extension else FIELDS):
             raise ValueError(f"{path} has unexpected source columns")
         for row in rows:
             if None in row.values():
@@ -77,13 +77,19 @@ def inspect_science(path, lower, upper, max_mag):
             ):
                 raise ValueError(f"{path}: invalid or out-of-range source {source}")
             previous = source
+            total += 1
+            if solver_extension:
+                if magnitude <= 17:
+                    raise ValueError(f"{path}: bright source in the faint solver extension")
+                continue
             flag = row["has_xp"].lower()
             if flag not in ("true", "t", "1", "false", "f", "0", ""):
                 raise ValueError(f"{path}: unexpected XP flag for source {source}")
-            total += 1
             xp += flag in ("true", "t", "1")
             parallaxes += bool(row["parallax"])
             distances += bool(row["distance_gspphot"])
+    if solver_extension:
+        return {"sources": total}
     return {
         "sources": total,
         "with_published_xp": xp,
@@ -92,21 +98,22 @@ def inspect_science(path, lower, upper, max_mag):
     }
 
 
-def pull_children(root, order, pixel, max_mag, reason):
+def pull_children(root, order, pixel, max_mag, reason, solver_extension=False):
     if order == 12:
         raise ValueError(f"Cannot split order 12 pixel {pixel}: {reason}")
     print(f"Splitting order {order}, pixel {pixel}: {reason}", flush=True)
     for child in range(pixel * 4, pixel * 4 + 4):
-        pull_pixel(root, order + 1, child, max_mag)
+        pull_pixel(root, order + 1, child, max_mag, solver_extension)
 
 
-def pull_pixel(root, order, pixel, max_mag):
+def pull_pixel(root, order, pixel, max_mag, solver_extension=False):
     lower, upper = source_bounds(order, pixel)
     magnitude = str(max_mag).removesuffix(".0")
     directory = root / f"g{magnitude}" / f"order-{order}" / f"pixel-{pixel:08d}"
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / "science.csv"
-    manifest = directory / "science.json"
+    product = "solver" if solver_extension else "science"
+    path = directory / f"{product}.csv"
+    manifest = directory / f"{product}.json"
     selection = {
         "release": "Gaia DR4", "epoch": EPOCH, "max_mag": max_mag,
         "healpix_order": order, "healpix_nested_pixel": pixel,
@@ -114,6 +121,8 @@ def pull_pixel(root, order, pixel, max_mag):
         "tables": ["gaiadr4.gaia_source", "gaiadr4.ap_xp", "gaiadr4.all_source_flags"],
         "tap": TAP,
     }
+    if solver_extension:
+        selection.update(min_mag_exclusive=17, tables=["gaiadr4.gaia_source"])
     if manifest.exists():
         recorded = json.loads(manifest.read_text())
         if (
@@ -130,13 +139,15 @@ def pull_pixel(root, order, pixel, max_mag):
     if order < 12 and any(
         (children / f"pixel-{child:08d}").is_dir() for child in range(pixel * 4, pixel * 4 + 4)
     ):
-        pull_children(root, order, pixel, max_mag, "resuming existing child partitions")
+        pull_children(root, order, pixel, max_mag, "resuming existing child partitions", solver_extension)
         return
     print(f"Querying order {order}, pixel {pixel} to G {max_mag:g}", flush=True)
     where = (
         f"WHERE g.source_id >= {lower} AND g.source_id < {upper} "
         f"AND g.phot_g_mean_mag <= {max_mag}"
     )
+    if solver_extension:
+        where += " AND g.phot_g_mean_mag > 17"
     with NamedTemporaryFile() as count_file:
         tap(f"SELECT COUNT(*) AS source_count FROM gaiadr4.gaia_source AS g {where}", count_file)
         with Path(count_file.name).open(newline="") as stream:
@@ -145,7 +156,7 @@ def pull_pixel(root, order, pixel, max_mag):
             raise ValueError(f"Invalid source count for order {order}, pixel {pixel}")
         count = int(counts[0]["source_count"])
     if count > MAX_ROWS:
-        pull_children(root, order, pixel, max_mag, f"{count} sources exceed the {MAX_ROWS:,}-row request size")
+        pull_children(root, order, pixel, max_mag, f"{count} sources exceed the {MAX_ROWS:,}-row request size", solver_extension)
         return
 
     columns = ", ".join(science_columns() + ["f.has_xp"])
@@ -156,12 +167,15 @@ def pull_pixel(root, order, pixel, max_mag):
         LEFT OUTER JOIN gaiadr4.all_source_flags AS f ON g.source_id = f.source_id
         {where} ORDER BY g.source_id
     """
+    if solver_extension:
+        query = ("SELECT g.source_id, g.ref_epoch, g.ra, g.dec, g.phot_g_mean_mag "
+                 f"FROM gaiadr4.gaia_source AS g {where} ORDER BY g.source_id")
     try:
         with NamedTemporaryFile(dir=directory, suffix=".partial", delete=False) as temporary:
             pending = Path(temporary.name)
             try:
                 tap(query, temporary)
-                stats = inspect_science(pending, lower, upper, max_mag)
+                stats = inspect_science(pending, lower, upper, max_mag, solver_extension)
                 if stats["sources"] < count:
                     raise TruncatedResult(f"expected {count} rows, received {stats['sources']}")
                 if stats["sources"] > count:
@@ -174,10 +188,10 @@ def pull_pixel(root, order, pixel, max_mag):
     except HTTPError as error:
         if error.code not in (408, 504):
             raise
-        pull_children(root, order, pixel, max_mag, str(error))
+        pull_children(root, order, pixel, max_mag, str(error), solver_extension)
         return
     except (TruncatedResult, IncompleteRead, TimeoutError) as error:
-        pull_children(root, order, pixel, max_mag, str(error))
+        pull_children(root, order, pixel, max_mag, str(error), solver_extension)
         return
     metadata = {**selection, **stats, "bytes": size, "sha256": sha256}
     with NamedTemporaryFile(mode="w", dir=directory, suffix=".partial", delete=False) as temporary:
@@ -185,7 +199,7 @@ def pull_pixel(root, order, pixel, max_mag):
         temporary.write("\n")
         temporary.flush()
         Path(temporary.name).replace(manifest)
-    print(f"Saved {path}: {count} sources, {stats['with_published_xp']} with XP", flush=True)
+    print(f"Saved {path}: {stats}", flush=True)
 
 
 def main():
@@ -197,7 +211,11 @@ def main():
     selection.add_argument("--pixels", nargs="+", type=int, help="Nested pixel numbers")
     selection.add_argument("--all-sky", action="store_true", help="Pull every pixel at this order")
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--solver-extension", action="store_true",
+                        help="Only fetch solver positions for 17 < G <= 20 to extend the verified G17 bundle")
     args = parser.parse_args()
+    if args.solver_extension and args.max_mag != 20:
+        parser.error("--solver-extension requires --max-mag 20")
     if not math.isfinite(args.max_mag) or not 0 <= args.order <= 12 or args.workers < 1:
         parser.error("use a finite magnitude, HEALPix order 0–12, and positive worker count")
     count = 12 << (2 * args.order)
@@ -207,7 +225,7 @@ def main():
     remaining = iter(pixels)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         def submit(pixel):
-            return executor.submit(pull_pixel, args.output, args.order, pixel, args.max_mag)
+            return executor.submit(pull_pixel, args.output, args.order, pixel, args.max_mag, args.solver_extension)
 
         pending = {submit(pixel) for pixel in islice(remaining, args.workers)}
         while pending:

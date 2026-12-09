@@ -547,7 +547,7 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   Labels use the Inter typeface, embedded; an app shipping this library must
   ship its licence, `seiza-draw/fonts/LICENSE-Inter.txt`.
 - **Catalog setup** — `seiza_catalog_status_json` and `seiza_catalog_setup`
-  (with a progress callback). Preset `3` installs only the Gaia photometry
+  (with a progress callback). Preset `7` selects DR4 solver files with G16 patterns and G17 verification. Preset `6` adds G17 science and distances. Preset `8` selects the DR4 G20 verifier when published. `seiza_catalog_setup_regional_file` installs an optional science or XP filename from the same manifest. Preset `3` installs only the Gaia photometry
   catalog that colour calibration reads. The install path delegates to
   `seiza-download`'s `materialize_with`; the shim carries no download logic.
 - **Satellite tracks** — predictions, from orbital elements, of the

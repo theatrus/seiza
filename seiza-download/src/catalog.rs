@@ -304,7 +304,11 @@ impl CatalogManager {
         let hosted = match &self.legacy {
             Some(_)
                 if set.requested_names().is_some()
-                    && set.contains(Dataset::BlindGaia17.file_name()) =>
+                    && (set.contains(Dataset::BlindGaia17.file_name())
+                        || set.contains(Dataset::StarsDeepDr4Gaia20.file_name())
+                        || set.requested_names().is_some_and(|names| {
+                            names.iter().any(|name| crate::is_dr4_regional_file(name))
+                        })) =>
             {
                 let url = crate::DR4_G17_BUNDLE_BASE_URL;
                 deep = self.hosted.at_endpoint(url, manifest_cache_file_name(url));
@@ -376,6 +380,7 @@ mod tests {
 
     fn cached_manifest(selected_bytes: &[u8]) -> BundleManifestDocument {
         BundleManifestDocument {
+            products: Default::default(),
             manifest: crate::BundleManifest {
                 version: "catalog-bundle-v4-test".into(),
                 files: REQUIRED_BUNDLE_FILES

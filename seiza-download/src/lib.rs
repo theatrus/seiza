@@ -22,8 +22,8 @@ pub use catalog::{
 };
 pub use error::{Error, Result};
 pub use manifest::{
-    BundleManifest, BundleManifestDocument, CatalogSet, Dataset, ManifestFile, ManifestTransport,
-    REQUIRED_BUNDLE_FILES, REQUIRED_V2_FILES,
+    BundleManifest, BundleManifestDocument, CatalogProduct, CatalogSet, Dataset, ManifestFile,
+    ManifestTransport, REQUIRED_BUNDLE_FILES, REQUIRED_V2_FILES, is_dr4_regional_file,
 };
 pub use models::{
     HostedModel, MODEL_CARD_FILE, ModelFiles, ModelManager, ModelManagerBuilder, ModelManifest,

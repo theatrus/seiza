@@ -46,6 +46,7 @@ struct SourcePartition {
     release: String,
     epoch: f64,
     max_mag: f32,
+    min_mag_exclusive: Option<f64>,
     source_id_min_inclusive: u64,
     source_id_max_exclusive: u64,
     sources: usize,
@@ -159,6 +160,7 @@ fn parse_cell(spec: &str) -> Result<GaiaDr4Cell> {
 fn read_partitions(
     root: &Path,
     cell: Option<GaiaDr4Cell>,
+    product: &str,
 ) -> Result<Vec<(PathBuf, SourcePartition)>> {
     let mut partitions = Vec::new();
     for order in fs::read_dir(root)? {
@@ -174,11 +176,25 @@ fn read_partitions(
                 && pixel.file_name().to_string_lossy().starts_with("pixel-")
             {
                 let path = pixel.path();
-                let manifest = path.join("science.json");
+                // Skip other NESTED cells before opening thousands of manifests.
+                if let Some(c) = cell {
+                    let order: u8 =
+                        order.file_name().to_string_lossy()["order-".len()..].parse()?;
+                    let pixel: u64 =
+                        pixel.file_name().to_string_lossy()["pixel-".len()..].parse()?;
+                    let range = GaiaDr4Cell { order, pixel }
+                        .source_ids()
+                        .context("invalid partition directory")?;
+                    let wanted = c.source_ids().unwrap();
+                    if range.end <= wanted.start || range.start >= wanted.end {
+                        continue;
+                    }
+                }
+                let manifest = path.join(format!("{product}.json"));
                 // A downloader can leave a directory for a parent that it split.
                 if manifest.is_file() {
                     partitions.push((
-                        path.join("science.csv"),
+                        path.join(format!("{product}.csv")),
                         read_json::<SourcePartition>(&manifest)?,
                     ));
                 }
@@ -298,7 +314,7 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
         "{} already exists",
         args.output.display()
     );
-    let partitions = read_partitions(&args.input, args.cell)?;
+    let partitions = read_partitions(&args.input, args.cell, "science")?;
     let mut spectra = read_spectra(&args.xp)?;
     let spectra_count = spectra.len();
     let max_mag = partitions[0].1.max_mag;
@@ -466,5 +482,71 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
             "{total_sources} Gaia DR4 sources to G {max_mag}, {spectra_count} XP spectra, {hipparcos} Hipparcos stars"
         ),
     );
+    Ok(())
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ExtensionArgs {
+    /// Verified solver partitions for 17 < G ≤ 20.
+    #[arg(long)]
+    input: PathBuf,
+    /// Complete NESTED cell to pack.
+    #[arg(long, value_parser = parse_cell)]
+    cell: GaiaDr4Cell,
+    #[arg(long)]
+    output: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct SolverRow {
+    source_id: u64,
+    ref_epoch: f64,
+    ra: f64,
+    dec: f64,
+    phot_g_mean_mag: f64,
+}
+
+pub(crate) fn build_extension(args: ExtensionArgs) -> Result<()> {
+    let mut builder = TileSetBuilder::new(BANDS, GaiaDr4Star::EPOCH, GAIA);
+    for (path, part) in read_partitions(&args.input, Some(args.cell), "solver")? {
+        ensure!(
+            part.max_mag == 20. && part.min_mag_exclusive == Some(17.),
+            "expected the G17 to G20 extension"
+        );
+        verify(&path, part.bytes, &part.sha256)?;
+        let mut previous = None;
+        let before = builder.star_count();
+        for row in csv::Reader::from_path(&path)?.deserialize::<SolverRow>() {
+            let row = row?;
+            ensure!(
+                previous.is_none_or(|id| id < row.source_id)
+                    && (part.source_id_min_inclusive..part.source_id_max_exclusive)
+                        .contains(&row.source_id)
+                    && row.ref_epoch == GaiaDr4Star::EPOCH
+                    && (0.0..360.).contains(&row.ra)
+                    && (-90.0..=90.).contains(&row.dec)
+                    && row.phot_g_mean_mag > 17.
+                    && row.phot_g_mean_mag <= 20.,
+                "invalid solver source {} in {}",
+                row.source_id,
+                path.display()
+            );
+            builder.add(row.ra, row.dec, row.phot_g_mean_mag as f32);
+            previous = Some(row.source_id);
+        }
+        ensure!(
+            builder.star_count() - before == part.sources as u64,
+            "solver partition count mismatch"
+        );
+    }
+    let file = tempfile::NamedTempFile::new_in(
+        args.output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
+    builder.write_to(file.path())?;
+    TileCatalog::open(file.path())?.validate()?;
+    file.persist_noclobber(args.output)?;
     Ok(())
 }

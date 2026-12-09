@@ -309,11 +309,11 @@ bucket assignments agreed exactly. Checking quantized flux in four
 0.00201% 95th-percentile change and a 0.01276% maximum over 4,885 sums
 with S/N above five. This checks quantization on the existing 10-nm grid.
 
-After the all-sky release appears at `/data/v6/manifest.json`, select it
+Select the published all-sky science bundle at `/data/v6/manifest.json`
 with `seiza setup --preset gaia-dr4-g17`, `download-data prebuilt
 --gaia-release dr4-g17`, Python `fetch_catalogs(gaia_release="dr4-g17")`,
 or C setup preset 6. Use the selected directory as `--data` or
-`SEIZA_CATALOG_DIR` when solving. The v5 G13 default stays available.
+`SEIZA_CATALOG_DIR` when solving. The v5 G13 science bundle remains selectable.
 Raw partitions are archived incrementally at
 `s3://downloads-seiza-fyi/raw/gaia-dr4/g17/` and
 `barium:/oldcesium/gaia-archive/gaia-dr4/g17/`. Full-precision XP pilot
@@ -433,3 +433,21 @@ photometric outlier. The caller chooses whether to apply a scale.
 [gaiaxpy]: https://gaia-dpci.github.io/GaiaXPy-website/
 [license]: https://www.cosmos.esa.int/web/gaia-users/license
 [xp-data-model]: https://gea.esac.esa.int/archive/documentation/GDR4/Gaia_archive/chap_datamodel/sec_dm_spectroscopy/ssec_dm_xp_continuous_mean_spectrum.html
+
+
+## The DR4 catalog inventory and solver depth
+
+The [DR4 v6 manifest](https://downloads.seiza.fyi/data/v6/manifest.json) lists the installed files and zstd transports by size and SHA-256. Its `products` entries associate filenames with a purpose, magnitude limit, source or spectrum count, and NESTED order-3 pixel where applicable. The inventory also links the previous G13 release, regional pilot archives, and G13 blind-index upgrade. DR3 uses its existing v4 manifest.
+
+| CLI setup preset | Blind pattern stars | Verification catalog | Science |
+| --- | --- | --- | --- |
+| `gaia-dr4-solver` (interactive default) | Through G16 | DR4 G17 | Optional |
+| `gaia-dr4-g17` | Through G16 | DR4 G17 | All-sky G17 |
+| `gaia-dr4-solver-g20` (when published) | Through G16 | DR4 G20 | Optional by region |
+| `blind-deep-gaia20` | Through G16 | DR3 G20 | Optional |
+
+Both DR4 solver presets use the same `blind-gaia17.idx`. The file header records its G17 input catalog. The faintest pattern tier caps its members at G16. Descriptor keys are sorted, and all quads belonging to a key occupy a contiguous run in the mapped pattern array. Full validation recomputes the descriptor of each stored quad and checks its bucket. The G20 extension adds fainter verification stars at epoch J2017.5. It reuses the G17 star coordinates, quantization and blind index.
+
+For an optional product, pass its filename to `seiza download-data prebuilt --gaia-release dr4-g17 --file NAME --output DIRECTORY`, or to Python `fetch_catalogs(NAME)`. Install XP in the directory containing the DR4 science file. Its filename includes the NESTED pixel, for example `gaia-dr4-xp-pixel-00000168.bin`. A standalone regional science file such as `gaia-dr4-g20-science-pixel-00000168.bin` can be passed directly to a catalog query. Optional files are outside the standard download.
+
+To maintain the G20 tier, pull `scripts/pull-gaia-dr4-sources.py --solver-extension --max-mag 20 --all-sky --output ROOT` and mirror its finalized solver partitions with `archive-gaia-dr4-sources.py --product solver`. The supervised `build-gaia-dr4-deep-solver.py` packs complete cells, merges their magnitude-sorted tiles with the verified G17 base, checks ESA's independent all-sky count, and adds the G20 verifier to v6. Build optional regional science from full science partitions with `build-data gaia-dr4-bundle --compact --cell 3/PIXEL` and a G20 source input. The raw archives on S3 and Barium use separate `g20-solver-extension/`, `g20-science/` and `g17-xp/` prefixes under `gaia-dr4/`.

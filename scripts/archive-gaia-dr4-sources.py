@@ -20,7 +20,7 @@ def archive(args):
     checkpoint = args.cache / "archived.json"
     done = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
     while True:
-        manifests = sorted(args.input.glob("order-*/pixel-*/science.json"))
+        manifests = sorted(args.input.glob(f"order-*/pixel-*/{args.product}.json"))
         batch = []
         ranges = []
         for path in manifests:
@@ -132,4 +132,5 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--s3", required=True)
     parser.add_argument("--barium", required=True)
+    parser.add_argument("--product", choices=["science", "solver"], default="science")
     archive(parser.parse_args())

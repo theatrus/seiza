@@ -4555,7 +4555,7 @@ pub fn build_manifest(
         bail!("zstd compression level must be between 1 and 22");
     }
 
-    let (mut files, mut transports) = if let Some(path) = base_manifest {
+    let (mut files, mut transports, mut products) = if let Some(path) = base_manifest {
         let bytes = std::fs::read(path)
             .with_context(|| format!("cannot read base manifest {}", path.display()))?;
         let document = BundleManifestDocument::parse(&bytes)
@@ -4576,9 +4576,9 @@ pub fn build_manifest(
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        (files, transports)
+        (files, transports, document.products)
     } else {
-        (BTreeMap::new(), BTreeMap::new())
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
     };
     if dr4 {
         use seiza_download::Dataset;
@@ -4652,6 +4652,7 @@ pub fn build_manifest(
     for file in files.values_mut() {
         file.key = content_addressed.then(|| format!("artifacts/{}/{}", file.sha256, file.name));
     }
+    products.retain(|_, product| product.files.iter().all(|name| files.contains_key(name)));
     let manifest = BundleManifest {
         version: version.to_string(),
         files: files.into_values().collect(),
@@ -4660,6 +4661,7 @@ pub fn build_manifest(
         transports.clear();
     }
     let document = BundleManifestDocument {
+        products,
         manifest,
         transports: transports.into_values().collect(),
     };

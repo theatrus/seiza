@@ -68,12 +68,15 @@ pub enum DataPathError {
 /// G≤20 catalog (hosted as an opt-in download, not part of the standard bundle)
 /// is deepest, so a host that has installed it prefers it automatically.
 const STAR_DATA_NAMES: &[&str] = &[
+    "stars-deep-dr4-gaia20.bin",
     "stars-deep-gaia20.bin",
     "stars-deep-gaia17.bin",
     "stars-gaia.bin",
     "stars-lite-tycho2.bin",
     "stars.bin",
 ];
+
+const BLIND_INDEX_NAMES: &[&str] = &["blind-gaia17.idx", "blind-gaia16.idx", "blind-gaia13.idx"];
 
 pub fn star_data(arg: Option<&Path>) -> Result<PathBuf, DataPathError> {
     resolve(
@@ -137,7 +140,7 @@ pub fn blind_index(arg: Option<&Path>) -> Result<Option<PathBuf>, DataPathError>
         "blind index",
         Some("SEIZA_BLIND_INDEX"),
         Some("blind_index"),
-        &["blind-gaia16.idx"],
+        BLIND_INDEX_NAMES,
         Some("idx"),
     );
     match arg {
@@ -152,7 +155,7 @@ pub fn blind_index(arg: Option<&Path>) -> Result<Option<PathBuf>, DataPathError>
 }
 
 /// The blind index to use with the star catalog at `star_data`: an
-/// explicit `arg` or `SEIZA_BLIND_INDEX` first, then a `blind-gaia16.idx`
+/// explicit `arg` or `SEIZA_BLIND_INDEX` first, then a matching Gaia index
 /// (or other `.idx`) in the catalog's own directory, then the usual default
 /// locations. Catalogs and their index ship together, so a catalog found in
 /// a directory finds the index beside it instead of building one in memory.
@@ -161,11 +164,20 @@ pub fn blind_index_beside(
     star_data: &Path,
 ) -> Result<Option<PathBuf>, DataPathError> {
     let env_set = std::env::var_os("SEIZA_BLIND_INDEX").is_some_and(|value| !value.is_empty());
+    let names: &[&str] = match star_data.file_name().and_then(|name| name.to_str()) {
+        Some("stars-deep-gaia17.bin" | "stars-deep-gaia20.bin") => &["blind-gaia16.idx"],
+        _ => BLIND_INDEX_NAMES,
+    };
+    if let Some(dir) = arg.filter(|p| p.is_dir())
+        && let Some(index) = find_in_dir(dir, names, Some("idx"))
+    {
+        return Ok(Some(index));
+    }
     if arg.is_none()
         && !env_set
         && let Some(beside) = star_data
             .parent()
-            .and_then(|dir| find_in_dir(dir, &["blind-gaia16.idx"], Some("idx")))
+            .and_then(|dir| find_in_dir(dir, names, Some("idx")))
     {
         return Ok(Some(beside));
     }
@@ -326,7 +338,27 @@ fn resolve(
         }
     }
 
-    for base in search_dirs() {
+    let dirs = search_dirs();
+    // A separately installed DR4 science or solver bundle can precede the
+    // legacy directory. Keep the opted-in G20 verification catalog deepest.
+    if (names == STAR_DATA_NAMES || names == BLIND_INDEX_NAMES)
+        && configured_catalog_dir(std::env::var_os(CATALOG_DIR_ENV)).is_none()
+    {
+        for (stars, index) in [
+            ("stars-deep-dr4-gaia20.bin", "blind-gaia17.idx"),
+            ("stars-deep-gaia20.bin", "blind-gaia16.idx"),
+        ] {
+            if let Some(dir) = dirs.iter().find(|dir| dir.join(stars).is_file()) {
+                if names == STAR_DATA_NAMES {
+                    return Ok(dir.join(stars));
+                }
+                if dir.join(index).is_file() {
+                    return Ok(dir.join(index));
+                }
+            }
+        }
+    }
+    for base in dirs {
         if let Some(found) = find_in_dir(&base, names, extension) {
             return Ok(found);
         }
@@ -387,6 +419,8 @@ fn find_in_dir(dir: &Path, names: &[&str], extension: Option<&str>) -> Option<Pa
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![default_catalog_dir()];
     if configured_catalog_dir(std::env::var_os(CATALOG_DIR_ENV)).is_none() {
+        let g20 = dirs[0].join("gaia-dr4-g20");
+        let g17 = dirs[0].join("gaia-dr4-g17");
         let dr4 = dirs[0].join(GAIA_DR4_SUBDIRECTORY);
         if [
             "gaia-dr4.bin",
@@ -399,6 +433,13 @@ pub fn search_dirs() -> Vec<PathBuf> {
         .all(|name| dr4.join(name).is_file())
         {
             dirs.insert(0, dr4);
+        }
+        if g17.join("stars-gaia.bin").is_file() && g17.join("blind-gaia17.idx").is_file() {
+            dirs.insert(0, g17);
+        }
+        if g20.join("stars-deep-dr4-gaia20.bin").is_file() && g20.join("blind-gaia17.idx").is_file()
+        {
+            dirs.insert(0, g20);
         }
     }
     for base in [
@@ -461,7 +502,13 @@ mod tests {
             assert!(without.is_none_or(|path| !path.starts_with(dir.path())));
             let index = dir.path().join("blind-gaia16.idx");
             std::fs::write(&index, b"index").unwrap();
+            let dr4 = dir.path().join("blind-gaia17.idx");
+            std::fs::write(&dr4, b"DR4 index").unwrap();
             assert_eq!(blind_index_beside(None, &stars).unwrap(), Some(index));
+            assert_eq!(
+                blind_index_beside(None, &dir.path().join("stars-gaia.bin")).unwrap(),
+                Some(dr4)
+            );
         }
         // An explicit index always wins.
         let other = tempfile::tempdir().unwrap();

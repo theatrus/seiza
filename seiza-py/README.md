@@ -1025,6 +1025,8 @@ print(calibration.gains, calibration.red_fit, calibration.blue_fit)
 calibrated = calibration.apply(rgb)
 ```
 
+Use `fetch_catalogs("gaia-dr4-solver")` for only the solver and its annotations (2.63 GB download). Blind patterns reach G16 and the verification catalog reaches G17. The optional `gaia-dr4-solver-g20` selection uses the same index with the DR4 G20 verifier once published. Fetch a regional XP or science filename from the v6 manifest individually. Installed flat XP packs load beside the science catalog.
+
 Pass `gaia_release="dr4-g17"` to `fetch_catalogs()` for the v6 all-sky
 core. G17 science files read optional order-3 XP packs from the sibling
 `gaia-dr4.xp/` directory. Cone results include the sampled spectrum when

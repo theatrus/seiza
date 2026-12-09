@@ -704,6 +704,19 @@ impl BlindIndex {
                 return Err(invalid("candidate refers past the pattern array"));
             }
         }
+        // Key-ordered files bypass the candidate array on every lookup. Check
+        // the geometry in each contiguous run against its actual descriptor.
+        if matches!(&self.storage, BlindIndexStorage::Mapped(mapped) if mapped.key_order) {
+            for bucket in 0..self.keys_len() {
+                let key = self.key_at(bucket);
+                for index in self.start_at(bucket)..self.start_at(bucket + 1) {
+                    let pattern = self.pattern_at(index as usize);
+                    if descriptor_key(&descriptor(&pattern.points_f64())) != key {
+                        return Err(invalid("pattern stored outside its descriptor bucket"));
+                    }
+                }
+            }
+        }
         for index in 0..self.pattern_count() {
             let pattern = self.pattern_at(index);
             if pattern
@@ -2322,6 +2335,22 @@ pub(crate) mod tests {
         let compact = BlindIndex::open(&compact_path).unwrap();
         compact.validate().unwrap();
         assert_eq!(patterns_by_key(&compact), patterns_by_key(&index));
+        // Strictly sorted keys alone do not guarantee contiguous pattern runs.
+        let mut scrambled = std::fs::read(&compact_path).unwrap();
+        let first = scrambled.len() - compact.pattern_count() * PATTERN_RECORD_SIZE;
+        let last = scrambled.len() - PATTERN_RECORD_SIZE;
+        assert!(compact.keys_len() > 1);
+        for byte in 0..PATTERN_RECORD_SIZE {
+            scrambled.swap(first + byte, last + byte);
+        }
+        let scrambled_path = dir.join("scrambled.idx");
+        std::fs::write(&scrambled_path, scrambled).unwrap();
+        assert!(
+            BlindIndex::open(&scrambled_path)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
         assert!(compact_path.metadata().unwrap().len() < path.metadata().unwrap().len());
         let restored = dir.join("restored.idx");
         compact.write_to(&restored).unwrap();

@@ -39,3 +39,13 @@ def test_catalog_download_rejects_an_unknown_release(tmp_path):
 def test_compact_dr4_release_recognizes_the_g17_selection_before_downloading(tmp_path):
     with pytest.raises(ValueError, match="unknown dataset"):
         seiza.fetch_catalogs("missing.idx", cache_dir=tmp_path, gaia_release="dr4-g17")
+
+
+def test_dr4_solver_selection_rejects_a_different_release(tmp_path):
+    with pytest.raises(ValueError, match="requires Gaia DR4 G17"):
+        seiza.fetch_catalogs("gaia-dr4-solver", cache_dir=tmp_path, gaia_release="dr3")
+
+
+def test_optional_regional_products_reject_out_of_range_pixels(tmp_path):
+    with pytest.raises(ValueError, match="unknown dataset"):
+        seiza.fetch_catalogs("gaia-dr4-xp-pixel-00000768.bin", cache_dir=tmp_path)

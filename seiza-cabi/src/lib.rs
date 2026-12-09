@@ -269,6 +269,8 @@ enum CatalogSetupPreset {
     GaiaSpectra = 4,
     StandardBlind = 5,
     GaiaDr4G17 = 6,
+    GaiaDr4Solver = 7,
+    GaiaDr4SolverG20 = 8,
 }
 
 impl CatalogSetupPreset {
@@ -281,6 +283,8 @@ impl CatalogSetupPreset {
             4 => Ok(Self::GaiaSpectra),
             5 => Ok(Self::StandardBlind),
             6 => Ok(Self::GaiaDr4G17),
+            7 => Ok(Self::GaiaDr4Solver),
+            8 => Ok(Self::GaiaDr4SolverG20),
             _ => Err(format!("unsupported catalog setup preset: {value}")),
         }
     }
@@ -297,6 +301,8 @@ impl CatalogSetupPreset {
                 Dataset::GaiaDr4,
                 Dataset::StarDistances,
             ],
+            Self::GaiaDr4Solver => Dataset::DR4_SOLVER,
+            Self::GaiaDr4SolverG20 => Dataset::DR4_SOLVER_G20,
             Self::GaiaDr4G17 => &[
                 Dataset::Objects,
                 Dataset::MinorBodies,
@@ -7696,7 +7702,9 @@ pub unsafe extern "C" fn seiza_catalog_status_json(
 /// spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
 /// synchronous and must run off the UI thread. Progress JSON is valid only for
 /// the duration of each callback.
-/// Preset `6` installs the compact Gaia DR4 G≤17 bundle.
+/// Preset `6` installs the compact Gaia DR4 G≤17 bundle. Preset `7` installs
+/// its solver and annotations, with G≤16 pattern stars and G≤17 verification.
+/// Preset `8` pairs the same DR4 index with DR4 G≤20 verification.
 ///
 /// This builds its own blocking Tokio runtime for the download, so it must not
 /// be called from a thread already inside an async runtime; doing so panics,
@@ -7720,10 +7728,46 @@ pub unsafe extern "C" fn seiza_catalog_setup(
         run_catalog_setup(
             catalog_directory.as_deref(),
             preset,
+            preset.selection()?,
             CatalogSetupReporter {
                 callback: progress,
                 context: context as usize,
                 files_total: preset.datasets().len(),
+            },
+        )
+    })
+    .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// Download a named DR4 regional XP or science file from the shared manifest.
+/// Uses the same directory selection, integrity checks and callbacks as G17 setup.
+///
+/// # Safety
+/// `file_name` must point to a NUL-terminated UTF-8 filename. Other pointers
+/// and callback lifetimes follow [`seiza_catalog_setup`].
+pub unsafe extern "C" fn seiza_catalog_setup_regional_file(
+    catalog_directory: *const c_char,
+    file_name: *const c_char,
+    progress: SeizaCatalogSetupProgressCallback,
+    context: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let name = required_str(file_name, "regional filename")?;
+        if !seiza::downloads::is_dr4_regional_file(&name) {
+            return Err(format!("invalid DR4 regional catalog filename {name:?}"));
+        }
+        let selection = CatalogSet::from_names([name]).map_err(|e| e.to_string())?;
+        run_catalog_setup(
+            optional_path(catalog_directory)?.as_deref(),
+            CatalogSetupPreset::GaiaDr4G17,
+            selection,
+            CatalogSetupReporter {
+                callback: progress,
+                context: context as usize,
+                files_total: 1,
             },
         )
     })
@@ -10742,17 +10786,23 @@ fn optional_component_status<E: std::fmt::Display>(
 fn run_catalog_setup(
     catalog_directory: Option<&Path>,
     preset: CatalogSetupPreset,
+    selection: CatalogSet,
     reporter: CatalogSetupReporter,
 ) -> Result<(), String> {
     let output = catalog_directory.map(Path::to_path_buf).unwrap_or_else(|| {
         let root = seiza::data_paths::default_catalog_dir();
         if matches!(
             preset,
-            CatalogSetupPreset::GaiaDr4 | CatalogSetupPreset::GaiaDr4G17
+            CatalogSetupPreset::GaiaDr4
+                | CatalogSetupPreset::GaiaDr4G17
+                | CatalogSetupPreset::GaiaDr4Solver
+                | CatalogSetupPreset::GaiaDr4SolverG20
         ) && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
             .is_none_or(|value| value.is_empty())
         {
-            root.join(if preset == CatalogSetupPreset::GaiaDr4G17 {
+            root.join(if preset == CatalogSetupPreset::GaiaDr4SolverG20 {
+                "gaia-dr4-g20"
+            } else if preset != CatalogSetupPreset::GaiaDr4 {
                 "gaia-dr4-g17"
             } else {
                 seiza::data_paths::GAIA_DR4_SUBDIRECTORY
@@ -10765,7 +10815,6 @@ fn run_catalog_setup(
         "preparing",
         format!("Preparing catalog setup in {}", output.display()),
     );
-    let selection = preset.selection()?;
     let manager = CatalogManager::builder()
         .policy(CachePolicy::ForceRefresh)
         .build()
@@ -20275,6 +20324,10 @@ mod tests {
         assert!(dr4.contains(&Dataset::GaiaDr4));
         assert!(dr4.contains(&Dataset::GaiaProperMotions));
         assert!(dr4.contains(&Dataset::StarDistances));
+        assert_eq!(
+            CatalogSetupPreset::from_raw(7).unwrap().datasets(),
+            Dataset::DR4_SOLVER
+        );
         let compact = CatalogSetupPreset::from_raw(6).unwrap().datasets();
         assert!(compact.contains(&Dataset::BlindGaia17));
         assert!(compact.contains(&Dataset::GaiaProperMotions));

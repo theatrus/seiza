@@ -1,6 +1,6 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Files that make a coherent legacy v2 or Gaia DR3 v4 bundle.
 pub const REQUIRED_BUNDLE_FILES: &[&str] = &[
@@ -76,6 +76,8 @@ pub enum Dataset {
     StarDistances,
     StarsDeepGaia17,
     StarsDeepGaia20,
+    /// Optional all-sky Gaia DR4 verifier to G20.
+    StarsDeepDr4Gaia20,
     StarsGaia,
     StarsLiteTycho2,
     StarsLiteTycho2Identifiers,
@@ -83,6 +85,24 @@ pub enum Dataset {
 }
 
 impl Dataset {
+    /// Files for DR4 blind solving with G16 pattern stars and G17 verification stars.
+    pub const DR4_SOLVER: &'static [Self] = &[
+        Self::Objects,
+        Self::MinorBodies,
+        Self::Transients,
+        Self::StarsGaia,
+        Self::BlindGaia17,
+    ];
+
+    /// Files for the all-sky DR4 G20 verifier and the shared DR4 blind index.
+    pub const DR4_SOLVER_G20: &'static [Self] = &[
+        Self::Objects,
+        Self::MinorBodies,
+        Self::Transients,
+        Self::StarsDeepDr4Gaia20,
+        Self::BlindGaia17,
+    ];
+
     pub const fn file_name(self) -> &'static str {
         match self {
             Self::BlindGaia13 => "blind-gaia13.idx",
@@ -97,6 +117,7 @@ impl Dataset {
             Self::Objects => "objects.bin",
             Self::StarDistances => "star-distances.bin",
             Self::StarsDeepGaia17 => "stars-deep-gaia17.bin",
+            Self::StarsDeepDr4Gaia20 => "stars-deep-dr4-gaia20.bin",
             Self::StarsDeepGaia20 => "stars-deep-gaia20.bin",
             Self::StarsGaia => "stars-gaia.bin",
             Self::StarsLiteTycho2 => "stars-lite-tycho2.bin",
@@ -104,6 +125,21 @@ impl Dataset {
             Self::Transients => "transients.bin",
         }
     }
+}
+
+/// A flat, independently installable regional artifact in the DR4 manifest.
+pub fn is_dr4_regional_file(name: &str) -> bool {
+    ["gaia-dr4-xp-pixel-", "gaia-dr4-g20-science-pixel-"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(prefix)
+                .and_then(|s| s.strip_suffix(".bin"))
+                .is_some_and(|pixel| {
+                    pixel.len() == 8
+                        && pixel.bytes().all(|b| b.is_ascii_digit())
+                        && pixel.parse::<u32>().is_ok_and(|n| n < 768)
+                })
+        })
 }
 
 /// A requested group of catalog artifacts.
@@ -385,7 +421,11 @@ impl BundleManifest {
         let required = self.required_files();
         let include_motions = (self.version.starts_with("catalog-bundle-v5-")
             || self.version.starts_with("catalog-bundle-v6-"))
-            && set.contains(Dataset::StarsGaia.file_name());
+            && set.contains(Dataset::StarsGaia.file_name())
+            && !(Dataset::DR4_SOLVER
+                .iter()
+                .all(|d| set.contains(d.file_name()))
+                && !set.contains(Dataset::GaiaDr4.file_name()));
         let plan = self
             .files
             .iter()
@@ -422,6 +462,35 @@ impl BundleManifest {
     }
 }
 
+/// An entry in the DR4 inventory. Local files resolve through the manifest's
+/// verified artifacts and transports. A URL identifies a previously published product.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CatalogProduct {
+    /// Human-readable contents and intended use.
+    pub description: String,
+    /// On-disk catalog format identifiers for the primary data products.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Artifact names resolved against this same manifest.
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Existing download or release descriptor for an externally hosted product.
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Faintest selected Gaia G magnitude.
+    pub max_g: Option<u8>,
+    /// Order-3 NESTED pixel, absent for products without a regional restriction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healpix_order3_pixel: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Number of catalog sources in the product coverage.
+    pub sources: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Number of measured XP spectra supplied.
+    pub spectra: Option<u64>,
+}
+
 /// The extensible hosted JSON document. `manifest` remains the stable logical
 /// bundle read by older clients; `transports` is an optional additive section.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -432,6 +501,9 @@ pub struct BundleManifestDocument {
     /// the canonical uncompressed entry in `manifest.files`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transports: Vec<ManifestTransport>,
+    /// Discoverable products, including optional regional XP and science catalogs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub products: BTreeMap<String, CatalogProduct>,
 }
 
 impl BundleManifestDocument {
@@ -443,6 +515,19 @@ impl BundleManifestDocument {
 
     pub fn validate(&self) -> Result<()> {
         self.manifest.validate()?;
+        for (id, product) in &self.products {
+            if id.is_empty()
+                || product.description.is_empty()
+                || (product.files.is_empty() && product.url.is_none())
+                || product.healpix_order3_pixel.is_some_and(|p| p >= 768)
+                || product
+                    .files
+                    .iter()
+                    .any(|name| !self.manifest.files.iter().any(|f| &f.name == name))
+            {
+                return Err(Error::Manifest(format!("invalid catalog product {id}")));
+            }
+        }
         if self.manifest.version.starts_with("catalog-bundle-v2-") && !self.transports.is_empty() {
             return Err(Error::Manifest(
                 "legacy v2 manifests must not define alternate transports".into(),
@@ -604,6 +689,15 @@ mod tests {
                 .len(),
             2
         );
+        let solver =
+            CatalogSet::from_names(Dataset::DR4_SOLVER.iter().map(|d| d.file_name())).unwrap();
+        assert_eq!(doc.plan(&solver).unwrap().len(), 5);
+        assert!(
+            doc.plan(&solver)
+                .unwrap()
+                .iter()
+                .all(|f| f.name != Dataset::GaiaProperMotions.file_name())
+        );
         let mut missing = doc;
         missing
             .files
@@ -757,6 +851,7 @@ mod tests {
         let manifest = manifest();
         let name = manifest.files[0].name.clone();
         let mut document = BundleManifestDocument {
+            products: Default::default(),
             manifest,
             transports: vec![
                 transport(&name, "zstd", "zst"),
@@ -784,6 +879,7 @@ mod tests {
         let manifest = manifest();
         let name = manifest.files[0].name.clone();
         let document = BundleManifestDocument {
+            products: Default::default(),
             manifest,
             transports: vec![transport(&name, "zstd", "zst")],
         };
@@ -802,6 +898,7 @@ mod tests {
         let manifest = legacy_v2_manifest();
         let name = manifest.files[0].name.clone();
         let document = BundleManifestDocument {
+            products: Default::default(),
             manifest,
             transports: vec![transport(&name, "zstd", "zst")],
         };

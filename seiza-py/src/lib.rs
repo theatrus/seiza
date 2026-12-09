@@ -1022,6 +1022,7 @@ fn dataset_by_file_name(name: &str) -> PyResult<seiza::downloads::Dataset> {
         Dataset::StarDistances,
         Dataset::StarsDeepGaia17,
         Dataset::StarsDeepGaia20,
+        Dataset::StarsDeepDr4Gaia20,
         Dataset::StarsGaia,
         Dataset::StarsLiteTycho2,
         Dataset::StarsLiteTycho2Identifiers,
@@ -1074,8 +1075,27 @@ fn fetch_catalogs(
         None => CatalogSet::all(),
         Some(any) => {
             if let Ok(keyword) = any.extract::<String>() {
-                if keyword == "all" {
+                if matches!(keyword.as_str(), "gaia-dr4-solver" | "gaia-dr4-solver-g20") {
+                    if gaia_release.is_some_and(|release| release != "dr4-g17") {
+                        return Err(PyValueError::new_err(
+                            "gaia-dr4-solver requires Gaia DR4 G17",
+                        ));
+                    }
+                    CatalogSet::from_names(
+                        (if keyword == "gaia-dr4-solver-g20" {
+                            seiza::downloads::Dataset::DR4_SOLVER_G20
+                        } else {
+                            seiza::downloads::Dataset::DR4_SOLVER
+                        })
+                        .iter()
+                        .map(|d| d.file_name()),
+                    )
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?
+                } else if keyword == "all" {
                     CatalogSet::all()
+                } else if seiza::downloads::is_dr4_regional_file(&keyword) {
+                    CatalogSet::from_names([keyword])
+                        .map_err(|e| PyValueError::new_err(e.to_string()))?
                 } else {
                     CatalogSet::dataset(dataset_by_file_name(&keyword)?)
                 }
@@ -1088,11 +1108,12 @@ fn fetch_catalogs(
                 if names.is_empty() {
                     return Err(PyValueError::new_err("datasets list is empty"));
                 }
-                let mut set = CatalogSet::dataset(dataset_by_file_name(&names[0])?);
-                for name in &names[1..] {
-                    set = set.with(dataset_by_file_name(name)?);
+                for name in &names {
+                    if !seiza::downloads::is_dr4_regional_file(name) {
+                        dataset_by_file_name(name)?;
+                    }
                 }
-                set
+                CatalogSet::from_names(names).map_err(|e| PyValueError::new_err(e.to_string()))?
             }
         }
     };

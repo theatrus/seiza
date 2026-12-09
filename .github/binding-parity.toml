@@ -1002,6 +1002,7 @@ seiza_live_stacker_render_preview = { none = "live display preview for the deskt
 
 # --- catalogs ---------------------------------------------------------------
 seiza_catalog_setup = "fetch_catalogs"
+seiza_catalog_setup_regional_file = "fetch_catalogs"
 seiza_catalog_status_json = { none = "catalog readiness for the apps' setup screen; Python's StarCatalog.open and BlindIndex.open find the files or raise FileNotFoundError" }
 
 # --- stars ------------------------------------------------------------------

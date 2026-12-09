@@ -87,22 +87,55 @@ pub(super) struct Packs(BTreeMap<u64, memmap2::Mmap>);
 impl Packs {
     pub(super) fn open(science: &Path) -> io::Result<Self> {
         let mut packs = BTreeMap::new();
-        let dir = match std::fs::read_dir(science.with_extension("xp")) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self(packs)),
-            other => other?,
-        };
-        for entry in dir {
+        let mut paths = Vec::new();
+        // The flat filenames are catalog-manager installs. Older pilot packs
+        // live beside the science file in a separate .xp directory.
+        let parent = science
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        for entry in std::fs::read_dir(parent)? {
             let path = entry?.path();
-            if path.extension().is_none_or(|s| s != "bin") {
-                continue;
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("gaia-dr4-xp-pixel-") && n.ends_with(".bin"))
+            {
+                paths.push(path);
             }
-            let file = File::open(path)?;
+        }
+        let flat_count = paths.len();
+        match std::fs::read_dir(science.with_extension("xp")) {
+            Ok(dir) => {
+                for entry in dir {
+                    let path = entry?.path();
+                    if path.extension().is_some_and(|s| s == "bin") {
+                        paths.push(path);
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        let mut flat_pixels = std::collections::BTreeSet::new();
+        for (i, path) in paths.into_iter().enumerate() {
+            let file = File::open(&path)?;
             // SAFETY: like the science file, packs are installed with atomic replacement.
             let map = unsafe { memmap2::Mmap::map(&file)? };
             if map.len() < HEADER || &map[..8] != MAGIC || map[24..32] != [0; 8] {
                 return Err(invalid("invalid XP pack header"));
             }
             let pixel = u64::from_le_bytes(map[8..16].try_into().unwrap());
+            if i < flat_count {
+                if path.file_name().and_then(|n| n.to_str())
+                    != Some(&format!("gaia-dr4-xp-pixel-{pixel:08}.bin"))
+                {
+                    return Err(invalid("XP pack filename and pixel disagree"));
+                }
+                flat_pixels.insert(pixel);
+            } else if flat_pixels.contains(&pixel) {
+                continue;
+            }
             let n = u64::from_le_bytes(map[16..24].try_into().unwrap());
             if n.checked_mul((8 + RECORD) as u64)
                 .and_then(|s| s.checked_add(HEADER as u64))

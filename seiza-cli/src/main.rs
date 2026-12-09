@@ -1116,6 +1116,8 @@ enum DownloadSource {
 enum BuildDataSource {
     /// Build a Gaia DR4 solver, calibration and parallax bundle for the whole sky or one cell
     GaiaDr4Bundle(gaia_dr4::BundleArgs),
+    /// Pack one verified DR4 solver extension cell for 17 < G ≤ 20.
+    GaiaDr4SolverExtension(gaia_dr4::ExtensionArgs),
     /// Pack an optional order-3 Gaia DR4 XP spectral shard.
     GaiaDr4XpPack(gaia_dr4::XpPackArgs),
     /// Build a regional Gaia DR4 science catalog from prepared source rows
@@ -1524,6 +1526,7 @@ fn main() -> Result<()> {
         }
         Command::DownloadData { source } => run_download_command(source),
         Command::BuildData { source } => match source {
+            BuildDataSource::GaiaDr4SolverExtension(args) => gaia_dr4::build_extension(args),
             BuildDataSource::GaiaDr4XpPack(args) => gaia_dr4::build_xp_pack(args),
             BuildDataSource::GaiaDr4Bundle(args) => gaia_dr4::build_bundle(args),
             BuildDataSource::GaiaDr4 { input, output } => gaia_dr4::build(&input, &output),

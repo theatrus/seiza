@@ -1779,7 +1779,9 @@ def fetch_catalogs(
     *,
     cache_dir: str | Path | None = None,
     gaia_release: Literal["dr4", "dr3", "dr4-g17"] | None = None,
-) -> dict[str, Path]: ...
+) -> dict[str, Path]:
+    """Use "gaia-dr4-solver" or "gaia-dr4-solver-g20" for DR4 solving, or a manifest filename for a regional product."""
+    ...
 def fit_background(
     image: npt.NDArray[np.float32],
     *,

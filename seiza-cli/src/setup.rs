@@ -52,6 +52,8 @@ pub(crate) struct SetupArgs {
 enum SetupPreset {
     GaiaDr4,
     GaiaDr4G17,
+    GaiaDr4Solver,
+    GaiaDr4SolverG20,
     SolverLite,
     SolverGaia,
     BlindDeep,
@@ -71,6 +73,8 @@ impl SetupPreset {
         match self {
             Self::GaiaDr4 => "gaia-dr4",
             Self::GaiaDr4G17 => "gaia-dr4-g17",
+            Self::GaiaDr4Solver => "gaia-dr4-solver",
+            Self::GaiaDr4SolverG20 => "gaia-dr4-solver-g20",
             Self::SolverLite => "solver-lite",
             Self::SolverGaia => "solver-gaia",
             Self::BlindDeep => "blind-deep",
@@ -91,6 +95,8 @@ impl SetupPreset {
                 Dataset::MinorBodies,
                 Dataset::Transients,
             ],
+            Self::GaiaDr4Solver => Dataset::DR4_SOLVER,
+            Self::GaiaDr4SolverG20 => Dataset::DR4_SOLVER_G20,
             Self::GaiaDr4G17 => &[
                 Dataset::StarsGaia,
                 Dataset::GaiaProperMotions,
@@ -155,7 +161,9 @@ impl SetupPreset {
 
     fn description(self) -> &'static str {
         match self {
-            Self::GaiaDr4G17 => "Gaia DR4 all-sky G≤17 compact bundle",
+            Self::GaiaDr4G17 => "Gaia DR4 all-sky G≤17 solving, photometry and parallax",
+            Self::GaiaDr4SolverG20 => "Gaia DR4 G20 verification with the shared G17 blind index",
+            Self::GaiaDr4Solver => "Gaia DR4 solving only, G≤16 patterns and G≤17 verification",
             Self::GaiaDr4 => "Gaia DR4 all-sky G≤13 solving, colour calibration and parallax",
             Self::SolverLite => {
                 "Telescope control and hinted solves: objects + Solar System + transients + compact Tycho-2 catalog"
@@ -228,11 +236,18 @@ fn run_setup(args: SetupArgs) -> Result<()> {
         };
         let output = args.output.clone().unwrap_or_else(|| {
             let root = default_catalog_dir();
-            if matches!(preset, SetupPreset::GaiaDr4 | SetupPreset::GaiaDr4G17)
-                && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
-                    .is_none_or(|value| value.is_empty())
+            if matches!(
+                preset,
+                SetupPreset::GaiaDr4
+                    | SetupPreset::GaiaDr4G17
+                    | SetupPreset::GaiaDr4Solver
+                    | SetupPreset::GaiaDr4SolverG20
+            ) && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
+                .is_none_or(|value| value.is_empty())
             {
-                root.join(if preset == SetupPreset::GaiaDr4G17 {
+                root.join(if preset == SetupPreset::GaiaDr4SolverG20 {
+                    "gaia-dr4-g20"
+                } else if preset != SetupPreset::GaiaDr4 {
                     "gaia-dr4-g17"
                 } else {
                     seiza::data_paths::GAIA_DR4_SUBDIRECTORY
@@ -241,12 +256,15 @@ fn run_setup(args: SetupArgs) -> Result<()> {
                 root
             }
         });
-        if matches!(preset, SetupPreset::GaiaDr4 | SetupPreset::GaiaDr4G17)
-            && (args.gaia_photometry || args.gaia_spectra)
+        if matches!(
+            preset,
+            SetupPreset::GaiaDr4
+                | SetupPreset::GaiaDr4G17
+                | SetupPreset::GaiaDr4Solver
+                | SetupPreset::GaiaDr4SolverG20
+        ) && (args.gaia_photometry || args.gaia_spectra)
         {
-            anyhow::bail!(
-                "the Gaia DR4 package includes photometry and available XP spectra; the extra Gaia DR3 files install with a DR3 package"
-            );
+            anyhow::bail!("select a DR3 package to install the DR3 photometry and XP files");
         }
         // Offered on the menu as well as by its flag; never chosen unasked.
         let noise_model = args.noise_model
@@ -499,10 +517,18 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
     )?;
     writeln!(
         output,
-        "  6. Gaia DR4 all-sky G≤13 solving, colour calibration and parallax (default)"
+        "  6. Gaia DR4 all-sky G≤13 solving, colour calibration and parallax"
     )?;
     writeln!(output, "  7. Gaia DR4 all-sky G≤17 compact bundle")?;
-    write!(output, "\nChoose a package [6]: ")?;
+    writeln!(
+        output,
+        "  8. Gaia DR4 blind solving, G≤16 patterns and G≤17 verification (~2.63 GB download, default)"
+    )?;
+    writeln!(
+        output,
+        "  9. Deep Gaia DR4 blind solving, verification through G≤20"
+    )?;
+    write!(output, "\nChoose a package [8]: ")?;
     output.flush()?;
 
     let mut answer = String::new();
@@ -516,8 +542,10 @@ fn prompt_preset<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<
         "4" => Ok(SetupPreset::BlindDeepGaia20),
         "5" => Ok(SetupPreset::All),
         "7" => Ok(SetupPreset::GaiaDr4G17),
-        "" | "6" => Ok(SetupPreset::GaiaDr4),
-        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 7"),
+        "6" => Ok(SetupPreset::GaiaDr4),
+        "9" => Ok(SetupPreset::GaiaDr4SolverG20),
+        "" | "8" => Ok(SetupPreset::GaiaDr4Solver),
+        other => anyhow::bail!("invalid selection {other:?}; expected a number from 1 to 9"),
     }
 }
 
@@ -567,9 +595,23 @@ mod tests {
         let mut output = Vec::new();
         assert_eq!(
             prompt_preset(&mut Cursor::new("\n"), &mut output).unwrap(),
-            SetupPreset::GaiaDr4
+            SetupPreset::GaiaDr4Solver
         );
         assert!(String::from_utf8(output).unwrap().contains("N.I.N.A."));
+    }
+
+    #[test]
+    fn dr4_solver_installs_only_the_g17_solver_and_annotations() {
+        assert_eq!(
+            SetupPreset::GaiaDr4Solver.files(),
+            [
+                "objects.bin",
+                "minor-bodies.bin",
+                "transients.bin",
+                "stars-gaia.bin",
+                "blind-gaia17.idx",
+            ]
+        );
     }
 
     #[test]
