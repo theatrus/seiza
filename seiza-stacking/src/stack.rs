@@ -1766,17 +1766,18 @@ impl LiveStacker {
         mut options: StackOptions,
     ) -> Result<Self> {
         let plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
-        let index = plan.assignment(&paths[0])?;
+        let reference_path = absolute_light_path(&paths[0])?;
+        let index = plan.assignment(&reference_path)?;
         let session = &plan.sessions[index];
         options.match_tolerances = session.tolerances;
         let calibration = plan.load_session(index)?;
-        let mut reference = FitsFrame::open(&paths[0])?;
+        let mut reference = FitsFrame::open(&reference_path)?;
         if let Some(scale) = session.normalized_full_scale {
             reference.rescale_declared_unit_bounds(scale);
         }
-        plan.assignment(&paths[0])?;
+        plan.assignment(&reference_path)?;
         let mut stacker = Self::new(reference, calibration, options)?;
-        stacker.input_paths.push(path_identity(&paths[0]));
+        stacker.record_input_path(&reference_path);
         stacker.with_file_plan(plan, index)
     }
 
@@ -2312,7 +2313,7 @@ impl LiveStacker {
     /// reject this path so later inputs cannot skip the caller's preparation.
     pub fn push(&mut self, mut frame: FitsFrame) -> Result<FrameDisposition> {
         self.require_fits_input_mode()?;
-        if let Some(scale) = self.select_file_session(frame.source.as_deref())? {
+        if let Some(scale) = self.select_file_session(frame.source.as_mut())? {
             frame.rescale_declared_unit_bounds(scale);
         }
         // Before the clip mask, so the mask covers the pixels that are kept.
@@ -2854,13 +2855,18 @@ impl LiveStacker {
         Ok(())
     }
 
-    fn select_file_session(&mut self, path: Option<&Path>) -> Result<Option<f32>> {
+    fn select_file_session(&mut self, path: Option<&mut PathBuf>) -> Result<Option<f32>> {
         let Some(plan) = &self.file_sessions else {
             return Ok(None);
         };
         let path = path.ok_or_else(|| {
             Error::Calibration("a session-planned stack requires original file inputs".into())
         })?;
+        // The ledger must resolve these files when another process or working
+        // directory reopens the plan.
+        if path.is_relative() {
+            *path = absolute_light_path(path)?;
+        }
         if plan.is_duplicate(path) {
             return Err(Error::Stack(format!(
                 "FITS frame {} is the same file as an earlier light of this calibration plan",
@@ -2898,6 +2904,15 @@ impl LiveStacker {
         FrameDisposition::Rejected(reason)
     }
 }
+
+// Preserve the extension the caller used to select the image decoder, even
+// when the path is a symbolic link to a differently named file.
+fn absolute_light_path(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).map_err(|error| {
+        Error::Stack(format!("could not resolve light path {}: {error}", path.display()))
+    })
+}
+
 
 /// The identities of `paths`, refusing any two that name the same file.
 fn distinct_input_paths<'a>(

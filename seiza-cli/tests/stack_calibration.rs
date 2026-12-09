@@ -1213,3 +1213,43 @@ fn shared_detector_sky_flag_matches_session_replay_on_both_grids() {
         assert_eq!(results[0], results[1]);
     }
 }
+
+#[test]
+fn a_session_masters_hard_link_cannot_be_a_stack_destination() {
+    let directory = tempfile::tempdir().unwrap();
+    let lights = write_lights(directory.path());
+    let dark = directory.path().join("master-dark.fits");
+    write_master_dark(&dark, Some(-10.0));
+    let original = std::fs::read(&dark).unwrap();
+    let manifest = directory.path().join("sessions.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "sessions": [{"dark": dark}], "assignments": [0, 0],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let preview = directory.path().join("preview.png");
+    std::fs::hard_link(&dark, &preview).unwrap();
+    let output = directory.path().join("stack.fits");
+    let result = Command::new(env!("CARGO_BIN_EXE_seiza"))
+        .arg("stack")
+        .args(&lights)
+        .args(["--reference", "first", "--calibration-sessions"])
+        .arg(manifest)
+        .arg("--output")
+        .arg(&output)
+        .arg("--preview")
+        .arg(&preview)
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success(),
+        "accepted an output hard-linked to the master"
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("same file"), "{stderr}");
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&preview).unwrap(), original);
+}

@@ -3422,9 +3422,11 @@ fn stack_fits(
 /// ``sigma`` from its same-colour neighbours, the same way, in
 /// ``persistence`` of those lights, and its neighbours do not rise as a
 /// star's do; the lights must have moved on the sensor, by dithering or
-/// drift, for a star to be told from a defect. A light that cannot be read
-/// or calibrated, or of another size than the first, is passed over, and
-/// fewer than three examined lights give an empty map. Give the map to
+/// drift, for a star to be told from a defect. Shared-master detection skips
+/// lights it cannot read or calibrate. With ``sessions`` and ``assignments``,
+/// a read or calibration failure for an assigned sample raises StackError.
+/// Both skip lights of a different size and return an empty map for fewer
+/// than three examined lights. Give the map to
 /// :class:`StackOptions` to have it repaired in every light. ``gpu``, a
 /// :class:`GpuOptions`, says whether each light is screened on the GPU.
 #[pyfunction]

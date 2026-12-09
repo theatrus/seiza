@@ -1,6 +1,7 @@
 use crate::preview::{PreviewTransfer, write_preview};
 use crate::provenance::{
-    ReportFileIdentity as FileIdentity, validate_path_roles, write_json_atomic,
+    ReportFileIdentity as FileIdentity, validate_output_paths, validate_path_roles,
+    write_json_atomic,
 };
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
@@ -629,28 +630,35 @@ fn stack(options: StackArgs) -> Result<()> {
         .enumerate()
         .map(|(index, path)| (format!("light frame {}", index + 1), path.as_path()))
         .collect::<Vec<_>>();
-    for (role, path) in [
+    let masters = [
+        ("master bias", options.bias.as_deref()),
+        ("master dark", options.dark.as_deref()),
+        ("master flat", options.flat.as_deref()),
+    ];
+    for (role, path) in masters.into_iter().chain([
         (
             "calibration sessions",
             options.calibration_sessions.as_deref(),
         ),
-        ("master bias", options.bias.as_deref()),
-        ("master dark", options.dark.as_deref()),
-        ("master flat", options.flat.as_deref()),
+        ("reference canvas", options.reference_canvas.as_deref()),
+        ("joint canvas manifest", options.joint_canvas.as_deref()),
+    ]) {
+        if let Some(path) = path {
+            path_roles.push((role.into(), path));
+        }
+    }
+    validate_path_roles(path_roles.iter().cloned())?;
+    let outputs: Vec<_> = [
         ("stack output", Some(options.output.as_path())),
         ("preview output", options.preview.as_deref()),
         ("report output", options.report.as_deref()),
         ("HTML report output", options.report_html.as_deref()),
         ("clipped map output", options.clipped.as_deref()),
-        ("reference canvas", options.reference_canvas.as_deref()),
-        ("joint canvas manifest", options.joint_canvas.as_deref()),
         ("saved canvas", options.save_canvas.as_deref()),
-    ] {
-        if let Some(path) = path {
-            path_roles.push((role.into(), path));
-        }
-    }
-    validate_path_roles(path_roles)?;
+    ]
+    .into_iter()
+    .filter_map(|(role, path)| Some((role, path?)))
+    .collect();
     let extra_channels: Vec<seiza_stacking::CanvasChannel> = options
         .joint_canvas
         .as_ref()
@@ -708,52 +716,38 @@ fn stack(options: StackArgs) -> Result<()> {
         .iter()
         .flat_map(|m| &m.sessions)
         .flat_map(|s| s.bias.iter().chain(&s.dark).chain(&s.flat));
-    for path in extra_channels
+    let mut inputs: Vec<_> = path_roles
         .iter()
-        .flat_map(|group| {
+        .map(|(role, path)| (role.as_str(), *path))
+        .collect();
+    inputs.extend(session_masters.map(|path| ("session master", path.as_path())));
+    for group in &extra_channels {
+        inputs.extend(
             group
                 .paths
                 .iter()
-                .chain(group.bias.iter())
-                .chain(group.dark.iter())
-                .chain(group.flat.iter())
-        })
-        .chain(session_masters)
-    {
-        let mut roles = vec![("canvas input".into(), path.as_path())];
-        for (role, output) in [
-            ("stack output", Some(&options.output)),
-            ("preview output", options.preview.as_ref()),
-            ("report output", options.report.as_ref()),
-            ("HTML report output", options.report_html.as_ref()),
-            ("clipped map output", options.clipped.as_ref()),
-            ("saved canvas", options.save_canvas.as_ref()),
-        ] {
-            if let Some(output) = output {
-                roles.push((role.into(), output.as_path()));
-            }
-        }
-        validate_path_roles(roles)?;
+                .chain(&group.bias)
+                .chain(&group.dark)
+                .chain(&group.flat)
+                .map(|path| ("joint canvas input", path.as_path())),
+        );
     }
     if let Some(reference) = options.reference_image.as_deref() {
-        // Sharing the reference with a light is intentional; outputs and
-        // calibration masters must still be distinct from it.
-        let mut roles = vec![("reference image".into(), reference)];
-        for (role, path) in [
-            ("master bias", options.bias.as_deref()),
-            ("master dark", options.dark.as_deref()),
-            ("master flat", options.flat.as_deref()),
-            ("stack output", Some(options.output.as_path())),
-            ("preview output", options.preview.as_deref()),
-            ("report output", options.report.as_deref()),
-            ("HTML report output", options.report_html.as_deref()),
-        ] {
-            if let Some(path) = path {
-                roles.push((role.into(), path));
+        // The reference may also be a light, but cannot be a shared master.
+        for (role, path) in masters {
+            if let Some(path) = path
+                && seiza_stacking::paths_refer_to_same_file(reference, path)
+            {
+                anyhow::bail!(
+                    "reference image {} refers to the same file as {role} {}",
+                    reference.display(),
+                    path.display()
+                );
             }
         }
-        validate_path_roles(roles)?;
+        inputs.push(("reference image", reference));
     }
+    validate_output_paths(&inputs, &outputs)?;
     if matches!(options.rejection, RejectionArg::DeltaSigma) {
         if !options.sigma_low.is_finite()
             || options.sigma_low <= 0.0

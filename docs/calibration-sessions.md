@@ -74,8 +74,10 @@ seiza stack --flat green-donor.fits --sky-flat-pedestal-adu 300 \
 ```
 
 Add `--reference expand` to cover multiple pointings, or `--reintegrate`
-for three-pass rejection. Use `0` ADU when a master bias or dark has removed
-the pedestal. The direct option also works with an external reference image.
+for three-pass rejection. Use `0` ADU when this stack subtracts the pedestal
+with a master bias or dark. Supply raw lights for the correction. Seiza
+refuses lights whose headers already record bias, dark, or flat calibration.
+The direct option also works with an external reference image.
 Joint multi-filter canvas planning and reuse of saved canvas geometry use
 their own calibration interfaces.
 

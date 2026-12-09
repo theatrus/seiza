@@ -2539,3 +2539,27 @@ def test_detector_sky_flat_preserves_pedestal_in_expanded_replay(tmp_path):
     assert np.nanpercentile(np.abs(sky - raw), 90) > 5
     with pytest.raises(seiza.StackError, match="sky flat"):
         replay({"sky_flat_pedestal_adu": 300})
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_session_checkpoint_replays_relative_lights_from_another_directory(tmp_path, monkeypatch, expand):
+    original = overlapping_panels(tmp_path)[0]
+    data = fits.getdata(original)
+    fits.writeto(tmp_path / "second.fits", data)
+    response = np.ones_like(data)
+    response[:, :32] = 0.8
+    fits.writeto(tmp_path / "donor.fits", response, fits.Header({"FLATNORM": True}))
+    session = {"flat": "donor.fits", "sky_flat_pedestal_adu": 0.0}
+    lights = [original.name, "second.fits"]
+    checkpoint = tmp_path / "stack.context"
+    monkeypatch.chdir(tmp_path)
+    opener = (seiza.LiveStacker.open_fits_expanding_sessions if expand
+              else seiza.LiveStacker.open_fits_sessions)
+    stack = opener(lights, [session], [0, 0])
+    for light in (lights if expand else lights[1:]):
+        assert stack.push_fits(light).accepted
+    expected = stack.reintegrate().image
+    stack.save_context(checkpoint)
+    monkeypatch.chdir(tmp_path.parent)
+    restored = seiza.LiveStacker.open_context(checkpoint)
+    np.testing.assert_array_equal(restored.reintegrate().image, expected)

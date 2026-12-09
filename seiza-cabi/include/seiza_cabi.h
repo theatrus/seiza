@@ -1617,8 +1617,10 @@ char *seiza_stack_select_frames_json(const char *request_json, char **error_out)
  are `seiza_stacking::DefectDetectionOptions`'s: `"sigma"` (5),
  `"persistence"` (0.6, the fraction of lights), `"maximum_frames"` (16,
  at least 3) and `"gpu"`, as for [`seiza_live_stacker_open_fits`], whose
- `"defects"` screens each light on the GPU. A light that cannot be read or calibrated, or of another
- size than the first, is passed over.
+ `"defects"` screens each light on the GPU. Shared-master detection skips
+ lights it cannot read or calibrate. Session detection returns an error if
+ an assigned sample cannot be read or calibrated with its recipe. Both
+ skip lights whose dimensions differ from the first examined light.
 
  Returns owned schema-1 JSON whose `defects` holds `width`, `height`,
  `frames` (the lights examined) and `pixels`, ascending raw-frame indices
