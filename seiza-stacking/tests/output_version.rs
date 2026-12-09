@@ -288,11 +288,11 @@ const MONO_SELECTED: &[f64] = &[
 ];
 #[rustfmt::skip]
 const REFERENCE_AMONG_STARLESS: &[f64] = &[
-    0.0000000e0, 3.0000000e0, 1.0533185e2, 2.6712996e2, 2.1910416e4, 1.0050837e2, 9.9651833e1,
-    1.0238934e2, 1.0199947e2, 1.0239907e2, 9.9425064e1, 1.0017937e2, 9.9561058e1, 1.0012854e2,
-    1.0082225e2, 1.0018116e2, 1.0013763e2, 1.0200426e2, 9.9209328e1, 1.0072330e2, 1.0020289e2,
-    1.0041117e2, 9.9991920e1, 9.9818497e1, 9.7811188e1, 1.0062344e2, 1.0038000e2, 1.0058768e2,
-    9.9761108e1, 9.8007172e1,
+    3.0000000e0, 5.0000000e0, 1.5009778e2, 2.9125014e2, 4.2147666e3, 1.0076688e2, 1.0177928e2,
+    1.0306745e2, 1.0565253e2, 1.0791042e2, 1.0015804e2, 1.0319774e2, 1.0502040e2, 1.0792789e2,
+    1.0826644e2, 1.0157822e2, 1.0267902e2, 1.0773729e2, 1.0825873e2, 1.1014462e2, 1.0316039e2,
+    1.0500930e2, 1.0660213e2, 1.1032571e2, 1.1108978e2, 1.0342917e2, 1.0552921e2, 1.0821462e2,
+    1.0945797e2, 2.2342148e3,
 ];
 const MONO_CONFIGURED: &[f64] = &[
     1.4675320e2,
@@ -1271,6 +1271,8 @@ fn a_stack_on_the_chosen_reference_among_starless_lights_keeps_its_output() {
         let _ = stacker.push_fits(path);
     }
     let snapshot = stacker.snapshot().unwrap();
+    assert!(reference >= 3, "the reference has stars: {scores:?}");
+    assert_eq!(snapshot.accepted_frames, 5, "every light with stars");
     let mut recorded = vec![reference as f64, f64::from(snapshot.accepted_frames)];
     recorded.extend(summary(&snapshot.image));
     assert_eq!(scores.iter().flatten().count(), paths.len());

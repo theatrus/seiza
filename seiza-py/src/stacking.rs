@@ -3443,9 +3443,9 @@ fn detect_defects(
 }
 
 /// Score every image as a possible stack reference and choose one, as the
-/// CLI's ``--reference auto`` does: among frames with nearly the best
-/// stars, the one with the flattest sky. Only reads the images, at most
-/// ``concurrency`` at once.
+/// CLI's ``--reference auto`` does: among the frames that hold the batch's
+/// stars, and of those the ones with nearly the best stars, the one with
+/// the flattest sky. Only reads the images, at most ``concurrency`` at once.
 #[pyfunction(name = "choose_reference")]
 #[pyo3(signature = (images, *, concurrency=8))]
 fn py_choose_reference(

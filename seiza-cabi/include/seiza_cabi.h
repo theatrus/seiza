@@ -1532,9 +1532,10 @@ char *seiza_wcs_transform_json(const char *wcs_json, const char *transform_json,
 
 /*
  Choose a reference from an ordered JSON array of FITS or XISF path strings.
- Uses the native stacking reference scorer: among frames with nearly the
- best star quality, choose the flattest background. This only reads inputs;
- it does not calibrate, register, stack, or modify them.
+ Uses the native stacking reference scorer: among the frames that hold
+ the batch's stars, and of those the ones with nearly the best star
+ quality, choose the flattest background. This only reads inputs; it does
+ not calibrate, register, stack, or modify them.
 
  Returns owned schema-1 JSON with `referenceIndex` (zero-based),
  `referencePath` (exactly the input string at that index), `ranking` (the

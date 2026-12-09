@@ -787,11 +787,15 @@ brightness, against 0.11 for WBPP.
 luminance by the median, over its brightest unsaturated stars, of
 sqrt(flux x peak) over the sky noise, which poor seeing, trailing, haze and
 twilight all lower, and among frames within 70% of the best score takes the
-flattest sky. On M45 it chose a frame from high in the sky, and the online
+flattest sky. Losing stars does not lower that score, and a frame under cloud
+or behind a roof has the flattest sky of all, so only frames that hold the
+batch's stars are considered: at least half the stars of a well-starred frame,
+which is the count the best-starred tenth of the batch reaches. On M45 it chose a frame from high in the sky, and the online
 stack's background ripple fell to 0.11 and its column banding to 0.06 (WBPP:
 0.11 and 0.07), bringing out the faint dust around the cluster.
-`rank_references` orders every scored frame the same way: the frames near the
-best score by flattest sky, then the rest by falling score.
+`rank_references` orders every scored frame the same way: among the frames
+with enough stars, those near the best score by flattest sky, then the rest
+by falling score; the frames with too few stars come last, most stars first.
 
 Frame weighting (`StackOptions::weighting`, the CLI's `--weighting
 inverse-noise`, its default) then counts hazy frames for less. Together with

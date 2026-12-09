@@ -824,7 +824,7 @@ changed:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--reference auto\|first\|expand` | `auto` | `auto` scores every frame on a half-resolution view (star signal over sky noise, which seeing, trailing, haze and twilight all lower) and, among frames near the best score, takes the flattest sky. `first` keeps the first frame given. `expand` auto-selects an anchor and grows the canvas to include connected overlapping panels (see below). |
+| `--reference auto\|first\|expand` | `auto` | `auto` scores every frame on a half-resolution view (star signal over sky noise, which seeing, trailing, haze and twilight all lower) and, among the frames that hold the batch's stars and score near the best, takes the flattest sky. `first` keeps the first frame given. `expand` auto-selects an anchor and grows the canvas to include connected overlapping panels (see below). |
 | `--reference-image PATH` | none | Use a common FITS/XISF reference for separate channel stacks, including `--reintegrate` and `--drizzle`. Sets only the alignment grid and WCS. `--reference auto\|first` selects a light within this channel for normalization and noise weighting. No external-reference pixels are integrated unless its path is also listed as a light. |
 | `--max-canvas-megasamples` | `256` | Largest canvas `expand` may grow, in millions of samples (pixels times color channels). A run peaks at about 40 bytes per sample, so the default allows about 10 GB. |
 | `--min-overlap` | `0.60`, or `0.05` with `expand` | Expansion requires this fraction of the smaller finite footprint to overlap the growing template. Fixed canvases measure coverage of the reference grid. |

@@ -4,17 +4,24 @@
 //! normalization, the background every frame is matched to. The first frame
 //! of a night is often a poor choice: low in the sky, in twilight, its
 //! gradient and haze end up in the stack. A quick look at every frame finds
-//! a clear, sharp one instead.
+//! a clear, sharp one instead, among the frames that hold the batch's stars:
+//! a frame under cloud or behind a roof has the flattest sky of the night
+//! and nothing to register the others to.
 
 use crate::{FitsFrame, LinearImage, Result};
 use rayon::prelude::*;
 use seiza::{DetectBackend, DetectConfig};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// A quick measure of how good a frame would be as the reference.
-#[derive(Clone, Debug, PartialEq)]
+/// A quick measure of how good a frame would be as the reference. It
+/// serializes with these field names, so a host can keep a frame's score
+/// and rank the batch again without reading the frame.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ReferenceScore {
-    /// Stars detected at five sigma on the half-resolution luminance.
+    /// Stars detected at five sigma on the half-resolution luminance. A
+    /// long exposure with no star in it still counts a few tens: cosmic-ray
+    /// hits and warm pixels pass for stars here.
     pub stars: usize,
     /// Median detected star area in half-resolution pixels; smaller is
     /// sharper.
@@ -26,7 +33,11 @@ pub struct ReferenceScore {
     pub background_variation: f32,
     /// Median over the brightest unsaturated stars of sqrt(flux x peak)
     /// over the sky noise. Poor seeing, trailing, haze and twilight all
-    /// lower it.
+    /// lower it. Losing stars does not: the median is over the stars the
+    /// frame still shows, so a frame that keeps only its brightest few
+    /// (thick cloud, or trails long enough to sink the faint stars), or
+    /// only cosmic-ray hits, scores as high as a clear one. Read it beside
+    /// [`ReferenceScore::stars`], as [`rank_references`] does.
     pub score: f32,
     /// Median over the same stars of flux over peak, in half-resolution
     /// pixels: the area a star's light is spread over. Poor seeing, focus,
@@ -311,6 +322,31 @@ fn block_variation(luma: &[f32], width: usize, height: usize, block: usize) -> O
 /// one with the flattest background becomes the reference.
 const CANDIDATE_SHARE: f32 = 0.7;
 
+/// A reference holds at least this share of the stars a well-starred frame
+/// of its batch holds.
+const REFERENCE_STAR_SHARE: f32 = 0.5;
+
+/// The share of a batch's scored frames, counted from the one with the most
+/// stars, that is well-starred: the last of them gives the count
+/// [`REFERENCE_STAR_SHARE`] is taken of. A tenth, and not the single best
+/// frame, so that one frame the detector over-counts does not set a bar the
+/// clear frames miss. Up to ten frames it is the best frame.
+const WELL_STARRED_SHARE: f32 = 0.1;
+
+/// The fewest stars a frame of this batch needs to be its reference: see
+/// [`rank_references`]. `None` when no frame is scored.
+fn reference_star_floor(scores: &[Option<ReferenceScore>]) -> Option<f32> {
+    let mut stars = scores
+        .iter()
+        .flatten()
+        .map(|score| score.stars)
+        .collect::<Vec<_>>();
+    stars.sort_unstable_by(|left, right| right.cmp(left));
+    let well_starred = (stars.len() as f32 * WELL_STARRED_SHARE).ceil() as usize;
+    let count = *stars.get(well_starred.max(1) - 1)?;
+    Some(REFERENCE_STAR_SHARE * count as f32)
+}
+
 fn half_resolution_luminance(image: &LinearImage) -> Option<Vec<f32>> {
     let (width, height) = (image.width / 2, image.height / 2);
     if width == 0 || height == 0 {
@@ -355,23 +391,40 @@ pub fn choose_reference(
     Ok((best, scores))
 }
 
-/// The indices of the scored frames, best reference first: the frames
-/// within [`CANDIDATE_SHARE`] of the best score, flattest sky first, then
-/// the rest by falling score. Frames with no score are left out.
+/// The indices of the scored frames, best reference first. Frames with no
+/// score are left out.
+///
+/// A reference needs the batch's stars. The frames that hold at least half
+/// the stars of a well-starred frame (the count the best-starred tenth of
+/// the batch reaches) come first: those within [`CANDIDATE_SHARE`] of their
+/// best score, flattest sky first, then the others by falling score. The
+/// frames with fewer stars follow, most stars first; a caller that works
+/// down the ranking reaches them only when nothing better could be used.
 pub fn rank_references(scores: &[Option<ReferenceScore>]) -> Vec<usize> {
+    let Some(star_floor) = reference_star_floor(scores) else {
+        return Vec::new();
+    };
+    // The score and the sky cannot tell a clear frame from one that lost
+    // its stars. Cloud, or a roof the target has not cleared, leaves the
+    // brightest few stars or none; what the detector still finds is as
+    // compact and as far above the noise as a sharp star, and the sky is
+    // the flattest of the night. Such a frame used to win, and no other
+    // frame could be registered to it.
+    let (starred, mut sparse): (Vec<_>, Vec<_>) = scores
+        .iter()
+        .enumerate()
+        .filter_map(|(index, score)| score.as_ref().map(|score| (index, score)))
+        .partition(|(_, score)| score.stars as f32 >= star_floor);
     // Stars alone can pick a frame half under cloud whose clear half is
     // excellent, and local background normalization would then copy that
     // cloud into every frame: among frames with nearly the best stars, take
     // the flattest sky.
-    let top = scores
+    let top = starred
         .iter()
-        .flatten()
-        .map(|score| score.score)
+        .map(|(_, score)| score.score)
         .fold(f32::NEG_INFINITY, f32::max);
-    let (mut near, mut rest): (Vec<_>, Vec<_>) = scores
-        .iter()
-        .enumerate()
-        .filter_map(|(index, score)| score.as_ref().map(|score| (index, score)))
+    let (mut near, mut rest): (Vec<_>, Vec<_>) = starred
+        .into_iter()
         .partition(|(_, score)| score.score >= CANDIDATE_SHARE * top);
     near.sort_by(|left, right| {
         left.1
@@ -379,8 +432,16 @@ pub fn rank_references(scores: &[Option<ReferenceScore>]) -> Vec<usize> {
             .total_cmp(&right.1.background_variation)
     });
     rest.sort_by(|left, right| right.1.score.total_cmp(&left.1.score));
+    sparse.sort_by(|left, right| {
+        right
+            .1
+            .stars
+            .cmp(&left.1.stars)
+            .then(right.1.score.total_cmp(&left.1.score))
+    });
     near.into_iter()
         .chain(rest)
+        .chain(sparse)
         .map(|(index, _)| index)
         .collect()
 }
@@ -541,6 +602,88 @@ mod tests {
         ];
         assert_eq!(rank_references(&scores), [3, 4, 2, 0, 5]);
         assert!(rank_references(&[None]).is_empty());
+    }
+
+    fn starred(stars: usize, score: f32, background_variation: f32) -> Option<ReferenceScore> {
+        Some(ReferenceScore {
+            stars,
+            median_star_area: 4.0,
+            background: 0.1,
+            background_variation,
+            score,
+            psf_area: 4.0,
+            eccentricity: None,
+        })
+    }
+
+    #[test]
+    fn a_frame_that_lost_its_stars_is_not_the_reference() {
+        // Measured on 300 s OIII lights of a target rising behind a roof:
+        // the covered frames keep a few tens of finds, score as the clear
+        // frames do and have the flattest sky.
+        let scores = [
+            starred(40, 41.0, 1.5),
+            starred(27, 46.0, 1.5),
+            starred(4, 98.1, 11.9),
+            None,
+            starred(190, 51.2, 4.4),
+            starred(162, 48.8, 4.4),
+            starred(183, 54.4, 4.5),
+            starred(120, 30.0, 3.0),
+        ];
+        // Half of 190 stars is the floor. Of the four frames above it,
+        // three score near their best and lead, flattest sky first, and
+        // the fourth follows. The frames below the floor come last, most
+        // stars first.
+        assert_eq!(rank_references(&scores), [4, 5, 6, 7, 0, 1, 2]);
+    }
+
+    #[test]
+    fn one_over_counted_frame_does_not_set_the_floor() {
+        // Eleven clear frames and one with far more finds than stars: the
+        // floor comes from the second-best count, 150.
+        let mut scores = vec![starred(150, 50.0, 1.0); 11];
+        scores.push(starred(400, 12.0, 1.0));
+        let ranking = rank_references(&scores);
+        assert_eq!(ranking[0], 0);
+        assert_eq!(ranking.last(), Some(&11));
+        // Up to ten frames the best count sets the floor: 75 of 150 stars.
+        let few = [
+            starred(70, 50.0, 0.5),
+            starred(150, 50.0, 1.0),
+            starred(75, 50.0, 2.0),
+        ];
+        assert_eq!(rank_references(&few), [1, 2, 0]);
+    }
+
+    #[test]
+    fn long_trails_cost_a_frame_its_stars_and_not_its_score() {
+        // Long trails sink the faint stars. The few bright ones left score
+        // as the sharp frame's stars do, which is why the ranking reads the
+        // star count too.
+        let score = |image: &LinearImage| reference_score(&frame(noisy(image, 8.0, 5))).unwrap();
+        let sharp = score(&crate::registration::test_star_field(false));
+        let trailed = score(&smeared(15));
+        assert!(
+            trailed.score > CANDIDATE_SHARE * sharp.score,
+            "{sharp:?} against {trailed:?}"
+        );
+        assert!(
+            trailed.stars * 4 < sharp.stars,
+            "{sharp:?} against {trailed:?}"
+        );
+        assert_eq!(rank_references(&[Some(trailed), Some(sharp)]), [1, 0]);
+    }
+
+    #[test]
+    fn a_score_keeps_its_values_as_json() {
+        let score = starred(190, 51.2, 4.4).unwrap();
+        let json = serde_json::to_string(&score).unwrap();
+        assert!(json.contains("\"stars\":190"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ReferenceScore>(&json).unwrap(),
+            score
+        );
     }
 
     #[test]
