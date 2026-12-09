@@ -86,7 +86,6 @@ pub fn write_xp_pack(
 pub(super) struct Packs(BTreeMap<u64, memmap2::Mmap>);
 impl Packs {
     pub(super) fn open(science: &Path) -> io::Result<Self> {
-        let mut packs = BTreeMap::new();
         let mut paths = Vec::new();
         // The flat filenames are catalog-manager installs. Older pilot packs
         // live beside the science file in a separate .xp directory.
@@ -117,6 +116,14 @@ impl Packs {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
+        Self::from_paths(paths, flat_count)
+    }
+
+    pub(super) fn from_paths(
+        paths: Vec<std::path::PathBuf>,
+        flat_count: usize,
+    ) -> io::Result<Self> {
+        let mut packs = BTreeMap::new();
         let mut flat_pixels = std::collections::BTreeSet::new();
         for (i, path) in paths.into_iter().enumerate() {
             let file = File::open(&path)?;

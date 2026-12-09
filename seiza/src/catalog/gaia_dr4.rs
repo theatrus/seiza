@@ -193,6 +193,10 @@ pub enum GaiaDr4QueryError {
     /// A compact column block or optional XP pack could not be decoded.
     #[error("invalid Gaia DR4 compact data: {0}")]
     Compact(#[from] io::Error),
+    /// The on-demand XP manifest or a selected regional artifact could not be fetched.
+    #[cfg(feature = "downloads")]
+    #[error(transparent)]
+    Download(#[from] seiza_download::Error),
     /// A selected tile could not be decoded.
     #[error("invalid Gaia DR4 tile: {0}")]
     InvalidTile(#[from] postcard::Error),
@@ -439,6 +443,33 @@ impl GaiaDr4Catalog {
             }
         }
         stars.sort_unstable_by(|a, b| a.g.total_cmp(&b.g).then(a.source_id.cmp(&b.source_id)));
+        Ok(stars)
+    }
+
+    /// Query the local science data, filling missing spectra from published regional
+    /// packs in the download manager's cache. Unpublished spectra remain absent.
+    #[cfg(feature = "downloads")]
+    pub async fn cone_search_with_xp(
+        &self,
+        query: GaiaDr4Cone,
+        manager: &seiza_download::CatalogManager,
+    ) -> Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
+        let mut stars = self.cone_search(query)?;
+        let mut brightest = std::collections::BTreeMap::<u16, f32>::new();
+        for star in stars.iter().filter(|s| s.xp.is_none()) {
+            brightest
+                .entry((star.source_id >> 53) as u16)
+                .and_modify(|g| *g = g.min(star.g))
+                .or_insert(star.g);
+        }
+        let paths = manager.ensure_dr4_xp(&brightest).await?;
+        if !paths.is_empty() {
+            let count = paths.len();
+            let packs = xp::Packs::from_paths(paths, count)?;
+            for star in stars.iter_mut().filter(|s| s.xp.is_none()) {
+                star.xp = packs.get(star.source_id)?;
+            }
+        }
         Ok(stars)
     }
 

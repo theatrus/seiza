@@ -60,10 +60,18 @@ pub(crate) fn build(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn query(data: &Path, cone: GaiaDr4Cone) -> Result<()> {
+pub(crate) fn query(data: &Path, cone: GaiaDr4Cone, fetch_xp: bool) -> Result<()> {
     let catalog =
         GaiaDr4Catalog::open(data).with_context(|| format!("could not open {}", data.display()))?;
-    let rows = catalog.cone_search(cone)?;
+    let rows = if fetch_xp {
+        let manager = seiza_download::CatalogManager::builder().build()?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(catalog.cone_search_with_xp(cone, &manager))?
+    } else {
+        catalog.cone_search(cone)?
+    };
     serde_json::to_writer(
         std::io::stdout().lock(),
         &serde_json::json!({

@@ -134,6 +134,7 @@ def test_gaia_dr4_catalog_cone_reports_the_selected_cell(tmp_path):
     result = seiza.gaia_dr4_catalog_cone(path, 0., 4.78, 0.1, 17.)
     assert result["healpix_cell"] == {"order": 3, "pixel": 304}
     assert result["stars"] == []
+    assert seiza.gaia_dr4_catalog_cone(path, 0., 4.78, 0.1, 17., fetch_xp=True) == result
     with pytest.raises(ValueError, match="coverage"):
         seiza.gaia_dr4_catalog_cone(path, 0., 0.05, 0.1, 17.)
 

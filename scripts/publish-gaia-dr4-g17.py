@@ -158,9 +158,9 @@ def publish_xp(args):
     end = lower
     directories = []
     for start, directory, m in sorted(parts):
-        if start != end or m["release"] != "Gaia DR4" or m["max_mag"] != 17:
+        if start != end or m["release"] != "Gaia DR4" or m["max_mag"] != args.max_mag:
             raise ValueError(
-                f"Wrong G17 partition or discontinuous coverage at {directory}"
+                f"Wrong G{args.max_mag} partition or discontinuous coverage at {directory}"
             )
         end = m["source_id_max_exclusive"]
         xp = json.loads((directory / "xp.json").read_bytes())
@@ -234,7 +234,7 @@ def publish_xp(args):
             args.input,
             *members,
         )
-        raw_key = f"raw/gaia-dr4/g17-xp/{args.revision}/{raw.name}"
+        raw_key = f"raw/gaia-dr4/g{args.max_mag}-xp/{args.revision}/{raw.name}"
         put(raw, f"s3://{args.bucket}/{raw_key}")
         run(
             "rsync",
@@ -247,8 +247,8 @@ def publish_xp(args):
         pack.rename(canonical)
         products = {
             f"xp-{pixel}": dict(
-                description="Every Gaia-flagged mean XP spectrum through G17 in this NESTED cell",
-                max_g=17,
+                description=f"Every Gaia-flagged mean XP spectrum through G{args.max_mag} in this NESTED cell",
+                max_g=args.max_mag,
                 healpix_order3_pixel=pixel,
                 formats=["SEIZAXP1"],
                 spectra=len(expected),
@@ -601,6 +601,7 @@ if __name__ == "__main__":
         help="Independent ESA count for an all-sky G20 solver file",
     )
     xp = modes.add_parser("xp")
+    xp.add_argument("--max-mag", type=int, choices=[17, 20], default=17)
     xp.add_argument("--pixel", type=int, required=True)
     xp.add_argument("--input", type=Path, required=True)
     xp.add_argument("--barium", required=True)

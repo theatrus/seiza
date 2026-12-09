@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from gaia_dr4_source import TAP, digest, science_columns
+from gaia_dr4_source import TAP, digest, hemisphere_pixels, science_columns
 
 MAX_ROWS = 75_000
 EPOCH = 2017.5
@@ -40,7 +40,7 @@ def tap(query, output):
                 shutil.copyfileobj(response, output)
             output.flush()
             return
-        except (IncompleteRead, URLError, TimeoutError) as error:
+        except (IncompleteRead, URLError, TimeoutError, ConnectionResetError) as error:
             if attempt == 2 or (
                 isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504)
             ):
@@ -190,7 +190,7 @@ def pull_pixel(root, order, pixel, max_mag, solver_extension=False):
             raise
         pull_children(root, order, pixel, max_mag, str(error), solver_extension)
         return
-    except (TruncatedResult, IncompleteRead, TimeoutError) as error:
+    except (TruncatedResult, IncompleteRead, TimeoutError, ConnectionResetError) as error:
         pull_children(root, order, pixel, max_mag, str(error), solver_extension)
         return
     metadata = {**selection, **stats, "bytes": size, "sha256": sha256}
@@ -220,6 +220,8 @@ def main():
         parser.error("use a finite magnitude, HEALPix order 0–12, and positive worker count")
     count = 12 << (2 * args.order)
     pixels = range(count) if args.all_sky else sorted(set(args.pixels))
+    if args.all_sky and args.solver_extension:
+        pixels = (p for north in (True, False) for p in hemisphere_pixels(args.order, north))
     if not args.all_sky and any(not 0 <= pixel < count for pixel in pixels):
         parser.error(f"pixels at order {args.order} range from 0 to {count - 1}")
     remaining = iter(pixels)

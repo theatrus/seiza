@@ -238,7 +238,9 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   calibrator, and the result lists every star it measured.
   `seiza_gaia_dr4_catalog_cone_json` reads a regional Gaia DR4 science
   catalog with photometry, parallaxes, GSP-Phot distances, and mean XP
-  spectra. The same file can supply Gaia data to
+  spectra. Pass `fetch_xp=true` to `seiza_gaia_dr4_catalog_cone_with_xp_json`
+  to fetch and cache just the published XP packs matching the returned stars.
+  The same file can supply Gaia data to
   `seiza_color_calibrate_image_json` and
   `seiza_color_calibrate_and_stretch_json`.
   `seiza_color_calibrate_image_json` places the Gaia stars itself, from rows

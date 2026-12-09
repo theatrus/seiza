@@ -30,9 +30,12 @@ pub(crate) struct BundleArgs {
     /// Write compact G17 science blocks, a fixed-key blind index and optional separate XP files.
     #[arg(long)]
     compact: bool,
+    /// Write just the complete regional science file, skipping the solver and distance sidecars.
+    #[arg(long, requires_all = ["cell", "compact"], conflicts_with_all = ["hipparcos", "xp"])]
+    science_only: bool,
     /// Original Hipparcos reduction CSV from the existing distance bundle.
-    #[arg(long)]
-    hipparcos: PathBuf,
+    #[arg(long, required_unless_present = "science_only")]
+    hipparcos: Option<PathBuf>,
     /// A verified XP partition directory containing xp.json and xp.jsonl. Repeat for more tiles.
     #[arg(long)]
     xp: Vec<PathBuf>,
@@ -319,15 +322,22 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     let spectra_count = spectra.len();
     let max_mag = partitions[0].1.max_mag;
     let epoch = GaiaDr4Star::EPOCH;
-    let mut solver = TileSetBuilder::new(BANDS, epoch, GAIA);
-    let mut distances = StarDistanceCatalogBuilder::new(BANDS, epoch, max_mag, DISTANCES);
-    let hipparcos =
-        crate::build_data::add_hipparcos_distances(&args.hipparcos, epoch, &mut distances)?;
-    ensure!(
-        hipparcos > 0,
-        "{} contains no Hipparcos magnitudes",
-        args.hipparcos.display()
-    );
+    let mut sidecars = if let Some(path) = &args.hipparcos {
+        let mut distances = StarDistanceCatalogBuilder::new(BANDS, epoch, max_mag, DISTANCES);
+        let hipparcos = crate::build_data::add_hipparcos_distances(path, epoch, &mut distances)?;
+        ensure!(
+            hipparcos > 0,
+            "{} contains no Hipparcos magnitudes",
+            path.display()
+        );
+        Some((
+            TileSetBuilder::new(BANDS, epoch, GAIA),
+            distances,
+            hipparcos,
+        ))
+    } else {
+        None
+    };
     let total_sources: usize = partitions.iter().map(|(_, part)| part.sources).sum();
     ensure!(total_sources > 0, "bundle has no Gaia sources");
     let parent = args
@@ -384,14 +394,16 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
                 xp_packs.entry(id >> 53).or_default().insert(id, samples);
             }
             let star = row.into_star(xp);
-            solver.add_moving(star.ra, star.dec, star.g, star.pmra.zip(star.pmdec));
-            distances.add(DistanceStar {
-                ra: star.ra,
-                dec: star.dec,
-                mag: star.g,
-                distance_pc: distance_pc.map(f64::from),
-                hipparcos: false,
-            });
+            if let Some((solver, distances, _)) = &mut sidecars {
+                solver.add_moving(star.ra, star.dec, star.g, star.pmra.zip(star.pmdec));
+                distances.add(DistanceStar {
+                    ra: star.ra,
+                    dec: star.dec,
+                    mag: star.g,
+                    distance_pc: distance_pc.map(f64::from),
+                    hipparcos: false,
+                });
+            }
             stars.push(star);
             total += 1;
         }
@@ -450,6 +462,18 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
             stars,
         )?;
     }
+    ensure!(
+        GaiaDr4Catalog::open(&science_path)?.validate_regional()? == total_sources,
+        "science catalog count does not match the source partitions"
+    );
+    let Some((solver, distances, hipparcos)) = sidecars else {
+        fs::rename(staging.path(), &args.output)?;
+        crate::common::wrote(
+            &args.output,
+            format_args!("{total_sources} regional non-XP science sources"),
+        );
+        return Ok(());
+    };
     println!("Writing solver tiles and the parallax catalog");
     solver.write_with_motions(&stars_path, &motions_path)?;
     distances.write_to(&distances_path)?;
@@ -460,10 +484,6 @@ pub(crate) fn build_bundle(args: BundleArgs) -> Result<()> {
     ensure!(
         stars.star_count() == total_sources as u64,
         "solver catalog count does not match the source partitions"
-    );
-    ensure!(
-        GaiaDr4Catalog::open(&science_path)?.validate_regional()? == total_sources,
-        "science catalog count does not match the source partitions"
     );
     ensure!(
         StarDistanceCatalog::open(&distances_path)?.star_count()

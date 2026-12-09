@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 seiza-analysis.workspace = true
 ctrlc = { version = "3", features = ["termination"] }
-seiza.workspace = true
+seiza = { workspace = true, features = ["downloads"] }
 seiza-background.workspace = true
 seiza-calibration.workspace = true
 seiza-deconvolution.workspace = true

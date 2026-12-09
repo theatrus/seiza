@@ -16,7 +16,7 @@ use seiza_stretch::{StretchConfig, StretchStack};
 /// Read Gaia DR4 astrometry, photometry, and sampled XP from a local catalog.
 /// The result includes the epoch, wavelength grid, and sources in the cone.
 #[pyfunction]
-#[pyo3(signature = (path, ra, dec, radius_deg, max_mag=20.0))]
+#[pyo3(signature = (path, ra, dec, radius_deg, max_mag=20.0, *, fetch_xp=false))]
 fn gaia_dr4_catalog_cone(
     py: Python<'_>,
     path: std::path::PathBuf,
@@ -24,18 +24,29 @@ fn gaia_dr4_catalog_cone(
     dec: f64,
     radius_deg: f64,
     max_mag: f32,
+    fetch_xp: bool,
 ) -> PyResult<Py<PyDict>> {
     let (coverage, cell, stars) = py
         .detach(|| {
             let catalog = GaiaDr4Catalog::open(&path)?;
-            let stars = catalog
-                .cone_search(GaiaDr4Cone {
-                    ra,
-                    dec,
-                    radius_deg,
-                    max_mag,
-                })
-                .map_err(std::io::Error::other)?;
+            let cone = GaiaDr4Cone {
+                ra,
+                dec,
+                radius_deg,
+                max_mag,
+            };
+            let stars = if fetch_xp {
+                let manager = seiza::downloads::CatalogManager::builder()
+                    .build()
+                    .map_err(std::io::Error::other)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(catalog.cone_search_with_xp(cone, &manager))
+            } else {
+                catalog.cone_search(cone)
+            }
+            .map_err(std::io::Error::other)?;
             Ok::<_, std::io::Error>((catalog.coverage(), catalog.cell(), stars))
         })
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

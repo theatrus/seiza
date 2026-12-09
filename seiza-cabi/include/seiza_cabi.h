@@ -1286,6 +1286,22 @@ char *seiza_gaia_dr4_catalog_cone_json(const char *catalog_path,
                                        char **error_out);
 
 /*
+ Query local DR4 science and optionally fetch verified regional XP packs for the
+ returned stars. A cell with no published pack still returns its science rows.
+ With fetching enabled this synchronous call should run off the UI thread.
+
+ # Safety
+ Pointer and result ownership follow [`seiza_gaia_dr4_catalog_cone_json`].
+ */
+char *seiza_gaia_dr4_catalog_cone_with_xp_json(const char *catalog_path,
+                                               double ra,
+                                               double dec,
+                                               double radius_deg,
+                                               float max_mag,
+                                               bool fetch_xp,
+                                               char **error_out);
+
+/*
  Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
  down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
  installs (`stars-gaia-photometry.bin`), for

@@ -1033,7 +1033,10 @@ core. G17 science files read optional order-3 XP packs from the sibling
 a pack contains that source. The default release remains the G13 bundle.
 
 `gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
-[regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline.
+[regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline. Pass
+`fetch_xp=True` to fill missing spectra from the published XP packs for the
+returned stars. The verified packs are cached for reuse. Sources outside XP
+coverage retain their astrometry and photometry.
 The result contains `coverage` (the bounding cone), `healpix_cell` (an order and
 NESTED pixel for a shard, otherwise `None`), `epoch`, `wavelengths_nm`, and `stars`. Each
 star includes G, BP, RP, flux-to-error ratios, proper motions, and the

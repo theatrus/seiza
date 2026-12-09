@@ -292,6 +292,48 @@ impl CatalogManager {
         &self.hosted.cache_dir
     }
 
+    /// Cache only the published DR4 XP packs covering the given order-3 NESTED
+    /// pixels and their brightest requested Gaia G magnitudes. Cells with no
+    /// matching published spectra contribute no files.
+    pub async fn ensure_dr4_xp(&self, brightest: &BTreeMap<u16, f32>) -> Result<Vec<PathBuf>> {
+        if brightest.is_empty() {
+            return Ok(Vec::new());
+        }
+        let endpoint;
+        let hosted = if self.legacy.is_some() {
+            let url = crate::DR4_G17_BUNDLE_BASE_URL;
+            endpoint = self.hosted.at_endpoint(url, manifest_cache_file_name(url));
+            &endpoint
+        } else {
+            &self.hosted
+        };
+        let manifest: BundleManifestDocument = hosted.load_manifest(&|_| {}).await?;
+        let mut paths = Vec::new();
+        for (&pixel, &magnitude) in brightest {
+            let name = format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
+            let published = manifest.products.values().any(|p| {
+                p.healpix_order3_pixel == Some(pixel)
+                    && p.max_g.is_none_or(|limit| magnitude <= f32::from(limit))
+                    && p.formats.iter().any(|format| format == "SEIZAXP1")
+                    && p.files.contains(&name)
+            });
+            if published {
+                let file = manifest
+                    .manifest
+                    .files
+                    .iter()
+                    .find(|file| file.name == name)
+                    .ok_or_else(|| Error::MissingArtifact(name.clone()))?;
+                paths.push(
+                    hosted
+                        .ensure_file(file, manifest.preferred_transport(&name), &|_| {})
+                        .await?,
+                );
+            }
+        }
+        Ok(paths)
+    }
+
     pub async fn ensure(&self, set: &CatalogSet) -> Result<CatalogBundle> {
         self.ensure_with(set, |_| {}).await
     }
@@ -404,6 +446,61 @@ mod tests {
             },
             transports: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn on_demand_xp_selects_only_available_cells_and_magnitudes() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = CatalogManager::builder()
+            .cache_dir(dir.path())
+            .base_url("http://127.0.0.1:1/test")
+            .policy(CachePolicy::OfflineOnly)
+            .build()
+            .unwrap();
+        assert!(
+            manager
+                .ensure_dr4_xp(&BTreeMap::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let mut manifest = cached_manifest(b"objects");
+        let mut expected = Vec::new();
+        for pixel in [168, 304, 450] {
+            let name = format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
+            let digest = sha256(name.as_bytes());
+            manifest.manifest.files.push(ManifestFile {
+                key: Some(format!("artifacts/{digest}/{name}")),
+                name: name.clone(),
+                bytes: name.len() as u64,
+                sha256: digest.clone(),
+            });
+            manifest.products.insert(
+                format!("xp-{pixel}"),
+                crate::CatalogProduct {
+                    description: "Regional XP".into(),
+                    formats: vec!["SEIZAXP1".into()],
+                    files: vec![name.clone()],
+                    max_g: Some(17),
+                    healpix_order3_pixel: Some(pixel),
+                    url: None,
+                    sources: None,
+                    spectra: Some(1),
+                },
+            );
+            if pixel == 168 {
+                let path = dir.path().join("objects").join(digest).join(&name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, name.as_bytes()).unwrap();
+                expected.push(path);
+            }
+        }
+        let path = manager.hosted.manifest_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        // 169 has no XP, 304 is too faint, and the field never requested 450.
+        let field = BTreeMap::from([(168, 17.0), (169, 12.0), (304, 19.0)]);
+        assert_eq!(manager.ensure_dr4_xp(&field).await.unwrap(), expected);
     }
 
     #[tokio::test]

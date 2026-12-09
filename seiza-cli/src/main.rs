@@ -766,6 +766,9 @@ enum CatalogCommand {
         data: PathBuf,
         #[command(flatten)]
         cone: gaia_dr4::ConeArgs,
+        /// Fetch and cache available regional XP spectra for stars in this cone.
+        #[arg(long)]
+        fetch_xp: bool,
     },
     /// Resolve an object name, alias, or stable ID from objects.bin
     Object {
@@ -1740,7 +1743,11 @@ fn main() -> Result<()> {
             limit,
         } => cone(&data, ra, dec, radius, limit),
         Command::Catalog { query } => match query {
-            CatalogCommand::GaiaDr4 { data, cone } => gaia_dr4::query(&data, cone.into()),
+            CatalogCommand::GaiaDr4 {
+                data,
+                cone,
+                fetch_xp,
+            } => gaia_dr4::query(&data, cone.into(), fetch_xp),
             CatalogCommand::Object { args } => catalog_object(args),
             CatalogCommand::Objects { args } => catalog_objects(args),
             CatalogCommand::Distance { args } => catalog_distance(args),

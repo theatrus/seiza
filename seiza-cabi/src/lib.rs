@@ -3716,6 +3716,35 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
     max_mag: f32,
     error_out: *mut *mut c_char,
 ) -> *mut c_char {
+    unsafe {
+        seiza_gaia_dr4_catalog_cone_with_xp_json(
+            catalog_path,
+            ra,
+            dec,
+            radius_deg,
+            max_mag,
+            false,
+            error_out,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Query local DR4 science and optionally fetch verified regional XP packs for the
+/// returned stars. A cell with no published pack still returns its science rows.
+/// With fetching enabled this synchronous call should run off the UI thread.
+///
+/// # Safety
+/// Pointer and result ownership follow [`seiza_gaia_dr4_catalog_cone_json`].
+pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_with_xp_json(
+    catalog_path: *const c_char,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+    fetch_xp: bool,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
     use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
 
     clear_error(error_out);
@@ -3723,14 +3752,25 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
         let path = required_str(catalog_path, "Gaia DR4 catalog path")?;
         let catalog =
             GaiaDr4Catalog::open(std::path::Path::new(&path)).map_err(|error| error.to_string())?;
-        let rows = catalog
-            .cone_search(GaiaDr4Cone {
-                ra,
-                dec,
-                radius_deg,
-                max_mag,
-            })
-            .map_err(|error| error.to_string())?;
+        let cone = GaiaDr4Cone {
+            ra,
+            dec,
+            radius_deg,
+            max_mag,
+        };
+        let rows = if fetch_xp {
+            let manager = seiza::downloads::CatalogManager::builder()
+                .build()
+                .map_err(|e| e.to_string())?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?
+                .block_on(catalog.cone_search_with_xp(cone, &manager))
+        } else {
+            catalog.cone_search(cone)
+        }
+        .map_err(|e| e.to_string())?;
         owned_json(&serde_json::json!({
             "coverage": catalog.coverage(),
             "healpixCell": catalog.cell(),

@@ -28,6 +28,19 @@ DISTANCE_FIELDS = {
 }
 
 
+def hemisphere_pixels(order, northern):
+    """Partition NESTED cells, giving equator-crossing cells to the northern pass."""
+    side = 1 << order
+    for pixel in range(12 * side * side):
+        face, within = divmod(pixel, side * side)
+        x = sum(((within >> (2 * i)) & 1) << i for i in range(order))
+        y = sum(((within >> (2 * i + 1)) & 1) << i for i in range(order))
+        # The north vertex is one ring above the centre. Ring 2*nside is the equator.
+        centre_ring = (2 + face // 4) * side - x - y - 1
+        if (centre_ring <= 2 * side) == northern:
+            yield pixel
+
+
 def science_columns():
     return (
         ["g.source_id", "g.ref_epoch"]
