@@ -4,6 +4,7 @@ use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 
 mod bands;
 mod mosaic;
+pub(crate) use mosaic::Feather;
 #[cfg(test)]
 mod reference;
 
@@ -37,7 +38,9 @@ pub struct BatchStackOptions {
     /// integration matches additive background planes across panel overlaps,
     /// then tapers remaining smooth differences using footprint distances.
     /// Photometric gains must already match; this does not flatten the sky.
-    /// Missing samples remain missing, and star detail stays in rejection.
+    /// Star detail participates in rejection at its frame weight. Where one
+    /// panel loses exposure depth, accepted samples taper toward the panel
+    /// that retains coverage.
     /// At most 256 distinct panels are supported. `None` leaves normalization
     /// untouched. A `LiveStacker` refuses this option on reintegration: on an
     /// expanded canvas it names the panels itself, each frame's being the
@@ -50,10 +53,10 @@ pub struct BatchStackOptions {
     /// support, including partial overlap cells. A cell's difference is the
     /// median of its paired samples', and a cell matched at fewer than half
     /// its positions takes its neighbours' residual. At most 64 positions per
-    /// cell on grids at most 128 by 128 use 16 bytes per panel and channel
+    /// cell on grids at most 128 by 128 use 24 bytes per panel and channel
     /// per position, with aggregate sample storage capped at 128 MiB by
     /// increasing grid spacing. Cell means, distances and corrections need
-    /// another 16 bytes per cell per panel and channel. The plane solve has
+    /// additional working storage per panel and channel. The plane solve has
     /// three unknowns per panel, plus about 40 bytes per usable pairwise
     /// overlap cell. The whole-frame path reads each input once more to fit
     /// backgrounds before its passes.
@@ -442,6 +445,7 @@ pub(crate) fn integrate_registered_frames_observed(
         return integrate_registered_frames_plain(
             frame_count,
             &plain_options,
+            corrections.feather.as_ref(),
             |pass, index| {
                 let mut image =
                     load_matching(options, &mut load, pass, index, shape, checksums[index])?;
@@ -451,12 +455,13 @@ pub(crate) fn integrate_registered_frames_observed(
             observe,
         );
     }
-    integrate_registered_frames_plain(frame_count, options, load, observe)
+    integrate_registered_frames_plain(frame_count, options, None, load, observe)
 }
 
 fn integrate_registered_frames_plain(
     frame_count: usize,
     options: &BatchStackOptions,
+    feather: Option<&Feather>,
     mut load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
     observe: Option<RejectionObserver<'_>>,
 ) -> Result<BatchStackResult> {
@@ -464,15 +469,22 @@ fn integrate_registered_frames_plain(
     match (&options.frame_weights, first_image.channels) {
         (None, _) => {
             let weights = vec![ChannelWeights::<1>::unit(); frame_count];
-            integrate_frames::<1, false>(options, &weights, first_image, &mut load, observe)
+            integrate_frames::<1, false>(
+                options,
+                &weights,
+                feather,
+                first_image,
+                &mut load,
+                observe,
+            )
         }
         (Some(frame_weights), 1) => {
             let weights = ChannelWeights::<1>::for_frames(frame_weights)?;
-            integrate_frames::<1, true>(options, &weights, first_image, &mut load, observe)
+            integrate_frames::<1, true>(options, &weights, feather, first_image, &mut load, observe)
         }
         (Some(frame_weights), _) => {
             let weights = ChannelWeights::<3>::for_frames(frame_weights)?;
-            integrate_frames::<3, true>(options, &weights, first_image, &mut load, observe)
+            integrate_frames::<3, true>(options, &weights, feather, first_image, &mut load, observe)
         }
     }
 }
@@ -535,6 +547,7 @@ pub(crate) fn validate_options(frame_count: usize, options: &BatchStackOptions) 
 fn integrate_frames<const C: usize, const WEIGHTED: bool>(
     options: &BatchStackOptions,
     weights: &[ChannelWeights<C>],
+    feather: Option<&Feather>,
     first_image: LinearImage,
     load: &mut dyn FnMut(BatchStackPass, usize) -> Result<LinearImage>,
     mut observe: Option<RejectionObserver<'_>>,
@@ -591,7 +604,9 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
     drop(first);
 
     // Integrate the samples the second estimate keeps.
-    let mut outputs = Outputs::new(samples, WEIGHTED);
+    let mut outputs = Outputs::new(samples, WEIGHTED || feather.is_some());
+    let mut blended =
+        vec![mosaic::BlendMean::default(); if feather.is_some() { samples } else { 0 }];
     let mut frames = Vec::with_capacity(frame_count);
     for (index, (weights, &checksum)) in weights.iter().zip(&checksums).enumerate() {
         let image = load_matching(
@@ -603,11 +618,27 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
             checksum,
         )?;
         let keep = std::mem::take(&mut keep[index]);
+        let blend_chunks = match feather {
+            Some(grid) => rayon::iter::Either::Left(blended.par_chunks_mut(chunk).enumerate().map(
+                |(run, pixels)| {
+                    Some(mosaic::BlendRun {
+                        grid,
+                        frame: index,
+                        start: run * chunk,
+                        pixels,
+                    })
+                },
+            )),
+            None => rayon::iter::Either::Right(
+                (0..samples.div_ceil(chunk)).into_par_iter().map(|_| None),
+            ),
+        };
         let chunks = outputs
             .chunks_mut(0..samples, chunk)
             .zip(kept.par_chunks(chunk))
             .zip(image.data.par_chunks(chunk))
-            .zip(keep.par_chunks(chunk / 64));
+            .zip(keep.par_chunks(chunk / 64))
+            .zip(blend_chunks);
         let sum =
             |left: (usize, usize), right: (usize, usize)| (left.0 + right.0, left.1 + right.1);
         let (finite_samples, integrated_samples) = match &mut observe {
@@ -615,13 +646,14 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
                 let mut fates = PackedFates::missing(samples);
                 let counts = chunks
                     .zip(fates.words.par_chunks_mut(chunk / SampleFate::PER_WORD))
-                    .map(|((((mut output, kept), samples), keep), fates)| {
+                    .map(|(((((mut output, kept), samples), keep), blend), fates)| {
                         integrate_chunk::<C, WEIGHTED>(
                             &mut output,
                             kept,
                             samples,
                             keep,
                             weights,
+                            blend,
                             &rejection,
                             |at, fate| pack_fate(fates, at, fate),
                         )
@@ -631,13 +663,14 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
                 counts
             }
             None => chunks
-                .map(|(((mut output, kept), samples), keep)| {
+                .map(|((((mut output, kept), samples), keep), blend)| {
                     integrate_chunk::<C, WEIGHTED>(
                         &mut output,
                         kept,
                         samples,
                         keep,
                         weights,
+                        blend,
                         &rejection,
                         |_, _| {},
                     )
@@ -650,6 +683,7 @@ fn integrate_frames<const C: usize, const WEIGHTED: bool>(
         });
     }
     check_cancelled(options)?;
+    mosaic::BlendMean::store(&blended, &mut outputs.mean, &mut outputs.weight);
     outputs.finish(width, height, channels, frame_count, frames)
 }
 
@@ -870,12 +904,14 @@ pub(crate) fn refine_chunk<const C: usize>(
 /// sample's fate to `record` and returning the run's finite and integrated
 /// counts.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn integrate_chunk<const C: usize, const WEIGHTED: bool>(
     output: &mut OutputChunk<'_>,
     kept: &[Moments],
     samples: &[f32],
     keep: &[u64],
     weights: &ChannelWeights<C>,
+    mut blend: Option<mosaic::BlendRun<'_>>,
     rejection: &Rejection,
     mut record: impl FnMut(usize, SampleFate),
 ) -> (usize, usize) {
@@ -899,6 +935,9 @@ pub(crate) fn integrate_chunk<const C: usize, const WEIGHTED: bool>(
                     output.rejected[at] += 1;
                     SampleFate::Rejected
                 } else {
+                    if let Some(blend) = &mut blend {
+                        blend.take(at, sample, weight);
+                    }
                     integrated += 1;
                     output.coverage[at] += 1;
                     let mean = &mut output.mean[at];

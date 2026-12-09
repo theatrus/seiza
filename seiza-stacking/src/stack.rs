@@ -738,7 +738,8 @@ pub struct StackSnapshot {
     /// Per-sample sum of the accepted observations' frame weights, each
     /// relative to the reference frame, so this stack can be combined with
     /// another on the same grid in proportion to what its frames earned.
-    /// `None` when every frame weighs the same: the sum is then
+    /// Includes any spatial taper used to blend overlapping mosaic panels.
+    /// When all accepted samples carry unit weight, this can be `None`; use
     /// [`Self::coverage`].
     pub weight_sum: Option<Vec<f32>>,
     /// Rejected observation count for every image sample.

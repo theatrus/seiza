@@ -8,8 +8,11 @@
 //!
 //! The separation of overlap matching and background blending follows the
 //! approach described by Mega Merge Mosaic (Apache-2.0),
-//! https://github.com/Astrometrical/mega-merge-mosaic/blob/main/docs/DESIGN.md.
+//! <https://github.com/theatrus/mega-merge-mosaic/blob/9beb27a710aef1e53b93a0a737764b0d93649d2f/crates/mmm-core/src/blend.rs#L795-L906>.
 //! This implementation uses Seiza's registered samples and integration paths.
+mod feather;
+pub(crate) use feather::{BlendMean, BlendRun, Feather};
+
 use super::{BandSource, BatchStackOptions, check_cancelled};
 use crate::{Error, LinearImage, Result};
 use nalgebra::{DMatrix, DVector};
@@ -306,6 +309,7 @@ impl Samples {
             check_cancelled(options)?;
             self.fit(&means, channel, &mut planes, options)?;
         }
+        let feather = Feather::from_samples(&self);
         let distances = means
             .iter()
             .map(|mean| {
@@ -337,8 +341,11 @@ impl Samples {
                     for (panel, distance) in distances.iter().enumerate() {
                         let sample = self.at(panel, tile, point, channel);
                         if let Some(value) = sample.mean() {
-                            let w =
-                                (distance[channel][tile] / 8.0).min(1.0).powi(2) * sample.weight;
+                            let taper = feather.as_ref().map_or_else(
+                                || (distance[channel][tile] / 8.0).min(1.0).powi(2),
+                                |grid| f64::from(grid.at_cell(panel, tile, channel)),
+                            );
+                            let w = taper * sample.weight;
                             contributors += 1;
                             total += w * (value + dot(&planes[panel][channel], &phi));
                             weight += w;
@@ -378,6 +385,7 @@ impl Samples {
             maps.push(values);
         }
         Ok(Corrections {
+            feather,
             shape: self.shape,
             cell: self.cell,
             columns: self.columns,
@@ -788,12 +796,17 @@ fn distances(
             }
         })
         .collect::<Vec<_>>();
+    distance_transform(&mut d, columns, rows, 1.0);
+    d
+}
+
+fn distance_transform(d: &mut [f64], columns: usize, rows: usize, border: f64) {
     for y in 0..rows {
         for x in 0..columns {
             let i = y * columns + x;
             d[i] = d[i]
-                .min(if x == 0 { 1.0 } else { d[i - 1] + 1.0 })
-                .min(if y == 0 { 1.0 } else { d[i - columns] + 1.0 });
+                .min(if x == 0 { border } else { d[i - 1] + 1.0 })
+                .min(if y == 0 { border } else { d[i - columns] + 1.0 });
         }
     }
     for y in (0..rows).rev() {
@@ -801,18 +814,17 @@ fn distances(
             let i = y * columns + x;
             d[i] = d[i]
                 .min(if x + 1 == columns {
-                    1.0
+                    border
                 } else {
                     d[i + 1] + 1.0
                 })
                 .min(if y + 1 == rows {
-                    1.0
+                    border
                 } else {
                     d[i + columns] + 1.0
                 });
         }
     }
-    d
 }
 
 // Extend residuals through uncovered cells for interpolation at the footprint's
@@ -852,6 +864,7 @@ fn extend(values: &mut [f32], columns: usize, rows: usize, channels: usize) {
 }
 
 pub(super) struct Corrections {
+    pub(super) feather: Option<Feather>,
     shape: (usize, usize, usize),
     cell: usize,
     columns: usize,
@@ -943,6 +956,10 @@ impl<T: BandSource> BandSource for Corrected<'_, T> {
                 );
                 write(offset, &corrected);
             })
+    }
+
+    fn feather(&self) -> Option<&Feather> {
+        self.corrections.and_then(|maps| maps.feather.as_ref())
     }
 
     fn region(&self, index: usize) -> Option<crate::ReferenceRegion> {

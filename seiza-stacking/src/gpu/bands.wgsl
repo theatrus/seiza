@@ -19,6 +19,11 @@ struct Params {
     clipped_correction: f32,
     // Steps of single precision at the mean below which samples are equal.
     precision_floor: f32,
+    width: u32,
+    columns: u32,
+    rows: u32,
+    cell: u32,
+    top: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -35,6 +40,9 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> tallies_out: array<vec2<u32>>;
 // Per frame: finite and integrated samples.
 @group(0) @binding(7) var<storage, read_write> frame_counts: array<atomic<u32>>;
+
+// Per panel and interleaved channel, the relative weight at each cell centre.
+@group(0) @binding(8) var<storage, read> feather: array<f32>;
 
 const MAX_FRAMES: u32 = 512u;
 const TRIMMED_FIRST_ESTIMATE: u32 = 10u;
@@ -115,7 +123,24 @@ fn keeps(first: First, value: f32, weight: f32, inverse_weight: f32) -> bool {
 }
 
 fn weight_of(frame: u32, at: u32) -> vec2<f32> {
-    return weights[frame * params.weight_channels + (at % params.channels) % params.weight_channels];
+    let stride = params.weight_channels + select(0u, 1u, params.cell > 0u);
+    return weights[frame * stride + (at % params.channels) % params.weight_channels];
+}
+
+fn feather_of(frame: u32, at: u32) -> f32 {
+    let panel = u32(weights[frame * (params.weight_channels + 1u) + params.weight_channels].x);
+    let pixel = at / params.channels;
+    let pos = vec2<u32>(pixel % params.width, params.top + pixel / params.width);
+    let last = vec2<u32>(params.columns - 1u, params.rows - 1u);
+    let g = clamp((vec2<f32>(pos) + 0.5) / f32(params.cell) - 0.5, vec2<f32>(0.0), vec2<f32>(last));
+    let a = vec2<u32>(g);
+    let b = min(a + 1u, last);
+    let base = panel * params.columns * params.rows * params.channels + at % params.channels;
+    let row0 = base + a.y * params.columns * params.channels;
+    let row1 = base + b.y * params.columns * params.channels;
+    let t = fract(g);
+    return mix(mix(feather[row0 + a.x * params.channels], feather[row0 + b.x * params.channels], t.x),
+               mix(feather[row1 + a.x * params.channels], feather[row1 + b.x * params.channels], t.x), t.y);
 }
 
 @compute @workgroup_size(256)
@@ -177,6 +202,8 @@ fn main(
         var weight_sum = 0.0;
         var coverage = 0u;
         var rejected = 0u;
+        var blend_mean = 0.0;
+        var blend_mass = 0.0;
         for (var frame = 0u; frame < frames; frame++) {
             let value = values[frame * params.samples + at];
             if (!finite(value)) {
@@ -194,6 +221,11 @@ fn main(
             }
             coverage += 1u;
             atomicAdd(&local_counts[2u * frame + 1u], 1u);
+            if (params.cell > 0u) {
+                let w = weight.x * feather_of(frame, at);
+                blend_mass += w;
+                blend_mean += (value - blend_mean) * w / blend_mass;
+            }
             if (params.weighted == 1u) {
                 let next_weight = weight_sum + weight.x;
                 let weighted_delta = (value - mean) * weight.x;
@@ -207,6 +239,10 @@ fn main(
                 m2 = m2 + delta * (value - next_mean);
                 mean = next_mean;
             }
+        }
+        if (params.cell > 0u) {
+            mean = blend_mean;
+            weight_sum = blend_mass;
         }
         moments_out[at] = vec4<f32>(mean, m2, weight_sum, 0.0);
         tallies_out[at] = vec2<u32>(coverage, rejected);
