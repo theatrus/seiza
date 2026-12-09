@@ -195,6 +195,25 @@ def test_a_short_run_beats_its_baseline(small_bank, tmp_path):
     assert (evaluation / f"{directory.name}.json").exists() and (evaluation / f"{directory.name}.png").exists()
 
 
+def test_runs_of_two_seeds_can_be_checked_on_the_same_windows(small_bank):
+    store, directory = small_bank
+    settings = sm.Settings(way="image", tile=64, width=8, levels=3)
+
+    def baseline(name: str, seed: int, validation_seed: int | None) -> float:
+        record = sm.train(store, name=name, bank=directory, validation_bank=directory, settings=settings,
+                          steps=2, batch=4, log_every=2, checkpoint_every=2, validation_batches=2,
+                          where=torch.device("cpu"), seed=seed, validation_seed=validation_seed)
+        config = json.loads((sm.run_directory(store, name) / "config.json").read_text())
+        assert config["seed"] == seed and config["validation_seed"] == (seed if validation_seed is None
+                                                                        else validation_seed)
+        # The baseline's loss reads only the windows drawn.
+        return record["history"][-1]["validation_baseline"]
+
+    shared = baseline("seed-0", 0, None)
+    assert baseline("seed-1-on-0", 1, 0) == pytest.approx(shared, rel=1e-6)
+    assert baseline("seed-1", 1, None) != pytest.approx(shared, rel=1e-6)
+
+
 def test_banks_are_drawn_as_one(small_bank, tmp_path):
     store, directory = small_bank
     one = sm.Bank(directory)

@@ -270,6 +270,9 @@ def main(argv: list[str] | None = None) -> int:
     trains.add_argument("--batch", type=int, default=8)
     trains.add_argument("--learning-rate", type=float, default=3e-4)
     trains.add_argument("--seed", type=int, default=0)
+    trains.add_argument("--validation-seed", type=int,
+                        help="draw the validation batches with this seed, so runs of other seeds are checked on "
+                             "the same windows (default: --seed)")
     trains.add_argument("--init-from", help="start from this starless run's weights")
 
     judges = commands.add_parser("evaluate-starless", help="measure a starless run beside its baseline on a "
@@ -1002,6 +1005,7 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       validation_bank=arguments.validation_bank, settings=settings,
                                       steps=arguments.steps, batch=arguments.batch,
                                       learning_rate=arguments.learning_rate, seed=arguments.seed,
+                                      validation_seed=arguments.validation_seed,
                                       init_from=arguments.init_from, spike_share=arguments.spike_share,
                                       spikeless_share=arguments.spikeless_share,
                                       galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak,

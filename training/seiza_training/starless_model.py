@@ -559,8 +559,8 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
           steps: int = 10_000, batch: int = 8, learning_rate: float = 3e-4, seed: int = 0, log_every: int = 250,
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
           init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
-          galaxy_share: float = 0.0, skip_peak: float = 0.0, more_banks: tuple[Path, ...] = ()
-          ) -> dict[str, Any]:
+          galaxy_share: float = 0.0, skip_peak: float = 0.0, more_banks: tuple[Path, ...] = (),
+          validation_seed: int | None = None) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
@@ -570,7 +570,10 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     those with bright stars and no spikes (`spikeless_windows`); with
     `galaxy_share`, that share from those with made galaxies
     (`galaxy_windows`). With `skip_peak`, the windows whose stars peak past
-    that many times their noise are drawn for nothing (`bright_windows`)."""
+    that many times their noise are drawn for nothing (`bright_windows`).
+    The validation batches are drawn with `validation_seed` (default
+    `seed`): one validation seed for runs of several seeds checks them all
+    on the same windows, so their losses can be set side by side."""
     for share, needs in ((spike_share, settings.layers), (spikeless_share, settings.layers),
                          (galaxy_share, settings.galaxies)):
         if not 0.0 <= share <= 1.0 or (share and not needs):
@@ -607,7 +610,9 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     config = {"name": name, "settings": asdict(settings), "bank": str(bank),
               "more_banks": [str(more) for more in more_banks],
               "validation_bank": str(validation_bank) if validation_bank else None, "steps": steps, "batch": batch,
-              "learning_rate": learning_rate, "seed": seed, "init_from": init_from, "reads": settings.reads,
+              "learning_rate": learning_rate, "seed": seed,
+              "validation_seed": seed if validation_seed is None else validation_seed,
+              "init_from": init_from, "reads": settings.reads,
               "asinh": ASINH, "star_weight": STAR_WEIGHT, "windows": train_bank.count,
               "layers": list(settings.channels), "layer_weight": LAYER_WEIGHT,
               "spike_share": spike_share, "spiky_windows": len(spiky), "spikeless_share": spikeless_share,
@@ -618,7 +623,8 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     checks = []
     if held is not None and held.count:
         for index in range(validation_batches):
-            rng = np.random.default_rng([seed, VALIDATION_STREAM, index])
+            rng = np.random.default_rng([seed if validation_seed is None else validation_seed,
+                                         VALIDATION_STREAM, index])
             checks.append(batch_from(held, rng.integers(0, held.count, batch), settings, rng))
 
     def validation() -> dict[str, float]:
