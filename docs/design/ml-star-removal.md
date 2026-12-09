@@ -2231,7 +2231,9 @@ the sharpened bank, from version 13 to version 16 (trailed and comet
 windows), so either could be the cause. X51 is X44's recipe and banks with seed 1. With X44 it gives two
 runs on each bank, and shows which of X44's traits (the Ultracat galaxy's
 bright stars kept, the comet kept whole, a clean galaxy layer) belong to
-its banks.
+its banks. X52 and X53 follow: X45's recipe on version 16's plain bank
+with version 13's sharpened bank, seeds 0 and 1. Set beside X45 and X46,
+they show which of the two bank changes made the galaxy layer take nebula.
 
 ## Runtime
 
