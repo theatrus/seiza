@@ -2224,11 +2224,11 @@ And some are X46's own:
 
 So bank 16 fixes the bright stars it was cut for, but in both of its runs
 the galaxy layer takes light that is not a galaxy's, and bright cores
-survive sharpening. Bank 16 dims the made galaxies so that none is as sharp
-as a star, which leaves the galaxy layer only faint, diffuse targets, much
-like nebula; but X45 and X46 also changed the sharpened bank, from version
-13 to version 16 (trailed and comet windows), so either could be the
-cause. X51 is X44's recipe and banks with seed 1. With X44 it gives two
+survive sharpening. Bank 16 dims each made galaxy as sharp as a star to at
+most 50 times the noise, so the galaxy layer's bright targets are all
+diffuse, more like nebula; that may be why. But X45 and X46 also changed
+the sharpened bank, from version 13 to version 16 (trailed and comet
+windows), so either could be the cause. X51 is X44's recipe and banks with seed 1. With X44 it gives two
 runs on each bank, and shows which of X44's traits (the Ultracat galaxy's
 bright stars kept, the comet kept whole, a clean galaxy layer) belong to
 its banks.
