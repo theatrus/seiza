@@ -5,6 +5,12 @@
 Astrophotography tools in Rust, available as a CLI, Python package, Rust crates,
 and C ABI.
 
+<a href="https://seiza.fyi/"><img src="docs/images/powered-by-seiza.png" width="146" height="48" alt="Powered by Seiza"></a>
+
+[PSF Guard](https://psf-guard.com/) uses Seiza to solve and stack frames.
+[PSF Studio](https://psf.studio/) uses Seiza to stretch and combine channels.
+[Use the badge in your project](docs/integrations.md#powered-by-seiza).
+
 <a id="feature-matrix"></a><a id="status"></a><a id="features-and-performance"></a>
 
 ## Features
