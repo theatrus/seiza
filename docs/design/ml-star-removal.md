@@ -2320,15 +2320,32 @@ The compact source at (4112, 2256) keeps 99%.
 So one recipe gives two different models. With seed 1 the galaxy layer
 becomes a sink for diffuse light, and the starless image loses nebula and
 comet with it, though it keeps more structure; with seed 0 the layer stays
-nearly clean, and on bank 16 that run failed in other ways. The galaxy
-layer's penalty off the galaxies is a Charbonnier, linear past 0.25, so a
-layer full of stray light costs no more per unit than any other error; a
-penalty that grows faster there is one change to try. Two seeds cannot say
-which model is the usual one.
-X52 and X53 (running) split bank 16's two halves at both seeds. After them,
-two more seeds of the best of the three bank pairs show how often the layer
-sinks, before any change to the loss is tried; any change is then run on
-two seeds at least.
+nearly clean, and on bank 16 that run failed in other ways.
+
+The seed 1 runs are not what the loss prefers: they are worse fits of it.
+Scored with the training loss on one set of 3,200 windows, drawn afresh from
+each pair of training banks, the four runs' losses are:
+
+| windows from | X44 | X45 | X51 | X46 | baseline |
+|---|---|---|---|---|---|
+| banks 15 and 13s | 0.145 | 0.193 | 0.274 | 0.276 | 0.740 |
+| banks 16 and 16s | 0.142 | 0.189 | 0.274 | 0.273 | 0.754 |
+
+X44 has the lowest loss in 194 or more of the 200 batches of each set, on bank 16's
+windows as well as its own, and in every part: the starless image (0.029
+against 0.034 for the seed 1 runs), halos, spikes and, most of all, the
+galaxy layer (0.015 against 0.045). The galaxy layer is zero at the start,
+the network's last layer being set to zero, so the seed 1 runs learned
+the sink in training and did not leave it. The training loss shows it early: at 30,000
+of the 160,000 steps it is 0.260 for X44, 0.294 for X45, 0.367 for X51 and
+0.404 for X46, in the order they end (0.154, 0.202, 0.282, 0.287).
+
+So the next runs race seeds: each runs 30,000 steps of the full schedule,
+checked on the same validation windows (`--validation-seed`, which keeps
+the windows drawn with one seed whatever the run's), and the best goes on
+to the end. That also shows how often a run lands in the sink. X52 and X53
+(running) first split bank 16's two halves; at 30,000 steps X52's loss is
+0.253, level with X44's.
 
 ## Runtime
 
