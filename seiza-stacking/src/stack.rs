@@ -1275,7 +1275,7 @@ impl LiveStacker {
         {
             return Err(Error::Stack("expansion planning cancelled".into()));
         }
-        let mut file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
         let mut options = Self::expanding_options(options)?;
         options.match_tolerances = file_plan.sessions[assignments[0]].tolerances;
         let cache = crate::sessions::PlanningSessions::new(&file_plan);
@@ -1288,19 +1288,7 @@ impl LiveStacker {
         )?;
         drop(cache);
         let calibration = file_plan.load_session(assignments[0])?;
-        let record = file_plan.sessions[assignments[0]].record();
-        file_plan.bind(0, assignments[0]);
-        let mut stacker = Self::from_expansion(plan, calibration, options)?;
-        stacker.ledger.set_current_calibration(record);
-        stacker.file_sessions = Some(file_plan);
-        stacker.configuration_fingerprint = stack_configuration_fingerprint(
-            &stacker.options,
-            &stacker.calibration,
-            stacker.input_mode,
-            stacker.file_sessions.as_ref(),
-        )?;
-        stacker.active_file_session = Some(assignments[0]);
-        Ok(stacker)
+        Self::from_expansion(plan, calibration, options)?.with_file_plan(file_plan, assignments[0])
     }
 
     /// The lens distortion an expanded canvas was planned through, when
@@ -1767,6 +1755,50 @@ impl LiveStacker {
         Ok(stacker)
     }
 
+    /// Open an ordinary fixed-size stack with per-light file calibration.
+    /// The first light sets the grid and is already integrated using its
+    /// session. Push the remaining paths. Assignments index `sessions` in
+    /// path order and survive reintegration and checkpoint restore.
+    pub fn open_fits_sessions(
+        paths: &[PathBuf],
+        sessions: &[crate::FileCalibrationSession],
+        assignments: &[usize],
+        mut options: StackOptions,
+    ) -> Result<Self> {
+        let plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let index = plan.assignment(&paths[0])?;
+        let session = &plan.sessions[index];
+        options.match_tolerances = session.tolerances;
+        let calibration = plan.load_session(index)?;
+        let mut reference = FitsFrame::open(&paths[0])?;
+        if let Some(scale) = session.normalized_full_scale {
+            reference.rescale_declared_unit_bounds(scale);
+        }
+        plan.assignment(&paths[0])?;
+        let mut stacker = Self::new(reference, calibration, options)?;
+        stacker.input_paths.push(path_identity(&paths[0]));
+        stacker.with_file_plan(plan, index)
+    }
+
+    fn with_file_plan(
+        mut self,
+        mut plan: crate::sessions::FileSessionPlan,
+        index: usize,
+    ) -> Result<Self> {
+        self.ledger
+            .set_current_calibration(plan.sessions[index].record());
+        plan.bind(self.ledger.current_calibration(), index);
+        self.configuration_fingerprint = stack_configuration_fingerprint(
+            &self.options,
+            &self.calibration,
+            self.input_mode,
+            Some(&plan),
+        )?;
+        self.file_sessions = Some(plan);
+        self.active_file_session = Some(index);
+        Ok(self)
+    }
+
     /// [`Self::with_reference_image`] from FITS or XISF paths, with the
     /// duplicate-input and output-path protection of [`Self::open_fits`].
     ///
@@ -1870,7 +1902,7 @@ impl LiveStacker {
                 "the channel reference must be one of the lights".into(),
             ));
         }
-        let mut file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
+        let file_plan = crate::sessions::FileSessionPlan::new(paths, sessions, assignments)?;
         if file_plan.is_master(reference_image_path) {
             return Err(Error::Calibration(
                 "the reference image aliases a calibration master".into(),
@@ -1894,17 +1926,7 @@ impl LiveStacker {
             options,
         )?;
         stacker.reference_image_path = Some(path_identity(reference_image_path));
-        stacker.ledger.set_current_calibration(session.record());
-        file_plan.bind(stacker.ledger.current_calibration(), reference_session);
-        stacker.file_sessions = Some(file_plan);
-        stacker.configuration_fingerprint = stack_configuration_fingerprint(
-            &stacker.options,
-            &stacker.calibration,
-            stacker.input_mode,
-            stacker.file_sessions.as_ref(),
-        )?;
-        stacker.active_file_session = Some(reference_session);
-        Ok(stacker)
+        stacker.with_file_plan(file_plan, reference_session)
     }
 
     /// Assign more lights to session `session` of this stack's file

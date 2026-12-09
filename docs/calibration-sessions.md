@@ -1,4 +1,4 @@
-# Calibration sessions in expanded mosaics
+# Calibration sessions in ordinary stacks and expanded mosaics
 
 Canvas planning, registration and integration must see the same calibrated sky.
 `LiveStacker::open_fits_expanding_sessions` accepts original light paths,
@@ -6,6 +6,12 @@ Canvas planning, registration and integration must see the same calibrated sky.
 exports `seiza_live_stacker_open_fits_expanding_sessions`; Python exposes
 `LiveStacker.open_fits_expanding_sessions`. The returned stack is empty.
 Push every original light, including the anchor, in its original order.
+
+For ordinary stacking, `LiveStacker::open_fits_sessions` takes the same
+paths, sessions and assignments. The first light supplies the fixed grid
+and is already integrated. Push the remaining lights. C exposes
+`seiza_live_stacker_open_fits_sessions` and Python exposes
+`LiveStacker.open_fits_sessions`.
 
 A session holds optional master bias, dark and flat paths, a dark exposure
 override, complete matching tolerances and optional input scaling. An absent
@@ -58,6 +64,21 @@ rather than silently discarding assignments.
 
 ### Correcting detector illumination in a monochrome mosaic
 
+For one set of monochrome lights sharing a donor flat, pass the flat and the
+remaining electronic pedestal directly. This ordinary stack chooses its
+reference automatically and keeps that light’s image dimensions:
+
+```sh
+seiza stack --flat green-donor.fits --sky-flat-pedestal-adu 300 \
+  -o green-stack.fits lights/G/*.fits
+```
+
+Add `--reference expand` to cover multiple pointings, or `--reintegrate`
+for three-pass rejection. Use `0` ADU when a master bias or dark has removed
+the pedestal. The direct option also works with an external reference image.
+Joint multi-filter canvas planning and reuse of saved canvas geometry use
+their own calibration interfaces.
+
 A session can use a compatible, calibrated same-filter master flat to subtract
 the sky imprint from lights whose own flat is missing. Set `flat` to that
 donor and `sky_flat_pedestal_adu` to the electronic pedestal still present
@@ -76,7 +97,7 @@ master/light matching rules apply. The donor must be monochrome and record
 calibration or normalization. A fully masked donor cell cannot constrain
 the model.
 
-For the command-line monolithic stack, put the following in `sessions.json`.
+When lights need different recipes, use a manifest on an ordinary or expanded grid. For example, put the following in `sessions.json`.
 Assignments index the sessions in the original positional light order, even
 when Seiza chooses another light as its reference. Master paths are relative
 to the working directory.

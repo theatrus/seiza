@@ -35,6 +35,16 @@ pub struct FileCalibrationSession {
     pub tolerances: MatchTolerances,
 }
 
+impl TryFrom<&FileCalibrationSession> for CalibrationMasters {
+    type Error = Error;
+
+    /// Load the validated recipe for stacking with one shared set of masters.
+    fn try_from(session: &FileCalibrationSession) -> Result<Self> {
+        session.check()?;
+        session.load()
+    }
+}
+
 impl FileCalibrationSession {
     /// Refuse a gate or recipe no plan can apply, before any file is read.
     fn check(&self) -> Result<()> {

@@ -1,6 +1,62 @@
 //! Session-aware file planning; numerical preparation stays in the stacker.
 use super::*;
 
+type SessionInputs = (
+    Vec<PathBuf>,
+    Vec<seiza_stacking::FileCalibrationSession>,
+    Vec<usize>,
+);
+
+fn read_sessions(
+    paths_json: *const c_char,
+    sessions_json: *const c_char,
+    assignments_json: *const c_char,
+) -> Result<SessionInputs, String> {
+    let paths: Vec<PathBuf> = serde_json::from_str(&required_str(paths_json, "light paths")?)
+        .map_err(|e| format!("invalid light paths: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&required_str(sessions_json, "calibration sessions")?)
+            .map_err(|e| format!("invalid calibration sessions: {e}"))?;
+    let sessions: Vec<seiza_stacking::FileCalibrationSession> =
+        serde_json::from_value(crate::flat_groups::field_names(value, false))
+            .map_err(|e| format!("invalid calibration sessions: {e}"))?;
+    let assignments: Vec<usize> =
+        serde_json::from_str(&required_str(assignments_json, "calibration assignments")?)
+            .map_err(|e| format!("invalid calibration assignments: {e}"))?;
+    Ok((paths, sessions, assignments))
+}
+
+/// Open an ordinary fixed-size stack. The first light is integrated using its
+/// assigned calibration. Push the remaining lights. Paths, sessions and
+/// assignment arrays have the same format as the expanded session opener.
+///
+/// # Safety
+/// The three required JSON pointers must name NUL-terminated UTF-8 strings.
+/// `options_json` may be null. A non-null `error_out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_live_stacker_open_fits_sessions(
+    paths_json: *const c_char,
+    sessions_json: *const c_char,
+    assignments_json: *const c_char,
+    options_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaLiveStacker {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let (paths, sessions, assignments) =
+            read_sessions(paths_json, sessions_json, assignments_json)?;
+        let stacker = LiveStacker::open_fits_sessions(
+            &paths,
+            &sessions,
+            &assignments,
+            stack_options(options_json)?,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Box::into_raw(Box::new(SeizaLiveStacker { stacker })))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Plan an empty expanded stack with per-light calibration sessions.
 /// `paths_json` is an array of original file paths, `assignments_json` an
 /// equally long array of session indices, and `sessions_json` an array of
@@ -34,17 +90,8 @@ pub unsafe extern "C" fn seiza_live_stacker_open_fits_expanding_sessions(
 ) -> *mut SeizaLiveStacker {
     clear_error(error_out);
     ffi_result(error_out, || {
-        let paths: Vec<PathBuf> = serde_json::from_str(&required_str(paths_json, "light paths")?)
-            .map_err(|e| format!("invalid light paths: {e}"))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&required_str(sessions_json, "calibration sessions")?)
-                .map_err(|e| format!("invalid calibration sessions: {e}"))?;
-        let sessions: Vec<seiza_stacking::FileCalibrationSession> =
-            serde_json::from_value(crate::flat_groups::field_names(value, false))
-                .map_err(|e| format!("invalid calibration sessions: {e}"))?;
-        let assignments: Vec<usize> =
-            serde_json::from_str(&required_str(assignments_json, "calibration assignments")?)
-                .map_err(|e| format!("invalid calibration assignments: {e}"))?;
+        let (paths, sessions, assignments) =
+            read_sessions(paths_json, sessions_json, assignments_json)?;
         let samples = (if max_canvas_megasamples == 0 {
             256
         } else {
@@ -109,17 +156,8 @@ pub unsafe extern "C" fn seiza_live_stacker_open_fits_sessions_with_reference_im
     ffi_result(error_out, || {
         let reference_image_path =
             required_path(reference_image_path, "stack reference image path")?;
-        let paths: Vec<PathBuf> = serde_json::from_str(&required_str(paths_json, "light paths")?)
-            .map_err(|e| format!("invalid light paths: {e}"))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&required_str(sessions_json, "calibration sessions")?)
-                .map_err(|e| format!("invalid calibration sessions: {e}"))?;
-        let sessions: Vec<seiza_stacking::FileCalibrationSession> =
-            serde_json::from_value(crate::flat_groups::field_names(value, false))
-                .map_err(|e| format!("invalid calibration sessions: {e}"))?;
-        let assignments: Vec<usize> =
-            serde_json::from_str(&required_str(assignments_json, "calibration assignments")?)
-                .map_err(|e| format!("invalid calibration assignments: {e}"))?;
+        let (paths, sessions, assignments) =
+            read_sessions(paths_json, sessions_json, assignments_json)?;
         let stacker = LiveStacker::open_fits_sessions_with_reference_image(
             &reference_image_path,
             &paths,
@@ -339,6 +377,35 @@ mod tests {
         let sessions_json = CString::new(serde_json::to_string(&sessions).unwrap()).unwrap();
         // The panels overlap the reference's grid only in part.
         let options = c"{\"normalization\":{\"mode\":\"none\"},\"rejection\":{\"mode\":\"none\"},\"acceptance\":{\"minimum_overlap_fraction\":0.1,\"minimum_integrated_fraction\":0.1}}";
+        // The ordinary opener integrates its first file immediately using
+        // the assigned sky recipe, and accepts the next session on its grid.
+        let ordered = [&paths[1], &paths[0]];
+        let ordinary_paths = CString::new(serde_json::to_string(&ordered).unwrap()).unwrap();
+        let mut error = ptr::null_mut();
+        let ordinary = unsafe {
+            seiza_live_stacker_open_fits_sessions(
+                ordinary_paths.as_ptr(),
+                sessions_json.as_ptr(),
+                c"[1,0]".as_ptr(),
+                options.as_ptr(),
+                &mut error,
+            )
+        };
+        assert!(!ordinary.is_null() && error.is_null());
+        assert_eq!(unsafe { seiza_live_stacker_accepted_frames(ordinary) }, 1);
+        let ctx = unsafe { &*ordinary }.stacker.report_context();
+        assert_eq!(
+            ctx.calibrations[ctx.frames[0].calibration_index as usize]["sky_flat_pedestal_adu"],
+            0.0
+        );
+        let result =
+            unsafe { seiza_live_stacker_push_fits_json(ordinary, reference.as_ptr(), &mut error) };
+        assert!(!result.is_null() && error.is_null());
+        assert_eq!(unsafe { seiza_live_stacker_accepted_frames(ordinary) }, 2);
+        unsafe {
+            seiza_string_free(result);
+            seiza_live_stacker_free(ordinary);
+        }
         let open = |channel_reference, error: &mut *mut c_char| unsafe {
             seiza_live_stacker_open_fits_sessions_with_reference_image(
                 reference.as_ptr(),

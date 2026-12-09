@@ -983,6 +983,11 @@ class LiveStacker:
         cancel: Callable[[], bool] | None = None,
     ) -> LiveStacker: ...
     @staticmethod
+    def open_fits_sessions(
+        paths: Sequence[str | Path], sessions: Sequence[FileCalibrationSession],
+        assignments: Sequence[int], *, options: StackOptions | None = None,
+    ) -> LiveStacker: ...
+    @staticmethod
     def open_fits_expanding_sessions(
         paths: Sequence[str | Path],
         sessions: Sequence[FileCalibrationSession],

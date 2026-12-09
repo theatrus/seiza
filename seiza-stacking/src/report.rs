@@ -95,6 +95,11 @@ impl LiveStacker {
                     record["sky_flat_pedestal_adu"] = level.into();
                 }
             }
+        } else if let Some(level) = self.calibration.sky_flat_pedestal_adu {
+            // A shared master set is held in memory. Its ledger entry is
+            // the active one, even after checkpoint restore.
+            calibrations[self.ledger.current_calibration() as usize]["sky_flat_pedestal_adu"] =
+                level.into();
         }
         let reference_image = self.reference_image_path().map(PathBuf::from).or_else(|| {
             if self.reference_is_integrated() {

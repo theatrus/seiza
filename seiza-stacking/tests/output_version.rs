@@ -5842,3 +5842,79 @@ const COMET_STACK: &[f64] = &[
     1.0739223e2,
     1.0934538e2,
 ];
+
+/// A normal two-light stack with a known detector imprint beneath the stars.
+/// The median response is one and the median measured pedestal-plus-sky is 400.
+#[test]
+fn detector_sky_on_an_integrated_reference_keeps_its_output() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = [(0.0, 0.0), (2.0, 1.0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (dx, dy))| {
+            let mut light = mono_field(dx, dy, 1.0, i);
+            for pixel in &mut light.data {
+                *pixel += 300.0;
+            }
+            for y in (0..HEIGHT).step_by(32) {
+                for x in (0..WIDTH).step_by(32) {
+                    light.data[y * WIDTH + x] = 400.0;
+                }
+            }
+            for (index, pixel) in light.data.iter_mut().enumerate() {
+                let x = (index % WIDTH) as f32;
+                *pixel -= 50.0 * (1.0 - (x - 15.5) / 32.0).clamp(0.0, 1.0);
+            }
+            write_raw(&root, "light", i, light.data, "LIGHT")
+        })
+        .collect::<Vec<_>>();
+    let options = StackOptions {
+        normalization: NormalizationMode::None,
+        rejection: RejectionMode::None,
+        ..Default::default()
+    };
+    let flat = root.path().join("donor.fits");
+    let response = LinearImage::new(
+        WIDTH,
+        HEIGHT,
+        1,
+        (0..WIDTH * HEIGHT)
+            .map(|i| if i % WIDTH < 32 { 0.5 } else { 1.0 })
+            .collect(),
+    )
+    .unwrap();
+    write_processed_image_fits_f32(
+        &flat,
+        &response,
+        &[],
+        &[WriteHeaderCard::new("FLATNORM", HeaderValue::Logical(true))],
+    )
+    .unwrap();
+    let session = seiza_stacking::FileCalibrationSession {
+        flat: Some(flat),
+        sky_flat_pedestal_adu: Some(300.0),
+        ..Default::default()
+    };
+    let mut stack = LiveStacker::open_fits_sessions(&paths, &[session], &[0, 0], options).unwrap();
+    assert_eq!(stack.view().accepted_frames, 1);
+    admit(stack.push_fits(&paths[1]).unwrap());
+    let image = stack.snapshot().unwrap().image;
+    let checkpoint = root.path().join("ordinary.stack");
+    stack.save_context(&checkpoint).unwrap();
+    let stack = LiveStacker::open_context(&checkpoint).unwrap();
+    assert_eq!(stack.report_context().frames.len(), 2);
+    let replay = stack
+        .reintegrate(&BatchStackOptions::default(), |_, _, _| {})
+        .unwrap();
+    for x in [8, 34, 88] {
+        assert!(
+            (replay.snapshot.image.data[70 * WIDTH + x] - image.data[70 * WIDTH + x]).abs() < 0.01
+        );
+    }
+    let samples = [8, 34, 88].map(|x| f64::from(image.data[70 * WIDTH + x]));
+    check(
+        "normal detector sky",
+        &samples,
+        &[4.0183405e2, 4.0405328e2, 4.0476782e2],
+    );
+}

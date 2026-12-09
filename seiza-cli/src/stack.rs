@@ -149,9 +149,9 @@ pub(crate) struct StackArgs {
     /// rich (extra source-analysis pass and SHA-256 checksums). Reporting never changes pixels.
     #[arg(long, value_enum)]
     report_level: Option<ReportLevel>,
-    /// Per-light calibration on an expanded canvas. JSON with sessions and
-    /// zero-based assignments in positional light order. Master paths are
-    /// relative to the current directory. Use with --reference expand.
+    /// Per-light calibration for an ordinary or expanded stack. JSON with
+    /// sessions and zero-based assignments in positional light order. Use
+    /// --flat and --sky-flat-pedestal-adu for a single shared sky correction.
     #[arg(long, conflicts_with_all = ["bias", "dark", "flat", "dark_exposure_seconds", "reference_image", "reference_canvas", "joint_canvas", "light_rotation", "allow_flat_gain_offset_mismatch", "allow_flat_telescope_mismatch"])]
     calibration_sessions: Option<PathBuf>,
     /// Integrated master bias FITS or XISF
@@ -163,6 +163,11 @@ pub(crate) struct StackArgs {
     /// Integrated master flat FITS or XISF in the light frame's raw sampling
     #[arg(long)]
     flat: Option<PathBuf>,
+    /// Subtract detector sky illumination using --flat as a calibrated
+    /// monochrome donor. Give the electronic pedestal remaining in each
+    /// light in ADU (zero after bias or dark subtraction).
+    #[arg(long, requires = "flat", conflicts_with_all = ["calibration_sessions", "joint_canvas", "reference_canvas"], value_name = "ADU")]
+    sky_flat_pedestal_adu: Option<f32>,
     /// Allow a master flat with different gain or offset only when its
     /// calibration headers record DARKSUB=T. Other matching checks still apply
     #[arg(long, requires = "flats")]
@@ -352,6 +357,8 @@ struct CalibrationReport {
     bias: Option<FileIdentity>,
     dark: Option<FileIdentity>,
     flat: Option<FileIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sky_flat_pedestal_adu: Option<f32>,
     dark_exposure_seconds: Option<f64>,
     /// The flat-matching options, present only when set, so other reports
     /// are unchanged.
@@ -530,10 +537,6 @@ fn stack(options: StackArgs) -> Result<()> {
     if options.select && matches!(options.weighting, WeightingArg::Equal) {
         anyhow::bail!("--select weights frames by their noise; use --weighting inverse-noise");
     }
-    if options.calibration_sessions.is_some() && !matches!(options.reference, ReferenceArg::Expand)
-    {
-        anyhow::bail!("--calibration-sessions requires --reference expand");
-    }
     let expand = matches!(options.reference, ReferenceArg::Expand)
         || options.reference_canvas.is_some()
         || options.joint_canvas.is_some();
@@ -657,6 +660,23 @@ fn stack(options: StackArgs) -> Result<()> {
         })
         .transpose()?
         .unwrap_or_default();
+    let shared_sky =
+        options
+            .sky_flat_pedestal_adu
+            .map(|level| seiza_stacking::FileCalibrationSession {
+                bias: options.bias.clone(),
+                dark: options.dark.clone(),
+                flat: options.flat.clone(),
+                sky_flat_pedestal_adu: Some(level),
+                dark_exposure_seconds: options.dark_exposure_seconds,
+                tolerances: seiza_calibration::MatchTolerances {
+                    light_rotation: options.light_rotation.unwrap_or_default(),
+                    allow_flat_gain_offset_mismatch: options.allow_flat_gain_offset_mismatch,
+                    allow_flat_telescope_mismatch: options.allow_flat_telescope_mismatch,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
     let manifest = options
         .calibration_sessions
         .as_ref()
@@ -674,7 +694,16 @@ fn stack(options: StackArgs) -> Result<()> {
             }
             Ok(manifest)
         })
-        .transpose()?;
+        .transpose()?
+        .or_else(|| {
+            shared_sky
+                .as_ref()
+                .filter(|_| expand)
+                .map(|session| SessionManifest {
+                    sessions: vec![session.clone()],
+                    assignments: vec![0; options.images.len()],
+                })
+        });
     let session_masters = manifest
         .iter()
         .flat_map(|m| &m.sessions)
@@ -775,6 +804,7 @@ fn stack(options: StackArgs) -> Result<()> {
                 bias: options.bias.as_deref().map(file_identity).transpose()?,
                 dark: options.dark.as_deref().map(file_identity).transpose()?,
                 flat: options.flat.as_deref().map(file_identity).transpose()?,
+                sky_flat_pedestal_adu: options.sky_flat_pedestal_adu,
                 dark_exposure_seconds: options.dark_exposure_seconds,
                 allow_flat_gain_offset_mismatch: options.allow_flat_gain_offset_mismatch,
                 allow_flat_telescope_mismatch: options.allow_flat_telescope_mismatch,
@@ -782,19 +812,36 @@ fn stack(options: StackArgs) -> Result<()> {
             })
         })
         .transpose()?;
-    let bias = load_master(options.bias.as_ref())?;
-    let dark = load_master(options.dark.as_ref())?;
-    let flat = load_master(options.flat.as_ref())?;
-    if let (Some(report), Some(dark)) = (&mut calibration_report, &dark) {
-        report.dark_exposure_seconds = options.dark_exposure_seconds.or(dark.exposure_seconds);
+    let dark_metadata = options
+        .dark
+        .as_deref()
+        .map(|path| -> Result<_> {
+            let header = seiza_image_io::read_header(path)
+                .with_context(|| format!("failed to read calibration master {}", path.display()))?;
+            Ok(seiza_stacking::FrameMetadata::from_headers(&header.cards))
+        })
+        .transpose()?;
+    if let (Some(report), Some(dark)) = (&mut calibration_report, &dark_metadata) {
+        report.dark_exposure_seconds = options
+            .dark_exposure_seconds
+            .or(dark.signature.exposure_seconds);
     }
-    let dark_records_temperature = dark
+    let dark_records_temperature = dark_metadata
         .as_ref()
-        .map(|dark| known_temperature(&dark.metadata()).is_some());
-    // From the decoded frames, not their pixels: each master's headers say
-    // what it was shot at, and every light is checked against that.
-    let calibration =
-        CalibrationMasters::from_fits_frames(bias, dark, flat, options.dark_exposure_seconds)?;
+        .map(|dark| known_temperature(dark).is_some());
+    let calibration = if manifest.is_some() {
+        // The plan opens the masters for each assigned session.
+        CalibrationMasters::default()
+    } else if let Some(session) = &shared_sky {
+        CalibrationMasters::try_from(session)?
+    } else {
+        CalibrationMasters::from_fits_frames(
+            load_master(options.bias.as_ref())?,
+            load_master(options.dark.as_ref())?,
+            load_master(options.flat.as_ref())?,
+            options.dark_exposure_seconds,
+        )?
+    };
 
     let normalization = match normalization_arg {
         NormalizationArg::None => NormalizationMode::None,
@@ -951,7 +998,7 @@ fn stack(options: StackArgs) -> Result<()> {
     if options.defects == DefectsArg::On
         || (options.defects == DefectsArg::Auto
             && manifest.as_ref().map_or(!calibration.has_dark(), |m| {
-                m.assignments.iter().any(|&i| m.sessions[i].dark.is_none())
+                assignments.iter().any(|&i| m.sessions[i].dark.is_none())
             }))
     {
         let detection = seiza_stacking::DefectDetectionOptions {
@@ -1185,6 +1232,15 @@ fn stack(options: StackArgs) -> Result<()> {
         ordered.insert(0, chosen);
         println!("normalize  {} (channel reference)", ordered[0].display());
         stacker
+    } else if let Some(m) = manifest {
+        drop(reference); // The file plan checks and reads its own reference.
+        seiza_stacking::LiveStacker::open_fits_sessions(
+            &ordered,
+            &m.sessions,
+            &assignments,
+            stack_options,
+        )
+        .with_context(initialize)?
     } else {
         seiza_stacking::LiveStacker::new(reference, calibration, stack_options)
             .with_context(initialize)?

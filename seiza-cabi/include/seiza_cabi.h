@@ -7117,6 +7117,21 @@ char *seiza_satellite_catalog_tracks_json(const SeizaSatelliteCatalog *catalog,
 void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
 
 /*
+ Open an ordinary fixed-size stack. The first light is integrated using its
+ assigned calibration. Push the remaining lights. Paths, sessions and
+ assignment arrays have the same format as the expanded session opener.
+
+ # Safety
+ The three required JSON pointers must name NUL-terminated UTF-8 strings.
+ `options_json` may be null. A non-null `error_out` must be writable.
+ */
+SeizaLiveStacker *seiza_live_stacker_open_fits_sessions(const char *paths_json,
+                                                        const char *sessions_json,
+                                                        const char *assignments_json,
+                                                        const char *options_json,
+                                                        char **error_out);
+
+/*
  Plan an empty expanded stack with per-light calibration sessions.
  `paths_json` is an array of original file paths, `assignments_json` an
  equally long array of session indices, and `sessions_json` an array of

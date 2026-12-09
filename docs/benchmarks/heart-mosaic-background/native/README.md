@@ -27,6 +27,15 @@ The common photometry sample contains 2,155 green and 2,151 blue stars. Heart ha
 
 ## Production stacking workflow
 
+For a fixed-size stack we ran the first and fifth panel 2 exposures in the
+green pilot (`G.json`) through the ordinary CLI with its default reference
+selection and normalization, CPU reintegration and defect detection off.
+We supplied the panel 2 flat and measured pedestal (300.21768 ADU) directly
+with `--flat` and `--sky-flat-pedestal-adu`, then repeated with the same
+recipe assigned to both lights in a manifest. Both runs accepted both lights.
+All 26,091,648 output samples on the 6,248 × 4,176 grid were bit-identical.
+This checks the two ways to configure calibration on a single pointing.
+
 The monolithic CLI replay used two native exposures per pointing in each filter. All eight lights per band were admitted in both treatments. Each run selected its reference and refit registration, normalization, weights and panel backgrounds. The test donor and lights differed by up to 2.58° in recorded rotator angle. The additive sessions explicitly set a 3° rotation tolerance for this experiment. The known-flat session used the normal gate.
 
 | Heart band | Panel 1/3 disagreement before blending (ADU) | Join-region sky spread in the mosaic (ADU) | Join-region sky spread after quadratic removal (ADU) |

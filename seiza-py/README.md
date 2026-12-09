@@ -2599,6 +2599,16 @@ is required between panels; normalization needs overlap within each filter.
 
 ### Expanded mosaics with calibration sessions
 
+For an ordinary fixed-size stack, pass Python records and paths directly.
+The first light is already integrated using its session:
+
+```python
+session = {"flat": donor_flat, "sky_flat_pedestal_adu": 300.0}
+stack = seiza.LiveStacker.open_fits_sessions(paths, [session], [0] * len(paths))
+for path in paths[1:]:
+    stack.push_fits(path)
+```
+
 `LiveStacker.open_fits_expanding_sessions` prepares every original light with
 its assigned calibration before planning the canvas. It returns an empty stack;
 push every original file, including the anchor, in its original order:

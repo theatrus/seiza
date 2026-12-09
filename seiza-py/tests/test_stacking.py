@@ -2524,6 +2524,13 @@ def test_detector_sky_flat_preserves_pedestal_in_expanded_replay(tmp_path):
             assert stack.push_fits(path).accepted
         return stack.reintegrate(sigma_low=100, sigma_high=100).image
     session = {"flat": flat, "sky_flat_pedestal_adu": 300}
+    ordinary = seiza.LiveStacker.open_fits_sessions(paths, [session], [0] * len(paths), options=options)
+    assert ordinary.reference_integrated and ordinary.accepted_frames == 1
+    reference = ordinary.snapshot().image
+    assert reference.shape == (y.shape[0], x.shape[1])
+    assert np.nanpercentile(np.abs(reference - fits.getdata(paths[0])), 90) > 5
+    with pytest.raises(seiza.StackError):
+        seiza.LiveStacker.open_fits_sessions(paths, [session], [], options=options)
     detected = seiza.detect_defects(paths, sessions=[session], assignments=[0]*len(paths))
     assert detected.frames == len(paths)
     raw = replay({})

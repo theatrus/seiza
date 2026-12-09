@@ -2168,6 +2168,31 @@ impl PyLiveStacker {
         })
     }
 
+    /// Open a fixed-size stack from files with per-light calibration.
+    /// The first light sets the grid and is integrated. Push the remaining
+    /// lights. Session records and assignments follow open_fits_expanding_sessions.
+    #[staticmethod]
+    #[pyo3(signature = (paths, sessions, assignments, *, options=None))]
+    fn open_fits_sessions(
+        py: Python<'_>,
+        paths: Vec<PathBuf>,
+        sessions: &Bound<'_, PyAny>,
+        assignments: Vec<usize>,
+        options: Option<PyRef<'_, PyStackOptions>>,
+    ) -> PyResult<Self> {
+        let sessions: Vec<seiza_stacking::FileCalibrationSession> = crate::convert::from_python(
+            &crate::convert::with_fspaths(sessions)?,
+            "calibration sessions",
+        )?;
+        let options = options
+            .as_ref()
+            .map_or_else(StackOptions::default, |o| o.inner.clone());
+        let inner = py
+            .detach(|| LiveStacker::open_fits_sessions(&paths, &sessions, &assignments, options))
+            .map_err(stack_error)?;
+        Ok(Self { inner: Some(inner) })
+    }
+
     /// Plan and integrate original files under immutable per-light calibration
     /// sessions. Records use snake_case with the complete native tolerances,
     /// including light_rotation. Set sky_flat_pedestal_adu alongside flat for
