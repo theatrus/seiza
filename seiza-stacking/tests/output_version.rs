@@ -286,6 +286,14 @@ const MONO_SELECTED: &[f64] = &[
     1.0077248e2, 1.0308546e2, 1.0458808e2, 1.0695569e2, 1.0029667e2, 1.0047546e2, 1.0310334e2,
     1.0540090e2, 1.0721133e2, 1.0067213e2, 1.9995909e2, 1.0420575e2, 1.0640292e2, 1.1696678e2,
 ];
+#[rustfmt::skip]
+const REFERENCE_AMONG_STARLESS: &[f64] = &[
+    3.0000000e0, 5.0000000e0, 1.5009778e2, 2.9125014e2, 4.2147666e3, 1.0076688e2, 1.0177928e2,
+    1.0306745e2, 1.0565253e2, 1.0791042e2, 1.0015804e2, 1.0319774e2, 1.0502040e2, 1.0792789e2,
+    1.0826644e2, 1.0157822e2, 1.0267902e2, 1.0773729e2, 1.0825873e2, 1.1014462e2, 1.0316039e2,
+    1.0500930e2, 1.0660213e2, 1.1032571e2, 1.1108978e2, 1.0342917e2, 1.0552921e2, 1.0821462e2,
+    1.0945797e2, 2.2342148e3,
+];
 const MONO_CONFIGURED: &[f64] = &[
     1.4675320e2,
     2.8365085e2,
@@ -1204,6 +1212,75 @@ fn a_selected_and_psf_weighted_stack_keeps_its_output() {
     let snapshot = stacker.snapshot().unwrap();
     assert_eq!(snapshot.accepted_frames, kept.len() as u32);
     check("MONO_SELECTED", &summary(&snapshot.image), MONO_SELECTED);
+}
+
+/// Lights from the start of a night, before the target cleared a roof: a
+/// flat sky, no stars, and the cosmic-ray hits a long exposure collects.
+/// They have the flattest sky of the batch and compact, bright finds, and
+/// the stack must not be built on one of them.
+#[test]
+fn a_stack_on_the_chosen_reference_among_starless_lights_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let gain = |frame: usize| 0.96 + 0.01 * frame as f32;
+    let starless = |frame: usize| {
+        let mut data = (0..WIDTH * HEIGHT)
+            .map(|index| 100.0 + noise(index, frame, 3.0))
+            .collect::<Vec<_>>();
+        // Each hit is a small blot at a place of its own.
+        for hit in 0..12 {
+            let x = 9 + (hit * 37 + frame * 53) % (WIDTH - 18);
+            let y = 9 + (hit * 61 + frame * 29) % (HEIGHT - 18);
+            let peak = 700.0 + 150.0 * hit as f32;
+            for (dx, dy, share) in [
+                (0, 0, 1.0),
+                (1, 0, 0.6),
+                (0, 1, 0.5),
+                (1, 1, 0.3),
+                (2, 0, 0.2),
+            ] {
+                data[(y + dy) * WIDTH + x + dx] += peak * share;
+            }
+        }
+        // One hot sample at the sensor's ceiling.
+        data[40 * WIDTH + 70] = 65_535.0;
+        LinearImage::new(WIDTH, HEIGHT, 1, data).unwrap()
+    };
+    let paths = SHIFTS
+        .iter()
+        .enumerate()
+        .map(|(frame, &(dx, dy))| {
+            let image = if frame < 3 {
+                starless(frame)
+            } else {
+                mono_field(dx, dy, gain(frame), frame)
+            };
+            let path = directory.path().join(format!("light-{frame}.fits"));
+            write_processed_image_fits_f32(&path, &image, &[], &[]).unwrap();
+            path
+        })
+        .collect::<Vec<_>>();
+    let (reference, scores) = seiza_stacking::choose_reference(&paths, 2).unwrap();
+    let options = StackOptions {
+        gpu: GpuOptions::cpu(),
+        ..StackOptions::default()
+    };
+    let mut stacker =
+        LiveStacker::open_fits(&paths[reference], None, None, None, None, options).unwrap();
+    for path in paths.iter().filter(|path| **path != paths[reference]) {
+        // The lights with no stars cannot be registered and are turned away.
+        let _ = stacker.push_fits(path);
+    }
+    let snapshot = stacker.snapshot().unwrap();
+    assert!(reference >= 3, "the reference has stars: {scores:?}");
+    assert_eq!(snapshot.accepted_frames, 5, "every light with stars");
+    let mut recorded = vec![reference as f64, f64::from(snapshot.accepted_frames)];
+    recorded.extend(summary(&snapshot.image));
+    assert_eq!(scores.iter().flatten().count(), paths.len());
+    check(
+        "REFERENCE_AMONG_STARLESS",
+        &recorded,
+        REFERENCE_AMONG_STARLESS,
+    );
 }
 
 #[test]

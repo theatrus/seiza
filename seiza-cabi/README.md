@@ -272,8 +272,9 @@ exposes the **superset** of what both apps need.
   `eccentricity`, that of the scored stars' mean shape.
 - **Automatic stack reference** — `seiza_stack_choose_reference_json` scores
   an ordered JSON array of FITS/XISF paths using the native stacking algorithm.
-  It chooses the flattest background among frames with nearly the best star
-  quality, without calibrating or modifying any source. Its owned schema-1
+  Among the frames that hold the batch's stars, it chooses the flattest
+  background among those with nearly the best star quality, without
+  calibrating or modifying any source. Its owned schema-1
   JSON returns `referenceIndex`, the unchanged input `referencePath`, a
   `ranking` of the scored inputs' indices, best first, and a parallel
   `scores` array. Pass the first few ranked paths to
