@@ -25,6 +25,21 @@ The common photometry sample contains 2,155 green and 2,151 blue stars. Heart ha
 
 ![Right-hand top/bottom join after native quadratic subtraction in the same three treatments](results/heart-quadratic.jpg)
 
+## Production stacking workflow
+
+The monolithic CLI replay used two native exposures per pointing in each filter. All eight lights per band were admitted in both treatments. Each run selected its reference and refit registration, normalization, weights and panel backgrounds. The test donor and lights differed by up to 2.58° in recorded rotator angle. The additive sessions explicitly set a 3° rotation tolerance for this experiment. The known-flat session used the normal gate.
+
+| Heart band | Panel 1/3 disagreement before blending (ADU) | Join-region sky spread in the mosaic (ADU) | Join-region sky spread after quadratic removal (ADU) |
+| --- | ---: | ---: | ---: |
+| G | 0.399 → 0.306 | 3.356 → 3.630 | 3.292 → 3.644 |
+| B | 0.395 → 0.300 | 3.762 → 3.838 | 3.866 → 3.939 |
+
+Each cell compares original → additive calibration. The first column measures held-out, same-sky overlap cells using each run’s fitted mappings. The other columns measure the same reference-selected faint samples in 98 tiles across a 3,584 × 1,792-pixel region centered on that join. The region contains real nebulosity. The panel disagreement improved in both bands. Sky variation in the shallow final mosaics increased slightly, so that statistic alone did not improve when the CLI refit the canvas.
+
+![Monolithic CLI Heart join with ordinary and additive calibration](results/cli-heart.jpg)
+
+We also loaded the production calibration from the public session-aware stacker and compared its detector pixels against the original independent implementation on **all 480 Heart lights**. All 12,523,991,040 f32 samples matched bit for bit before registration. That isolates the correction itself from the shallow run’s changed integration and normalization. [CLI measurements](results/cli-heart.json) · [Green pixel comparison](results/cli-pixels-G.json) · [Blue pixel comparison](results/cli-pixels-B.json) · [Configuration example](../../../calibration-sessions.md#correcting-detector-illumination-in-a-monochrome-mosaic).
+
 ## Matched-flat controls
 
 Each range spans two replays. First we hid panel 1’s flat, then panel 2’s. Errors compare each native science stack against the matched-flat stack for the same footprint. Lower values indicate closer agreement with that reference.
@@ -73,7 +88,7 @@ The JSON files also contain **overlap measurements before blending**. They compa
 
 ## Reproduce
 
-Use the archived Heart validation manifests, the Astrobin mount, Python with Seiza 0.67.0, NumPy, SciPy and Matplotlib, and the Rust worktree for this PR. The helper crate builds against the local Seiza stacking crate. Allow roughly 85 GB of working storage per full-depth Heart run, in addition to saved outputs. The runner processes one arm at a time and records completion after the outputs have been written. Use a fresh work directory when changing the input selection or algorithm.
+Use the archived Heart validation manifests, the Astrobin mount, Python with Seiza 0.67.0, NumPy, SciPy and Matplotlib, and the Rust worktree for this PR. The helper crate builds against the local Seiza stacking crate. For the production workflow, put this branch’s seiza CLI on PATH. Allow roughly 85 GB of working storage per full-depth Heart run, in addition to saved outputs. The runner processes one arm at a time and records completion after the outputs have been written. Use a fresh work directory when changing the input selection or algorithm.
 
 ```sh
 study=docs/benchmarks/heart-mosaic-background/native
@@ -92,6 +107,10 @@ done
 python "$study/provenance.py" "$work" "$out/datasets.json"
 python "$study/figures.py" "$work" "$out"
 python "$study/quadratic.py" "$work" "$out" --cli seiza
+for band in G B; do
+    "$bin" verify-heart-sessions "$work/Full$band.json" "$out/cli-pixels-$band.json"
+done
+python "$study/cli_replay.py" "$work" "$work/cli" "$out" --cli seiza --replay "$bin"
 ```
 
 The reciprocal control measurements are available for [M31](results/M31.json), [M31 at 20% overlap](results/M31-strip.json) and [Sadr](results/Sadr.json).

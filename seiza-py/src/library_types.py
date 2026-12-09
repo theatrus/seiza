@@ -169,7 +169,7 @@ class FileCalibrationSession(TypedDict, total=False):
     pedestal: float | None
     sky_flat_pedestal_adu: float | None
     normalized_full_scale: float | None
-    tolerances: CalibrationTolerances
+    tolerances: Mapping[str, Any]
 
 class CalibrationSessionRecord(TypedDict):
     key: str

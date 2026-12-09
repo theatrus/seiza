@@ -93,6 +93,107 @@ fn masters(job: &Job, flat: Option<&Path>) -> Result<CalibrationMasters> {
     CalibrationMasters::from_fits_paths(job.bias.as_deref(), job.dark.as_deref(), flat, None)
 }
 
+fn subtract_benchmark_sky(image: &mut LinearImage, response: &LinearImage, pedestal: f32) {
+    let mut sky: Vec<_> = (0..image.height)
+        .step_by(32)
+        .flat_map(|y| {
+            image.data[y * image.width..(y + 1) * image.width]
+                .iter()
+                .step_by(32)
+                .copied()
+        })
+        .filter(|p| p.is_finite())
+        .collect();
+    let amplitude = median(&mut sky) - pedestal;
+    assert_eq!(response.data.len(), image.data.len());
+    for (value, shape) in image.data.iter_mut().zip(&response.data) {
+        *value -= amplitude * shape;
+    }
+}
+
+// Compare the public stack session's active correction to the original
+// benchmark before any choice of registration or normalization can intervene.
+pub(super) fn verify_heart_sessions(job: &Job, output: &Path) -> Run<()> {
+    use seiza_stacking::{Continue, FileCalibrationSession, LiveStacker, StackOptions};
+    let pedestal = job
+        .pedestal
+        .ok_or("Heart verification needs the archived pedestal")?;
+    let donor = job
+        .flats
+        .get(1)
+        .and_then(Option::as_ref)
+        .ok_or("missing panel 2 donor")?;
+    let response = illumination(&FitsFrame::open(donor)?.image);
+    let mut results = Vec::new();
+    let mut differences = 0;
+    for matched in [false, true] {
+        let mut session = FileCalibrationSession {
+            flat: Some(donor.clone()),
+            pedestal: matched.then_some(pedestal),
+            sky_flat_pedestal_adu: (!matched).then_some(pedestal),
+            ..Default::default()
+        };
+        if !matched {
+            session.tolerances.rotation_deg = 3.0;
+        }
+        let frames: Vec<_> = job
+            .frames
+            .iter()
+            .filter(|f| (f.panel == 1) == matched)
+            .collect();
+        let anchor = frames.first().ok_or("missing session lights")?;
+        let active = LiveStacker::open_fits_expanding_sessions(
+            std::slice::from_ref(&anchor.path),
+            std::slice::from_ref(&session),
+            &[0],
+            StackOptions {
+                gpu: cpu(),
+                bin_factor: 4,
+                ..Default::default()
+            },
+            usize::MAX,
+            |_, _, _, _| Continue::Yes,
+        )?;
+        let actual = active.calibration().clone();
+        drop(active);
+        let reference = masters(job, matched.then_some(donor.as_path()))?;
+        let (mut different, mut pixels) = (0_u64, 0_u64);
+        for f in &frames {
+            let raw = FitsFrame::open(&f.path)?;
+            actual.validate_light_frame_with(&raw, &session.tolerances)?;
+            let mut corrected = raw.image.clone();
+            actual.apply(&mut corrected, raw.exposure_seconds, raw.bayer)?;
+            let mut expected = raw.image;
+            reference.apply(&mut expected, raw.exposure_seconds, raw.bayer)?;
+            if !matched {
+                subtract_benchmark_sky(&mut expected, &response, pedestal);
+            }
+            pixels += expected.data.len() as u64;
+            different += expected
+                .data
+                .iter()
+                .zip(&corrected.data)
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count() as u64;
+        }
+        differences += different;
+        results.push(serde_json::json!({
+            "treatment": if matched { "matched" } else { "sky" },
+            "lights": frames.len(),
+            "pixels": pixels,
+            "different_pixels": different,
+        }));
+    }
+    fs::write(
+        output,
+        format!("{}\n", serde_json::to_string_pretty(&results)?),
+    )?;
+    if differences != 0 {
+        return Err(format!("{differences} calibrated samples differ from the benchmark").into());
+    }
+    Ok(())
+}
+
 pub(super) fn run(job: &Job, arm: Arm, output: &Path) -> Run<()> {
     if arm.panels.len() != job.flats.len() {
         return Err("one mode required per panel".into());
@@ -150,21 +251,7 @@ pub(super) fn run(job: &Job, arm: Arm, output: &Path) -> Run<()> {
             calibrations[panel].apply(&mut raw.image, raw.exposure_seconds, raw.bayer)?;
             let pedestal = job.pedestal.unwrap_or(0.);
             if mode == Mode::Sky {
-                let mut sky: Vec<_> = (0..raw.image.height)
-                    .step_by(32)
-                    .flat_map(|y| {
-                        raw.image.data[y * raw.image.width..(y + 1) * raw.image.width]
-                            .iter()
-                            .step_by(32)
-                            .copied()
-                    })
-                    .filter(|p| p.is_finite())
-                    .collect();
-                let amplitude = median(&mut sky) - pedestal;
-                assert_eq!(response.data.len(), raw.image.data.len());
-                for (value, shape) in raw.image.data.iter_mut().zip(&response.data) {
-                    *value -= amplitude * shape;
-                }
+                subtract_benchmark_sky(&mut raw.image, &response, pedestal);
             } else if mode == Mode::Divide && job.pedestal.is_some() {
                 // The Heart archive normalized unflatted lights with their bias still present.
                 for value in &mut raw.image.data {

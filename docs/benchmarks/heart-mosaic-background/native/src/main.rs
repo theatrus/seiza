@@ -71,13 +71,14 @@ fn main() -> Run<()> {
     let args: Vec<_> = std::env::args_os().collect();
     if !matches!(
         (args.get(1).and_then(|x| x.to_str()), args.len()),
-        (Some("align"), 4) | (Some("stack"), 5)
+        (Some("align" | "verify-heart-sessions"), 4) | (Some("stack"), 5)
     ) {
-        return Err("usage: align JOB OUTPUT or stack JOB ARM OUTPUT_DIRECTORY".into());
+        return Err("usage: align JOB OUTPUT, verify-heart-sessions JOB OUTPUT, or stack JOB ARM OUTPUT_DIRECTORY".into());
     }
     let job: Job = serde_json::from_slice(&fs::read(&args[2])?)?;
     match args[1].to_str() {
         Some("align") => align(&job, Path::new(&args[3])),
+        Some("verify-heart-sessions") => replay::verify_heart_sessions(&job, Path::new(&args[3])),
         Some("stack") => replay::run(
             &job,
             serde_json::from_slice(&fs::read(&args[3])?)?,

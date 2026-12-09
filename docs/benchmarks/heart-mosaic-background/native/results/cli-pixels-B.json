@@ -1,0 +1,14 @@
+[
+  {
+    "different_pixels": 0,
+    "lights": 180,
+    "pixels": 4696496640,
+    "treatment": "sky"
+  },
+  {
+    "different_pixels": 0,
+    "lights": 60,
+    "pixels": 1565498880,
+    "treatment": "matched"
+  }
+]
