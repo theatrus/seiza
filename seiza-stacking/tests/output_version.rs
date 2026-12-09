@@ -383,7 +383,7 @@ const BINNED_DRIZZLED: &[f64] = &[
     1.7140848e2, 1.0446319e2, 1.0666625e2, 1.1061572e2,
 ];
 #[rustfmt::skip]
-const MOSAIC_FULL_RESOLUTION: &[f64] = &[2.2315914e2, 4.1377094e2, 5.0030029e3, 1.0010548e2, 1.0351777e2, 1.0383824e2, 1.4219244e2, 1.8869864e2, 1.0145433e2, 2.2181110e2, 9.7989026e2, 1.3625967e2, 1.4574036e2, 1.0225571e2, 1.0347095e2, 1.7024207e2, 1.7491243e2, 1.0640150e2, 1.0193350e2, 1.0151929e2, 1.0318115e2, 1.0595915e2, 1.0708731e2, 2.3934959e2, 1.8370648e2, 1.0545441e2, 8.6661340e2, 1.0833702e2];
+const MOSAIC_FULL_RESOLUTION: &[f64] = &[2.2331948e2, 4.1443504e2, 5.0030029e3, 1.0010548e2, 1.0351777e2, 1.0383608e2, 1.4219244e2, 1.8869864e2, 1.0145433e2, 2.2181110e2, 9.8302478e2, 1.3625967e2, 1.4574036e2, 1.0225571e2, 1.0347095e2, 1.7035303e2, 1.7491243e2, 1.0640150e2, 1.0193350e2, 1.0151929e2, 1.0316725e2, 1.0595915e2, 1.0708731e2, 2.3934959e2, 1.8370648e2, 1.0550247e2, 8.6661340e2, 1.0833702e2];
 #[rustfmt::skip]
 const LENS_MOSAIC_SIBLINGS: &[f64] = &[1.1248227e2, 1.3248900e2, 4.2809961e3, 9.9621635e1, 1.0401961e2, 1.0109291e2, 1.1935750e2, 9.7427887e1, 9.9319954e1, 1.0011208e2, 1.0266560e2, 1.6070786e2, 1.0302679e2, 1.0011884e2, 1.0015338e2, 1.0428073e2, 1.0138506e2, 1.0049202e2, 9.9340057e1, 9.8439827e1, 1.0166298e2, 1.0112801e2, 1.0463013e2, 1.1425014e2, 1.0245366e2, 1.0088453e2, 1.0183040e2, 9.8820175e1, 6.0000000e0, 6.1900000e2, 1.0160000e3];
 #[rustfmt::skip]
@@ -455,32 +455,32 @@ const CLIPPED_BAYER_MAP: &[f64] = &[
     3.9800000e2,
 ];
 const MOSAIC_BACKGROUND_REFERENCE: &[f64] = &[
-    2.5156472e2,
-    5.0320327e2,
+    2.5158797e2,
+    5.0328659e2,
     5.8666670e3,
     9.9539192e1,
     1.0163221e2,
-    1.0005928e2,
+    1.0012922e2,
     2.8398230e2,
     1.1400816e2,
     1.0038542e2,
     1.5720122e2,
-    2.3773079e3,
+    2.3802634e3,
     1.2204715e2,
     1.1453600e2,
     1.0172112e2,
     1.0446729e2,
-    3.5422314e2,
+    3.5445032e2,
     3.1716870e2,
     1.1444952e2,
     9.9245110e1,
     1.0214048e2,
-    1.0268233e2,
+    1.0268744e2,
     1.0386150e2,
     1.5108200e2,
     6.1617413e2,
     1.2052737e2,
-    1.1996631e2,
+    1.1987677e2,
     4.5942349e2,
     2.6497351e2,
 ];
@@ -1766,34 +1766,219 @@ fn registered_mosaic_backgrounds_keep_their_output() {
 }
 
 const REGISTERED_MOSAIC_BACKGROUNDS: &[f64] = &[
-    1.1783483e2,
-    1.1948582e2,
-    2.1829887e2,
+    1.1784011e2,
+    1.1949058e2,
+    2.1827864e2,
     1.0593355e2,
     1.0802983e2,
-    1.0996722e2,
+    1.0996899e2,
     1.1201355e2,
     1.1455039e2,
     1.0586729e2,
     1.1042613e2,
-    1.1471807e2,
+    1.1471230e2,
     1.1176486e2,
     1.1382815e2,
-    1.0600124e2,
-    1.4850890e2,
-    1.9072472e2,
-    1.1453160e2,
-    1.1306136e2,
+    1.0599790e2,
+    1.4850703e2,
+    1.9072943e2,
+    1.1452879e2,
+    1.1306358e2,
     1.0557236e2,
     1.2173323e2,
-    1.3830853e2,
+    1.3830562e2,
     1.1219381e2,
     1.1256300e2,
     1.0508287e2,
     1.0660040e2,
-    1.0831870e2,
+    1.0832901e2,
     1.1044353e2,
     1.1217282e2,
+];
+
+/// Two nights on the upper pointing have different sky levels. One night
+/// drops out partway through the overlap while the lower panel continues.
+#[test]
+fn a_partially_exposed_horizontal_mosaic_rim_keeps_its_output() {
+    let (width, height) = (192, 320);
+    let frames: Vec<_> = (0..6)
+        .map(|frame| {
+            let data = (0..width * height)
+                .map(|pixel| {
+                    let (x, y) = (pixel % width, pixel / width);
+                    let (start, end, offset) = match frame {
+                        0 | 1 => (0, 197, 4.0),
+                        2 | 3 => (0, 231, -4.0),
+                        _ => (120, height, 0.0),
+                    };
+                    if !(start..end).contains(&y) {
+                        return f32::NAN;
+                    }
+                    80.0 + (0.07 * x as f32 + 0.02 * y as f32).sin() * 5.0
+                        + offset
+                        + noise(pixel, frame, 1.0)
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect();
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let result = seiza_stacking::integrate_registered_frames(frames.len(), &options, |_, i| {
+        Ok(frames[i].clone())
+    })
+    .unwrap();
+    let mut steps = Vec::new();
+    for edge in [197, 231] {
+        for x0 in [32, 96, 160] {
+            let mut differences = Vec::new();
+            for x in x0..x0 + 24 {
+                let a = (edge - 2) * width + x;
+                let b = (edge + 2) * width + x;
+                let step = |im: &LinearImage| im.data[b] - im.data[a];
+                differences.push(
+                    step(&result.snapshot.image) - 0.5 * (step(&frames[4]) + step(&frames[5])),
+                );
+            }
+            steps.push(f64::from(
+                seiza_stats::median_in_place(&mut differences).unwrap(),
+            ));
+        }
+    }
+    assert!(steps.iter().all(|step| step.abs() < 0.5), "{steps:?}");
+    check("DITHERED_HORIZONTAL_RIM", &steps, DITHERED_HORIZONTAL_RIM);
+}
+const DITHERED_HORIZONTAL_RIM: &[f64] = &[
+    -4.2862320e-1,
+    -4.0854073e-1,
+    -3.9873123e-1,
+    -1.0133553e-1,
+    -1.0144043e-1,
+    -1.0144043e-1,
+];
+
+/// The two panels agree on the sky level but have different scatter. Both
+/// observations of the top panel share the same taper at the shallow rim.
+#[test]
+fn a_feathered_mosaic_reports_the_variance_of_its_weighted_mean() {
+    let (width, height) = (128, 256);
+    let frames: Vec<_> = [98.0, 102.0, 96.0, 104.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let data = (0..width * height)
+                .map(|p| {
+                    let y = p / width;
+                    if (i < 2 && y < 160) || (i >= 2 && y >= 64) {
+                        value
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect();
+    let opts = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let result =
+        seiza_stacking::integrate_registered_frames(4, &opts, |_, i| Ok(frames[i].clone()))
+            .unwrap()
+            .snapshot;
+    let at = 152 * width + width / 2;
+    assert_eq!(result.coverage[at], 4);
+    let mass = result.weight_sum.as_ref().unwrap()[at];
+    assert!(mass > 2.0 && mass < 3.9, "{mass}");
+    // The lower pair has unit weights and deviations ±4. The upper pair
+    // contributes the remaining mass, with deviations ±2.
+    let expected_variance = (32.0 + (mass - 2.0) * 4.0) / 3.0;
+    assert!((result.variance.data[at] - expected_variance).abs() < 0.0001);
+    let summary = [result.image.data[at], mass, result.variance.data[at]].map(f64::from);
+    check(
+        "FEATHERED_MOSAIC_VARIANCE",
+        &summary,
+        FEATHERED_MOSAIC_VARIANCE,
+    );
+}
+const FEATHERED_MOSAIC_VARIANCE: &[f64] = &[1.0000000e2, 2.3027968e0, 1.1070403e1];
+
+/// A native-scale mono canvas with two dithered exposures per pointing.
+/// The panels share fine sky structure, and a weak curved offset is buried
+/// in individual noisy samples near their edges.
+#[test]
+fn faint_residuals_at_native_mosaic_edges_keep_their_output() {
+    let (width, height) = (4352, 256);
+    let origins = [0, 3, 1899, 1902];
+    let frames = origins
+        .iter()
+        .enumerate()
+        .map(|(frame, &left)| {
+            let data = (0..width * height)
+                .map(|pixel| {
+                    let (x, y) = (pixel % width, pixel / width);
+                    if !(left..left + 2450).contains(&x) {
+                        return f32::NAN;
+                    }
+                    let sky = 80.0 + (x as f32 * 0.03 + y as f32 * 0.07).sin() * 7.0;
+                    let offset = if frame >= 2 {
+                        (y as f32 * 0.025).cos() * 2.0
+                    } else {
+                        0.0
+                    };
+                    sky + offset + noise(pixel, frame, 6.0)
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 1, 1]),
+        ..Default::default()
+    };
+    let stack =
+        seiza_stacking::integrate_registered_frames(4, &options, |_, i| Ok(frames[i].clone()))
+            .unwrap();
+    let mut steps = Vec::new();
+    for (edge, continuing) in [(1900, 0), (2451, 2)] {
+        for start in (0..height).step_by(32) {
+            let mut delta = Vec::new();
+            for y in start..start + 32 {
+                for x in edge - 8..edge {
+                    let p = y * width + x;
+                    let step = |data: &[f32]| data[p + 16] - data[p];
+                    let trend =
+                        (step(&frames[continuing].data) + step(&frames[continuing + 1].data)) * 0.5;
+                    delta.push(step(&stack.snapshot.image.data) - trend);
+                }
+            }
+            steps.push(f64::from(seiza_stats::median_in_place(&mut delta).unwrap()));
+        }
+    }
+    check("NATIVE_MOSAIC_STEPS", &steps, NATIVE_MOSAIC_STEPS);
+    // The planted 2 ADU offset should leave less than 0.75 ADU on either edge.
+    assert!(steps.iter().all(|step| step.abs() < 0.75), "{steps:?}");
+}
+const NATIVE_MOSAIC_STEPS: &[f64] = &[
+    1.3016701e-1,
+    9.8316193e-2,
+    -7.1258545e-2,
+    -1.5550804e-1,
+    -1.3902283e-1,
+    -2.8701782e-2,
+    1.1190605e-1,
+    1.5917587e-1,
+    2.3809433e-2,
+    1.9462585e-2,
+    -4.2917252e-2,
+    -4.9465179e-2,
+    -3.8764954e-2,
+    -1.4190674e-2,
+    8.4667206e-3,
+    3.2142639e-2,
 ];
 
 /// Extended emission fills the overlap: only a relative constant is
@@ -1942,24 +2127,24 @@ fn registered_mosaic_paired_samples_keep_their_output() {
     );
 }
 const REGISTERED_MOSAIC_PAIRED_SAMPLES: &[f64] = &[
-    4.4585402e2,
-    4.7241108e2,
-    1.3886158e3,
+    4.4592348e2,
+    4.7247157e2,
+    1.3875098e3,
     1.8723769e2,
     1.8748378e2,
     6.0814319e2,
-    4.8958960e2,
-    3.8584720e2,
+    4.8995944e2,
+    3.8565118e2,
     2.8545847e2,
     7.2622266e2,
     6.0822565e2,
-    4.8985815e2,
-    3.8436948e2,
+    4.9001605e2,
+    3.8369473e2,
     2.8537601e2,
     7.2630511e2,
     6.0830811e2,
-    4.8771036e2,
-    3.8255017e2,
+    4.8779202e2,
+    3.8363150e2,
     2.8529355e2,
     7.2638757e2,
     1.0900000e2,
@@ -1980,67 +2165,67 @@ const REGISTERED_MOSAIC_PAIRED_SAMPLES: &[f64] = &[
     1.0900001e2,
     1.0899999e2,
     1.0900001e2,
-    1.0900000e2,
+    1.0899999e2,
     1.0900001e2,
-    1.0899653e2,
+    1.0899652e2,
     1.0899700e2,
     1.0954594e2,
     1.0844716e2,
     1.0844716e2,
-    1.0887928e2,
+    1.0887691e2,
     1.0932520e2,
     1.0865411e2,
-    1.0910123e2,
+    1.0910201e2,
     1.0954594e2,
-    1.0887660e2,
+    1.0887691e2,
     1.0932520e2,
     1.0865411e2,
-    1.0910234e2,
+    1.0910201e2,
     1.0954594e2,
-    1.0887759e2,
+    1.0887691e2,
     1.0932520e2,
     1.0865411e2,
-    1.0910003e2,
+    1.0910201e2,
     1.0954594e2,
-    1.0900347e2,
+    1.0900348e2,
     1.0900395e2,
     1.0955284e2,
     1.0845406e2,
     1.0845406e2,
-    1.0888618e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910829e2,
+    1.0910904e2,
     1.0955284e2,
-    1.0888362e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910936e2,
+    1.0910904e2,
     1.0955284e2,
-    1.0888465e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910693e2,
+    1.0910904e2,
     1.0955284e2,
     1.0900000e2,
     1.0900048e2,
     1.0955284e2,
     1.0844716e2,
     1.0844716e2,
-    1.0888618e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910829e2,
+    1.0910904e2,
     1.0955284e2,
-    1.0888362e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910936e2,
+    1.0910904e2,
     1.0955284e2,
-    1.0888465e2,
+    1.0888393e2,
     1.0933209e2,
     1.0866101e2,
-    1.0910693e2,
+    1.0910904e2,
     1.0955284e2,
 ];
 
@@ -2667,7 +2852,7 @@ const BINNED_LOCAL_FULL_RESOLUTION: &[f64] = &[
     1.0634189e2, 1.0752493e2, 1.0110642e2, 1.7202321e2, 1.0488212e2, 1.0689706e2, 1.1106624e2,
 ];
 #[rustfmt::skip]
-const BINNED_LOCAL_MOSAIC_FULL_RESOLUTION: &[f64] = &[2.5407545e2, 5.0653893e2, 5.6863345e3, 9.9947464e1, 1.0387017e2, 1.0389508e2, 1.5607712e2, 2.2313878e2, 1.0179488e2, 2.2968225e2, 1.2161193e3, 1.5038718e2, 1.6092621e2, 1.0239674e2, 1.0393419e2, 1.8953618e2, 2.0446634e2, 1.0743649e2, 1.0226611e2, 1.0151509e2, 1.0283780e2, 1.0672820e2, 1.0840572e2, 2.4999733e2, 1.8669138e2, 1.0630198e2, 1.2557672e3, 1.1041686e2];
+const BINNED_LOCAL_MOSAIC_FULL_RESOLUTION: &[f64] = &[2.5409825e2, 5.0677233e2, 5.6863345e3, 9.9947464e1, 1.0387017e2, 1.0389507e2, 1.5607712e2, 2.2313878e2, 1.0179488e2, 2.2968225e2, 1.2192131e3, 1.5038718e2, 1.6092621e2, 1.0239674e2, 1.0393419e2, 1.8955486e2, 2.0446634e2, 1.0743649e2, 1.0226611e2, 1.0151509e2, 1.0283305e2, 1.0672820e2, 1.0840572e2, 2.4999733e2, 1.8669138e2, 1.0629727e2, 1.2557672e3, 1.1041686e2];
 
 /// Raw RGGB lights made into one pixel per 2x2 cell, their colours resampled
 /// from their photosites' places, and binned no further.
@@ -3105,7 +3290,7 @@ fn a_mosaic_of_differing_night_gradients_reintegrates_level() {
 }
 
 #[rustfmt::skip]
-const MOSAIC_NIGHT_GRADIENTS: &[f64] = &[2.4994639e2, 4.5535889e2, 5.8952295e3, 1.0974185e2, 1.1657433e2, 1.2161280e2, 2.8974487e2, 1.2622636e2, 1.1200473e2, 1.7388257e2, 2.0742751e3, 1.4441678e2, 1.2711516e2, 1.1303487e2, 1.2108554e2, 3.4613190e2, 2.7370865e2, 1.2675789e2, 1.1130523e2, 1.2061230e2, 1.2572331e2, 1.2707021e2, 1.4993584e2, 6.3018176e2, 1.3953711e2, 1.4100406e2, 4.0761230e2, 2.2946039e2];
+const MOSAIC_NIGHT_GRADIENTS: &[f64] = &[2.5020991e2, 4.5665152e2, 5.8952295e3, 1.0974185e2, 1.1657433e2, 1.2162744e2, 2.8974487e2, 1.2622636e2, 1.1200473e2, 1.7388257e2, 2.0929133e3, 1.4441678e2, 1.2711516e2, 1.1303487e2, 1.2108554e2, 3.4780777e2, 2.7370865e2, 1.2675789e2, 1.1130523e2, 1.2061230e2, 1.2566246e2, 1.2707021e2, 1.4993584e2, 6.3018176e2, 1.3953711e2, 1.4100346e2, 4.0761230e2, 2.2946039e2];
 
 /// Two interleaved mosaic panels whose every exposure has its own sky
 /// gradient, as light pollution moves through a night. The live pass must

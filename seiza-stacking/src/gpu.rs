@@ -914,6 +914,7 @@ impl Gpu {
                 storage(5, false),
                 storage(6, false),
                 storage(7, false),
+                storage(8, true),
             ],
         });
         let bands_pipeline_layout =
@@ -2573,6 +2574,11 @@ struct BandParams {
     minimum_sigma: f32,
     clipped_correction: f32,
     precision: f32,
+    width: u32,
+    columns: u32,
+    rows: u32,
+    cell: u32,
+    top: u32,
 }
 
 /// One band's outputs, as `batch::Outputs` holds them.
@@ -2591,6 +2597,7 @@ pub(crate) struct BandSession {
     gpu: &'static Gpu,
     channels: usize,
     weight_channels: usize,
+    feather_grid: [u32; 4],
     weighted: bool,
     band_capacity: usize,
     frame_count: usize,
@@ -2598,7 +2605,8 @@ pub(crate) struct BandSession {
     /// A single reusable upload on a discrete GPU, packed frame by frame.
     upload: Option<wgpu::Buffer>,
     /// Each frame's weight and its reciprocal per weight channel, frame
-    /// after frame; the GPU holds those of the frames a band reaches.
+    /// after frame, followed by its panel index when feathering. A band
+    /// uploads the rows of the frames it reaches.
     weight_rows: Vec<[f32; 2]>,
     weights: wgpu::Buffer,
     params: wgpu::Buffer,
@@ -2667,6 +2675,7 @@ impl BandSession {
         channels: usize,
         band_samples: usize,
         weights: Option<(&[f32], usize)>,
+        feather: Option<&crate::batch::Feather>,
         tables: BandTables,
         options: &GpuOptions,
     ) -> Option<Self> {
@@ -2692,6 +2701,25 @@ impl BandSession {
                 weight_channels,
             ),
             None => (vec![[1.0_f32, 1.0]; frame_count], 1),
+        };
+        let feather_grid = feather.map_or([0; 4], |f| {
+            [
+                f.width as u32,
+                f.columns as u32,
+                f.rows as u32,
+                f.cell as u32,
+            ]
+        });
+        // Store panel IDs alongside each packed band's statistical weight rows.
+        let weight_rows = if let Some(grid) = feather {
+            let mut packed = Vec::with_capacity(weight_rows.len() + frame_count);
+            for (row, &panel) in weight_rows.chunks_exact(weight_channels).zip(&grid.panels) {
+                packed.extend_from_slice(row);
+                packed.push([panel as f32, 0.0]);
+            }
+            packed
+        } else {
+            weight_rows
         };
         let init = |label: &str, contents: &[u8], usage: wgpu::BufferUsages| {
             wgpu::util::DeviceExt::create_buffer_init(
@@ -2721,6 +2749,11 @@ impl BandSession {
                 wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
             )
         });
+        let map = init(
+            "band-feather",
+            bytemuck::cast_slice(feather.map_or(&[1.0][..], |f| &f.maps)),
+            storage,
+        );
         let thresholds = init(
             "band-thresholds",
             bytemuck::cast_slice(&tables.thresholds),
@@ -2785,6 +2818,7 @@ impl BandSession {
                 (5, &moments),
                 (6, &tallies),
                 (7, &counts),
+                (8, &map),
             ]
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
                 binding,
@@ -2795,6 +2829,7 @@ impl BandSession {
             gpu,
             channels,
             weight_channels,
+            feather_grid,
             weighted,
             band_capacity: band_samples,
             frame_count,
@@ -2826,7 +2861,7 @@ impl BandSession {
         samples: usize,
         reaching: Vec<usize>,
     ) -> Result<(), BandStageError> {
-        self.submit_with(samples, reaching.clone(), |range| {
+        self.submit_with(top, samples, reaching.clone(), |range| {
             let bytes = samples * 4;
             // Pairs keep view offsets aligned to eight bytes even when a
             // frame has an odd number of f32 samples. Each view is created
@@ -2856,6 +2891,7 @@ impl BandSession {
 
     fn submit_with(
         &mut self,
+        top: usize,
         samples: usize,
         reaching: Vec<usize>,
         fill: impl FnOnce(wgpu::BufferSlice<'_>) -> Result<(), BandStageError>,
@@ -2895,10 +2931,11 @@ impl BandSession {
         trace.mark("unmap upload");
         copied?;
         // The kernel numbers frames as the band reaches them.
+        let stride = self.weight_rows.len() / self.frame_count;
         let weights: Vec<[f32; 2]> = reaching
             .iter()
             .flat_map(|&index| {
-                self.weight_rows[index * self.weight_channels..(index + 1) * self.weight_channels]
+                self.weight_rows[index * stride..(index + 1) * stride]
                     .iter()
                     .copied()
             })
@@ -2914,6 +2951,11 @@ impl BandSession {
             minimum_sigma: self.precision.minimum_sigma,
             clipped_correction: self.precision.clipped_correction,
             precision: self.precision.precision,
+            width: self.feather_grid[0],
+            columns: self.feather_grid[1],
+            rows: self.feather_grid[2],
+            cell: self.feather_grid[3],
+            top: top as u32,
         };
         gpu.queue
             .write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
@@ -4074,14 +4116,29 @@ mod tests {
             return;
         };
         eprintln!("comparing band integration on {adapter}");
-        for (width, height, channels, depth, weighted) in [
-            (400, 300, 3, 12, false),
-            (400, 300, 3, 12, true),
-            (300, 500, 1, 25, true),
+        for (width, height, channels, depth, weighted, mosaic) in [
+            (400, 300, 3, 12, false, false),
+            (400, 300, 3, 12, true, false),
+            (300, 500, 1, 25, true, false),
+            (400, 300, 3, 12, true, true),
+            (400, 300, 1, 12, false, true),
         ] {
             let what = format!("{width}x{height}x{channels}, {depth} frames, weighted {weighted}");
-            let frames = crate::batch::tests::synthetic_frames(width, height, channels, depth, 7);
+            let mut frames =
+                crate::batch::tests::synthetic_frames(width, height, channels, depth, 7);
+            if mosaic {
+                for (i, frame) in frames.iter_mut().enumerate() {
+                    let rim = (height / 2 + i % 3 * 8) * width * channels;
+                    if i < depth / 2 {
+                        frame.data[rim..].fill(f32::NAN);
+                    } else {
+                        frame.data[..rim / 2].fill(f32::NAN);
+                    }
+                }
+            }
             let options = crate::BatchStackOptions {
+                mosaic_panels: mosaic
+                    .then(|| (0..depth).map(|i| u32::from(i >= depth / 2)).collect()),
                 frame_weights: weighted
                     .then(|| crate::batch::tests::pattern_weights(depth, channels)),
                 scratch_directory: Some(tempfile::tempdir().unwrap().keep()),
@@ -4113,6 +4170,27 @@ mod tests {
             )
             .unwrap();
             crate::batch::tests::assert_same_result(&banded, &[], &gpu, &[]);
+            if mosaic {
+                let cpu_mass = cpu.snapshot.weight_sum.as_ref().unwrap();
+                let gpu_mass = gpu.snapshot.weight_sum.as_ref().unwrap();
+                for (at, (a, b)) in cpu_mass.iter().zip(gpu_mass).enumerate() {
+                    if cpu.snapshot.coverage[at] == gpu.snapshot.coverage[at]
+                        && cpu.snapshot.rejected_samples[at] == 0
+                        && gpu.snapshot.rejected_samples[at] == 0
+                    {
+                        assert!(
+                            (a - b).abs() < 1e-4 * a.max(1.0),
+                            "{what} weight at {at}: {a} vs {b}"
+                        );
+                        let v = cpu.snapshot.variance.data[at];
+                        let g = gpu.snapshot.variance.data[at];
+                        assert!(
+                            (v - g).abs() < 0.001 * v.max(1.0),
+                            "{what} variance at {at}: {v} vs {g}"
+                        );
+                    }
+                }
+            }
             let samples = cpu.snapshot.coverage.len();
             let same = (0..samples)
                 .filter(|&at| {
