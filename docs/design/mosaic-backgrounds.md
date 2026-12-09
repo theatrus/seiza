@@ -127,6 +127,18 @@ and blends after monolithic rejection. This works with the CPU and GPU band
 paths and the whole-frame fallback. [Mega Merge Mosaic source at the revision
 reviewed](https://github.com/theatrus/mega-merge-mosaic/blob/9beb27a710aef1e53b93a0a737764b0d93649d2f/crates/mmm-core/src/blend.rs#L795-L906)
 
+## Drizzle
+
+`integrate_and_drizzle_registered_frames_banded` takes `mosaic_panels` as
+the integration does (C: `mosaicPanels`, Python: `mosaic_panels`). Each
+source pixel follows the registered sample its centre falls on: the
+drizzle leaves it out if the integration rejected that sample, and
+otherwise adds that sample's panel correction and scales its weight by
+that sample's blend factor. The drizzle therefore keeps the matched skies
+and tapered seams; at a finer scale the smooth corrections are read at the
+registered pixel each drop came from. The live stack's drizzle still
+refuses an expanded canvas.
+
 ## Cost
 
 Cells are at least 16 pixels wide, increased to keep the longest grid side

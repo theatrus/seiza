@@ -4,7 +4,7 @@ use statrs::distribution::{Continuous, ContinuousCDF, Normal, StudentsT};
 
 mod bands;
 mod mosaic;
-pub(crate) use mosaic::Feather;
+pub(crate) use mosaic::{Corrections, Feather, FrameCorrection};
 #[cfg(test)]
 mod reference;
 
@@ -233,18 +233,76 @@ pub fn integrate_registered_frames_banded(
     mut load: impl FnMut(usize) -> Result<LinearImage>,
     mut progress: impl FnMut(BatchStackPass, usize, usize),
 ) -> Result<BatchStackResult> {
+    integrate_registered_frames_banded_with(frame_count, options, &mut load, &mut progress, false)
+        .map(|banded| banded.result)
+}
+
+/// What [`integrate_registered_frames_banded_with`] integrated.
+pub(crate) struct BandedIntegration {
+    pub(crate) result: BatchStackResult,
+    /// Each frame's sample fates, when they were recorded.
+    pub(crate) fates: Option<Vec<PackedFates>>,
+    /// The bands the frames were read in, or `None` when they were
+    /// integrated whole.
+    pub(crate) bands: Option<usize>,
+    /// How the frames' panel backgrounds were matched and blended, when
+    /// [`BatchStackOptions::mosaic_panels`] names panels.
+    pub(crate) corrections: Option<Corrections>,
+}
+
+/// [`integrate_registered_frames_banded`], also recording each frame's
+/// sample fates for a drizzle when `drizzle` is set. Banded progress is then
+/// spread over the bands and as many units again as there are frames, which
+/// the drizzle reports as it takes each frame.
+pub(crate) fn integrate_registered_frames_banded_with(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    load: &mut dyn FnMut(usize) -> Result<LinearImage>,
+    progress: &mut dyn FnMut(BatchStackPass, usize, usize),
+    drizzle: bool,
+) -> Result<BandedIntegration> {
     validate_options(frame_count, options)?;
     let whole = |load: &mut dyn FnMut(usize) -> Result<LinearImage>,
                  progress: &mut dyn FnMut(BatchStackPass, usize, usize)| {
-        integrate_registered_frames(frame_count, options, |pass, index| {
-            progress(pass, index, frame_count);
-            load(index)
+        let mut fates = drizzle.then(|| vec![None; frame_count]);
+        let mut observe = |index: usize, frame: PackedFates| {
+            if let Some(fates) = fates.as_mut() {
+                fates[index] = Some(frame);
+            }
+            Ok(())
+        };
+        let (result, corrections) = integrate_registered_frames_corrected(
+            frame_count,
+            options,
+            |pass, index| {
+                progress(pass, index, frame_count);
+                load(index)
+            },
+            drizzle.then_some(&mut observe as _),
+        )?;
+        let fates = fates
+            .map(|fates| {
+                fates
+                    .into_iter()
+                    .map(|frame| {
+                        frame.ok_or_else(|| {
+                            Error::Stack("a frame's rejections were never recorded".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        Ok(BandedIntegration {
+            result,
+            fates,
+            bands: None,
+            corrections,
         })
     };
     let Some(mut frames) =
         crate::replay::LoadedFrames::new(options.scratch_directory.as_deref(), frame_count)?
     else {
-        return whole(&mut load, &mut progress);
+        return whole(load, progress);
     };
     let mut shape = None;
     let mut mosaic = None;
@@ -263,7 +321,7 @@ pub fn integrate_registered_frames_banded(
         }
         if !frames.keep(index, &image)? {
             drop((image, frames));
-            return whole(&mut load, &mut progress);
+            return whole(load, progress);
         }
     }
     let shape = shape.expect("a batch has at least one frame");
@@ -272,22 +330,32 @@ pub fn integrate_registered_frames_banded(
         source: &frames,
         corrections: corrections.as_ref(),
     };
+    let drizzle_units = if drizzle { frame_count } else { 0 };
     let mut reported = 0;
-    let (result, _) = integrate_bands(
+    let mut counted = 0;
+    let (result, fates) = integrate_bands(
         shape,
         frame_count,
         options,
         &source,
-        false,
+        drizzle,
         &mut |band, bands| {
-            let until = ((band + 1) * frame_count).div_ceil(bands).min(frame_count);
+            counted = bands;
+            let until = ((band + 1) * frame_count)
+                .div_ceil(bands + drizzle_units)
+                .min(frame_count);
             while reported < until {
                 progress(BatchStackPass::Integrate, reported, frame_count);
                 reported += 1;
             }
         },
     )?;
-    Ok(result)
+    Ok(BandedIntegration {
+        result,
+        fates,
+        bands: Some(counted),
+        corrections,
+    })
 }
 
 /// [`integrate_bands`], first matching the backgrounds of the panels
@@ -419,9 +487,22 @@ const CHUNK_PIXELS: usize = 1024;
 pub(crate) fn integrate_registered_frames_observed(
     frame_count: usize,
     options: &BatchStackOptions,
-    mut load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
+    load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
     observe: Option<RejectionObserver<'_>>,
 ) -> Result<BatchStackResult> {
+    integrate_registered_frames_corrected(frame_count, options, load, observe)
+        .map(|(result, _)| result)
+}
+
+/// [`integrate_registered_frames_observed`], also returning the corrections
+/// that matched the backgrounds of the panels
+/// [`BatchStackOptions::mosaic_panels`] names, when it names any.
+pub(crate) fn integrate_registered_frames_corrected(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    mut load: impl FnMut(BatchStackPass, usize) -> Result<LinearImage>,
+    observe: Option<RejectionObserver<'_>>,
+) -> Result<(BatchStackResult, Option<Corrections>)> {
     validate_options(frame_count, options)?;
     if let Some(panels) = &options.mosaic_panels {
         let mut samples = None;
@@ -442,7 +523,7 @@ pub(crate) fn integrate_registered_frames_observed(
             mosaic_panels: None,
             ..options.clone()
         };
-        return integrate_registered_frames_plain(
+        let result = integrate_registered_frames_plain(
             frame_count,
             &plain_options,
             corrections.feather.as_ref(),
@@ -453,9 +534,11 @@ pub(crate) fn integrate_registered_frames_observed(
                 Ok(image)
             },
             observe,
-        );
+        )?;
+        return Ok((result, Some(corrections)));
     }
     integrate_registered_frames_plain(frame_count, options, None, load, observe)
+        .map(|result| (result, None))
 }
 
 fn integrate_registered_frames_plain(

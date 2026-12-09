@@ -1646,6 +1646,16 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("STACKING_OUTPUT_VERSION", seiza_stacking::OUTPUT_VERSION)?;
     m.add("COMPOSE_OUTPUT_VERSION", seiza_compose::OUTPUT_VERSION)?;
     m.add("STRETCH_OUTPUT_VERSION", seiza_stretch::OUTPUT_VERSION)?;
+    // A drizzle's limits and its automatic drop sizes.
+    m.add("DRIZZLE_MAX_SCALE", seiza_stacking::MAX_DRIZZLE_SCALE)?;
+    m.add(
+        "DRIZZLE_MONOCHROME_DROP_SHRINK",
+        seiza_stacking::MONOCHROME_DROP_SHRINK,
+    )?;
+    m.add(
+        "DRIZZLE_BAYER_DROP_SHRINK",
+        seiza_stacking::BAYER_DROP_SHRINK,
+    )?;
     // The map external tools see; what a cache of their results keys on.
     m.add(
         "EXTERNAL_EXCHANGE_VERSION",

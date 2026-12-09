@@ -1570,6 +1570,21 @@ for frame in frames:
     print(frame.path, frame.finite_samples, frame.integrated_samples)
 ```
 
+To drizzle those frames too, give each one's calibrated source, neither
+debayered nor resampled, and its mapping, as a pushed frame's
+`FrameDisposition.mapping` gives it, to
+`integrate_and_drizzle_registered_frames`. After the integration each source
+is read once more and dropped onto a grid `scale` times finer, leaving out the
+pixels the integration rejected; Bayer sources drop each photosite into its
+own colour:
+
+```python
+stack, drizzled, frames = seiza.integrate_and_drizzle_registered_frames(
+    registered_paths, source_paths, mappings, scale=2
+)
+drizzled.write_fits("drizzled.fits")             # WCS on the finer grid
+```
+
 
 For expanded-canvas replay, open the stack with
 `StackOptions(match_mosaic_backgrounds=True)` to match panel backgrounds.

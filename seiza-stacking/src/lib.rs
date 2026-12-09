@@ -119,7 +119,10 @@ pub use continuum::{
 };
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
 pub use defects::{DefectDetectionOptions, DefectMap, detect_defects, detect_session_defects};
-pub use drizzle::{DrizzleOptions, DrizzleResult};
+pub use drizzle::{
+    BAYER_DROP_SHRINK, DrizzleOptions, DrizzleResult, DrizzleSource, MAX_DRIZZLE_SCALE,
+    MONOCHROME_DROP_SHRINK, integrate_and_drizzle_registered_frames_banded,
+};
 pub use emission::{
     EmissionBlendLine, EmissionBlendOptions, EmissionNegativePolicy, add_rgb_contribution,
     blend_display_structure, blend_emission_rgb, reduce_green_excess,

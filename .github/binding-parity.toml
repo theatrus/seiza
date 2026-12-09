@@ -847,6 +847,7 @@ seiza_stack_choose_reference_json = "choose_reference"
 seiza_stack_select_frames_json = "select_frames"
 seiza_stack_detect_defects_json = "detect_defects"
 seiza_stack_integrate_registered_json = "integrate_registered_frames"
+seiza_stack_integrate_and_drizzle_registered_json = "integrate_and_drizzle_registered_frames"
 
 # distributed stacking: the C ABI's one-call workflows over the native types
 # Python binds

@@ -33,6 +33,12 @@ STRETCH_OUTPUT_VERSION: str
 """The ``seiza-stretch`` crate version, not the Seiza release, whose stretch
 output this build reproduces. Key cached stretched images on it; it moves only
 when that output changes."""
+DRIZZLE_MAX_SCALE: int
+"""The largest drizzle ``scale`` the drizzle calls accept."""
+DRIZZLE_MONOCHROME_DROP_SHRINK: float
+"""The drop size a drizzle gives a monochrome frame without ``drop_shrink``."""
+DRIZZLE_BAYER_DROP_SHRINK: float
+"""The drop size a drizzle gives a Bayer frame without ``drop_shrink``."""
 EXTERNAL_EXCHANGE_VERSION: int
 """The version of the map that puts an image on the 0 to 1 external tools work
 on and takes their result back (``rc_astro_process_image``,
@@ -2506,6 +2512,22 @@ def integrate_registered_frames(
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
 ) -> tuple[StackSnapshot, list[IntegratedFrame]]: ...
+def integrate_and_drizzle_registered_frames(
+    images: Sequence[str | Path],
+    sources: Sequence[str | Path],
+    mappings: Sequence[dict[str, Any]],
+    *,
+    scale: int = 1,
+    drop_shrink: float | None = None,
+    sigma_low: float = 3.0,
+    sigma_high: float = 3.0,
+    minimum_sigma: float | None = None,
+    frame_weights: Sequence[Sequence[float]] | None = None,
+    mosaic_panels: Sequence[int] | None = None,
+    scratch_directory: str | Path | None = None,
+    cancel: Callable[[], bool] | None = None,
+    gpu: GpuOptions | None = None,
+) -> tuple[StackSnapshot, DrizzleResult, list[IntegratedFrame]]: ...
 def frame_noise(image: npt.NDArray[np.float32]) -> list[float] | None: ...
 def noise_at_scale(
     image: npt.NDArray[np.float32], block: int

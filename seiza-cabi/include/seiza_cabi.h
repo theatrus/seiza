@@ -119,6 +119,23 @@
 #define SEIZA_SNR_MAX_CHANNELS 3
 
 /*
+ The largest drizzle `scale` a request accepts.
+ */
+#define SEIZA_DRIZZLE_MAX_SCALE 4
+
+/*
+ The drop size a drizzle gives a monochrome frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_MONOCHROME_DROP_SHRINK 0.9
+
+/*
+ The drop size a drizzle gives a Bayer frame when the request has no
+ `dropShrink`.
+ */
+#define SEIZA_DRIZZLE_BAYER_DROP_SHRINK 1.0
+
+/*
  Which numeric fields of a [`SeizaFrameSignature`] were actually recorded.
 
  A cleared bit means "not recorded", which is not the same as zero: a camera
@@ -4613,6 +4630,50 @@ SeizaStackSnapshot *seiza_stack_integrate_registered_json(const char *request_js
                                                           void *context,
                                                           char **report_out,
                                                           char **error_out);
+
+/*
+ [`seiza_stack_integrate_registered_json`], also drizzling every input
+ onto a grid `scale` (1 to 4) times finer than the inputs', as
+ [`seiza_live_stacker_reintegrate_drizzled`] does for a live stack: for a
+ host that registers and calibrates frames itself.
+
+ `request_json` holds what [`seiza_stack_integrate_registered_json`]
+ takes and, for each input, in the same order, `sources`, the path of the same frame
+ calibrated but neither debayered nor resampled, and `mappings`, the
+ mapping from that source onto the inputs' grid, with the normalization
+ the input was given, in the core's versioned form (a pushed frame's
+ `diagnostics.mapping`, or [`seiza_live_stacker_reference_mapping_json`]
+ for the reference). Optional `scale` is
+ 1 by default, and optional `dropShrink`, each drop's side in source
+ pixels, defaults to 0.9 for monochrome and 1.0 for Bayer sources. After
+ the integration each source is read once more and its pixels, shrunk to
+ drops, carried through its mapping and spread over the output pixels they
+ overlap. A pixel whose registered sample the integration rejected is
+ left out, and each is normalized and weighted as its sample was. A Bayer
+ source drops each photosite into its own colour. With `mosaicPanels`
+ each pixel also takes the background correction and seam blending its
+ registered sample took.
+
+ Returns the drizzled result, and stores the integration in
+ `*snapshot_out` when that is non-null; free each with its own `_free`
+ function. `report_out`, `cancel`, `progress` and `context` work as for
+ [`seiza_stack_integrate_registered_json`]; pass 2's input indices are
+ spread over the bands and the drizzle. The drizzle adds about eight
+ bytes per output sample to the integration's memory, and a quarter of a
+ byte per sample per input for the rejections it follows. On failure the
+ result, snapshot and report are null and `error_out` says why.
+
+ # Safety
+ As for [`seiza_stack_integrate_registered_json`]. When non-null,
+ `snapshot_out` must point to writable storage for one pointer.
+ */
+SeizaDrizzleResult *seiza_stack_integrate_and_drizzle_registered_json(const char *request_json,
+                                                                      const SeizaCancelSignal *cancel,
+                                                                      SeizaStackReintegrateProgressCallback progress,
+                                                                      void *context,
+                                                                      SeizaStackSnapshot **snapshot_out,
+                                                                      char **report_out,
+                                                                      char **error_out);
 
 /*
  Choose one background surface for the channels of one image that were

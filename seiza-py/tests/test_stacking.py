@@ -1933,6 +1933,84 @@ def test_a_master_reports_the_inputs_it_set_aside(tmp_path):
     assert "optical" in result.skipped_inputs[0][1]
 
 
+def test_registered_frames_drizzle_from_their_sources(tmp_path):
+    size = 24
+    shifts = [(0, 0), (1, 2), (-2, 1), (2, -1), (-1, -2)]
+    yy, xx = np.mgrid[0:size, 0:size]
+    images, sources, mappings = [], [], []
+    for index, (dx, dy) in enumerate(shifts):
+        source = (100.0 + np.sin((xx + dx) * 0.5) + np.cos((yy + dy) * 0.3)).astype(
+            np.float32
+        )
+        if index == 3:
+            # A trail that lands on the reference's row 5.
+            source[5 - dy, :] = 5000.0
+        registered = np.full((size, size), np.nan, dtype=np.float32)
+        # The source's pixel (x, y) lands on the reference's (x + dx, y + dy).
+        rows = slice(max(dy, 0), size + min(dy, 0))
+        columns = slice(max(dx, 0), size + min(dx, 0))
+        registered[rows, columns] = source[
+            max(-dy, 0) : size - max(dy, 0), max(-dx, 0) : size - max(dx, 0)
+        ]
+        images.append(tmp_path / f"registered-{index}.fits")
+        sources.append(tmp_path / f"source-{index}.fits")
+        fits.writeto(images[-1], registered)
+        fits.writeto(sources[-1], source)
+        mappings.append(
+            {
+                "schema_version": 1,
+                "reference_width": size,
+                "reference_height": size,
+                "transform": {
+                    "scale": 1.0,
+                    "rotation_radians": 0.0,
+                    "translation_x": float(dx),
+                    "translation_y": float(dy),
+                },
+                "normalization": {
+                    "schema_version": 1,
+                    "width": size,
+                    "height": size,
+                    "channels": 1,
+                    "tile_size": size,
+                    "columns": 1,
+                    "rows": 1,
+                    "gains": [1.0],
+                    "offsets": [0.0],
+                },
+            }
+        )
+
+    stack, drizzled, frames = seiza.integrate_and_drizzle_registered_frames(
+        images, sources, mappings, scale=2
+    )
+    alone, _ = seiza.integrate_registered_frames(images)
+    assert np.array_equal(stack.image, alone.image, equal_nan=True)
+    assert drizzled.scale == 2
+    assert drizzled.image.shape == (2 * size, 2 * size)
+    assert drizzled.accepted_frames == 5
+    assert [frame.path for frame in frames] == images
+    # The trail across the fourth frame is rejected in the drizzle too:
+    # reference row 5 is output rows 10 and 11.
+    assert np.nanmax(drizzled.image[10:12, 8:40]) < 110.0
+
+    # A drizzle takes the mosaic's panels as the integration does.
+    panels = [0, 0, 0, 1, 1]
+    stack, drizzled, _ = seiza.integrate_and_drizzle_registered_frames(
+        images, sources, mappings, mosaic_panels=panels
+    )
+    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels)
+    assert np.array_equal(stack.image, alone.image, equal_nan=True)
+    assert drizzled.image.shape == (size, size)
+
+    with pytest.raises(ValueError, match="sources and mappings"):
+        seiza.integrate_and_drizzle_registered_frames(images, sources[:4], mappings)
+    with pytest.raises(ValueError, match="drizzle scale"):
+        seiza.integrate_and_drizzle_registered_frames(
+            images, sources, mappings, scale=5
+        )
+
+
 def test_registered_frames_integrate_with_leave_one_out_rejection(tmp_path):
     rng = np.random.default_rng(7)
     paths = []

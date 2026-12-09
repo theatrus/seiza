@@ -129,7 +129,7 @@ impl Feather {
         }
     }
 
-    fn factor(&self, frame: usize, sample: usize) -> f32 {
+    pub(super) fn factor(&self, frame: usize, sample: usize) -> f32 {
         let p = sample / self.channels;
         let grid = |v: usize, n: usize| {
             ((v as f32 + 0.5) / self.cell as f32 - 0.5).clamp(0.0, (n - 1) as f32)

@@ -14,24 +14,39 @@
 //! pixel whose registered sample the integration rejected is left out, and
 //! each pixel is normalized with its frame's map at the registered position.
 
-use crate::batch::{PackedFates, SampleFate};
+use crate::batch::{
+    BatchStackOptions, BatchStackPass, BatchStackResult, FrameCorrection, PackedFates, SampleFate,
+};
 use crate::image::BayerLayout;
 use crate::normalization::CoefficientSampler;
 use crate::registration::PolynomialWarp;
 use crate::{Error, LinearImage, NormalizationMap, RegisteredFrameMapping, Result};
 use rayon::prelude::*;
 
+/// The largest [`DrizzleOptions::scale`].
+pub const MAX_DRIZZLE_SCALE: u32 = 4;
+
+/// The drop size [`DrizzleOptions::drop_shrink`] `None` gives a monochrome
+/// frame: WBPP's.
+pub const MONOCHROME_DROP_SHRINK: f32 = 0.9;
+
+/// The drop size [`DrizzleOptions::drop_shrink`] `None` gives a Bayer
+/// frame: WBPP's. Its photosites of one colour already leave gaps between
+/// them, so its drops are not shrunk.
+pub const BAYER_DROP_SHRINK: f32 = 1.0;
+
 /// Drizzle output scale and drop size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrizzleOptions {
     /// Output pixels per reference pixel along each axis: 1 keeps the
-    /// reference grid, 2 doubles its resolution. At most 4.
+    /// reference grid, 2 doubles its resolution. At most
+    /// [`MAX_DRIZZLE_SCALE`].
     pub scale: u32,
     /// Drop side as a fraction of a source pixel, in `(0, 1]`. Smaller drops
     /// keep more resolution and need more frames, with more dithering, to
-    /// cover every output pixel. `None` uses WBPP's defaults: 0.9 for a
-    /// monochrome frame and 1.0 for a Bayer frame, whose photosites of one
-    /// colour already leave gaps between them.
+    /// cover every output pixel. `None` uses WBPP's defaults:
+    /// [`MONOCHROME_DROP_SHRINK`] for a monochrome frame and
+    /// [`BAYER_DROP_SHRINK`] for a Bayer frame.
     pub drop_shrink: Option<f32>,
 }
 
@@ -48,8 +63,10 @@ impl Default for DrizzleOptions {
 impl DrizzleOptions {
     /// Check the scale and drop size.
     pub fn validate(&self) -> Result<()> {
-        if !(1..=4).contains(&self.scale) {
-            return Err(Error::Stack("drizzle scale must be 1 to 4".into()));
+        if !(1..=MAX_DRIZZLE_SCALE).contains(&self.scale) {
+            return Err(Error::Stack(format!(
+                "drizzle scale must be 1 to {MAX_DRIZZLE_SCALE}"
+            )));
         }
         if let Some(shrink) = self.drop_shrink
             && !(shrink.is_finite() && shrink > 0.0 && shrink <= 1.0)
@@ -76,6 +93,133 @@ pub struct DrizzleResult {
     pub scale: u32,
     /// What the drizzled frames record of how they were taken.
     pub acquisition: crate::Acquisition,
+}
+
+/// One frame's calibrated source, read for [`integrate_and_drizzle_registered_frames_banded`].
+#[derive(Clone, Debug)]
+pub struct DrizzleSource {
+    /// The calibrated frame before debayering or resampling: one channel
+    /// with `layout` for a Bayer frame, otherwise one channel per output
+    /// channel.
+    pub image: LinearImage,
+    pub layout: Option<BayerLayout>,
+    /// The frame's mapping from its own pixels to the reference grid, with
+    /// the normalization its registered image was given.
+    pub mapping: RegisteredFrameMapping,
+}
+
+/// The most frames drizzled together, each output tile taking them in turn.
+const FRAMES_TOGETHER: usize = 4;
+
+/// [`crate::integrate_registered_frames_banded`], then a drizzle of every
+/// frame onto a grid `drizzle.scale` times the reference's, from the
+/// rejections that integration made.
+///
+/// This is [`crate::LiveStacker::reintegrate_drizzled`] for a caller that
+/// prepares its own registered frames. `load` returns frame `index`
+/// calibrated, registered and normalized, as
+/// [`crate::integrate_registered_frames_banded`] requires; for a Bayer frame
+/// it is the demosaiced image. After the integration, `load_source` returns
+/// the same frame calibrated but neither debayered nor resampled, with the
+/// mapping and normalization its registered image was made with. A source
+/// pixel whose registered sample the integration rejected is left out, and
+/// every pixel is normalized and weighted as its registered sample was,
+/// with [`BatchStackOptions::frame_weights`] when it is set. A Bayer frame
+/// drizzles its photosites, each into its own colour.
+///
+/// The drizzle needs eight bytes per output sample on top of the
+/// integration's memory, and the integration keeps every sample's fate for
+/// it, a quarter of a byte per sample per frame. Up to four sources, within
+/// half of [`BatchStackOptions::band_memory_bytes`], are drizzled together.
+///
+/// When [`BatchStackOptions::mosaic_panels`] names panels, each source pixel
+/// takes the background correction its registered sample took, and its
+/// weight is blended as that sample's was where its panel hands over to a
+/// deeper one, so the drizzle keeps the integration's matched skies and
+/// seams.
+///
+/// `progress` hears what [`crate::integrate_registered_frames_banded`]
+/// reports, with the [`BatchStackPass::Integrate`] frame indices spread over
+/// the bands and the drizzle, which reports each frame as it reads its
+/// source. When the frames were integrated whole, the drizzle reports
+/// [`BatchStackPass::Integrate`] for each frame once more.
+pub fn integrate_and_drizzle_registered_frames_banded(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    drizzle: &DrizzleOptions,
+    mut load: impl FnMut(usize) -> Result<LinearImage>,
+    mut load_source: impl FnMut(usize) -> Result<DrizzleSource>,
+    mut progress: impl FnMut(BatchStackPass, usize, usize),
+) -> Result<(BatchStackResult, DrizzleResult)> {
+    drizzle.validate()?;
+    let banded = crate::batch::integrate_registered_frames_banded_with(
+        frame_count,
+        options,
+        &mut load,
+        &mut progress,
+        true,
+    )?;
+    let mut fates = banded
+        .fates
+        .expect("a drizzle's integration records its fates");
+    let image = &banded.result.snapshot.image;
+    let (width, height, channels) = (image.width, image.height, image.channels);
+    let mut accumulator = DrizzleAccumulator::new(*drizzle, width, height, channels)?;
+    let units = banded.bands.map(|bands| bands + frame_count);
+    let mut reported = 0;
+    let mut report = |index: usize| match (banded.bands, units) {
+        (Some(bands), Some(units)) => {
+            let until = ((bands + index + 1) * frame_count)
+                .div_ceil(units)
+                .min(frame_count);
+            while reported < until {
+                progress(BatchStackPass::Integrate, reported, frame_count);
+                reported += 1;
+            }
+        }
+        _ => progress(BatchStackPass::Integrate, index, frame_count),
+    };
+    let weight = |index: usize| match &options.frame_weights {
+        Some(weights) => weights[index].clone(),
+        None => vec![1.0; channels],
+    };
+    let frame_bytes = width * height * channels * std::mem::size_of::<f32>();
+    let together = FRAMES_TOGETHER.min((options.band_memory_bytes / 2 / frame_bytes.max(1)).max(1));
+    let mut first = 0;
+    while first < frame_count {
+        crate::batch::check_cancelled(options)?;
+        let last = (first + together).min(frame_count);
+        let sources = (first..last)
+            .map(|index| {
+                report(index);
+                load_source(index)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let taken = (first..last)
+            .map(|index| std::mem::take(&mut fates[index]))
+            .collect::<Vec<_>>();
+        let weights = (first..last).map(weight).collect::<Vec<_>>();
+        let frames = (first..last)
+            .zip(&sources)
+            .zip(taken.iter().zip(&weights))
+            .map(|((index, source), (fates, weight))| DrizzleFrame {
+                image: &source.image,
+                layout: source.layout,
+                mapping: &source.mapping,
+                normalization: source.mapping.normalization(),
+                fates,
+                weight,
+                panel: banded
+                    .corrections
+                    .as_ref()
+                    .map(|corrections| corrections.frame(index)),
+            })
+            .collect::<Vec<_>>();
+        accumulator.add_frames(&frames)?;
+        first = last;
+    }
+    crate::batch::check_cancelled(options)?;
+    Ok((banded.result, accumulator.finish()?))
 }
 
 /// Output rows and columns handled together. A tile's source pixels are
@@ -113,6 +257,9 @@ pub(crate) struct DrizzleFrame<'a> {
     pub(crate) fates: &'a PackedFates,
     /// Per-channel frame weight.
     pub(crate) weight: &'a [f32],
+    /// The background matching and seam blending a mosaic's integration
+    /// gave this frame's registered samples, or `None` outside a mosaic.
+    pub(crate) panel: Option<FrameCorrection<'a>>,
 }
 
 impl DrizzleAccumulator {
@@ -180,7 +327,11 @@ impl DrizzleAccumulator {
                 let shrink = self
                     .options
                     .drop_shrink
-                    .unwrap_or(if frame.layout.is_some() { 1.0 } else { 0.9 });
+                    .unwrap_or(if frame.layout.is_some() {
+                        BAYER_DROP_SHRINK
+                    } else {
+                        MONOCHROME_DROP_SHRINK
+                    });
                 Ok((
                     ForwardMap::new(
                         frame.mapping,
@@ -424,19 +575,29 @@ impl BandContext<'_> {
         }
     }
 
-    /// A source pixel's `value` in `channel`, normalized as the integration
-    /// normalized the registered sample at `(x, y)` it falls on, unless it
-    /// is not finite or the integration rejected that sample.
+    /// A source pixel's `value` in `channel`, normalized, background-matched
+    /// and weighted as the integration treated the registered sample at
+    /// `(x, y)` it falls on, unless it is not finite or the integration
+    /// rejected that sample.
     #[inline(always)]
     fn channel_drop(&self, x: usize, y: usize, channel: usize, value: f32) -> Option<ChannelDrop> {
         if !value.is_finite() || self.fate(x, y, channel) == SampleFate::Rejected {
             return None;
         }
         let (gain, offset) = self.normalization.at(x, y, channel);
-        Some(ChannelDrop {
-            channel,
-            value: value.mul_add(gain, offset),
-            frame_weight: self.frame.weight[channel],
+        let value = value.mul_add(gain, offset);
+        let frame_weight = self.frame.weight[channel];
+        Some(match &self.frame.panel {
+            Some(panel) => ChannelDrop {
+                channel,
+                value: panel.background(x, y, channel, value),
+                frame_weight: frame_weight * panel.blend(x, y, channel),
+            },
+            None => ChannelDrop {
+                channel,
+                value,
+                frame_weight,
+            },
         })
     }
 
@@ -954,6 +1115,435 @@ mod reference;
 mod tests {
     use super::*;
 
+    /// Eight 48 by 48 frames of one star field, each shifted by whole
+    /// pixels, with a bright trail across row 20 of the fourth: their
+    /// sources, registered images and mappings.
+    fn shifted_frames() -> Vec<(LinearImage, LinearImage, RegisteredFrameMapping)> {
+        let size = 48;
+        let shifts = [
+            (0, 0),
+            (2, 1),
+            (-1, 3),
+            (3, -2),
+            (-2, -1),
+            (1, 2),
+            (-3, 0),
+            (0, -3),
+        ];
+        let sky = |x: f64, y: f64| {
+            let star = |cx: f64, cy: f64, peak: f64| {
+                peak * (-((x - cx).powi(2) + (y - cy).powi(2)) / 4.0).exp()
+            };
+            1000.0
+                + 5.0 * ((x * 0.7).sin() + (y * 0.4).cos())
+                + star(20.0, 24.0, 800.0)
+                + star(31.0, 14.0, 400.0)
+        };
+        shifts
+            .iter()
+            .enumerate()
+            .map(|(frame, &(dx, dy))| {
+                let mut data = Vec::with_capacity(size * size);
+                for y in 0..size {
+                    for x in 0..size {
+                        // The frame sees the sky moved by (-dx, -dy), so its
+                        // pixel (x, y) is the reference's (x + dx, y + dy).
+                        let mut value = sky((x as i32 + dx) as f64, (y as i32 + dy) as f64);
+                        if frame == 3 && y == 20 {
+                            value += 5000.0;
+                        }
+                        data.push(value as f32);
+                    }
+                }
+                let source = LinearImage::new(size, size, 1, data).unwrap();
+                let mapping = RegisteredFrameMapping::new(
+                    size,
+                    size,
+                    crate::SimilarityTransform {
+                        scale: 1.0,
+                        rotation_radians: 0.0,
+                        translation_x: dx as f64,
+                        translation_y: dy as f64,
+                    },
+                    crate::NormalizationMap::identity(&source),
+                )
+                .unwrap();
+                let registered = mapping
+                    .extract_region(
+                        &source,
+                        crate::ReferenceRegion {
+                            x: 0,
+                            y: 0,
+                            width: size,
+                            height: size,
+                        },
+                    )
+                    .unwrap();
+                (source, registered, mapping)
+            })
+            .collect()
+    }
+
+    fn integrate_and_drizzle(
+        frames: &[(LinearImage, LinearImage, RegisteredFrameMapping)],
+        options: &BatchStackOptions,
+        drizzle: DrizzleOptions,
+    ) -> Result<(BatchStackResult, DrizzleResult)> {
+        integrate_and_drizzle_registered_frames_banded(
+            frames.len(),
+            options,
+            &drizzle,
+            |index| Ok(frames[index].1.clone()),
+            |index| {
+                Ok(DrizzleSource {
+                    image: frames[index].0.clone(),
+                    layout: None,
+                    mapping: frames[index].2.clone(),
+                })
+            },
+            |_, _, _| {},
+        )
+    }
+
+    #[test]
+    fn a_drizzle_of_registered_frames_integrates_them_as_the_batch_does() {
+        let frames = shifted_frames();
+        let options = BatchStackOptions::default();
+        let (integrated, _) =
+            integrate_and_drizzle(&frames, &options, DrizzleOptions::default()).unwrap();
+        let expected = crate::integrate_registered_frames_banded(
+            frames.len(),
+            &options,
+            |index| Ok(frames[index].1.clone()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let bits = |image: &LinearImage| image.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&integrated.snapshot.image),
+            bits(&expected.snapshot.image)
+        );
+    }
+
+    #[test]
+    fn a_unit_scale_drizzle_of_registered_frames_matches_their_integration_without_the_trail() {
+        let frames = shifted_frames();
+        let (integrated, drizzled) = integrate_and_drizzle(
+            &frames,
+            &BatchStackOptions::default(),
+            DrizzleOptions {
+                scale: 1,
+                drop_shrink: Some(1.0),
+            },
+        )
+        .unwrap();
+        let reference = &integrated.snapshot.image;
+        let image = &drizzled.image;
+        assert_eq!(
+            (image.width, image.height),
+            (reference.width, reference.height)
+        );
+        // Whole-pixel shifts put each full drop on one output pixel, where
+        // its registered sample was integrated.
+        for y in 4..44 {
+            for x in 4..44 {
+                let at = y * 48 + x;
+                assert!(
+                    (image.data[at] - reference.data[at]).abs() < 0.05,
+                    "({x}, {y}): {} vs {}",
+                    image.data[at],
+                    reference.data[at]
+                );
+            }
+        }
+        // The fourth frame, shifted by (3, -2), laid its trail on reference
+        // row 18. Averaged in, it would raise the row by 625.
+        for x in 4..44 {
+            let truth = 1000.0
+                + 5.0 * ((x as f64 * 0.7).sin() + (18.0_f64 * 0.4).cos())
+                + 800.0 * (-((x as f64 - 20.0).powi(2) + 36.0) / 4.0).exp()
+                + 400.0 * (-((x as f64 - 31.0).powi(2) + 16.0) / 4.0).exp();
+            let value = f64::from(image.data[18 * 48 + x]);
+            assert!((value - truth).abs() < 2.0, "({x}, 18): {value} vs {truth}");
+        }
+    }
+
+    #[test]
+    fn a_double_scale_drizzle_of_registered_frames_keeps_surface_brightness() {
+        let frames = shifted_frames();
+        let (integrated, drizzled) = integrate_and_drizzle(
+            &frames,
+            &BatchStackOptions::default(),
+            DrizzleOptions {
+                scale: 2,
+                drop_shrink: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(drizzled.scale, 2);
+        assert_eq!((drizzled.image.width, drizzled.image.height), (96, 96));
+        let mean = |image: &LinearImage, from: usize, to: usize| {
+            let values = (from..to)
+                .flat_map(|y| (from..to).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(image.data[y * image.width + x]))
+                .collect::<Vec<_>>();
+            values.iter().sum::<f64>() / values.len() as f64
+        };
+        let integrated = mean(&integrated.snapshot.image, 6, 42);
+        let drizzled = mean(&drizzled.image, 12, 84);
+        assert!(
+            (drizzled / integrated - 1.0).abs() < 0.002,
+            "{drizzled} vs {integrated}"
+        );
+    }
+
+    /// Two panels of four 80 by 64 frames each on a 128 by 64 canvas,
+    /// overlapping in columns 48 to 79, with their panel IDs. Panel 1's
+    /// night was brighter, by 40 ADU plus 0.3 a row. Two of panel 0's
+    /// frames lie 8 pixels further left, so panel 0 has half its depth in
+    /// columns 72 to 79, where panel 1 has all of its own.
+    fn mosaic_frames() -> (
+        Vec<(LinearImage, LinearImage, RegisteredFrameMapping)>,
+        Vec<u32>,
+    ) {
+        let (width, height, columns) = (128, 64, 80);
+        let sky = |x: f64, y: f64| {
+            let star = |cx: f64, cy: f64, peak: f64| {
+                peak * (-((x - cx).powi(2) + (y - cy).powi(2)) / 4.0).exp()
+            };
+            1000.0
+                + 5.0 * ((x * 0.2).sin() + (y * 0.15).cos())
+                + star(20.0, 40.0, 600.0)
+                + star(60.0, 30.0, 800.0)
+                + star(100.0, 20.0, 500.0)
+        };
+        let shifts = [
+            (0, (0, 0)),
+            (0, (1, 1)),
+            (0, (-8, -1)),
+            (0, (-7, 2)),
+            (1, (48, 0)),
+            (1, (49, -1)),
+            (1, (47, 1)),
+            (1, (50, 2)),
+        ];
+        let canvas = LinearImage::new(width, height, 1, vec![0.0; width * height]).unwrap();
+        let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+        let frames = shifts
+            .iter()
+            .map(|&(panel, (dx, dy))| {
+                let mut data = Vec::with_capacity(columns * height);
+                for y in 0..height {
+                    for x in 0..columns {
+                        let (rx, ry) = ((x as i32 + dx) as f64, (y as i32 + dy) as f64);
+                        let night = if panel == 1 { 40.0 + 0.3 * ry } else { 0.0 };
+                        data.push((sky(rx, ry) + night + 4.0 * (noise.next() - 0.5)) as f32);
+                    }
+                }
+                let source = LinearImage::new(columns, height, 1, data).unwrap();
+                let mapping = RegisteredFrameMapping::new(
+                    width,
+                    height,
+                    crate::SimilarityTransform {
+                        scale: 1.0,
+                        rotation_radians: 0.0,
+                        translation_x: dx as f64,
+                        translation_y: dy as f64,
+                    },
+                    crate::NormalizationMap::identity(&canvas),
+                )
+                .unwrap();
+                let registered = mapping
+                    .extract_region(
+                        &source,
+                        crate::ReferenceRegion {
+                            x: 0,
+                            y: 0,
+                            width,
+                            height,
+                        },
+                    )
+                    .unwrap();
+                (source, registered, mapping)
+            })
+            .collect();
+        (frames, shifts.iter().map(|&(panel, _)| panel).collect())
+    }
+
+    /// The mean of `image` minus `other` over columns `from..to` and rows
+    /// 4 to 59, where both are finite.
+    fn mean_difference(image: &LinearImage, other: &LinearImage, from: usize, to: usize) -> f64 {
+        let differences = (4..60)
+            .flat_map(|y| (from..to).map(move |x| y * image.width + x))
+            .map(|at| f64::from(image.data[at]) - f64::from(other.data[at]))
+            .filter(|difference| difference.is_finite())
+            .collect::<Vec<_>>();
+        differences.iter().sum::<f64>() / differences.len() as f64
+    }
+
+    #[test]
+    fn a_unit_scale_drizzle_of_a_mosaic_keeps_its_matched_backgrounds_and_seams() {
+        let (frames, panels) = mosaic_frames();
+        let options = BatchStackOptions {
+            mosaic_panels: Some(panels),
+            ..BatchStackOptions::default()
+        };
+        let whole_drops = DrizzleOptions {
+            scale: 1,
+            drop_shrink: Some(1.0),
+        };
+        let (integrated, drizzled) = integrate_and_drizzle(&frames, &options, whole_drops).unwrap();
+        let reference = &integrated.snapshot.image;
+        let image = &drizzled.image;
+        // Whole-pixel shifts put each full drop on the registered sample it
+        // came from, so the drizzle averages what the integration averaged,
+        // corrected and weighted alike, through the overlap and its seams.
+        for y in 4..60 {
+            for x in 4..124 {
+                let at = y * 128 + x;
+                let (value, expected) = (image.data[at], reference.data[at]);
+                assert!(
+                    (value - expected).abs() < 0.05,
+                    "({x}, {y}): {value} vs {expected}"
+                );
+            }
+        }
+        // Drizzled without the panels' corrections, panel 1's sky stays
+        // apart from panel 0's.
+        let (_, unmatched) =
+            integrate_and_drizzle(&frames, &BatchStackOptions::default(), whole_drops).unwrap();
+        let step = mean_difference(&unmatched.image, reference, 84, 124)
+            - mean_difference(&unmatched.image, reference, 4, 44);
+        assert!(step > 20.0, "{step}");
+    }
+
+    #[test]
+    fn a_double_scale_drizzle_of_a_mosaic_keeps_surface_brightness() {
+        let (frames, panels) = mosaic_frames();
+        let options = BatchStackOptions {
+            mosaic_panels: Some(panels),
+            ..BatchStackOptions::default()
+        };
+        let (integrated, drizzled) = integrate_and_drizzle(
+            &frames,
+            &options,
+            DrizzleOptions {
+                scale: 2,
+                drop_shrink: None,
+            },
+        )
+        .unwrap();
+        // Each reference pixel is the mean of the four output pixels on it.
+        let reference = &integrated.snapshot.image;
+        let binned = LinearImage::new(
+            128,
+            64,
+            1,
+            (0..64_usize)
+                .flat_map(|y| (0..128_usize).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let at =
+                        |dx: usize, dy: usize| drizzled.image.data[(2 * y + dy) * 256 + 2 * x + dx];
+                    (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0
+                })
+                .collect(),
+        )
+        .unwrap();
+        for (from, to) in [(4, 44), (48, 80), (84, 124)] {
+            let difference = mean_difference(&binned, reference, from, to);
+            assert!(difference.abs() < 0.5, "columns {from}..{to}: {difference}");
+        }
+    }
+
+    #[test]
+    fn a_drizzle_of_a_mosaic_read_whole_matches_one_read_in_bands() {
+        let (frames, panels) = mosaic_frames();
+        let options = BatchStackOptions {
+            mosaic_panels: Some(panels),
+            ..BatchStackOptions::default()
+        };
+        let banded = integrate_and_drizzle(&frames, &options, DrizzleOptions::default()).unwrap();
+        let mut whole_fates = vec![None; frames.len()];
+        let mut observe = |index: usize, fates: PackedFates| {
+            whole_fates[index] = Some(fates);
+            Ok(())
+        };
+        let (whole, corrections) = crate::batch::integrate_registered_frames_corrected(
+            frames.len(),
+            &options,
+            |_, index| Ok(frames[index].1.clone()),
+            Some(&mut observe),
+        )
+        .unwrap();
+        let corrections = corrections.unwrap();
+        // Panel 0's frames 8 pixels to the left leave it shallow in the
+        // columns it hands over to panel 1, where its weight tapers.
+        assert!((72..80).any(|x| corrections.frame(0).blend(x, 32, 0) < 0.9));
+        let bits = |image: &LinearImage| image.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&whole.snapshot.image), bits(&banded.0.snapshot.image));
+        let mut accumulator =
+            DrizzleAccumulator::new(DrizzleOptions::default(), 128, 64, 1).unwrap();
+        for (index, frame) in frames.iter().enumerate() {
+            accumulator
+                .add(&DrizzleFrame {
+                    image: &frame.0,
+                    layout: None,
+                    mapping: &frame.2,
+                    normalization: frame.2.normalization(),
+                    fates: whole_fates[index].as_ref().unwrap(),
+                    weight: &[1.0],
+                    panel: Some(corrections.frame(index)),
+                })
+                .unwrap();
+        }
+        let expected = accumulator.finish().unwrap();
+        assert_eq!(bits(&expected.image), bits(&banded.1.image));
+    }
+
+    #[test]
+    fn a_drizzle_of_registered_frames_read_whole_matches_one_read_in_bands() {
+        let frames = shifted_frames();
+        let banded = integrate_and_drizzle(
+            &frames,
+            &BatchStackOptions::default(),
+            DrizzleOptions::default(),
+        )
+        .unwrap();
+        // Without room for scratch files the frames are read whole on each
+        // pass, and the drizzle follows from the same rejections.
+        let mut whole_fates = vec![None; frames.len()];
+        let mut observe = |index: usize, fates: PackedFates| {
+            whole_fates[index] = Some(fates);
+            Ok(())
+        };
+        let whole = crate::batch::integrate_registered_frames_observed(
+            frames.len(),
+            &BatchStackOptions::default(),
+            |_, index| Ok(frames[index].1.clone()),
+            Some(&mut observe),
+        )
+        .unwrap();
+        let bits = |image: &LinearImage| image.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&whole.snapshot.image), bits(&banded.0.snapshot.image));
+        let mut accumulator =
+            DrizzleAccumulator::new(DrizzleOptions::default(), 48, 48, 1).unwrap();
+        for (index, frame) in frames.iter().enumerate() {
+            accumulator
+                .add(&DrizzleFrame {
+                    image: &frame.0,
+                    layout: None,
+                    mapping: &frame.2,
+                    normalization: frame.2.normalization(),
+                    fates: whole_fates[index].as_ref().unwrap(),
+                    weight: &[1.0],
+                    panel: None,
+                })
+                .unwrap();
+        }
+        let expected = accumulator.finish().unwrap();
+        assert_eq!(bits(&expected.image), bits(&banded.1.image));
+    }
+
     /// A deterministic stream of numbers in `[0, 1)`.
     struct Noise(u64);
 
@@ -1015,6 +1605,7 @@ mod tests {
                 normalization: &self.normalization,
                 fates: &self.fates,
                 weight: &self.weight,
+                panel: None,
             }
         }
     }

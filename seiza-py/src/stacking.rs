@@ -3933,6 +3933,155 @@ fn integrate_registered_frames(
     ))
 }
 
+/// :func:`integrate_registered_frames`, also drizzling every input onto a
+/// grid ``scale`` (1 to 4) times finer than the inputs', as
+/// :meth:`LiveStacker.reintegrate_drizzled` does for a live stack: for a
+/// host that registers and calibrates frames itself.
+///
+/// ``sources`` gives, for each input in turn, the path of the same frame
+/// calibrated but neither debayered nor resampled, and ``mappings`` its
+/// mapping onto the inputs' grid with the normalization the input was
+/// given, as a dict in the core's versioned form (a pushed frame's
+/// :attr:`FrameDisposition.mapping`). After the integration each source is
+/// read once more and its pixels, shrunk to drops of ``drop_shrink`` source
+/// pixels on a side (by default 0.9 for monochrome and 1.0 for Bayer
+/// sources), are carried through its mapping and spread over the output
+/// pixels they overlap. A pixel the integration rejected is left out, and
+/// each is normalized and weighted as its registered sample was; a Bayer
+/// source drops each photosite into its own colour. With ``mosaic_panels``
+/// each pixel also takes the background correction and seam blending its
+/// registered sample took. The other arguments work as for
+/// :func:`integrate_registered_frames`. Returns the integration, the
+/// drizzled stack and what rejection did with each input.
+#[pyfunction]
+#[pyo3(signature = (
+    images,
+    sources,
+    mappings,
+    *,
+    scale=1,
+    drop_shrink=None,
+    sigma_low=3.0,
+    sigma_high=3.0,
+    minimum_sigma=None,
+    frame_weights=None,
+    mosaic_panels=None,
+    scratch_directory=None,
+    cancel=None,
+    gpu=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn integrate_and_drizzle_registered_frames(
+    py: Python<'_>,
+    images: Vec<PathBuf>,
+    sources: Vec<PathBuf>,
+    mappings: Vec<Bound<'_, PyAny>>,
+    scale: u32,
+    drop_shrink: Option<f32>,
+    sigma_low: f32,
+    sigma_high: f32,
+    minimum_sigma: Option<f32>,
+    frame_weights: Option<Vec<Vec<f32>>>,
+    mosaic_panels: Option<Vec<u32>>,
+    scratch_directory: Option<PathBuf>,
+    cancel: Option<Py<PyAny>>,
+    gpu: Option<PyGpuOptions>,
+) -> PyResult<(PyStackSnapshot, PyDrizzleResult, Vec<PyIntegratedFrame>)> {
+    if sources.len() != images.len() || mappings.len() != images.len() {
+        return Err(PyValueError::new_err(format!(
+            "{} images need as many sources and mappings, not {} and {}",
+            images.len(),
+            sources.len(),
+            mappings.len()
+        )));
+    }
+    let mappings = mappings
+        .iter()
+        .map(|mapping| {
+            crate::convert::from_python::<seiza_stacking::RegisteredFrameMapping>(
+                mapping, "mapping",
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let drizzle = DrizzleOptions { scale, drop_shrink };
+    drizzle
+        .validate()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let (signal, raised) = python_cancel_signal(cancel);
+    let mut options = batch_options(sigma_low, sigma_high, scratch_directory)?;
+    options.cancel = Some(signal);
+    options.frame_weights = frame_weights;
+    options.mosaic_panels = mosaic_panels;
+    options.gpu = PyGpuOptions::or_default(gpu);
+    if let Some(minimum_sigma) = minimum_sigma {
+        options.minimum_sigma = minimum_sigma;
+    }
+    let (paths, source_paths) = (images.clone(), sources.clone());
+    let integrated = py.detach(move || {
+        let mut reference_headers = None;
+        let mut acquisitions = vec![seiza_stacking::Acquisition::default(); paths.len()];
+        let (mut result, mut drizzled) =
+            seiza_stacking::integrate_and_drizzle_registered_frames_banded(
+                paths.len(),
+                &options,
+                &drizzle,
+                |index| {
+                    let frame = FitsFrame::open(&paths[index])?;
+                    acquisitions[index] = frame.acquisition();
+                    if reference_headers.is_none() && index == 0 {
+                        reference_headers = Some(frame.headers);
+                    }
+                    Ok(frame.image)
+                },
+                |index| {
+                    let frame = FitsFrame::open(&source_paths[index])?;
+                    Ok(seiza_stacking::DrizzleSource {
+                        image: frame.image,
+                        layout: frame.bayer,
+                        mapping: mappings[index].clone(),
+                    })
+                },
+                |_, _, _| {},
+            )?;
+        result.snapshot.acquisition = seiza_stacking::Acquisition::combined(&acquisitions);
+        drizzled.acquisition = result.snapshot.acquisition.clone();
+        Ok::<_, seiza_stacking::Error>((result, drizzled, reference_headers.unwrap_or_default()))
+    });
+    if let Some(error) = raised.lock().unwrap().take() {
+        return Err(error);
+    }
+    let (result, drizzled, reference_headers) = integrated.map_err(stack_error)?;
+    let frames = images
+        .iter()
+        .zip(&result.frames)
+        .map(|(path, frame)| PyIntegratedFrame {
+            path: path.clone(),
+            finite_samples: frame.finite_samples,
+            integrated_samples: frame.integrated_samples,
+        })
+        .collect();
+    let mut protected = images;
+    protected.extend(sources);
+    let drizzled = PyDrizzleResult {
+        final_samples: Some(result.frames.clone()),
+        inner: drizzled,
+        accepted_frames: result.snapshot.accepted_frames,
+        rejected_frames: result.snapshot.rejected_frames,
+        reference_headers: reference_headers.clone(),
+        input_paths: protected.clone(),
+    };
+    Ok((
+        PyStackSnapshot {
+            final_samples: Some(result.frames),
+            inner: result.snapshot,
+            reference_headers,
+            input_paths: protected,
+        },
+        drizzled,
+        frames,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_master(
     py: Python<'_>,
@@ -4488,6 +4637,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(build_flat, module)?)?;
     module.add_class::<PyIntegratedFrame>()?;
     module.add_function(wrap_pyfunction!(integrate_registered_frames, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        integrate_and_drizzle_registered_frames,
+        module
+    )?)?;
     module.add("StackError", module.py().get_type::<StackError>())?;
     Ok(())
 }
