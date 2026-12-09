@@ -47,7 +47,7 @@ All three fits use the release defaults for that model and full-strength subtrac
 
 For each trial we added one 3 ADU Gaussian to the native blue FITS, refit the background, and differenced the corrected result against a fresh fit to the unmodified image. The measurement compares a source-centered disk within 0.6σ with an annulus at 1.8–2.4σ, sampled at one in eight pixels on each axis. The three centers sample two panel interiors and the central overlap. A value above 100% reflects a change in the fitted background that increased the measured contrast. These trials measure sensitivity to the specified source width, position and brightness.
 
-For this mosaic, use session-matched flat calibration first. The candidate to test for missing-flat sessions is a detector-coordinate illumination term anchored by an independently compatible flat and validated on overlapping sky. A production trial should replay native exposures, including point-source photometry and a second mosaic with known calibration. The quadratic model remains the best of these three for protecting the broad planted source.
+For this mosaic, use session-matched flat calibration first. The candidate to test for missing-flat sessions is a detector-coordinate illumination term anchored by an independently compatible flat and validated on overlapping sky. We tested this on the native Heart exposures and on calibrated M31 and Sadr mosaics, including stellar aperture photometry. [Native replay results and images](native/README.md). The quadratic model remains the best of these three for protecting the broad planted source.
 
 ## Reproduce
 
