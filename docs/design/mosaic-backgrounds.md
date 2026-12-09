@@ -108,13 +108,25 @@ by all panels cannot be measured from their overlaps. Overlaps smaller than
 the sampling spacing may have no usable matching samples; disconnected
 panels without sampled shared coverage cannot constrain each other's sky.
 
-The overlap solve and separation of background from detail were informed by
-[Mega Merge Mosaic](https://github.com/Astrometrical/mega-merge-mosaic/blob/main/docs/DESIGN.md).
-This implementation uses Seiza's image I/O, registered samples, cancellation,
-CPU pool and integration. It does not add the external CLI or copy its file
-readers, star ownership or pyramid engine. Registration and photometric gain
-errors still require correction upstream; background blending cannot repair
-doubled stars or an incorrect stellar flux scale.
+A dithered panel can retain finite pixels past the edge of its deepest
+exposures. If those exposures came from a different night, their background
+can step inside the overlap. For each panel and channel the matcher sums
+exposure weights at the retained probes. A cell reaching 90% of the panel's
+90th-percentile nonempty cell weight counts as fully exposed. Where a partner
+retains full depth, a four-cell smoothstep tapers the shallower panel toward
+its rim. Each cell is scaled so its strongest contributor keeps unit taper.
+The same taper sets the shared background target and blends the samples
+that survive rejection. Bilinear interpolation gives each sample its weight
+on the native canvas. Coverage still counts accepted exposures, variance
+uses their statistical frame weights, and the weight-sum image records
+the effective weights used for the mean.
+
+Mega Merge Mosaic's Feather implementation builds distance weights from fully
+covered cells to keep a panel's partial rim from imposing a sharp edge. Seiza
+uses the accumulated exposure depth to find this boundary in individual lights
+and blends after monolithic rejection. This works with the CPU and GPU band
+paths and the whole-frame fallback. [Mega Merge Mosaic source at the revision
+reviewed](https://github.com/theatrus/mega-merge-mosaic/blob/9beb27a710aef1e53b93a0a737764b0d93649d2f/crates/mmm-core/src/blend.rs#L795-L906)
 
 ## Cost
 
@@ -133,9 +145,10 @@ disconnected background group. Overlap collection scales with the number of
 panel pairs and retained sample positions.
 
 The banded path gathers summaries while loading each input into scratch;
-full-resolution correction runs as bands are read for integration. Scratch
-files and final image buffers retain the existing integration costs. The
-whole-frame fallback makes an additional input read to fit backgrounds and
+full-resolution correction runs as bands are read for integration.
+CPU blending keeps two additional floats per active sample for the
+weighted mean and accumulated weight. The GPU keeps its per-panel taper grids
+resident across bands. The whole-frame fallback makes an additional input read to fit backgrounds and
 checks that every later read matches those original samples.
 
 ## Regression checks
@@ -176,14 +189,34 @@ revised matcher on the right. Both halves use the original stack's stretch.
 
 | Filter | 32 px median | 32 px 90th percentile | 128 px median | 128 px 90th percentile |
 | --- | ---: | ---: | ---: | ---: |
-| [OIII](../images/mosaic/heart-canvas-oiii.jpg) | 0.154 → 0.131 | 0.512 → 0.486 | 0.123 → 0.100 | 0.431 → 0.243 |
-| [R](../images/mosaic/heart-canvas-r.jpg) | 0.169 → 0.105 | 0.347 → 0.234 | 0.130 → 0.106 | 0.352 → 0.217 |
-| [G](../images/mosaic/heart-canvas-g.jpg) | 0.147 → 0.101 | 0.392 → 0.242 | 0.150 → 0.088 | 0.385 → 0.244 |
-| [B](../images/mosaic/heart-canvas-b.jpg) | 0.122 → 0.091 | 0.350 → 0.271 | 0.104 → 0.081 | 0.381 → 0.263 |
+| [OIII](../images/mosaic/heart-canvas-oiii.jpg) | 0.154 → 0.029 | 0.512 → 0.087 | 0.123 → 0.052 | 0.431 → 0.129 |
+| [R](../images/mosaic/heart-canvas-r.jpg) | 0.169 → 0.020 | 0.347 → 0.063 | 0.130 → 0.055 | 0.352 → 0.133 |
+| [G](../images/mosaic/heart-canvas-g.jpg) | 0.147 → 0.021 | 0.392 → 0.055 | 0.150 → 0.044 | 0.385 → 0.110 |
+| [B](../images/mosaic/heart-canvas-b.jpg) | 0.122 → 0.018 | 0.350 → 0.061 | 0.104 → 0.038 | 0.381 → 0.090 |
 
-All four runs preserved the native finite-pixel masks. Faint panel outlines
-remain visible in a fixed stretch. The saved job used a dark for OIII, no
-masters for R, and flats only for panel 2 in G and B. The overlaps also have
-greater exposure depth. In dim OIII sky the typical native pixel noise was
-2.31 ADU where one panel had full coverage and 1.69 ADU where two did, with
-either matcher.
+### Right-hand horizontal join
+
+On the right side, the upper panel loses roughly half its exposures while
+the lower panel still covers both sides of the join. The first revision
+reduced offsets elsewhere but left a dark horizontal band here. The table
+compares that revision (14349e37) with the depth taper. Values are median
+absolute segment steps in linear ADU, measured separately where the upper
+panel ends and the lower panel enters, from two-thirds to 98.5% of the canvas
+width. Across 512 pixels the upper OIII rim measured 0.261 → 0.250 ADU.
+The wider OIII background variation remains measurable. On the upper red rim,
+the 128-pixel step stayed near 0.05 ADU.
+
+| Filter | Upper rim, 32 px | Upper rim, 128 px | Lower rim, 32 px | Lower rim, 128 px |
+| --- | ---: | ---: | ---: | ---: |
+| OIII | 0.337 → 0.021 | 0.426 → 0.051 | 0.065 → 0.033 | 0.076 → 0.019 |
+| R | 0.116 → 0.020 | 0.050 → 0.053 | 0.115 → 0.009 | 0.136 → 0.038 |
+| G | 0.073 → 0.019 | 0.071 → 0.028 | 0.109 → 0.017 | 0.130 → 0.049 |
+| B | 0.055 → 0.017 | 0.091 → 0.024 | 0.143 → 0.021 | 0.258 → 0.047 |
+
+[Right-hand crops in OIII, R, G and B](../images/mosaic/heart-canvas-right-rim.jpg)
+
+The native finite-pixel masks matched in all four filters. Exposure depth still
+changes across the overlap. In dim OIII sky, single-panel noise measured
+2.31 ADU with either version. In sky fully covered by two panels, it rose
+from 1.69 to 1.74 ADU with the taper. The saved job used a dark for OIII, no
+masters for R, and flats only on panel 2 for G and B.
