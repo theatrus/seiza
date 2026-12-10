@@ -18,8 +18,12 @@
 //! bands are deep: the default fit range stops short of them. An XP
 //! spectrum has the bands, at Gaia's low resolution.
 
+mod cie;
 mod data;
 
+pub use cie::CameraMatrix;
+
+use crate::space::WorkingSpace;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -451,6 +455,18 @@ pub struct SpectralModel {
     /// The spectrum of a star without its own XP spectrum.
     #[serde(default)]
     pub stars: StarSpectra,
+    /// The space whose primaries the calibrated channels become. With a
+    /// space, a calibration through this model carries the camera's red,
+    /// green and blue to that space's through the model's
+    /// [`SpectralModel::camera_matrix`], and the colours it gives a star
+    /// ([`SpectralModel::star_rgb`], [`crate::StarTints`]) are in that
+    /// space too. `None` keeps the camera's channels as they are: a host
+    /// then takes them for some space's primaries, as before calibrations
+    /// had a space. Needs a star as white
+    /// ([`SpectralWhite::Star`]): rendering equal line fluxes is false
+    /// colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<WorkingSpace>,
 }
 
 impl SpectralModel {
@@ -469,7 +485,33 @@ impl SpectralModel {
             ],
             white: SpectralWhite::Star,
             stars: StarSpectra::GaiaBlackBody,
+            space: None,
         }
+    }
+
+    /// What the channels, calibrated to render a star of `white_bp_rp`
+    /// white, are in CIE XYZ: a least-squares fit of the colour-matching
+    /// functions to the channels' curves ([`CameraMatrix`]). Fails for a
+    /// model that renders equal line fluxes white, whose colours are false,
+    /// for a white reference that is not a finite colour, and for channels
+    /// that do not see three different colours.
+    pub fn camera_matrix(&self, white_bp_rp: f64) -> Result<CameraMatrix> {
+        if self.white != SpectralWhite::Star {
+            return Err(Error::Color(
+                "a camera matrix needs a star as white; equal line fluxes are false colour".into(),
+            ));
+        }
+        if !white_bp_rp.is_finite() {
+            return Err(Error::Color(format!(
+                "a white reference of BP − RP {white_bp_rp} has no colour"
+            )));
+        }
+        let kelvin = self.temperature(white_bp_rp);
+        let white = self
+            .passbands
+            .each_ref()
+            .map(|band| band.black_body_photons(kelvin));
+        cie::camera_matrix(&self.passbands, white)
     }
 
     /// The black-body temperature this model gives a star of `bp_rp`.
@@ -480,9 +522,15 @@ impl SpectralModel {
         }
     }
 
-    /// Checks that every passband passes some light, and that
-    /// [`SpectralWhite::EqualLineFlux`] has a line in every passband.
+    /// Checks that every passband passes some light, that
+    /// [`SpectralWhite::EqualLineFlux`] has a line in every passband, and
+    /// that a model with a [`SpectralModel::space`] renders a star white.
     pub fn validate(&self) -> Result<()> {
+        if self.space.is_some() && self.white != SpectralWhite::Star {
+            return Err(Error::Color(
+                "rendering calibrated colours in a space needs a star as white; equal line fluxes are false colour".into(),
+            ));
+        }
         for (channel, passband) in self.passbands.iter().enumerate() {
             let photons = passband.black_body_photons(5772.0);
             if !photons.is_finite() || photons <= 0.0 {
@@ -538,12 +586,28 @@ impl SpectralModel {
     /// brightest channel at 1. A star of the white reference's colour is
     /// `[1, 1, 1]`; a redder star has less in the last channel, a bluer
     /// one less in the first.
+    ///
+    /// With a [`SpectralModel::space`], the values are in that space's
+    /// primaries: the camera's, through [`SpectralModel::camera_matrix`],
+    /// brought inside the space's gamut as
+    /// [`crate::space::within_gamut`] does.
     pub fn star_rgb(&self, bp_rp: f64, white_bp_rp: f64) -> Result<[f32; 3]> {
-        rgb_beside(
-            self.star_colors(bp_rp),
-            self.white_colors(white_bp_rp)?,
-            bp_rp,
-        )
+        self.star_rendering(white_bp_rp)?
+            .rgb(self.star_colors(bp_rp), bp_rp)
+    }
+
+    /// What [`SpectralModel::star_rgb`] needs of the white reference, found
+    /// once for many stars.
+    pub(crate) fn star_rendering(&self, white_bp_rp: f64) -> Result<StarRendering> {
+        let white = self.white_colors(white_bp_rp)?;
+        let space = match self.space {
+            Some(space) => Some((
+                self.camera_matrix(white_bp_rp)?.to_space(space),
+                space,
+            )),
+            None => None,
+        };
+        Ok(StarRendering { white, space })
     }
 
     /// The colours, as [`SpectralModel::star_colors`] gives them, of what
@@ -562,6 +626,38 @@ impl SpectralModel {
                 Ok(colors([a, b, c]))
             }
         }
+    }
+}
+
+/// How a model renders stars' colours: beside its white reference's
+/// colours, and into its space when it has one.
+pub(crate) struct StarRendering {
+    white: [f64; 2],
+    /// The matrix from calibrated camera channels to the space, and the
+    /// space.
+    space: Option<([[f32; 3]; 3], WorkingSpace)>,
+}
+
+impl StarRendering {
+    /// [`SpectralModel::star_rgb`] of a star whose colours, as
+    /// [`SpectralModel::star_colors`] gives them, are `star`; `bp_rp` is
+    /// the star's colour, for the error.
+    pub(crate) fn rgb(&self, star: [f64; 2], bp_rp: f64) -> Result<[f32; 3]> {
+        let camera = rgb_beside(star, self.white, bp_rp)?;
+        let Some((matrix, space)) = self.space else {
+            return Ok(camera);
+        };
+        let light = crate::space::within_gamut(
+            crate::space::apply(matrix, camera),
+            space.luma_weights(),
+        );
+        let brightest = light.into_iter().fold(0.0_f32, f32::max);
+        if !(brightest.is_finite() && brightest > 0.0) {
+            return Err(Error::Color(format!(
+                "a star of BP − RP {bp_rp} has no colour in {space}"
+            )));
+        }
+        Ok(light.map(|value| value / brightest))
     }
 }
 
@@ -816,6 +912,54 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_a_space_gives_star_colours_in_that_space() {
+        let camera = SpectralModel::chroma_rgb_imx571();
+        let mut wide = camera.clone();
+        wide.space = Some(WorkingSpace::Rec2020);
+        wide.validate().unwrap();
+        // The white star stays white.
+        let sun = wide.star_rgb(0.82, 0.82).unwrap();
+        assert!(sun.iter().all(|value| (value - 1.0).abs() < 1e-5), "{sun:?}");
+        // A red star is red in both, and less saturated in the wider
+        // space's numbers, whose red primary is deeper.
+        let red_camera = camera.star_rgb(2.2, 0.82).unwrap();
+        let red_wide = wide.star_rgb(2.2, 0.82).unwrap();
+        for red in [red_camera, red_wide] {
+            assert!(red[0] == 1.0 && red[0] > red[1] && red[1] > red[2], "{red:?}");
+        }
+        assert!(red_wide[2] > red_camera[2], "{red_wide:?} {red_camera:?}");
+        // Its light is the camera's through the matrix.
+        let matrix = wide.camera_matrix(0.82).unwrap().to_space(WorkingSpace::Rec2020);
+        let through = crate::space::apply(matrix, red_camera);
+        let brightest = through.into_iter().fold(0.0_f32, f32::max);
+        for (got, want) in red_wide.iter().zip(through.map(|value| value / brightest)) {
+            assert!((got - want).abs() < 1e-5, "{red_wide:?} {through:?}");
+        }
+    }
+
+    #[test]
+    fn false_colour_has_no_space() {
+        let band = |filter: &str, line_nm: f64| Passband {
+            filter: Curve::named(filter).unwrap(),
+            sensor: Curve::named("sony-imx571").unwrap(),
+            line_nm: Some(line_nm),
+        };
+        let model = SpectralModel {
+            passbands: [
+                band("chroma-27009-sii-3nm", 671.6),
+                band("chroma-27001-ha-3nm", 656.28),
+                band("chroma-27006-oiii-3nm", 500.7),
+            ],
+            white: SpectralWhite::EqualLineFlux,
+            stars: StarSpectra::GaiaBlackBody,
+            space: Some(WorkingSpace::Rec2020),
+        };
+        assert!(model.validate().is_err());
+        assert!(model.camera_matrix(0.82).is_err());
+        assert!(SpectralModel::chroma_rgb_imx571().camera_matrix(f64::NAN).is_err());
+    }
+
+    #[test]
     fn equal_line_fluxes_need_each_line_and_weigh_each_filter_at_it() {
         let mut model = SpectralModel {
             passbands: [
@@ -825,6 +969,7 @@ mod tests {
             ],
             white: SpectralWhite::EqualLineFlux,
             stars: StarSpectra::GaiaBlackBody,
+            space: None,
         };
         assert!(model.validate().is_err());
         for (passband, line) in model.passbands.iter_mut().zip([671.6, 656.28, 500.7]) {
@@ -905,6 +1050,7 @@ mod tests {
                 passbands: [band("red"), band("green"), band("blue")],
                 white: SpectralWhite::Star,
                 stars: StarSpectra::GaiaBlackBody,
+                space: None,
             };
             model.validate().unwrap();
             let (hot, cool) = (model.star_colors(0.2), model.star_colors(1.6));

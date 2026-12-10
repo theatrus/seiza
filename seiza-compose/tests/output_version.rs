@@ -1037,6 +1037,45 @@ fn a_spectral_calibration_in_camera_channels_keeps_its_output() {
     check("SPECTRAL_CALIBRATION", &summary, SPECTRAL_CALIBRATION);
 }
 
+#[test]
+fn a_spectral_calibration_into_rec2020_keeps_its_output() {
+    let mut model = seiza_compose::spectral::SpectralModel::chroma_rgb_imx571();
+    model.space = Some(seiza_compose::space::WorkingSpace::Rec2020);
+    let summary = spectral_calibration_summary(model);
+    // The gains and offsets are the camera's, as without a space.
+    check(
+        "SPECTRAL_CALIBRATION_GAINS",
+        &summary[..6],
+        &SPECTRAL_CALIBRATION[..6],
+    );
+    check(
+        "SPECTRAL_CALIBRATION_REC2020",
+        &summary,
+        SPECTRAL_CALIBRATION_REC2020,
+    );
+}
+
+const SPECTRAL_CALIBRATION_REC2020: &[f64] = &[
+    2.1331728e0,
+    1.0000000e0,
+    6.4490378e-1,
+    -1.5768048e2,
+    0.0000000e0,
+    4.2491302e1,
+    8.7502135e7,
+    8.6463748e7,
+    8.5542919e7,
+    1.1424486e4,
+    1.3798067e4,
+    2.0065084e4,
+    3.5199426e3,
+    2.1788860e3,
+    9.2495648e2,
+    3.9217310e3,
+    4.5069209e3,
+    5.9260195e3,
+];
+
 const SPECTRAL_CALIBRATION: &[f64] = &[
     2.1331728e0,
     1.0000000e0,

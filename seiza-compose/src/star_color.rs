@@ -25,7 +25,7 @@
 //! brightness, which leaves a coloured star darker than it was.
 
 use crate::space::WorkingSpace;
-use crate::spectral::{SpectralModel, rgb_beside};
+use crate::spectral::SpectralModel;
 use crate::{ColorReferenceStar, Error, LinearImage, Result, StarPatches};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -135,7 +135,7 @@ impl StarTints {
         white_bp_rp: f64,
     ) -> Result<Self> {
         let (width, height) = patches.size();
-        let white = model.white_colors(white_bp_rp)?;
+        let rendering = model.star_rendering(white_bp_rp)?;
         // Catalogues repeat colours, and each one costs the passband
         // integrals of a black body.
         let mut tints: HashMap<u32, [f32; 3]> = HashMap::new();
@@ -154,7 +154,7 @@ impl StarTints {
                 Entry::Occupied(known) => *known.get(),
                 Entry::Vacant(new) => {
                     let bp_rp = f64::from(bp_rp);
-                    *new.insert(rgb_beside(model.star_colors(bp_rp), white, bp_rp)?)
+                    *new.insert(rendering.rgb(model.star_colors(bp_rp), bp_rp)?)
                 }
             };
             let g = if star.g.is_finite() {

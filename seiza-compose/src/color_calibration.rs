@@ -21,6 +21,7 @@
 //! then still calibrates, and the white reference may be emission lines
 //! rather than a star.
 
+use crate::space::WorkingSpace;
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
 use seiza_stats::{median_in_place, robust_sigma_in_place};
@@ -381,19 +382,84 @@ pub struct ColorCalibration {
     pub stars_with_spectra: usize,
     /// Every cleanly measured star.
     pub measurements: Vec<ColorStarMeasurement>,
+    /// The space the calibrated image is in: the spectral model's
+    /// [`crate::spectral::SpectralModel::space`]. `None` leaves the image in
+    /// the camera's channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<WorkingSpace>,
+    /// From the camera's channels, after the gains and offsets, to linear
+    /// light in [`ColorCalibration::space`], by rows: the model's
+    /// [`crate::spectral::CameraMatrix::to_space`]. Each row sums to 1.
+    /// Present exactly when `space` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix: Option<[[f32; 3]; 3]>,
 }
 
 impl ColorCalibration {
-    /// Scale and offset each channel of a linear RGB image in place.
-    /// Non-finite samples are left as they are.
+    /// Scale and offset each channel of a linear RGB image in place, then,
+    /// with a [`ColorCalibration::space`], carry it into that space as
+    /// [`apply_color_matrix`] does. Non-finite samples are left as they
+    /// are.
     pub fn apply(&self, image: &mut LinearImage) -> Result<()> {
         if image.channels != 3 {
             return Err(Error::Color(
                 "colour calibration needs a three-channel image".into(),
             ));
         }
-        apply_color_gains(&mut image.data, self.gains, self.offsets)
+        apply_color_gains(&mut image.data, self.gains, self.offsets)?;
+        match (self.matrix, self.space) {
+            (Some(matrix), Some(space)) => apply_color_matrix(&mut image.data, matrix, space),
+            (None, None) => Ok(()),
+            _ => Err(Error::Color(
+                "a colour calibration has a matrix exactly when it has a space".into(),
+            )),
+        }
     }
+}
+
+/// Carry interleaved linear RGB samples through `matrix`, by rows, into
+/// `space`'s primaries, in place: what [`ColorCalibration::apply`] does
+/// after the gains and offsets. A colour the camera saw outside the space
+/// comes out with a negative channel; it is brought inside as
+/// [`crate::space::within_gamut`] does, toward the gray of its luminance,
+/// so it keeps its brightness and hue and loses saturation. A pixel with no
+/// positive luminance, the sky's noise below zero, is left as the matrix
+/// gives it. Non-finite samples are left as they are.
+///
+/// Fails when `samples` is empty or not a multiple of three, or when the
+/// matrix is not finite.
+pub fn apply_color_matrix(
+    samples: &mut [f32],
+    matrix: [[f32; 3]; 3],
+    space: WorkingSpace,
+) -> Result<()> {
+    if samples.is_empty() || !samples.len().is_multiple_of(3) {
+        return Err(Error::Color(
+            "an RGB image has a nonzero multiple of three samples".into(),
+        ));
+    }
+    if matrix.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(Error::Color("a colour matrix must be finite".into()));
+    }
+    let weights = space.luma_weights();
+    samples.par_chunks_mut(3 * 4096).for_each(|pixels| {
+        for pixel in pixels.as_chunks_mut::<3>().0.iter_mut() {
+            if pixel.iter().any(|value| !value.is_finite()) {
+                continue;
+            }
+            let light = crate::space::apply(matrix, *pixel);
+            let luminance = weights[0].mul_add(
+                light[0],
+                weights[1].mul_add(light[1], weights[2] * light[2]),
+            );
+            *pixel = if luminance > 0.0 {
+                crate::space::within_gamut(light, weights)
+            } else {
+                light
+            };
+        }
+    });
+    Ok(())
 }
 
 /// Scale and offset each channel of interleaved linear RGB samples in place:
@@ -748,18 +814,30 @@ fn fit_color(
     let white = f64::from(options.white_bp_rp);
     // The spectral model's prediction for the white reference, found
     // before any star is measured so a model that cannot run says so.
+    let invalid = |error: Error| {
+        ColorCalibrationSkip::new(
+            ColorCalibrationSkipReason::InvalidOptions,
+            error.to_string(),
+        )
+    };
     let spectral_white = match &options.spectral {
         Some(model) => Some(
             model
                 .validate()
                 .and_then(|()| model.white_colors(white))
-                .map_err(|error| {
-                    ColorCalibrationSkip::new(
-                        ColorCalibrationSkipReason::InvalidOptions,
-                        error.to_string(),
-                    )
-                })?,
+                .map_err(invalid)?,
         ),
+        None => None,
+    };
+    // With a space, the matrix from the calibrated channels into it.
+    let space_matrix = match &options.spectral {
+        Some(model) => match model.space {
+            Some(space) => Some((
+                space,
+                model.camera_matrix(white).map_err(invalid)?.to_space(space),
+            )),
+            None => None,
+        },
         None => None,
     };
     let ceilings = channel_ceilings(image);
@@ -935,6 +1013,8 @@ fn fit_color(
         stars_measured: measurements.len(),
         stars_with_spectra: spectra.iter().filter(|spectrum| spectrum.is_some()).count(),
         measurements,
+        space: space_matrix.map(|(space, _)| space),
+        matrix: space_matrix.map(|(_, matrix)| matrix),
     })
 }
 
@@ -2194,6 +2274,96 @@ mod tests {
         assert!(apply_color_gains(&mut [1.0, 2.0], [1.0; 3], [0.0; 3]).is_err());
         assert!(apply_color_gains(&mut [], [1.0; 3], [0.0; 3]).is_err());
         assert!(apply_color_gains(&mut [1.0; 3], [f32::INFINITY, 1.0, 1.0], [0.0; 3]).is_err());
+    }
+
+    #[test]
+    fn a_colour_matrix_keeps_gray_and_brings_colours_into_the_space() {
+        let space = WorkingSpace::Srgb;
+        let matrix = [[1.3, -0.2, -0.1], [-0.1, 1.2, -0.1], [0.0, -0.3, 1.3]];
+        let mut samples = [
+            0.5,
+            0.5,
+            0.5,
+            1.0,
+            0.0,
+            0.0,
+            f32::NAN,
+            1.0,
+            1.0,
+            -0.02,
+            -0.01,
+            -0.03,
+        ];
+        apply_color_matrix(&mut samples, matrix, space).unwrap();
+        // Gray stays gray.
+        for value in &samples[..3] {
+            assert!((value - 0.5).abs() < 1e-6, "{samples:?}");
+        }
+        // Pure camera red is outside sRGB; it comes in at its luminance,
+        // still red.
+        let red = &samples[3..6];
+        assert!(red.iter().all(|value| *value >= 0.0), "{red:?}");
+        assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+        let luminance = |color: [f32; 3]| {
+            let weights = space.luma_weights();
+            (0..3).map(|at| weights[at] * color[at]).sum::<f32>()
+        };
+        let light = crate::space::apply(matrix, [1.0, 0.0, 0.0]);
+        assert!(
+            (luminance([red[0], red[1], red[2]]) - luminance(light)).abs() < 1e-6,
+            "{red:?} {light:?}"
+        );
+        // Non-finite pixels and noise below zero are not brought in.
+        assert!(samples[6].is_nan() && samples[7] == 1.0 && samples[8] == 1.0);
+        let noise = crate::space::apply(matrix, [-0.02, -0.01, -0.03]);
+        assert_eq!(samples[9..], noise);
+        assert!(apply_color_matrix(&mut [1.0, 2.0], matrix, space).is_err());
+        let mut broken = matrix;
+        broken[1][1] = f32::NAN;
+        assert!(apply_color_matrix(&mut [1.0; 3], broken, space).is_err());
+    }
+
+    #[test]
+    fn a_spectral_calibration_with_a_space_carries_the_camera_into_it() {
+        let scale = [0.55, 1.0, 1.7];
+        let (image, stars) = spectral_field(0.2, 2.0, scale);
+        let mut model = crate::spectral::SpectralModel::chroma_rgb_imx571();
+        let camera = ColorCalibrationOptions {
+            spectral: Some(model.clone()),
+            ..ColorCalibrationOptions::default()
+        };
+        model.space = Some(WorkingSpace::DisplayP3);
+        let wide = ColorCalibrationOptions {
+            spectral: Some(model.clone()),
+            ..ColorCalibrationOptions::default()
+        };
+        let in_camera = calibrate_color(&image, &stars, &camera).unwrap();
+        let in_p3 = calibrate_color(&image, &stars, &wide).unwrap();
+        assert_eq!((in_camera.space, in_camera.matrix), (None, None));
+        assert_eq!(in_p3.space, Some(WorkingSpace::DisplayP3));
+        let expected = model
+            .camera_matrix(f64::from(SOLAR_BP_RP))
+            .unwrap()
+            .to_space(WorkingSpace::DisplayP3);
+        assert_eq!(in_p3.matrix, Some(expected));
+        // The gains are the camera's either way; the space changes only what
+        // follows them.
+        assert_eq!(in_p3.gains, in_camera.gains);
+        let (mut first, mut second) = (image.clone(), image);
+        in_camera.apply(&mut first).unwrap();
+        in_p3.apply(&mut second).unwrap();
+        let mut through = first.data.clone();
+        apply_color_matrix(&mut through, expected, WorkingSpace::DisplayP3).unwrap();
+        assert_eq!(second.data, through);
+        // A calibration whose matrix and space disagree refuses to apply.
+        let mut broken = in_p3.clone();
+        broken.space = None;
+        assert!(broken.apply(&mut first).is_err());
+        // And the fields round-trip, absent when there is no space.
+        let json = serde_json::to_string(&in_camera).unwrap();
+        assert!(!json.contains("matrix"), "{json}");
+        let back: ColorCalibration = serde_json::from_str(&serde_json::to_string(&in_p3).unwrap()).unwrap();
+        assert_eq!(back.matrix, in_p3.matrix);
     }
 
     /// A clipped core comes out neutral, untouched sky keeps its colour, a
