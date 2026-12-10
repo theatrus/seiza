@@ -277,58 +277,51 @@ fn blend(mode: f32, below: vec3f, layer: vec3f) -> vec3f {
         let weights = globals.luma.xyz;
         return max(below + dot(layer, weights) - dot(below, weights), vec3f(0.0));
     } else if mode < 7.5 {
-        return vec3f(
-            soft_light(below.r, layer.r),
-            soft_light(below.g, layer.g),
-            soft_light(below.b, layer.b),
-        );
+        return soft_light(below, layer);
     }
-    return vec3f(
-        overlay(below.r, layer.r),
-        overlay(below.g, layer.g),
-        overlay(below.b, layer.b),
-    );
+    return overlay(below, layer);
 }
 
 // Soft light by the W3C compositing formula, as the CPU's `soft_light`: a
 // layer of 0.5 changes nothing, and a value at or above SDR white is kept.
-fn soft_light(below_in: f32, layer_in: f32) -> f32 {
-    if below_in >= 1.0 {
-        return below_in;
-    }
-    let below = max(below_in, 0.0);
-    let layer = clamp(layer_in, 0.0, 1.0);
-    if layer <= 0.5 {
-        return below - (1.0 - 2.0 * layer) * below * (1.0 - below);
-    }
-    var lifted = sqrt(below);
-    if below <= 0.25 {
-        lifted = ((16.0 * below - 12.0) * below + 4.0) * below;
-    }
-    return below + (2.0 * layer - 1.0) * (lifted - below);
+//
+// This and the two functions after it work on the three channels at once
+// and choose with `select`, with no branch and no early return. Direct3D's
+// FXC compiler copies a function into every place that calls it; with a
+// branching copy for each channel of each call, it compiled a shader that
+// drew every picture wrongly.
+fn soft_light(below_in: vec3f, layer_in: vec3f) -> vec3f {
+    let below = max(below_in, vec3f(0.0));
+    let layer = clamp(layer_in, vec3f(0.0), vec3f(1.0));
+    let darker = below - (1.0 - 2.0 * layer) * below * (1.0 - below);
+    let lifted = select(
+        sqrt(below),
+        ((16.0 * below - 12.0) * below + 4.0) * below,
+        below <= vec3f(0.25),
+    );
+    let lighter = below + (2.0 * layer - 1.0) * (lifted - below);
+    let shaped = select(lighter, darker, layer <= vec3f(0.5));
+    return select(shaped, below_in, below_in >= vec3f(1.0));
 }
 
 // Overlay, as the CPU's `overlay`: multiply under mid gray and screen above
 // it. A value at or above SDR white is kept.
-fn overlay(below_in: f32, layer_in: f32) -> f32 {
-    if below_in >= 1.0 {
-        return below_in;
-    }
-    let below = max(below_in, 0.0);
-    let layer = clamp(layer_in, 0.0, 1.0);
-    if below <= 0.5 {
-        return 2.0 * below * layer;
-    }
-    return 1.0 - 2.0 * (1.0 - below) * (1.0 - layer);
+fn overlay(below_in: vec3f, layer_in: vec3f) -> vec3f {
+    let below = max(below_in, vec3f(0.0));
+    let layer = clamp(layer_in, vec3f(0.0), vec3f(1.0));
+    let shaped = select(
+        1.0 - 2.0 * (1.0 - below) * (1.0 - layer),
+        2.0 * below * layer,
+        below <= vec3f(0.5),
+    );
+    return select(shaped, below_in, below_in >= vec3f(1.0));
 }
 
-// A value with the black point raised to `black`, as the CPU's
+// A color with the black point raised to `black`, as the CPU's
 // `black_point`. A value at or above SDR white is kept.
-fn black_point(value: f32, black: f32) -> f32 {
-    if value >= 1.0 {
-        return value;
-    }
-    return max((value - black) / (1.0 - black), 0.0);
+fn black_point(color: vec3f, black: f32) -> vec3f {
+    let raised = max((color - black) / (1.0 - black), vec3f(0.0));
+    return select(raised, color, color >= vec3f(1.0));
 }
 
 // What an adjustment layer makes of the color beneath it.
@@ -351,11 +344,7 @@ fn adjusted(color: vec3f, adjust: vec4f) -> vec3f {
         let excess = max(color.g - max(color.r, color.b), 0.0);
         return vec3f(color.r, color.g - adjust.y * excess, color.b);
     }
-    return vec3f(
-        black_point(color.r, adjust.y),
-        black_point(color.g, adjust.y),
-        black_point(color.b, adjust.y),
-    );
+    return black_point(color, adjust.y);
 }
 
 // A band's sample in a tile, blended with its second band.
