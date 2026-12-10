@@ -951,3 +951,109 @@ fn a_comet_composite_keeps_its_output() {
         ],
     );
 }
+
+/// A field of 90 stars on a tinted sky whose colours follow the Chroma RGB
+/// filters on an IMX571, through a camera that scales red by 0.55 and blue
+/// by 1.7.
+fn spectral_star_field() -> (LinearImage, Vec<seiza_compose::ColorReferenceStar>) {
+    let model = seiza_compose::spectral::SpectralModel::chroma_rgb_imx571();
+    let scale = [0.55, 1.0, 1.7];
+    let (width, height) = (1000, 800);
+    let sky = [120.0_f32, 100.0, 90.0];
+    let mut data: Vec<f32> = (0..width * height * 3)
+        .map(|index| sky[index % 3] + ((index * 7919) % 13) as f32 * 0.3)
+        .collect();
+    let mut stars = Vec::new();
+    for index in 0..90 {
+        let x = 25.0 + ((index * 7919) % 950) as f64 + (index % 7) as f64 * 0.13;
+        let y = 25.0 + ((index * 6271) % 750) as f64 + (index % 5) as f64 * 0.17;
+        let bp_rp = 0.1 + 2.2 * ((index * 37) % 90) as f32 / 90.0;
+        let g = 9.0 + ((index * 13) % 40) as f32 / 10.0;
+        let flux = 2.0e5 * 10f64.powf(-0.4 * f64::from(g - 9.0));
+        let colors = model.star_colors(f64::from(bp_rp));
+        let ratios = [
+            scale[0] * 10f64.powf(-0.4 * colors[0]),
+            scale[1],
+            scale[2] * 10f64.powf(-0.4 * colors[1]),
+        ];
+        let sigma = 1.5_f64;
+        for py in (y as usize).saturating_sub(10)..(y as usize + 11).min(height) {
+            for px in (x as usize).saturating_sub(10)..(x as usize + 11).min(width) {
+                let r2 = (px as f64 - x).powi(2) + (py as f64 - y).powi(2);
+                let profile = (-r2 / (2.0 * sigma * sigma)).exp()
+                    / (2.0 * std::f64::consts::PI * sigma * sigma);
+                for channel in 0..3 {
+                    data[(py * width + px) * 3 + channel] +=
+                        (flux * ratios[channel] * profile) as f32;
+                }
+            }
+        }
+        stars.push(seiza_compose::ColorReferenceStar {
+            x,
+            y,
+            g,
+            bp_rp: Some(bp_rp),
+            source_id: None,
+        });
+    }
+    (LinearImage::new(width, height, 3, data).unwrap(), stars)
+}
+
+/// A spectral calibration of [`spectral_star_field`] through `model`: its
+/// gains and offsets, then the calibrated image's channel sums and the
+/// pixels at the centres of three stars.
+fn spectral_calibration_summary(model: seiza_compose::spectral::SpectralModel) -> Vec<f64> {
+    let (mut image, stars) = spectral_star_field();
+    let options = seiza_compose::ColorCalibrationOptions {
+        spectral: Some(model),
+        ..seiza_compose::ColorCalibrationOptions::default()
+    };
+    let calibration = seiza_compose::calibrate_color(&image, &stars, &options).unwrap();
+    calibration.apply(&mut image).unwrap();
+    let mut out: Vec<f64> = calibration
+        .gains
+        .iter()
+        .chain(&calibration.offsets)
+        .map(|value| f64::from(*value))
+        .collect();
+    let mut sums = [0.0_f64; 3];
+    for pixel in image.data.chunks(3) {
+        for (sum, value) in sums.iter_mut().zip(pixel) {
+            *sum += f64::from(*value);
+        }
+    }
+    out.extend(sums);
+    for star in [&stars[0], &stars[17], &stars[44]] {
+        let at = ((star.y.round() as usize) * image.width + star.x.round() as usize) * 3;
+        out.extend(image.data[at..at + 3].iter().map(|value| f64::from(*value)));
+    }
+    out
+}
+
+#[test]
+fn a_spectral_calibration_in_camera_channels_keeps_its_output() {
+    let summary =
+        spectral_calibration_summary(seiza_compose::spectral::SpectralModel::chroma_rgb_imx571());
+    check("SPECTRAL_CALIBRATION", &summary, SPECTRAL_CALIBRATION);
+}
+
+const SPECTRAL_CALIBRATION: &[f64] = &[
+    2.1331728e0,
+    1.0000000e0,
+    6.4490378e-1,
+    -1.5768048e2,
+    0.0000000e0,
+    4.2491302e1,
+    8.7904004e7,
+    8.6349402e7,
+    8.5618098e7,
+    1.0623574e4,
+    1.4247706e4,
+    1.9526844e4,
+    4.0371228e3,
+    2.0282783e3,
+    1.0277440e3,
+    3.7207090e3,
+    4.6120776e3,
+    5.8044111e3,
+];
