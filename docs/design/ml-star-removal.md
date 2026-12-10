@@ -2558,6 +2558,58 @@ Two earlier readings are now checked at a second seed:
   not make it, though both that do so claim nebula too. X59 runs at seed
   0, where bank 16 fails, so it still tests bank 17.
 
+#### The seed race (2026-12-10)
+
+Four more seeds of X44's recipe and banks ran 30,000 steps of the full
+160,000-step schedule, checked on the validation windows seed 0's run was.
+Means from 25,000 to 30,000 steps:
+
+| seed | run | validation | training loss |
+|---|---|---|---|
+| 4 | X56 | 0.157 | 0.253 |
+| 3 | X55 | 0.174 | 0.300 |
+| 0 | X44 | 0.178 | 0.273 |
+| 2 | X54 | 0.184 | 0.281 |
+| 5 | X57 | 0.244 | 0.404 |
+| 1 | X51 | other windows | 0.381 |
+
+Seed 4 is ahead on both, so X58 runs its whole schedule.
+
+By the training loss seeds 1 and 5 stand apart from the other four, but
+that does not show that seed 5 ends where seed 1 does: its validation loss
+was still falling fast, from 0.278 at 25,000 steps to 0.200 at 30,000. Two
+checks on stacks that hold almost no galaxies, with the galaxies moved to
+their own output, so that its light is the layer's:
+
+| run | seed | steps | layer's light on the Ultracat nebula stack, noise-pixels | layer's share of the comet's light within 200 px |
+|---|---|---|---|---|
+| X44 | 0 | 160,000 | 550,000 | 0.1% |
+| X52 | 0 | 160,000 | 440,000 | 0.1% |
+| X45 | 0 | 160,000 | 2,480,000 | 0.1% |
+| X51 | 1 | 160,000 | 5,180,000 | 2.4% |
+| X46 | 1 | 160,000 | 5,170,000 | 2.3% |
+| X53 | 1 | 160,000 | 5,440,000 | 2.3% |
+| X54 | 2 | 30,000 | 3,110,000 | 0.3% |
+| X55 | 3 | 30,000 | 2,070,000 | 0.1% |
+| X56 | 4 | 30,000 | 950,000 | -0.1% |
+| X57 | 5 | 30,000 | 3,770,000 | 0.7% |
+
+- **The sum over a nebula stack tells the sink.** The three finished seed 1
+  runs agree within 6% and hold twice what the worst seed 0 run does.
+- **Seed 4 is the cleanest of the legs**, near X44 and X52 already.
+- **Seed 5 takes the most of the legs**, and is short of seed 1's finished
+  runs. Seed 1 was not kept at 30,000 steps, so the two cannot be compared
+  there. So at least one seed of six ends in the sink; seed 5 is not
+  settled.
+- **The comet's light goes to the stars.** The seed 1 runs take 11 to 24%
+  of the comet's light within 60 px into the stars and under 0.3% into the
+  galaxy layer. The coma their layer holds is the one in the validation
+  bank's comet window, not this stack's.
+- **The comet cannot rank seeds this early.** At 30,000 steps seeds 2 to 5
+  keep 92%, 99%, 98% and 99% of its light within 60 px, seed 5 no worse
+  than seed 4, and all leave more of the dashes (99.9th percentile 12.8 to
+  23.2 times the noise; X44 5.9 at the end).
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
