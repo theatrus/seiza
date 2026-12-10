@@ -2432,7 +2432,8 @@ bright compact galaxies are: they are too few in any batch to count. And
 X52 and X45 share seed 0 and the plain bank, yet X45 is a worse fit even
 on its own windows. Adding a bank changes the windows drawn, and with them
 the run's path, so it is the path, not the seed's number, that lands well
-or badly: two runs of five (X44 and X52) landed well.
+or badly: two runs of five (X44 and X52) landed well. (X53, below, shows
+that the seed counts too: seed 1 lands badly on all three pairs.)
 
 So the seed race (queue 31) runs on X44's banks, 15 and 13s, where both
 seeds keep the compact galaxies: seeds 2 to 5 for 30,000 steps each,
@@ -2485,6 +2486,77 @@ and its truth takes such a star out.
 X59 is X52's recipe on bank 17's plain half with version 13's sharpened
 bank, seed 0, after the seed race; beside X52 only the plain bank changes,
 and the two banks hold the same draws.
+
+#### Twenty-ninth run: X53, X52 with seed 1 (2026-12-10)
+
+X53 is X52's recipe and banks with seed 1, and completes the set: three
+pairs of training banks, each at both seeds. Medians on version 16's 128
+validation windows:
+
+| | X52 | X53 | X46 | X51 |
+|---|---|---|---|---|
+| plain bank, sharpened bank | 16, 13s | 16, 13s | 16, 16s | 15, 13s |
+| seed | 0 | 1 | 1 | 1 |
+| stars error | 0.446 | 0.480 | 0.485 | 0.486 |
+| sky error | 0.073 | 0.105 | 0.106 | 0.100 |
+| cores | 0.027 | 0.045 | 0.013 | 0.035 |
+| structure error | 0.201 | 0.247 | 0.236 | 0.201 |
+| galaxies kept | 0.976 | 0.924 | 0.919 | 0.929 |
+| halos error | 0.89 | 1.33 | 1.35 | 1.35 |
+| spikes error | 0.83 | 1.40 | 1.35 | 1.17 |
+| stray galaxy light | 0.013 | 0.055 | 0.059 | 0.050 |
+
+X53 is the third seed 1 run and the third with the sink for a galaxy layer:
+
+- **Nebula in the galaxy layer, and holes.** In the three Ultracat blocks
+  X53's layer takes 72,000, 51,000 and 9,700 noise-pixels (X52 2,300,
+  1,200 and 1,200). Against the fit's starless image it takes 8%, 9% and
+  68% of the light out with the stars (X52 1%, 2% and 3%).
+- **The comet dimmed.** It keeps 89% of the light within 60 px of the
+  nucleus and 90% within 200 px (X52 99.9% and 98%); the nucleus is whole.
+- **NGC 4738 loses a third.** It keeps 69% (X46 79%, X51 80%, X52 100%).
+- **Ridges taken after sharpening.** 44 blocks over 300 noise-pixels and 5
+  over 1,000 on the sharpened Ultracat galaxy's stack (X52 2 and none).
+
+**The seed counts after all.** X52's record above says the path and not the
+seed's number decides where a run lands, as X45 is worse than X52 at the
+same seed. That holds within seed 0, but three bank pairs out of three put
+seed 1 in the sink and none put seed 0 there. The mean training loss from
+25,000 to 30,000 steps, and over the last 5,000:
+
+| banks | seed 0 | | seed 1 | |
+|---|---|---|---|---|
+| | at 30,000 | at the end | at 30,000 | at the end |
+| 15 and 13s (X44, X51) | 0.272 | 0.153 | 0.381 | 0.287 |
+| 16 and 13s (X52, X53) | 0.264 | 0.150 | 0.385 | 0.284 |
+| 16 and 16s (X45, X46) | 0.315 | 0.199 | 0.409 | 0.290 |
+
+Scored on the same 3,200 windows of each pair of banks, X53's loss is 0.272,
+0.271 and 0.272 (X52 0.142, 0.140 and 0.142), higher than X52's in 599 of
+the 600 batches and level with X51's and X46's. Nine tenths of the gap is
+the galaxy layer's part (0.044 against 0.014, weighted by 4).
+
+A seed fixes the starting weights and, for banks of one size, the windows
+drawn. Banks 16 and 16s hold 32 more windows than the other pairs, so X46
+drew other windows than X51 and X53 and still ended in the sink: what the
+three share is the starting weights. With two seeds that is a guess. The
+race adds four more: seed 2's leg has finished, at 0.281 by 30,000
+steps, on seed 0's side.
+
+Two earlier readings are now checked at a second seed:
+
+- **Version 16's sharpened bank leaves bright cores.** From X46 to X53 only
+  the sharpened bank changes, and on the sharpened Coma stack the two
+  brightest stars' cores go from 71 and 206 times the noise to 17 and 15,
+  as from X45 to X52 at seed 0 (128 and 22 to 12 and 20). Version 13's
+  sharpened bank stays.
+- **Bank 16 takes compact galaxies only at seed 0.** X53 keeps IC 4021,
+  IC 4011 and NGC 4851 whole (100%), all of their light in its galaxy
+  layer; so does X46, with two thirds or more in its layer. X52 puts 92%
+  and 87% of the first two in the stars. So the bank allows the mistake
+  and does not force it: a run whose galaxy layer claims every galaxy does
+  not make it, though both that do so claim nebula too. X59 runs at seed
+  0, where bank 16 fails, so it still tests bank 17.
 
 ## Runtime
 
