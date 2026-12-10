@@ -233,6 +233,25 @@ def test_a_spectral_calibration_fits_one_scale_per_channel():
     assert calibration.red_fit["slope"] == 0.0
     assert calibration.gains[1] == 1.0
     assert seiza.calibrate_color(image, wcs, gaia).model == "photometric"
+    assert calibration.space is None and calibration.matrix is None
+
+
+def test_a_spectral_calibration_with_a_space_carries_the_image_into_it():
+    image, wcs, gaia = synthetic_field()
+    camera = seiza.calibrate_color(image, wcs, gaia, spectral=RGB_ON_IMX571)
+    wide = seiza.calibrate_color(
+        image, wcs, gaia, spectral={**RGB_ON_IMX571, "space": "display_p3"}
+    )
+    assert wide.space == "display_p3"
+    matrix = np.array(wide.matrix)
+    assert matrix.shape == (3, 3)
+    np.testing.assert_allclose(matrix.sum(axis=1), 1.0, atol=1e-5)
+    assert wide.gains == camera.gains
+    # A pixel inside the space is the camera's through the matrix.
+    sky = camera.apply(image)[0, 0]
+    np.testing.assert_allclose(wide.apply(image)[0, 0], matrix @ sky, rtol=1e-5)
+    with pytest.raises(ValueError):
+        seiza.calibrate_color(image, wcs, gaia, spectral={**RGB_ON_IMX571, "space": "prophoto"})
 
 
 def test_a_spectral_model_names_known_curves_and_a_star_temperature():

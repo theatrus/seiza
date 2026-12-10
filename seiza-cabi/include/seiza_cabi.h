@@ -1385,6 +1385,28 @@ bool seiza_color_calibration_apply(float *data,
                                    char **error_out);
 
 /*
+ Carry an interleaved linear RGB image, already scaled by
+ [`seiza_color_calibration_apply`], into a calibration's space in place:
+ each pixel goes through `matrix`, the calibration's `matrix` from
+ [`seiza_color_calibrate_json`] as nine floats by rows, and a colour that
+ comes out with a negative channel is brought inside the space toward the
+ gray of its luminance. Pixels with a non-finite sample, and pixels with
+ no positive luminance, keep what the matrix gives them. `space` is the
+ calibration's `space`: `srgb`, `display_p3` or `rec2020`.
+
+ # Safety
+ `data` must point to `length` writable floats, a multiple of three.
+ `matrix` must point to nine readable floats and `space` to a
+ NUL-terminated UTF-8 string. When non-null, `error_out` must point to
+ writable storage for one pointer.
+ */
+bool seiza_color_calibration_apply_matrix(float *data,
+                                          size_t length,
+                                          const float *matrix,
+                                          const char *space,
+                                          char **error_out);
+
+/*
  The effective temperature in kelvins of a main sequence star of Gaia
  colour `bp_rp`: the black body a spectral colour calibration takes a
  star without an XP spectrum to be when the `spectral` options' `stars`

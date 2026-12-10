@@ -273,7 +273,26 @@ impl PyColorCalibration {
             .collect()
     }
 
-    /// Return a calibrated copy of a linear `(height, width, 3)` image.
+    /// The space the calibrated image is in, ``"srgb"``, ``"display_p3"``
+    /// or ``"rec2020"``, as ``spectral["space"]`` asked; ``None`` leaves it
+    /// in the camera's channels.
+    #[getter]
+    fn space(&self) -> Option<&'static str> {
+        self.inner.space.map(|space| space.as_word())
+    }
+
+    /// From the camera's channels, after the gains and offsets, to linear
+    /// light in :attr:`space`, by rows; ``None`` without a space. Each row
+    /// sums to 1.
+    #[getter]
+    fn matrix(&self) -> Option<[[f32; 3]; 3]> {
+        self.inner.matrix
+    }
+
+    /// Return a calibrated copy of a linear `(height, width, 3)` image:
+    /// scaled by the gains and offsets, then, with a :attr:`space`, carried
+    /// into it through :attr:`matrix`, a colour outside the space brought
+    /// inside toward the gray of its luminance.
     fn apply<'py>(
         &self,
         py: Python<'py>,
@@ -485,6 +504,8 @@ struct SpectralSpec {
     #[serde(default)]
     stars: seiza_compose::spectral::StarSpectra,
     #[serde(default)]
+    space: Option<seiza_compose::space::WorkingSpace>,
+    #[serde(default)]
     xp_spectra: Vec<XpSpectrumSpec>,
 }
 
@@ -550,6 +571,7 @@ fn spectral_model(
             ],
             white: spec.white,
             stars: spec.stars,
+            space: spec.space,
         }),
         std::sync::Arc::new(spectra),
     ))

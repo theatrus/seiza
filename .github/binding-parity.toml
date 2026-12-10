@@ -615,7 +615,7 @@ objects = [
 "seiza-parallax::parse_frame_size" = { none = "the C ABI reads sizes through parse_frame_size_or_shape" }
 
 # compose
-"seiza-compose::ColorCalibration::apply" = { none = "C hosts keep only the gains and offsets, so seiza_color_calibration_apply calls apply_color_gains, which apply uses, on the caller's buffer" }
+"seiza-compose::ColorCalibration::apply" = { none = "C hosts keep only the calibration's JSON, so seiza_color_calibration_apply and seiza_color_calibration_apply_matrix call apply_color_gains and apply_color_matrix, which apply uses, on the caller's buffer" }
 "seiza-compose::covered_region" = { none = "crop_report gives the region and more; the C ABI calls crop_report" }
 "seiza-compose::render::render" = { none = "the hosts that build pictures of their own, PSF Guard and PSF Studio, are Rust hosts; C and Python hosts reach the compositor through the combine_* exports, which build their pictures in the core. A picture-level C and Python API waits for a host that needs one" }
 "seiza-compose::gpu::render_gpu" = { none = "the hosts that build pictures of their own, PSF Guard and PSF Studio, are Rust hosts; C and Python hosts reach the compositor through the combine_* exports, which build their pictures in the core. A picture-level C and Python API waits for a host that needs one" }
@@ -1025,6 +1025,7 @@ seiza_gaia_spectra_catalog_json = "gaia_spectra_catalog"
 seiza_gaia_black_body_temperature = "gaia_black_body_temperature"
 seiza_color_calibrate_json = "calibrate_color"
 seiza_color_calibration_apply = "ColorCalibration.apply"
+seiza_color_calibration_apply_matrix = { none = "the second half of ColorCalibration.apply, which Python calls whole: C hosts keep the calibration's JSON and apply it in two calls" }
 seiza_color_calibrate_image_json = "calibrate_color_image"
 seiza_color_calibrate_and_stretch_clipped_json = "calibrate_and_stretch"
 seiza_color_neutralize_clipped = "neutralize_clipped"

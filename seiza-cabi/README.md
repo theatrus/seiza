@@ -245,6 +245,14 @@ exposes the **superset** of what both apps need.
   `invalid_options`, `fit_failed`) and leaves the pixels uncalibrated. Once
   calibration has run, an `unlinked` stretch stage is linked instead and
   listed in `linkedStages`. `gaia_json` overrides `catalog_path`.
+  A spectral model's `space` (`srgb`, `display_p3` or `rec2020`) carries the
+  calibrated image out of the camera's channels into that space, through a
+  matrix fitted from the passbands' curves to the CIE 1931 colour-matching
+  functions; the white reference stays white. The calibration JSON then has
+  `space` and `matrix` (by rows), and a host holding the buffer applies the
+  matrix after the gains with `seiza_color_calibration_apply_matrix`.
+  `seiza_color_calibrate_image_json` and
+  `seiza_color_calibrate_and_stretch_json` apply both themselves.
   `seiza_wcs_transform_json` carries a solved frame's WCS through a pixel
   mapping (registration, a turn, drizzle or binning, a crop) to the image
   made from it; the mapping counts pixels from 0 with centres on whole
