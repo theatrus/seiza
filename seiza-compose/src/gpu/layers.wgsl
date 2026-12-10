@@ -131,7 +131,7 @@ fn star_core_curve(value: f32, knee: f32, end_slope: f32) -> f32 {
 
 // A guide input's value at `uv`, from its layer of the input tiles.
 fn layered_guide(uv: vec2f, layer: f32, scale: f32) -> f32 {
-    return textureSampleLevel(tile, linear_sampler, uv, i32(layer), 0.0).r * scale;
+    return max(textureSampleLevel(tile, linear_sampler, uv, i32(layer), 0.0).r, 0.0) * scale;
 }
 
 // Layer `index`'s layered stretch of `value` at picture position `doc` and
@@ -347,14 +347,30 @@ fn adjusted(color: vec3f, adjust: vec4f) -> vec3f {
     return black_point(color, adjust.y);
 }
 
-// A band's sample in a tile, blended with its second band.
+// A band's sample in a tile, blended with its second band. A texel below 0
+// is a band with no sample, and reads as 0.
 fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
-    var sample = textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r;
+    var sample = max(textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r, 0.0);
     if second >= 0.0 {
-        let other = textureSampleLevel(tile, linear_sampler, uv, i32(second), 0.0).r;
+        let other = max(textureSampleLevel(tile, linear_sampler, uv, i32(second), 0.0).r, 0.0);
         sample = mix(sample, other, amount);
     }
     return sample;
+}
+
+// Whether `band` has no sample at a place in a tile: a texel below 0. A
+// band of -1 is no band, and lacks nothing.
+fn band_lacks(uv: vec2f, band: f32) -> bool {
+    if band < 0.0 {
+        return false;
+    }
+    return textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r < 0.0;
+}
+
+// Whether any of four bands has no sample at a place in a tile.
+fn bands_lack(uv: vec2f, bands: vec4f) -> bool {
+    return band_lacks(uv, bands.x) || band_lacks(uv, bands.y)
+        || band_lacks(uv, bands.z) || band_lacks(uv, bands.w);
 }
 
 // `list` with `value` at `place`, for a place from 0 to 3; any other place
@@ -694,9 +710,13 @@ fn healed_value(index: i32, pixel: vec2i, doc: vec2f, uv: vec2f) -> f32 {
 }
 
 // How much of layer `index` applies at a pixel: its opacity, within its
-// mask, the mask of the layer it is clipped to, and its computed mask.
+// mask, the mask of the layer it is clipped to, and its computed mask. None
+// of it where a band the layer needs has no sample.
 fn layer_cover(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let layer = globals.layers[index];
+    if bands_lack(uv, layer.needs) || bands_lack(uv, layer.needs_more) {
+        return 0.0;
+    }
     var cover = layer.color.a;
     if layer.adjust.z >= 0.0 {
         cover *= textureLoad(layer_masks, pixel, i32(layer.adjust.z), 0).r;

@@ -7,7 +7,9 @@
 //! a computed mask's smoothing is a 33-tap Gaussian clamped at the drawn
 //! area's edge, at half the drawn size when a host asks for that
 //! ([`GpuCompositor::draw_coarsely`]), and an uncovered pixel draws
-//! as black rather than `NaN`.
+//! as black rather than `NaN`. A host says where an input has no sample
+//! with a texel below 0 ([`NO_SAMPLE`]), which a picture drawn layer by
+//! layer ([`crate::picture::Cover::EachLayer`]) leaves its layers out by.
 //! `tests/gpu.rs` holds the two renders together.
 //!
 //! A host owns the device, the input textures and where the picture goes:
@@ -113,9 +115,18 @@ fn shader_source(body: &str) -> String {
     format!("{GLOBALS_SHADER}\n{body}")
 }
 
+/// What a host writes in an input texture where the input has no sample:
+/// see [`GpuInput`].
+pub const NO_SAMPLE: f32 = -1.0;
+
 /// Where one of a picture's inputs is on the GPU: its layer in the input
 /// textures, and the value a texel of 1 stands for. Input textures hold each
 /// input's samples divided by its scale and kept within 0 to 1.
+///
+/// A texel below 0 is a place the input has no sample. Everything reads it
+/// as 0, and a picture whose cover is [`crate::picture::Cover::EachLayer`]
+/// leaves out there each layer that needs the input. A host that has no
+/// such places, or draws them as black, writes 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuInput {
     pub layer: usize,
@@ -221,7 +232,9 @@ fn blend_runs(segments: &[GpuSegment], first: u32) -> Vec<(usize, u32, u32)> {
 }
 
 /// The floats of one layer as the shaders read it: six vec4s.
-const LAYER_FLOATS: usize = 24;
+const LAYER_FLOATS: usize = 32;
+/// The most inputs the GPU checks for a sample before it draws a layer.
+pub const MAX_LAYER_NEEDS: usize = 8;
 
 /// A range mask as the shaders read it: low, high and feather, then 1; no
 /// mask has a feather of -1.
@@ -1104,6 +1117,21 @@ impl GpuScene {
             }
             slot[16] = computed;
             slot[17] = -1.0;
+            // The bands the layer needs a sample of to be drawn.
+            slot[24..32].fill(-1.0);
+            let needs: Vec<f32> = picture
+                .layer_needs(index)
+                .iter()
+                .filter_map(|input| Some(inputs.get(*input)?.layer as f32))
+                .collect();
+            if needs.len() > MAX_LAYER_NEEDS {
+                scene.left_out.push(format!(
+                    "{named}'s cover past {MAX_LAYER_NEEDS} inputs, drawn where the first                      {MAX_LAYER_NEEDS} have samples"
+                ));
+            }
+            for (place, band) in slot[24..32].iter_mut().zip(&needs) {
+                *place = *band;
+            }
             // The range mask: low, high and feather; a feather of -1 is none.
             slot[20..24].copy_from_slice(&range_slots(layer.range));
             match &layer.kind {

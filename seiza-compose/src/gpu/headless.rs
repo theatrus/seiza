@@ -204,11 +204,13 @@ fn draw_tile(
         width,
         height,
     } = plan.padded_planes(source, region, tile)?;
+    // A picture drawn layer by layer is covered everywhere; any other,
+    // where every input has a sample.
     let covered: Vec<bool> = (0..width * height)
-        .map(|at| planes.iter().all(|plane| plane[at].is_finite()))
+        .map(|at| plan.each_layer || planes.iter().all(|plane| plane[at].is_finite()))
         .collect();
     // The inputs as the GPU reads them: one layer each, divided by its
-    // scale, within 0 to 1.
+    // scale, within 0 to 1, and below 0 where the input has no sample.
     let layers = planes.len().max(1);
     let mut bits = Vec::with_capacity(width * height * layers);
     for (plane, scale) in planes.iter().zip(scales) {
@@ -216,7 +218,7 @@ fn draw_tile(
             let value = if sample.is_finite() {
                 (sample / scale).clamp(0.0, 1.0)
             } else {
-                0.0
+                super::NO_SAMPLE
             };
             half::f16::from_f32(value).to_bits()
         }));
@@ -461,6 +463,7 @@ mod tests {
             }],
             space: crate::space::WorkingSpace::default(),
             headroom: 0.0,
+            cover: Default::default(),
         };
         let source = ImageSource::new(vec![&image]).unwrap();
         let region = ReferenceRegion {
@@ -532,6 +535,7 @@ mod tests {
                 finish: Vec::new(),
                 space: crate::space::WorkingSpace::default(),
                 headroom: 0.0,
+                cover: Default::default(),
             }
         };
         let source = ImageSource::new(images.iter().collect()).unwrap();
@@ -628,6 +632,7 @@ mod tests {
             }],
             space: crate::space::WorkingSpace::default(),
             headroom: 0.0,
+            cover: Default::default(),
         };
         let source = ImageSource::new(vec![&image]).unwrap();
         let region = ReferenceRegion {

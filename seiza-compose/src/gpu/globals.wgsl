@@ -25,6 +25,11 @@ struct Layer {
     more: vec4f,
     // The range mask by brightness: x low, y high, z feather, -1 for none.
     range: vec4f,
+    // The bands that must all have a sample for the layer to be drawn, -1
+    // for none: a texel below 0 is a band with no sample.
+    needs: vec4f,
+    // Four more.
+    needs_more: vec4f,
 }
 
 // A layered stretch, as `seiza_stretch::ResolvedLayered` with its maps and

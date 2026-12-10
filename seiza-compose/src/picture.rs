@@ -1557,6 +1557,33 @@ pub(crate) struct StepPeaks {
     pub finish: Vec<f32>,
 }
 
+/// What a picture draws where some of its inputs have no sample: a sample
+/// that is not a number.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Cover {
+    /// A pixel is drawn only where every input the picture reads has a
+    /// sample.
+    #[default]
+    EveryInput,
+    /// A layer that shows an input, and a luminance layer that reads one,
+    /// is drawn where its input has a sample and left out where it has
+    /// none. A layer that adds light from a smaller frame then leaves the
+    /// rest of the picture whole.
+    ///
+    /// Each list in `together` holds inputs that are drawn together, as the
+    /// channels of one color are: a layer of one of them is drawn only where
+    /// every input in the list has a sample, so a color is never drawn from
+    /// only some of its channels. An input may be in several lists, and its
+    /// layer then needs them all. An input in a list counts whether or not
+    /// a layer shows it.
+    ///
+    /// Whatever else reads an input (a computed mask, pixel math, a guide)
+    /// reads a missing sample as 0. Every pixel is covered: where no layer
+    /// is drawn, it is what the layers that need no sample leave, black
+    /// with none.
+    EachLayer { together: Vec<Vec<usize>> },
+}
+
 /// A color picture: what [`crate::render`] renders.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
@@ -1578,9 +1605,45 @@ pub struct Picture {
     /// to [`Self::peak`], and every Tone step is an HDR one with this
     /// headroom.
     pub headroom: f32,
+    /// What the picture draws where an input has no sample.
+    pub cover: Cover,
 }
 
 impl Picture {
+    /// The inputs that must all have a sample for a layer that reads `read`
+    /// to be drawn, sorted, each once. None unless the picture's cover is
+    /// [`Cover::EachLayer`]: with [`Cover::EveryInput`] the whole pixel
+    /// needs every input.
+    pub fn needed_with(&self, read: &InputRead) -> Vec<usize> {
+        let Cover::EachLayer { together } = &self.cover else {
+            return Vec::new();
+        };
+        let own: Vec<usize> = std::iter::once(read.input)
+            .chain(read.blended.map(|(other, _)| other))
+            .collect();
+        let mut needed = own.clone();
+        for list in together {
+            if list.iter().any(|input| own.contains(input)) {
+                needed.extend(list);
+            }
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        needed
+    }
+
+    /// The inputs layer `index` needs a sample of to be drawn: see
+    /// [`Self::needed_with`]. None for a layer that reads no input.
+    pub fn layer_needs(&self, index: usize) -> Vec<usize> {
+        match self.layers.get(index).map(|layer| &layer.kind) {
+            Some(LayerKind::Input { read, .. })
+            | Some(LayerKind::Luminance {
+                read: Some(read), ..
+            }) => self.needed_with(read),
+            _ => Vec::new(),
+        }
+    }
+
     /// The brightest value the picture shows. With [`Self::headroom`], the
     /// value on the extended sRGB curve of 2 to the headroom, for the
     /// combined picture and every step alike. Otherwise 1, SDR white, unless
@@ -1723,9 +1786,13 @@ impl Picture {
         )
     }
 
-    /// The inputs the picture reads, each once, in no particular order.
+    /// The inputs the picture reads, each once, sorted: what its layers,
+    /// masks and steps read, and the inputs a layer needs a sample of to be
+    /// drawn ([`Self::layer_needs`]).
     pub fn inputs(&self) -> Vec<usize> {
-        let mut inputs = Vec::new();
+        let mut inputs: Vec<usize> = (0..self.layers.len())
+            .flat_map(|index| self.layer_needs(index))
+            .collect();
         let mut note = |read: &InputRead| {
             inputs.push(read.input);
             if let Some((other, _)) = read.blended {

@@ -12,10 +12,13 @@
 //!
 //! A pixel any layer's or computed mask's input does not cover (a
 //! non-finite sample) is not covered in the output, and is `NaN` there.
+//! A picture whose cover is [`Cover::EachLayer`] is drawn layer by layer
+//! instead: each layer where its own inputs have samples, and every pixel
+//! is covered.
 
 use crate::picture::{
-    Adjustment, Blend, ComputedMask, FinishKind, InputRead, LayerKind, LuminanceTarget, MaskPart,
-    Picture, RangeMask, Segment,
+    Adjustment, Blend, ComputedMask, Cover, FinishKind, InputRead, LayerKind, LuminanceTarget,
+    MaskPart, Picture, RangeMask, Segment,
 };
 use crate::space::WorkingSpace;
 use crate::{Error, LinearImage, ReferenceRegion, Result};
@@ -289,6 +292,9 @@ pub(crate) struct PaddedPlanes {
 pub(crate) struct Plan {
     pub(crate) inputs: Vec<usize>,
     pub(crate) margin: usize,
+    /// Whether the picture is drawn layer by layer
+    /// ([`Cover::EachLayer`]).
+    pub(crate) each_layer: bool,
 }
 
 impl Plan {
@@ -372,6 +378,7 @@ impl Plan {
         Self {
             inputs: picture.inputs(),
             margin: blur + (layer_heals + finish_heals) as usize + local,
+            each_layer: matches!(picture.cover, Cover::EachLayer { .. }),
         }
     }
 
@@ -389,7 +396,29 @@ impl Plan {
             width: tile.width + 2 * self.margin,
             height: tile.height + 2 * self.margin,
         };
-        let planes = self.read_planes(source, region, &padded)?;
+        let mut planes = self.read_planes(source, region, &padded)?;
+        let each_layer = self.each_layer;
+        // Where each input has a sample, for a picture drawn layer by
+        // layer. Its planes then read a missing sample as 0.
+        let sampled: Vec<Vec<bool>> = if each_layer {
+            planes
+                .iter_mut()
+                .map(|plane| {
+                    plane
+                        .iter_mut()
+                        .map(|sample| {
+                            let has = sample.is_finite();
+                            if !has {
+                                *sample = 0.0;
+                            }
+                            has
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let plane = |input: usize| -> &[f32] {
             let at = self
                 .inputs
@@ -419,12 +448,17 @@ impl Plan {
             );
             samples
         };
-        // Where every input the picture reads is covered.
+        // Where the picture is covered: where every input it reads has a
+        // sample, or, drawn layer by layer, everywhere. A mask of a picture
+        // drawn layer by layer reads a missing sample as 0, with the weight
+        // of any other.
         let covered: Vec<bool> = (0..padded.pixels())
             .map(|at| {
-                self.inputs
-                    .iter()
-                    .all(|input| plane(*input)[at].is_finite())
+                each_layer
+                    || self
+                        .inputs
+                        .iter()
+                        .all(|input| plane(*input)[at].is_finite())
             })
             .collect();
         let computed: Vec<Vec<f32>> = picture
@@ -432,7 +466,29 @@ impl Plan {
             .iter()
             .map(|mask| computed_mask(mask, &padded, &masks, &covered, &read))
             .collect();
-        let layers = LayerPlanes::new(picture, &padded, &masks, plane);
+        let mut layers = LayerPlanes::new(picture, &padded, &masks, plane);
+        // Where each layer is drawn: where every input it needs has a
+        // sample.
+        layers.drawn = (0..picture.layers.len())
+            .map(|index| {
+                let needs: Vec<&Vec<bool>> = picture
+                    .layer_needs(index)
+                    .iter()
+                    .map(|input| {
+                        let at = self
+                            .inputs
+                            .binary_search(input)
+                            .expect("every input a layer needs is read");
+                        &sampled[at]
+                    })
+                    .collect();
+                (!needs.is_empty()).then(|| {
+                    (0..padded.pixels())
+                        .map(|at| needs.iter().all(|input| input[at]))
+                        .collect()
+                })
+            })
+            .collect();
         // The layers blend up to each step in the stack, which then works on
         // what they made over the whole padded area, and on from there.
         let mut state = vec![Blended::default(); padded.pixels()];
@@ -590,6 +646,19 @@ impl Plan {
 /// Each layer's values over the padded area, with its heals applied.
 struct LayerPlanes {
     values: Vec<Option<Vec<f32>>>,
+    /// Where each layer is drawn, for a layer that needs samples to be
+    /// ([`Picture::layer_needs`]); any other layer is drawn everywhere.
+    drawn: Vec<Option<Vec<bool>>>,
+}
+
+impl LayerPlanes {
+    /// Whether layer `index` is drawn at a pixel of the padded area.
+    fn is_drawn(&self, index: usize, at: usize) -> bool {
+        self.drawn
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_none_or(|drawn| drawn[at])
+    }
 }
 
 impl LayerPlanes {
@@ -655,7 +724,10 @@ impl LayerPlanes {
                 Some(healed)
             })
             .collect();
-        Self { values }
+        Self {
+            values,
+            drawn: Vec::new(),
+        }
     }
 }
 
@@ -845,7 +917,11 @@ fn combine(
         .take(range.end)
         .skip(range.start)
     {
-        let cover = layer_cover(layer, masks, computed, at);
+        let cover = if layers.is_drawn(index, at) {
+            layer_cover(layer, masks, computed, at)
+        } else {
+            0.0
+        };
         if let LayerKind::Adjustment(adjustment) = layer.kind
             && layer.own
         {

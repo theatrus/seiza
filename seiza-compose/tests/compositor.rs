@@ -3,8 +3,10 @@
 
 mod common;
 
-use common::{everything, plane, whole};
-use seiza_compose::picture::{InputRead, Layer, LayerKind, MaskPart, Picture, Segment, Transfer};
+use common::{everything, plane, plane_without, whole};
+use seiza_compose::picture::{
+    Cover, InputRead, Layer, LayerKind, LuminanceTarget, MaskPart, Picture, Segment, Transfer,
+};
 use seiza_compose::render::{ImageSource, RenderOptions, render_image};
 use seiza_stacking::{LinearImage, ReferenceRegion};
 
@@ -139,6 +141,151 @@ fn an_uncovered_input_leaves_its_pixel_uncovered() {
     let gap = (3 * width + 5) * 3;
     assert!(out[gap..gap + 3].iter().all(|value| value.is_nan()));
     assert!(out[..gap].iter().all(|value| value.is_finite()));
+}
+
+/// Red, green and blue from three inputs, each with columns it has no
+/// sample in: red 0 to 10 and 39, green 30 to 40, blue 38 to 40.
+fn three_with_gaps(cover: Cover) -> (Picture, [LinearImage; 3]) {
+    let (width, height) = (40, 30);
+    let mut red = plane_without(width, height, 1, 0..10);
+    for row in 0..height {
+        red.data[row * width + 39] = f32::NAN;
+    }
+    let inputs = [
+        red,
+        plane_without(width, height, 2, 30..40),
+        plane_without(width, height, 3, 38..40),
+    ];
+    let picture = Picture {
+        layers: vec![
+            Layer::added(InputRead::new(0, Transfer::identity()), [1.0, 0.0, 0.0]),
+            Layer::added(InputRead::new(1, Transfer::identity()), [0.0, 1.0, 0.0]),
+            Layer::added(InputRead::new(2, Transfer::identity()), [0.0, 0.0, 1.0]),
+        ],
+        cover,
+        ..Picture::default()
+    };
+    (picture, inputs)
+}
+
+#[test]
+fn a_picture_drawn_layer_by_layer_draws_each_layer_where_it_has_samples() {
+    let (picture, inputs) = three_with_gaps(Cover::EachLayer {
+        together: Vec::new(),
+    });
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let out = render(&picture, &images, whole(&inputs[0]), 512);
+    let pixel = |x: usize, y: usize| &out[(y * 40 + x) * 3..][..3];
+    let sample = |input: usize, x: usize, y: usize| inputs[input].data[y * 40 + x];
+    // Where red has no sample, green and blue are drawn alone.
+    assert_eq!(pixel(5, 7), [0.0, sample(1, 5, 7), sample(2, 5, 7)]);
+    // Where every input has one, the picture is whole.
+    assert_eq!(
+        pixel(20, 7),
+        [sample(0, 20, 7), sample(1, 20, 7), sample(2, 20, 7)]
+    );
+    assert_eq!(pixel(33, 7), [sample(0, 33, 7), 0.0, sample(2, 33, 7)]);
+    // Where none has, the pixel is black, and covered as every pixel is.
+    assert_eq!(pixel(39, 7), [0.0, 0.0, 0.0]);
+    assert!(out.iter().all(|value| value.is_finite()));
+    // The default leaves out every pixel an input lacks.
+    let (strict, _) = three_with_gaps(Cover::EveryInput);
+    let out = render(&strict, &images, whole(&inputs[0]), 512);
+    let pixel = |x: usize, y: usize| &out[(y * 40 + x) * 3..][..3];
+    for x in [5, 33, 38, 39] {
+        assert!(pixel(x, 7).iter().all(|value| value.is_nan()), "column {x}");
+    }
+    assert!(pixel(20, 7).iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn inputs_drawn_together_are_left_out_where_one_has_no_sample() {
+    // Red and green make one color; blue is light added to it.
+    let (picture, inputs) = three_with_gaps(Cover::EachLayer {
+        together: vec![vec![0, 1]],
+    });
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let out = render(&picture, &images, whole(&inputs[0]), 512);
+    let pixel = |x: usize, y: usize| &out[(y * 40 + x) * 3..][..3];
+    let sample = |input: usize, x: usize, y: usize| inputs[input].data[y * 40 + x];
+    // Green is not drawn where red has no sample, and red not where green
+    // has none; blue is drawn wherever it has one.
+    assert_eq!(pixel(5, 7), [0.0, 0.0, sample(2, 5, 7)]);
+    assert_eq!(pixel(33, 7), [0.0, 0.0, sample(2, 33, 7)]);
+    assert_eq!(
+        pixel(20, 7),
+        [sample(0, 20, 7), sample(1, 20, 7), sample(2, 20, 7)]
+    );
+    // Where only red has a sample the pixel is black.
+    assert_eq!(pixel(38, 7), [0.0, 0.0, 0.0]);
+    // An input in the list counts though no layer shows it.
+    let mut unseen = picture.clone();
+    unseen.layers.remove(0);
+    let out = render(&unseen, &images, whole(&inputs[0]), 512);
+    assert_eq!(out[(7 * 40 + 5) * 3..][..3], [0.0, 0.0, sample(2, 5, 7)]);
+    // The picture is the same in any tiling.
+    let one = render(&picture, &images, whole(&inputs[0]), 4096);
+    for tile in [7, 16] {
+        let tiled = render(&picture, &images, whole(&inputs[0]), tile);
+        assert!(
+            one.iter()
+                .zip(&tiled)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "tiles of {tile} differ from one tile"
+        );
+    }
+}
+
+#[test]
+fn a_luminance_layer_is_left_out_where_it_has_no_sample() {
+    let (width, height) = (40, 30);
+    let inputs = [
+        plane(width, height, 1, false),
+        plane_without(width, height, 2, 0..10),
+    ];
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let color = Layer::added(InputRead::new(0, Transfer::identity()), [1.0, 0.6, 0.3]);
+    let lit = |cover: Cover| Picture {
+        layers: vec![
+            color.clone(),
+            Layer::new(LayerKind::Luminance {
+                read: Some(InputRead::new(1, Transfer::identity())),
+                target: LuminanceTarget::Replace,
+            }),
+        ],
+        cover,
+        ..Picture::default()
+    };
+    let plain = Picture {
+        layers: vec![color.clone()],
+        ..Picture::default()
+    };
+    let alone = render(&plain, &images[..1], whole(&inputs[0]), 512);
+    let each = render(
+        &lit(Cover::EachLayer {
+            together: Vec::new(),
+        }),
+        &images,
+        whole(&inputs[0]),
+        512,
+    );
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    let pixel = |out: &[f32], x: usize| out[(7 * width + x) * 3..][..3].to_vec();
+    // The color is as it was where the luminance has no sample, and lit
+    // where it has one.
+    assert!(close(&pixel(&each, 5), &pixel(&alone, 5)));
+    assert!(!close(&pixel(&each, 20), &pixel(&alone, 20)));
+    // Drawn together, neither is drawn where the luminance has none.
+    let together = render(
+        &lit(Cover::EachLayer {
+            together: vec![vec![0, 1]],
+        }),
+        &images,
+        whole(&inputs[0]),
+        512,
+    );
+    assert_eq!(pixel(&together, 5), [0.0, 0.0, 0.0]);
+    assert!(close(&pixel(&together, 20), &pixel(&each, 20)));
 }
 
 #[test]

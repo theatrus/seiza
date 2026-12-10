@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{everything, plane, whole};
+use common::{everything, plane, plane_without, whole};
 use seiza_compose::gpu::{GpuContext, render_gpu};
 use seiza_compose::picture::Picture;
 use seiza_compose::render::{ImageSink, ImageSource, RenderOptions, render_image};
@@ -82,6 +82,65 @@ fn layers_masks_heals_and_finishing_match_the_cpu() {
         mean < 1e-3 && p99 < 5e-3,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
     );
+}
+
+#[test]
+fn a_picture_drawn_layer_by_layer_matches_the_cpu() {
+    use seiza_compose::picture::{Cover, InputRead, Layer, LayerKind, LuminanceTarget, Transfer};
+    let (width, height) = (300, 200);
+    // Red and green are one color, blue is added light, and a luminance
+    // lights them. Each lacks samples somewhere, and none has one in the
+    // last columns.
+    let inputs = [
+        plane_without(width, height, 1, 0..40),
+        plane_without(width, height, 2, 250..300),
+        plane_without(width, height, 3, 100..120),
+        plane_without(width, height, 4, 180..200),
+    ];
+    let mut inputs = inputs;
+    for input in [0, 2, 3] {
+        for row in 0..height {
+            inputs[input].data[row * width..][290..300].fill(f32::NAN);
+        }
+    }
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| InputRead::new(input, Transfer::identity());
+    for together in [Vec::new(), vec![vec![0, 1]], vec![vec![0, 1], vec![1, 3]]] {
+        let picture = Picture {
+            layers: vec![
+                Layer::added(read(0), [1.0, 0.0, 0.0]),
+                Layer::added(read(1), [0.0, 1.0, 0.0]),
+                Layer::added(read(2), [0.0, 0.0, 1.0]),
+                Layer::new(LayerKind::Luminance {
+                    read: Some(read(3)),
+                    target: LuminanceTarget::Super,
+                }),
+            ],
+            cover: Cover::EachLayer {
+                together: together.clone(),
+            },
+            ..Picture::default()
+        };
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("together {together:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && largest < 5e-3,
+            "together {together:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // Where no input has a sample the pixel is black, on both.
+        let none = (50 * width + 295) * 3;
+        assert_eq!(cpu[none..none + 3], [0.0, 0.0, 0.0]);
+        assert_eq!(gpu[none..none + 3], [0.0, 0.0, 0.0]);
+        // Where red has none and green is drawn with it, neither is drawn.
+        if !together.is_empty() {
+            let at = (50 * width + 20) * 3;
+            assert_eq!(gpu[at..at + 2], [0.0, 0.0]);
+        }
+    }
 }
 
 #[test]

@@ -40,6 +40,20 @@ pub fn matched(
 }
 
 /// A plane of a faint sky with structure, stars and, with `gap`, one
+/// [`plane`] with no sample in the columns `columns`.
+pub fn plane_without(
+    width: usize,
+    height: usize,
+    seed: u32,
+    columns: std::ops::Range<usize>,
+) -> LinearImage {
+    let mut image = plane(width, height, seed, false);
+    for row in 0..height {
+        image.data[row * width..][columns.clone()].fill(f32::NAN);
+    }
+    image
+}
+
 /// uncovered pixel.
 pub fn plane(width: usize, height: usize, seed: u32, gap: bool) -> LinearImage {
     let mut data: Vec<f32> = (0..width * height)
@@ -246,5 +260,6 @@ pub fn everything() -> Picture {
         // sRGB's.
         space: seiza_compose::space::WorkingSpace::Rec2020,
         headroom: 0.0,
+        cover: Default::default(),
     }
 }

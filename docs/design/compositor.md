@@ -245,6 +245,42 @@ space's matrices to and from OKLab's cone responses in the globals.
 A pixel any layer's input does not cover is not covered in the output: it
 is `NaN`, as `combine_*` return today.
 
+### Cover layer by layer
+
+That rule suits a recipe, whose inputs are the channels of one picture. It
+does not suit a picture that adds light from a frame of another size: a
+star layer, a narrowband line added to a broadband picture, a panel placed
+on a mosaic. There the missing light should add nothing, and the rest of
+the picture should stay.
+
+`Picture::cover` chooses. `Cover::EveryInput` is the rule above, and the
+default. With `Cover::EachLayer`:
+
+- A layer that shows an input, and a luminance layer that reads one, is
+  left out where its input has no sample.
+- The inputs in one `together` list are drawn together: a layer of one of
+  them is left out wherever any input in the list has no sample. A host
+  lists the channels of one color, so red and green are not drawn alone
+  where blue ends. An input may be in several lists. An input in a list
+  counts whether or not a layer shows it, so a picture drawn in batches has
+  the same cover in each batch.
+- Whatever else reads an input (a computed mask, pixel math, a guide) reads
+  a missing sample as 0.
+- Every pixel is covered. Where no layer is drawn, the pixel is what the
+  layers that need no sample leave: black with none. The CPU and the GPU
+  then agree everywhere, and a host gets no `NaN` to deal with.
+
+`Picture::layer_needs` gives the inputs a layer needs a sample of, and
+`Picture::inputs` includes them.
+
+On the GPU a host writes `NO_SAMPLE`, a texel below 0, where an input has
+no sample. Every read takes a texel below 0 as 0. A layer's row holds the
+bands it needs, up to `MAX_LAYER_NEEDS`, and the layer's cover is 0 where
+one of them is below 0. Input tiles are read with a linear filter, so
+between a texel with a sample and one without, the layer ends within the
+texel that has one. A host that has no such places writes 0, as before,
+and its pictures draw as before.
+
 ## Working space
 
 A picture's `space` sets the primaries its colors are in: sRGB (the

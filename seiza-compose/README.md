@@ -43,6 +43,16 @@ heals along the whole stroke, and `heal::find_source` chooses where a heal
 copies from. Every
 `combine_*` call below builds a picture and renders it here.
 
+A sample that is not a number is a place its input has no sample.
+`picture::Cover` chooses what a picture draws there. `EveryInput`, the
+default, draws a pixel only where every input the picture reads has a
+sample. `EachLayer` draws each layer where its own input has one, so light
+added from a smaller frame leaves the rest of the picture whole. Its
+`together` lists hold the inputs that make one color: none of them is drawn
+where any of them has no sample, so a color is never drawn from only some of
+its channels. Such a picture has no uncovered pixels: where no layer is
+drawn it is black.
+
 With the default `gpu` feature, `gpu::GpuCompositor` draws the same picture
 with wgpu for a canvas, and `gpu::render_gpu` renders one on the GPU from a
 `Source` into a `Sink`. The CPU render is the reference; `tests/gpu.rs`
