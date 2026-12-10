@@ -214,6 +214,45 @@ def test_runs_of_two_seeds_can_be_checked_on_the_same_windows(small_bank):
     assert baseline("seed-1", 1, None) != pytest.approx(shared, rel=1e-6)
 
 
+def test_a_stopped_run_goes_on_as_if_it_had_not_been(small_bank):
+    store, directory = small_bank
+
+    def trained(name: str, **asked):
+        return sm.train(store, name=name, bank=directory, validation_bank=directory,
+                        settings=sm.Settings(way="image", tile=64, width=8, levels=3),
+                        **{"steps": 8, "batch": 4, "log_every": 2, "checkpoint_every": 2, "validation_batches": 1,
+                           "where": torch.device("cpu"), **asked})
+
+    def weights(name: str):
+        return torch.load(sm.run_directory(store, name) / "weights.pt")
+
+    whole = trained("whole")
+    stopped = trained("stopped", stop_at=4)
+    assert [entry["step"] for entry in stopped["history"]] == [2, 4]
+    gone_on = trained("gone-on", resume="stopped")
+    assert [entry["step"] for entry in gone_on["history"]] == [2, 4, 6, 8]
+    # The schedule, the optimizer and the draws are all where they were: a
+    # run from the stopped one's weights alone ends elsewhere.
+    for key, value in weights("whole").items():
+        torch.testing.assert_close(weights("gone-on")[key], value)
+    assert gone_on["history"][-1]["validation"] == pytest.approx(whole["history"][-1]["validation"], rel=1e-5)
+    assert gone_on["history"][-1]["seconds"] >= stopped["history"][-1]["seconds"]
+    trained("from-weights", init_from="stopped", steps=4)
+    assert not all(torch.allclose(weights("from-weights")[key], value) for key, value in weights("whole").items())
+    # A whole run keeps nothing to go on from; and a run is only gone on
+    # with as it was asked for.
+    assert not (sm.run_directory(store, "whole") / sm.STATE).exists()
+    with pytest.raises(ValueError, match="other seed"):
+        trained("another", resume="stopped", seed=1)
+    with pytest.raises(ValueError, match="other steps"):
+        trained("another", resume="stopped", steps=10)
+    with pytest.raises(ValueError, match="already"):
+        trained("another", resume="stopped", stop_at=4)
+    for stop_at in (0, 3, 10):
+        with pytest.raises(ValueError, match="cannot stop"):
+            trained("another", stop_at=stop_at)
+
+
 def test_banks_are_drawn_as_one(small_bank, tmp_path):
     store, directory = small_bank
     one = sm.Bank(directory)

@@ -2518,9 +2518,10 @@ X53 is the third seed 1 run and the third with the sink for a galaxy layer:
 - **Ridges taken after sharpening.** 44 blocks over 300 noise-pixels and 5
   over 1,000 on the sharpened Ultracat galaxy's stack (X52 2 and none).
 
-**The seed counts after all.** X52's record above says the path and not the
-seed's number decides where a run lands, as X45 is worse than X52 at the
-same seed. That holds within seed 0, but three bank pairs out of three put
+**The seed counts after all.** (Not shown: one seed has since given both
+kinds of run. See the seed race below.) X52's record above says the path
+and not the seed's number decides where a run lands, as X45 is worse than
+X52 at the same seed. That holds within seed 0, but three bank pairs out of three put
 seed 1 in the sink and none put seed 0 there. The mean training loss from
 25,000 to 30,000 steps, and over the last 5,000:
 
@@ -2573,13 +2574,45 @@ Means from 25,000 to 30,000 steps:
 | 5 | X57 | 0.244 | 0.404 |
 | 1 | X51 | other windows | 0.381 |
 
-Seed 4 is ahead on both, so X58 runs its whole schedule.
+Seed 4 is ahead on both, so X58 began its whole schedule, from the start.
 
-By the training loss seeds 1 and 5 stand apart from the other four, but
-that does not show that seed 5 ends where seed 1 does: its validation loss
-was still falling fast, from 0.278 at 25,000 steps to 0.200 at 30,000. Two
-checks on stacks that hold almost no galaxies, with the galaxies moved to
-their own output, so that its light is the layer's:
+**X58 did not repeat the leg.** It has the leg's seed, recipe, code, device
+and windows:
+
+| steps | X56 loss | X58 loss | X56 validation | X58 validation |
+|---|---|---|---|---|
+| 3,000 | 0.7548 | 0.7548 | 0.4092 | 0.4092 |
+| 5,000 | 0.6808 | 0.6804 | 0.4171 | 0.4180 |
+| 10,000 | 0.493 | 0.676 | 0.350 | 0.450 |
+| 15,000 | 0.369 | 0.495 | 0.237 | 0.237 |
+| 20,000 | 0.291 | 0.403 | 0.178 | 0.209 |
+| 25,000 to 30,000 | 0.253 | 0.389 | 0.157 | 0.234 |
+
+A run on the GPU is not exact, and the two part by rounding before the loss
+starts to fall, at about 10,000 steps. So a seed does not fix a run, and a
+race of seeds picks a leg and not a seed. What it changes:
+
+- **X58 was stopped** at 30,000 steps. X60 goes on from the leg's own
+  weights instead, for the 130,000 steps left.
+- **The trainer can stop a run and go on with it**: `--stop-at` keeps the
+  weights, the optimizer, the schedule and the checks, and `--resume` goes
+  on from them. X56 was killed, and has only its weights.
+- **X53's section says the seed counts, and that is not shown.** Of the
+  eleven runs on these banks, six stand at 0.25 to 0.32 in training loss
+  from 25,000 to 30,000 steps (X44, X45, X52, X54, X55, X56) and five at
+  0.38 to 0.41 (X46, X51, X53, X57, X58). Seed 1 is three of the five, and
+  may tilt the odds; seed 4 is in both groups.
+- **One run does not test a bank.** A change of bank read from one run
+  against one can be the luck of the two runs. X59, bank 17's test, will
+  run legs of 30,000 steps until one stands in the lower group, and go on
+  with that one.
+
+The six runs trained to the end kept the order they had there, but for X51
+and X53, which ended level. X57 is in the upper group, but its validation
+loss was still falling fast, from 0.278 at 25,000 steps to 0.200 at 30,000.
+
+Two checks on stacks that hold almost no galaxies, with the galaxies moved
+to their own output, so that its light is the layer's:
 
 | run | seed | steps | layer's light on the Ultracat nebula stack, noise-pixels | layer's share of the comet's light within 200 px |
 |---|---|---|---|---|
@@ -2596,18 +2629,17 @@ their own output, so that its light is the layer's:
 
 - **The sum over a nebula stack tells the sink.** The three finished seed 1
   runs agree within 6% and hold twice what the worst seed 0 run does.
-- **Seed 4 is the cleanest of the legs**, near X44 and X52 already.
-- **Seed 5 takes the most of the legs**, and is short of seed 1's finished
-  runs. Seed 1 was not kept at 30,000 steps, so the two cannot be compared
-  there. So at least one seed of six ends in the sink; seed 5 is not
-  settled.
+- **X56 is the cleanest of the legs**, near X44 and X52 already.
+- **X57 takes the most of the legs**, and is short of the finished seed 1
+  runs. None of those was kept at 30,000 steps, so it is not settled
+  whether X57 was bound for the sink.
 - **The comet's light goes to the stars.** The seed 1 runs take 11 to 24%
   of the comet's light within 60 px into the stars and under 0.3% into the
   galaxy layer. The coma their layer holds is the one in the validation
   bank's comet window, not this stack's.
 - **The comet cannot rank seeds this early.** At 30,000 steps seeds 2 to 5
-  keep 92%, 99%, 98% and 99% of its light within 60 px, seed 5 no worse
-  than seed 4, and all leave more of the dashes (99.9th percentile 12.8 to
+  keep 92%, 99%, 98% and 99% of its light within 60 px, X57 no worse
+  than X56, and all leave more of the dashes (99.9th percentile 12.8 to
   23.2 times the noise; X44 5.9 at the end).
 
 ## Runtime
