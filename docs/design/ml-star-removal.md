@@ -2404,7 +2404,8 @@ noise-pixels of light away from every listed star, where X44 loses 26 to
 460, and the Coma stack has more bright ridges: 207 blocks over 300 and
 54 over 1,000 (X44 174 and 33), sharpened 111 and 23 (X44 88 and 6). It
 also adds a little light on the Ultracat galaxy (196 noise-pixels below
-−10 times the noise, X44 31).
+−10 times the noise, X44 31), and on the sharpened stacks its starless
+image dips below the input by 1.1 to 1.8 times as much as X44's.
 
 Both bank 16 runs at seed 0 do this, X45 to a quarter of the light and
 X52 to nearly all of it; both bank 15 runs keep the compact galaxies; X46
