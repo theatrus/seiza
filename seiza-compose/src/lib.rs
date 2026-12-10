@@ -87,9 +87,8 @@ pub use color_calibration::{
     ColorCalibrationOutcome, ColorCalibrationSkip, ColorCalibrationSkipReason, ColorFit,
     ColorReferenceStar, ColorStarMeasurement, GaiaColorSource, GaiaColorUse, GaiaColors,
     GaiaSpectra, SOLAR_BP_RP, SPECTRUM_MATCH_ARCSEC, apply_color_gains, apply_color_matrix,
-    calibrate_and_stretch,
-    calibrate_color, calibrate_color_image, identify_sources, neutralize_clipped,
-    place_gaia_sources, recolor_clipped, spectra_from_catalog, transform_wcs,
+    calibrate_and_stretch, calibrate_color, calibrate_color_image, identify_sources,
+    neutralize_clipped, place_gaia_sources, recolor_clipped, spectra_from_catalog, transform_wcs,
 };
 pub use comet::{CometLayers, compose_comet};
 pub use crop::{

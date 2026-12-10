@@ -158,8 +158,10 @@ impl CameraMatrix {
 
     /// How far the channels' curves are from a mix of the colour-matching
     /// functions: the fit's root-mean-square residual over the functions'
-    /// own, from 0 for a camera that sees colour as the eye does. Broadband
-    /// astronomical filters with sharp edges give a few tenths.
+    /// own, from 0 for a camera that sees colour as the eye does. The
+    /// flat-topped, sharp-edged RGB filters astronomers use give about 0.4
+    /// to 0.7; stars, whose spectra are smooth, still come out close to
+    /// their true colours.
     pub fn fit_error(&self) -> f64 {
         self.fit_error
     }
@@ -191,7 +193,10 @@ fn d65() -> [f64; 3] {
 /// The [`CameraMatrix`] of `passbands`, whose calibration renders a source
 /// that gives them `white` photons each as white.
 pub(crate) fn camera_matrix(passbands: &[Passband; 3], white: [f64; 3]) -> Result<CameraMatrix> {
-    if white.iter().any(|photons| !photons.is_finite() || *photons <= 0.0) {
+    if white
+        .iter()
+        .any(|photons| !photons.is_finite() || *photons <= 0.0)
+    {
         return Err(Error::Color(
             "a camera matrix needs a white reference that every channel sees".into(),
         ));
@@ -276,9 +281,8 @@ fn multiply(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
 
 /// The inverse of `m`; `None` when it has none.
 fn invert(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
-    let cofactor = |r0: usize, r1: usize, c0: usize, c1: usize| {
-        m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
-    };
+    let cofactor =
+        |r0: usize, r1: usize, c0: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
     let adjugate = [
         [
             cofactor(1, 2, 1, 2),
@@ -296,8 +300,14 @@ fn invert(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
             cofactor(0, 1, 0, 1),
         ],
     ];
-    let determinant: f64 = (0..3).map(|column| m[0][column] * adjugate[column][0]).sum();
-    let scale = m.iter().flatten().map(|value| value.abs()).fold(0.0, f64::max);
+    let determinant: f64 = (0..3)
+        .map(|column| m[0][column] * adjugate[column][0])
+        .sum();
+    let scale = m
+        .iter()
+        .flatten()
+        .map(|value| value.abs())
+        .fold(0.0, f64::max);
     if !determinant.is_finite() || determinant.abs() <= 1e-12 * scale.powi(3) {
         return None;
     }
@@ -326,7 +336,10 @@ mod tests {
         assert_eq!(color_matching(781.0), [0.0; 3]);
         // Halfway between two samples.
         let between = color_matching(597.5)[0];
-        assert!((between - (1.0567 + 1.0622) / 2.0).abs() < 1e-12, "{between}");
+        assert!(
+            (between - (1.0567 + 1.0622) / 2.0).abs() < 1e-12,
+            "{between}"
+        );
     }
 
     /// A camera whose channels see light as the eye's x̄, ȳ and z̄ do,
@@ -391,7 +404,10 @@ mod tests {
         );
         let adapted = adapted.map(|axis| axis / adapted[1]);
         for axis in 0..3 {
-            assert!((seen[axis] - adapted[axis]).abs() < 2e-3, "{seen:?} {adapted:?}");
+            assert!(
+                (seen[axis] - adapted[axis]).abs() < 2e-3,
+                "{seen:?} {adapted:?}"
+            );
         }
     }
 
@@ -410,13 +426,16 @@ mod tests {
             WorkingSpace::Rec2020,
         ] {
             for row in matrix.to_space(space) {
-                assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-6, "{space:?} {row:?}");
+                assert!(
+                    (row.iter().sum::<f32>() - 1.0).abs() < 1e-6,
+                    "{space:?} {row:?}"
+                );
             }
         }
     }
 
     #[test]
-    fn rgb_filters_keep_their_hues_and_gain_saturation_in_a_wider_space() {
+    fn a_red_filter_sees_a_red_deeper_than_srgb_has() {
         let matrix = SpectralModel::chroma_rgb_imx571()
             .camera_matrix(0.82)
             .unwrap();
@@ -428,7 +447,9 @@ mod tests {
         for (channel, row) in to_srgb.iter().enumerate() {
             let own = row[channel];
             assert!(
-                row.iter().enumerate().all(|(other, value)| other == channel || own > *value),
+                row.iter()
+                    .enumerate()
+                    .all(|(other, value)| other == channel || own > *value),
                 "{to_srgb:?}"
             );
         }

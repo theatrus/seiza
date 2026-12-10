@@ -2362,7 +2362,8 @@ mod tests {
         // And the fields round-trip, absent when there is no space.
         let json = serde_json::to_string(&in_camera).unwrap();
         assert!(!json.contains("matrix"), "{json}");
-        let back: ColorCalibration = serde_json::from_str(&serde_json::to_string(&in_p3).unwrap()).unwrap();
+        let back: ColorCalibration =
+            serde_json::from_str(&serde_json::to_string(&in_p3).unwrap()).unwrap();
         assert_eq!(back.matrix, in_p3.matrix);
     }
 

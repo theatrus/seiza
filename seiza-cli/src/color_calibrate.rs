@@ -73,7 +73,7 @@ pub(crate) struct ColorCalibrateArgs {
     /// Calibrate spectrophotometrically through these three filters, in
     /// the image's channel order: curve names Seiza ships, such as
     /// chroma-27041-red,chroma-27042-green,chroma-27043-blue
-    #[arg(long, value_delimiter = ',', num_args = 3, requires = "sensor")]
+    #[arg(long, value_delimiter = ',', requires = "sensor")]
     filters: Option<Vec<String>>,
     /// The sensor behind --filters: a curve name Seiza ships, such as
     /// sony-imx571
@@ -82,8 +82,15 @@ pub(crate) struct ColorCalibrateArgs {
     /// Emission-line wavelengths in nanometres, one per --filters channel:
     /// render lines of equal flux equal rather than a star of
     /// --white-bp-rp, for narrowband channels
-    #[arg(long, value_delimiter = ',', num_args = 3, requires = "filters")]
+    #[arg(long, value_delimiter = ',', requires = "filters")]
     lines: Option<Vec<f64>>,
+    /// Carry the calibrated image from the camera's channels into this
+    /// space: srgb, display_p3 or rec2020, through a matrix fitted from the
+    /// --filters and --sensor curves. The FITS records the space in
+    /// COLORSPC; --display is written in sRGB. Without it the image keeps
+    /// the camera's channels
+    #[arg(long, requires = "filters", conflicts_with = "lines")]
+    space: Option<seiza_compose::space::WorkingSpace>,
     /// Offline Gaia XP spectra catalog, or a directory holding
     /// stars-gaia-spectra.bin (built by `seiza build-data gaia-spectra`).
     /// With --filters, stars in it are predicted from their own spectra.
@@ -123,6 +130,18 @@ fn spectral_model(
     let (Some(filters), Some(sensor)) = (&args.filters, &args.sensor) else {
         return Ok(None);
     };
+    if filters.len() != 3 {
+        anyhow::bail!(
+            "--filters takes three curve names, one per channel, not {}",
+            filters.len()
+        );
+    }
+    if let Some(lines) = args.lines.as_ref().filter(|lines| lines.len() != 3) {
+        anyhow::bail!(
+            "--lines takes three wavelengths, one per --filters channel, not {}",
+            lines.len()
+        );
+    }
     let curve = |name: &str| {
         Curve::named(name).with_context(|| {
             format!(
@@ -146,6 +165,7 @@ fn spectral_model(
             SpectralWhite::Star
         },
         stars: Default::default(),
+        space: args.space,
     };
     model.validate()?;
     Ok(Some(model))
@@ -286,6 +306,18 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
                     (output.data, ColorCalibrationOutcome::Skipped(skip.clone()))
                 }
             };
+            // The display file carries no colour profile, so it is sRGB: a
+            // calibration into a wider space is converted to it.
+            let space = match &outcome {
+                ColorCalibrationOutcome::Calibrated(calibration) => calibration.space,
+                ColorCalibrationOutcome::Skipped(_) => None,
+            };
+            let mut pixels = pixels;
+            if let Some(space) = space {
+                for pixel in pixels.as_chunks_mut::<3>().0 {
+                    *pixel = space.map_to(*pixel, seiza_compose::space::OutputSpace::Srgb);
+                }
+            }
             let pixels = pixels
                 .iter()
                 .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -462,6 +494,9 @@ fn report_calibration(calibration: &ColorCalibration) {
             calibration.stars_with_spectra
         );
     }
+    if let Some(space) = calibration.space {
+        println!("carried from the camera's channels into {space}");
+    }
 }
 
 /// Write the calibrated linear image and the report.
@@ -470,6 +505,10 @@ fn write_calibrated(
     frame: &seiza_stacking::FitsFrame,
     calibration: &ColorCalibration,
 ) -> Result<()> {
+    let space = calibration.space.map(|space| {
+        WriteHeaderCard::new("COLORSPC", HeaderValue::String(space.to_string()))
+            .with_comment("primaries of the linear RGB channels")
+    });
     let cards = [
         WriteHeaderCard::new("COLORCAL", HeaderValue::String("Gaia DR3 BP-RP".into()))
             .with_comment("photometric colour calibration"),
@@ -499,6 +538,7 @@ fn write_calibrated(
         )
         .with_comment("stars in the red colour fit"),
     ];
+    let cards: Vec<WriteHeaderCard> = cards.into_iter().chain(space).collect();
     write_processed_image_fits_f32(&args.output, &frame.image, &frame.headers, &cards)
         .with_context(|| format!("could not write {}", args.output.display()))?;
     if let Some(path) = &args.report {

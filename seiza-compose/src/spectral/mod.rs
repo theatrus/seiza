@@ -460,11 +460,10 @@ pub struct SpectralModel {
     /// green and blue to that space's through the model's
     /// [`SpectralModel::camera_matrix`], and the colours it gives a star
     /// ([`SpectralModel::star_rgb`], [`crate::StarTints`]) are in that
-    /// space too. `None` keeps the camera's channels as they are: a host
-    /// then takes them for some space's primaries, as before calibrations
-    /// had a space. Needs a star as white
-    /// ([`SpectralWhite::Star`]): rendering equal line fluxes is false
-    /// colour.
+    /// space too. `None` leaves the camera's channels as they are, and the
+    /// host decides which primaries they stand for. A space needs a star
+    /// as white ([`SpectralWhite::Star`]): rendering equal line fluxes is
+    /// false colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<WorkingSpace>,
 }
@@ -601,10 +600,7 @@ impl SpectralModel {
     pub(crate) fn star_rendering(&self, white_bp_rp: f64) -> Result<StarRendering> {
         let white = self.white_colors(white_bp_rp)?;
         let space = match self.space {
-            Some(space) => Some((
-                self.camera_matrix(white_bp_rp)?.to_space(space),
-                space,
-            )),
+            Some(space) => Some((self.camera_matrix(white_bp_rp)?.to_space(space), space)),
             None => None,
         };
         Ok(StarRendering { white, space })
@@ -647,10 +643,8 @@ impl StarRendering {
         let Some((matrix, space)) = self.space else {
             return Ok(camera);
         };
-        let light = crate::space::within_gamut(
-            crate::space::apply(matrix, camera),
-            space.luma_weights(),
-        );
+        let light =
+            crate::space::within_gamut(crate::space::apply(matrix, camera), space.luma_weights());
         let brightest = light.into_iter().fold(0.0_f32, f32::max);
         if !(brightest.is_finite() && brightest > 0.0) {
             return Err(Error::Color(format!(
@@ -919,17 +913,26 @@ mod tests {
         wide.validate().unwrap();
         // The white star stays white.
         let sun = wide.star_rgb(0.82, 0.82).unwrap();
-        assert!(sun.iter().all(|value| (value - 1.0).abs() < 1e-5), "{sun:?}");
+        assert!(
+            sun.iter().all(|value| (value - 1.0).abs() < 1e-5),
+            "{sun:?}"
+        );
         // A red star is red in both, and less saturated in the wider
         // space's numbers, whose red primary is deeper.
         let red_camera = camera.star_rgb(2.2, 0.82).unwrap();
         let red_wide = wide.star_rgb(2.2, 0.82).unwrap();
         for red in [red_camera, red_wide] {
-            assert!(red[0] == 1.0 && red[0] > red[1] && red[1] > red[2], "{red:?}");
+            assert!(
+                red[0] == 1.0 && red[0] > red[1] && red[1] > red[2],
+                "{red:?}"
+            );
         }
         assert!(red_wide[2] > red_camera[2], "{red_wide:?} {red_camera:?}");
         // Its light is the camera's through the matrix.
-        let matrix = wide.camera_matrix(0.82).unwrap().to_space(WorkingSpace::Rec2020);
+        let matrix = wide
+            .camera_matrix(0.82)
+            .unwrap()
+            .to_space(WorkingSpace::Rec2020);
         let through = crate::space::apply(matrix, red_camera);
         let brightest = through.into_iter().fold(0.0_f32, f32::max);
         for (got, want) in red_wide.iter().zip(through.map(|value| value / brightest)) {
@@ -956,7 +959,11 @@ mod tests {
         };
         assert!(model.validate().is_err());
         assert!(model.camera_matrix(0.82).is_err());
-        assert!(SpectralModel::chroma_rgb_imx571().camera_matrix(f64::NAN).is_err());
+        assert!(
+            SpectralModel::chroma_rgb_imx571()
+                .camera_matrix(f64::NAN)
+                .is_err()
+        );
     }
 
     #[test]

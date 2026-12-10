@@ -43,8 +43,8 @@ impl WorkingSpace {
         }
     }
 
-    /// From calibrated camera channels or CIE XYZ: CIE XYZ to linear red,
-    /// green and blue, by rows.
+    /// CIE XYZ to linear red, green and blue, by rows: the inverse of
+    /// [`WorkingSpace::to_xyz`].
     pub fn from_xyz(self) -> [[f32; 3]; 3] {
         inverse(self.to_xyz())
     }
@@ -116,12 +116,7 @@ const ADOBE_RGB_GAMMA: f32 = 563.0 / 256.0;
 
 impl OutputSpace {
     /// Every output space.
-    pub const ALL: [OutputSpace; 4] = [
-        Self::Srgb,
-        Self::DisplayP3,
-        Self::Rec2020,
-        Self::AdobeRgb,
-    ];
+    pub const ALL: [OutputSpace; 4] = [Self::Srgb, Self::DisplayP3, Self::Rec2020, Self::AdobeRgb];
 
     /// The space's word: `srgb`, `display_p3`, `rec2020` or `adobe_rgb`.
     pub fn as_word(self) -> &'static str {
@@ -439,11 +434,11 @@ mod tests {
             let json = serde_json::to_string(&space).unwrap();
             assert_eq!(serde_json::from_str::<OutputSpace>(&json).unwrap(), space);
         }
+        assert_eq!("rec2020".parse::<WorkingSpace>(), Ok(WorkingSpace::Rec2020));
         assert_eq!(
-            "rec2020".parse::<WorkingSpace>(),
-            Ok(WorkingSpace::Rec2020)
+            "adobe_rgb".parse::<OutputSpace>(),
+            Ok(OutputSpace::AdobeRgb)
         );
-        assert_eq!("adobe_rgb".parse::<OutputSpace>(), Ok(OutputSpace::AdobeRgb));
         assert!("adobe_rgb".parse::<WorkingSpace>().is_err());
         assert!("prophoto".parse::<OutputSpace>().is_err());
     }
@@ -478,7 +473,10 @@ mod tests {
                 for to in WorkingSpace::ALL {
                     let written = from.map_to(color, to.into());
                     let shown = from.map_to_display(color, to);
-                    assert!(close(written, shown, 1e-5), "{from:?} to {to:?}: {written:?}");
+                    assert!(
+                        close(written, shown, 1e-5),
+                        "{from:?} to {to:?}: {written:?}"
+                    );
                 }
             }
         }

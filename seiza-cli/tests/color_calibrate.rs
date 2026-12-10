@@ -184,6 +184,71 @@ fn color_calibrate_cli_recovers_channel_gains_from_a_gaia_csv() {
     );
     assert!((15..=200).contains(&corner.0[1]), "{corner:?}");
 
+    // A spectral calibration into Rec. 2020 records its space in the FITS
+    // and the report, and its sRGB display keeps the sky grey.
+    let wide = directory.path().join("wide.fits");
+    let wide_report = directory.path().join("wide.json");
+    let wide_display = directory.path().join("wide.png");
+    let stdout = run_output(&[
+        "color-calibrate",
+        input.to_str().unwrap(),
+        "--output",
+        wide.to_str().unwrap(),
+        "--report",
+        wide_report.to_str().unwrap(),
+        "--gaia-csv",
+        gaia.to_str().unwrap(),
+        "--filters",
+        "chroma-27041-red,chroma-27042-green,chroma-27043-blue",
+        "--sensor",
+        "sony-imx571",
+        "--space",
+        "rec2020",
+        "--display",
+        wide_display.to_str().unwrap(),
+    ]);
+    assert!(stdout.contains("into rec2020"), "{stdout}");
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&wide_report).unwrap()).unwrap();
+    assert_eq!(report["space"], "rec2020");
+    assert_eq!(report["matrix"].as_array().unwrap().len(), 3);
+    let written = FitsImage::open(&wide).unwrap();
+    let space = written
+        .headers
+        .iter()
+        .find(|(name, _)| name == "COLORSPC")
+        .and_then(|(_, value)| value.as_str().map(str::to_owned));
+    assert_eq!(space.as_deref(), Some("rec2020"));
+    let corner = *image::open(&wide_display)
+        .unwrap()
+        .to_rgb8()
+        .get_pixel(5, 5);
+    assert!(
+        corner.0.iter().max().unwrap() - corner.0.iter().min().unwrap() <= 6,
+        "{corner:?}"
+    );
+    // A space is for colours seen as the eye sees them, not narrowband.
+    let refused = Command::new(env!("CARGO_BIN_EXE_seiza"))
+        .args([
+            "color-calibrate",
+            input.to_str().unwrap(),
+            "--output",
+            wide.to_str().unwrap(),
+            "--gaia-csv",
+            gaia.to_str().unwrap(),
+            "--filters",
+            "chroma-27009-sii-3nm,chroma-27001-ha-3nm,chroma-27006-oiii-3nm",
+            "--sensor",
+            "sony-imx571",
+            "--lines",
+            "671.6,656.28,500.7",
+            "--space",
+            "rec2020",
+        ])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+
     // Too few stars: the display is still written, and the reason printed.
     let few = directory.path().join("few.csv");
     let rows = std::fs::read_to_string(&gaia).unwrap();
