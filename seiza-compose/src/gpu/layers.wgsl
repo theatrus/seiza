@@ -182,10 +182,14 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
             read = step.curve.w + (luminance - step.curve.w) * gain;
         }
     }
-    // Core compression alone (floor.z) leaves the stretch to the row after
-    // it; a layered stretch goes on with its own curve.
+    // Core compression alone (floor.z of 1) leaves the stretch to the row
+    // after it. A plain curve of the luminance (2) is read from its row,
+    // which covers the luminance up to guides.y. A layered stretch goes on
+    // with its own curve.
     var out = read;
-    if step.floor.z < 0.5 {
+    if step.floor.z > 1.5 {
+        out = table_value(luminance / step.guides.y, step.floor.w);
+    } else if step.floor.z < 0.5 {
     out = layered_curve(read, step);
     // Contrast recovery: the detail around the large-scale layer keeps more
     // of the background's slope.
@@ -210,6 +214,7 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     if step.floor.x > 0.0 && step.turn.w > step.floor.x {
         out = max(out - step.floor.x, 0.0) * step.turn.w / (step.turn.w - step.floor.x);
     }
+    }
     // A channel that follows a luminance: its own value less the black,
     // scaled as the luminance was.
     if step.guides.x >= 0.0 {
@@ -221,7 +226,6 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
             let own = max((value - black) / (1.0 - black), 0.0);
             out = max(1.0 + (own - base) / max(base, floor), 0.0) * out;
         }
-    }
     }
     let peak = step.turn.w;
     out = clamp(out, 0.0, peak);

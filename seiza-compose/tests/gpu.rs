@@ -720,6 +720,135 @@ fn a_layered_stretch_with_guides_matches_the_cpu() {
     }
 }
 
+/// Red, green and blue, each following a masked curve of the luminance they
+/// share, which a fourth input holds.
+fn channels_following_a_luminance(headroom: f32, scale: f32) -> (Picture, [LinearImage; 4]) {
+    use seiza_compose::picture::{
+        Blend, InputRead, Layer, LayerKind, LuminanceCurveStage, Transfer, TransferStage,
+    };
+    use seiza_stretch::{HdrTail, HdrTailParams, StretchConfig, StretchModel};
+    let [red, green, blue] = inputs();
+    // The pixel the red plane does not cover has the luminance of the
+    // other two.
+    let luminance: Vec<f32> = (0..red.data.len())
+        .map(|at| {
+            let red = if red.data[at].is_finite() {
+                red.data[at]
+            } else {
+                green.data[at]
+            };
+            0.2126 * red + 0.7152 * green.data[at] + 0.0722 * blue.data[at]
+        })
+        .collect();
+    let config = StretchConfig {
+        model: StretchModel::Masked(Default::default()),
+        color_strategy: Default::default(),
+        max_analysis_samples: 400_000,
+    };
+    // The curve works on the luminance times `scale`.
+    let read: Vec<f32> = luminance.iter().map(|value| value * scale).collect();
+    let curve = config.resolve_for(&read, 1).unwrap().curves()[0];
+    let tail = (headroom > 0.0)
+        .then(|| {
+            HdrTail::resolve(
+                curve,
+                HdrTailParams {
+                    headroom: f64::from(headroom),
+                    knee: 0.75,
+                    white: f64::from(scale),
+                    relax: HdrTailParams::default().relax,
+                },
+            )
+        })
+        .flatten();
+    assert_eq!(tail.is_some(), headroom > 0.0);
+    let stage = LuminanceCurveStage::new(curve, 3)
+        .with_tail(tail)
+        .reading(scale, 0.003 * scale);
+    let layer = |input: usize, color: [f32; 3]| {
+        let mut layer = Layer::new(LayerKind::Input {
+            read: InputRead::new(
+                input,
+                Transfer::of([
+                    TransferStage::Scale(scale),
+                    TransferStage::LuminanceCurve(stage.clone()),
+                    TransferStage::Clamp {
+                        low: 0.0,
+                        high: stage.peak(),
+                    },
+                ]),
+            ),
+            color,
+            curve: 0.0,
+        });
+        layer.blend = Blend::Add;
+        layer
+    };
+    let picture = Picture {
+        layers: vec![
+            layer(0, [1.0, 0.0, 0.0]),
+            layer(1, [0.0, 1.0, 0.0]),
+            layer(2, [0.0, 0.0, 1.0]),
+        ],
+        headroom,
+        ..Picture::default()
+    };
+    let luminance = LinearImage::new(red.width, red.height, 1, luminance).unwrap();
+    (picture, [red, green, blue, luminance])
+}
+
+/// Channels that follow a plain curve of a luminance in another input draw
+/// on the GPU as the CPU renders them.
+#[test]
+fn a_curve_of_a_luminance_matches_the_cpu() {
+    let (picture, all) = channels_following_a_luminance(0.0, 1.0);
+    assert_eq!(picture.inputs(), vec![0, 1, 2, 3]);
+    let images: Vec<&LinearImage> = all.iter().collect();
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    // The channels differ, so the picture has color to keep.
+    let (pixels, _) = cpu.as_chunks::<3>();
+    let colored = pixels
+        .iter()
+        .filter(|pixel| (pixel[0] - pixel[2]).abs() > 0.05)
+        .count();
+    assert!(colored > pixels.len() / 10, "{colored} colored pixels");
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("curve of a luminance: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(largest < 0.1, "max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
+/// The same with the channels and the luminance scaled onto the curve's
+/// range, and the curve continued into an HDR picture's headroom.
+#[test]
+fn a_scaled_curve_of_a_luminance_with_a_tail_matches_the_cpu() {
+    let (picture, all) = channels_following_a_luminance(2.0, 0.8);
+    let images: Vec<&LinearImage> = all.iter().collect();
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let brightest = cpu
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0, f32::max);
+    assert!(brightest > 1.05, "brightest {brightest}");
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("scaled, tailed curve of a luminance: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(largest < 0.1, "max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
 /// A screened layer over a picture brighter than SDR white keeps what is
 /// beneath in order, up to the picture's peak, on the GPU as on the CPU:
 /// stars screened over an HDR core leave the core's detail.

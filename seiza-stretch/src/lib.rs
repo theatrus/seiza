@@ -1561,6 +1561,13 @@ impl ResolvedCurve {
         CurveMapper::new(self).map(value)
     }
 
+    /// The curve's black: the largest input from 0 to 1 that it maps to 0.
+    /// A caller that scales a colour channel as the curve scaled the
+    /// pixel's luminance measures both from here.
+    pub fn black(self) -> f64 {
+        hdr_tail::bisect(0.0, 1.0, |input| self.map(input as f32) > 0.0)
+    }
+
     /// The curve made ready to map about `samples` samples, for a caller
     /// that maps them itself: a tile of a picture, or the row of a lookup
     /// texture. See [`PreparedCurve`].
@@ -2635,6 +2642,25 @@ pub fn auto_stretch_f32_to_u8(data: &[f32], params: &StretchParams) -> Option<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_curves_black_is_the_largest_input_it_maps_to_zero() {
+        let curve = ResolvedCurve::Mtf {
+            shadows: 0.02,
+            midtone: 0.25,
+            highlights: 1.0,
+        };
+        let black = curve.black();
+        assert!((black - 0.02).abs() < 1e-6, "black {black}");
+        assert_eq!(curve.map(black as f32 - 1e-4), 0.0);
+        assert!(curve.map(black as f32 + 1e-4) > 0.0);
+        // A curve that rises from 0 has its black there.
+        let from_zero = ResolvedCurve::Linear {
+            black: 0.0,
+            white: 1.0,
+        };
+        assert!(from_zero.black() < 1e-12);
+    }
 
     /// Independent transcription of N.I.N.A.'s AutoStretch (as ported and
     /// validated in PSF Guard): operation order, no shadow clamp, and

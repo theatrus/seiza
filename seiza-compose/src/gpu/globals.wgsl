@@ -59,7 +59,9 @@ struct LayeredStep {
     // x: the sky floor, the stretched level that becomes black. y: the
     // stretch-table row of what follows the layered stretch, over 0 to its
     // peak, or -1 for nothing. z: 1 for core compression alone, before any
-    // stretch: the sample compressed, and the stretch left to row y.
+    // stretch: the sample compressed, and the stretch left to row y; 2 for
+    // a plain curve of the luminance, read from the stretch-table row w
+    // over 0 to guides.y.
     floor: vec4f,
     // The mean of red, green and blue a channel reads in the sky: x its
     // layer of the input tiles (-1 for none), y the value a texel of 1

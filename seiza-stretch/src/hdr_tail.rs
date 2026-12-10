@@ -259,7 +259,7 @@ impl HdrTail {
 
 /// The point between `low` and `high` where `reached` turns true, for a
 /// `reached` that is false at `low` and stays true once true.
-fn bisect(mut low: f64, mut high: f64, reached: impl Fn(f64) -> bool) -> f64 {
+pub(crate) fn bisect(mut low: f64, mut high: f64, reached: impl Fn(f64) -> bool) -> f64 {
     if reached(low) {
         return low;
     }

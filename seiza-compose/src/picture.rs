@@ -59,7 +59,126 @@ pub enum TransferStage {
     /// stretch after it sees a bright core's broad glow lowered. A transfer
     /// has at most one stage that reads maps: this or [`Self::Layered`].
     Core(CoreStage),
+    /// A resolved curve of a luminance that another input holds, with the
+    /// sample scaled as that luminance was: red, green and blue stretched
+    /// together, each keeping its share of the pixel's light. The shader
+    /// draws it past the row of the stages before it, as it draws
+    /// [`Self::Layered`]; a transfer has at most one stage of the three.
+    LuminanceCurve(LuminanceCurveStage),
 }
+
+/// A plain curve as a transfer stage for color channels stretched
+/// together: the curve maps the pixel's luminance, which another input
+/// holds, and the channel's sample is scaled as the luminance was. A pixel
+/// keeps its color through the stretch. Each channel mapped by the curve
+/// itself comes out nearer the others the brighter the pixel is, which
+/// draws a bright colored star nearly white.
+///
+/// The channel is measured from the curve's black, and its scale is held
+/// as [`ResolvedLayered::colour_channel`] holds a layered stretch's: a
+/// pixel whose luminance is within one `noise` of the black divides by
+/// that noise, and a channel that would pass the stage's peak is held
+/// there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LuminanceCurveStage {
+    pub curve: ResolvedCurve,
+    /// The HDR tail the curve continues with above its knee, if any.
+    pub tail: Option<HdrTail>,
+    /// The input that holds the luminance.
+    pub luminance: usize,
+    /// What a sample of the luminance input is multiplied by to be on the
+    /// curve's range, where the stages before this one left the channel's
+    /// sample.
+    pub scale: f32,
+    /// One sigma of the luminance's noise, on the curve's range.
+    pub noise: f32,
+    black: f32,
+}
+
+impl LuminanceCurveStage {
+    /// The stage of `curve` for a channel whose pixel's luminance is in
+    /// input `luminance`, already on the curve's range.
+    pub fn new(curve: ResolvedCurve, luminance: usize) -> Self {
+        Self {
+            curve,
+            tail: None,
+            luminance,
+            scale: 1.0,
+            noise: 0.0,
+            black: curve.black() as f32,
+        }
+    }
+
+    /// The stage with `tail` continuing its curve above the tail's knee.
+    pub fn with_tail(self, tail: Option<HdrTail>) -> Self {
+        Self { tail, ..self }
+    }
+
+    /// The stage reading its luminance input multiplied by `scale`, with
+    /// `noise` as one sigma of the luminance's noise after that.
+    pub fn reading(self, scale: f32, noise: f32) -> Self {
+        Self {
+            scale,
+            noise: noise.max(0.0),
+            ..self
+        }
+    }
+
+    /// The curve's black, which a channel and the luminance are measured
+    /// from.
+    pub fn black(&self) -> f32 {
+        self.black
+    }
+
+    /// The brightest value the stage gives.
+    pub fn peak(&self) -> f32 {
+        self.tail.as_ref().map_or(1.0, HdrTail::peak)
+    }
+
+    /// The curve, with the stage's tail, of a value on the curve's range.
+    pub fn stretch(&self, curve: &seiza_stretch::PreparedCurve, value: f32) -> f32 {
+        match &self.tail {
+            Some(tail) => tail.map_prepared(curve, value),
+            None => curve.map(value),
+        }
+    }
+
+    /// The stage of a channel's sample whose pixel has `luminance` in the
+    /// luminance input; with none, of a sample alone, which is mapped by
+    /// the curve itself.
+    pub fn map(&self, value: f32, luminance: Option<f32>) -> f32 {
+        self.map_prepared(&self.curve.prepared(1), value, luminance)
+    }
+
+    /// [`Self::map`] with the stage's curve already prepared.
+    pub fn map_prepared(
+        &self,
+        curve: &seiza_stretch::PreparedCurve,
+        value: f32,
+        luminance: Option<f32>,
+    ) -> f32 {
+        let peak = f64::from(self.peak());
+        let Some(luminance) = luminance else {
+            return f64::from(self.stretch(curve, value)).clamp(0.0, peak) as f32;
+        };
+        let read = luminance * self.scale;
+        let stretched = f64::from(self.stretch(curve, read));
+        let black = f64::from(self.black);
+        let range = (1.0 - black).max(f64::from(f32::EPSILON));
+        let above = |value: f32| ((f64::from(value) - black) / range).max(0.0);
+        let base = above(read);
+        if !base.is_finite() || base <= COLOR_EPSILON {
+            return stretched.clamp(0.0, peak) as f32;
+        }
+        let floor = f64::from(self.noise) / range;
+        let ratio = 1.0 + (above(value) - base) / base.max(floor);
+        (ratio.max(0.0) * stretched).clamp(0.0, peak) as f32
+    }
+}
+
+/// The least luminance above the black whose color a
+/// [`LuminanceCurveStage`] follows, as a layered stretch's.
+const COLOR_EPSILON: f64 = 1.0e-6;
 
 /// Core compression as a transfer stage: the resolved compression and the
 /// blurred log it reads, measured from the whole picture by
@@ -208,7 +327,9 @@ impl Transfer {
 
     /// Applies the transfer to every sample of `samples`. A non-finite
     /// sample stays non-finite. A layered stage reads no maps, as for a
-    /// sample alone; [`Self::apply_at`] gives the samples their places.
+    /// sample alone, and a curve of a luminance maps the sample itself;
+    /// [`Self::apply_at`] gives the samples their places, and
+    /// [`Self::apply_guided`] the other inputs.
     pub fn apply(&self, samples: &mut [f32]) {
         self.apply_placed(samples, None, &|_| None);
     }
@@ -221,7 +342,8 @@ impl Transfer {
     }
 
     /// [`Self::apply_at`], with `planes` giving another input's samples
-    /// over the same rectangle, for a layered stage's guides.
+    /// over the same rectangle, for the guides of a layered stage or a
+    /// curve of a luminance.
     pub fn apply_guided<'a>(
         &self,
         samples: &mut [f32],
@@ -232,12 +354,14 @@ impl Transfer {
         self.apply_placed(samples, Some((origin, width)), planes);
     }
 
-    /// The inputs a layered stage reads besides the sample.
+    /// The inputs a layered stage or a curve of a luminance reads besides
+    /// the sample.
     pub fn guides(&self) -> impl Iterator<Item = usize> + '_ {
         self.stages
             .iter()
             .flat_map(|stage| match stage {
                 TransferStage::Layered(stage) => [stage.luminance, stage.fine, stage.average],
+                TransferStage::LuminanceCurve(stage) => [Some(stage.luminance), None, None],
                 _ => [None, None, None],
             })
             .flatten()
@@ -346,6 +470,16 @@ impl Transfer {
                             average: guide(average),
                         };
                         *sample = stage.map(*sample, at, guides);
+                    }
+                }
+                TransferStage::LuminanceCurve(stage) => {
+                    let curve = stage.curve.prepared(samples.len());
+                    let luminance = planes(stage.luminance);
+                    for (index, sample) in samples.iter_mut().enumerate() {
+                        if sample.is_finite() {
+                            let guide = luminance.and_then(|plane| plane.get(index).copied());
+                            *sample = stage.map_prepared(&curve, *sample, guide);
+                        }
                     }
                 }
             }
@@ -1618,6 +1752,111 @@ mod tests {
             mask,
             range: None,
         }
+    }
+
+    /// A masked curve resolved from a dim sky with a few bright samples.
+    fn masked_curve() -> ResolvedCurve {
+        let samples: Vec<f32> = (0..4000)
+            .map(|index| match index % 400 {
+                0 => 0.9,
+                1 => 0.4,
+                other => 0.004 + 0.000_002 * other as f32,
+            })
+            .collect();
+        let config = seiza_stretch::StretchConfig {
+            model: seiza_stretch::StretchModel::Masked(Default::default()),
+            color_strategy: Default::default(),
+            max_analysis_samples: 100_000,
+        };
+        config.resolve_for(&samples, 1).unwrap().curves()[0]
+    }
+
+    #[test]
+    fn a_curve_of_a_luminance_keeps_a_pixels_color() {
+        let curve = ResolvedCurve::Mtf {
+            shadows: 0.002,
+            midtone: 0.1,
+            highlights: 1.0,
+        };
+        let stage = LuminanceCurveStage::new(curve, 3);
+        let black = stage.black();
+        assert!((black - 0.002).abs() < 1e-6, "black {black}");
+        // The halo of an orange star: red twice green, green twice blue.
+        let pixel = [0.2_f32, 0.1, 0.05];
+        let luminance = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
+        let followed = pixel.map(|channel| stage.map(channel, Some(luminance)));
+        let alone = pixel.map(|channel| curve.map(channel));
+        // Each channel is the stretched luminance times the channel's share
+        // of the luminance, both measured from the black.
+        let stretched = curve.map(luminance);
+        for (channel, out) in pixel.iter().zip(followed) {
+            let wanted = stretched * (channel - black) / (luminance - black);
+            assert!((out - wanted).abs() < 1e-5, "{out} against {wanted}");
+        }
+        // The pixel's luminance is the curve's of its luminance.
+        let out = 0.2126 * followed[0] + 0.7152 * followed[1] + 0.0722 * followed[2];
+        assert!((out - stretched).abs() < 1e-5, "{out} against {stretched}");
+        // The curve on each channel by itself brings the channels together.
+        let spread = |pixel: [f32; 3]| (pixel[0] - pixel[2]) / pixel[0];
+        let linear = spread(pixel.map(|channel| channel - black));
+        assert!((spread(followed) - linear).abs() < 1e-4, "{followed:?}");
+        assert!(spread(alone) < 0.8 * linear, "{alone:?}");
+        // A grey pixel is the curve of its value in every channel.
+        assert!((stage.map(0.2, Some(0.2)) - curve.map(0.2)).abs() < 1e-6);
+        // A star's core, where red would pass white, is held there.
+        assert_eq!(stage.map(0.6, Some(0.35)), 1.0);
+        // Without the luminance a sample is mapped by the curve itself.
+        assert_eq!(stage.map(0.3, None), curve.map(0.3));
+    }
+
+    #[test]
+    fn a_curve_of_a_luminance_holds_a_channel_at_the_peak_and_the_sky_at_its_noise() {
+        let curve = masked_curve();
+        let stage = LuminanceCurveStage::new(curve, 0);
+        // A red channel far above a bright luminance would pass white.
+        assert_eq!(stage.map(1.0, Some(0.5)), 1.0);
+        // A channel at or under the black is black.
+        assert_eq!(stage.map(0.0, Some(0.5)), 0.0);
+        // Just above the black, a channel twice the luminance above it is
+        // twice as bright; with the luminance's noise ten times that step,
+        // the channel is only a tenth further from the luminance.
+        let black = stage.black();
+        let step = 0.0001;
+        let (luminance, channel) = (black + step, black + 2.0 * step);
+        let stretched = curve.map(luminance);
+        let free = stage.map(channel, Some(luminance));
+        assert!((free / stretched - 2.0).abs() < 1e-2, "{free} {stretched}");
+        let held = stage
+            .clone()
+            .reading(1.0, 10.0 * step)
+            .map(channel, Some(luminance));
+        assert!((held / stretched - 1.1).abs() < 1e-2, "{held} {stretched}");
+    }
+
+    #[test]
+    fn a_curve_of_a_luminance_reads_its_input_through_a_transfer() {
+        let curve = masked_curve();
+        // The channel is halved in front of the stage, and the luminance
+        // input by the stage's own scale.
+        let stage = LuminanceCurveStage::new(curve, 2).reading(0.5, 0.0);
+        let transfer = Transfer::of([
+            TransferStage::Scale(0.5),
+            TransferStage::LuminanceCurve(stage),
+        ]);
+        assert_eq!(transfer.guides().collect::<Vec<_>>(), vec![2]);
+        let luminance = [0.8_f32, 0.8];
+        let mut channels = [1.2_f32, f32::NAN];
+        transfer.apply_guided(&mut channels, [0, 0], 2, &|input| {
+            (input == 2).then_some(&luminance[..])
+        });
+        let black = curve.black() as f32;
+        let wanted = curve.map(0.4) * (0.6 - black) / (0.4 - black);
+        assert!((channels[0] - wanted.min(1.0)).abs() < 1e-5, "{channels:?}");
+        assert!(channels[1].is_nan());
+        // With no input to read, each sample is mapped by the curve.
+        let mut alone = [1.2_f32];
+        transfer.apply(&mut alone);
+        assert_eq!(alone[0], curve.map(0.6));
     }
 
     #[test]

@@ -311,7 +311,7 @@ to the stage's peak, read at the end of the shader's layered stretch.
 shapes the range up to SDR white and values above it pass as they are. The plain
 layered stage can also read guide inputs at the same pixel: `luminance`, a
 plane of the luminance of red, green and blue stretched together, which
-the channel then follows as the whole-image stretch's colour does, and
+the channel then follows as the whole-image stretch's color does, and
 `fine`, that luminance blurred by `fine_luminance`, for the plain layered
 stretch's star-core compression. A host computes such planes once from
 the whole image, at full resolution. A channel that follows a luminance
@@ -321,6 +321,35 @@ stretched luminance. One channel alone is held at the peak, where the
 whole-image stretch brings a pixel back by its brightest channel. When the core compression leaves the white below
 the knee, the knee comes down to 80 % of the white's curve value, so the
 brightest structure still reaches the top of the headroom.
+
+## A plain curve on color channels
+
+Red, green and blue that are stretched together by a plain curve, one that
+maps each sample by itself, come out nearer each other the brighter the
+pixel is: a curve flattens toward white, so the brightest channel gains
+least. A bright orange star is then drawn nearly white. `TransferStage::
+LuminanceCurve` keeps the pixel's color: its `LuminanceCurveStage` holds
+the curve, with an HDR tail if the picture has headroom, and the input
+that holds the channels' luminance. The curve maps that luminance, and the
+channel's sample is multiplied by what the luminance was multiplied by,
+both measured from the curve's black (`ResolvedCurve::black`). The
+pixel's luminance is then the curve's of its luminance, and the ratios
+between its channels above the black are as they were.
+
+Two limits are the layered stretch's own (`ResolvedLayered::
+colour_channel`). A pixel whose luminance is within one sigma of its noise
+above the black divides by that sigma, so the darkest sky does not turn to
+bright specks. A channel that would pass the stage's peak is held there:
+the brightest channel of a bright colored star's core can reach white
+while its luminance is below it.
+
+The stage's `scale` brings the luminance input onto the curve's range when
+the stages before bring the sample there, such as a `Scale` in front. The
+GPU draws the stage past the row of the stages before it, in a place among
+the layered stretches: it reads the curve from a stretch-table row over
+the luminance input's range and scales the sample in the shader. Without
+the luminance input, each sample is mapped by the curve itself on the CPU
+and the GPU.
 
 ## The recipes as pictures
 

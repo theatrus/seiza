@@ -26,7 +26,8 @@ pub use headless::{GpuContext, render_gpu};
 
 use crate::picture::{
     Adjustment, Blend, FinishKind, GradientEasing, InputRead, Layer, LayerKind, LayeredStage,
-    LuminanceTarget, MaskPart, Picture, Segment, SegmentBlend, Transfer, TransferStage,
+    LuminanceCurveStage, LuminanceTarget, MaskPart, Picture, Segment, SegmentBlend, Transfer,
+    TransferStage,
 };
 use bytemuck::{Pod, Zeroable};
 use seiza_stretch::LayeredMaps;
@@ -369,18 +370,23 @@ fn after_layered_row(read: &InputRead, peak: f32) -> Option<Vec<f32>> {
     Some(samples)
 }
 
-/// Whether a stage reads maps of the whole picture, which the shader draws
-/// itself: a layered stretch, or core compression.
+/// Whether the shader draws a stage itself, past the row of the stages
+/// before it: a layered stretch or core compression, which read maps of the
+/// whole picture, or a curve of a luminance that another input holds.
 fn reads_maps(stage: &TransferStage) -> bool {
-    matches!(stage, TransferStage::Layered(_) | TransferStage::Core(_))
+    matches!(
+        stage,
+        TransferStage::Layered(_) | TransferStage::Core(_) | TransferStage::LuminanceCurve(_)
+    )
 }
 
-/// A transfer's stage that reads maps, which the shader draws past the row
-/// of the stages before it.
+/// A transfer's stage that the shader draws past the row of the stages
+/// before it.
 #[derive(Clone, Copy)]
 enum Mapped<'a> {
     Layered(&'a LayeredStage),
     Core(&'a crate::picture::CoreStage),
+    LuminanceCurve(&'a LuminanceCurveStage),
 }
 
 impl Mapped<'_> {
@@ -388,6 +394,16 @@ impl Mapped<'_> {
         match self {
             Mapped::Layered(stage) => stage.maps.clone(),
             Mapped::Core(stage) => stage.maps.clone(),
+            // A curve of a luminance reads no maps.
+            Mapped::LuminanceCurve(_) => Arc::default(),
+        }
+    }
+
+    /// What the stage is, in the words of `left_out`.
+    fn named(&self) -> &'static str {
+        match self {
+            Mapped::Layered(_) | Mapped::Core(_) => "layered stretch",
+            Mapped::LuminanceCurve(_) => "curve of a luminance",
         }
     }
 
@@ -397,6 +413,7 @@ impl Mapped<'_> {
             Mapped::Layered(stage) => stage.peak(),
             // Compression lowers values, so the range it was given remains.
             Mapped::Core(_) => 1.0,
+            Mapped::LuminanceCurve(stage) => stage.peak(),
         }
     }
 
@@ -404,7 +421,32 @@ impl Mapped<'_> {
         match self {
             Mapped::Layered(stage) => layered_constants(stage, map_layer, inputs),
             Mapped::Core(stage) => core_constants(stage, map_layer),
+            Mapped::LuminanceCurve(stage) => luminance_curve_constants(stage, inputs),
         }
+    }
+}
+
+impl LuminanceCurveStage {
+    /// The top of the range the luminance input's texels cover on the
+    /// curve's range: a texel of 1 there. `None` when the picture's inputs
+    /// do not hold the luminance.
+    fn guide_top(&self, inputs: &[GpuInput]) -> Option<f32> {
+        inputs
+            .get(self.luminance)
+            .map(|place| (place.scale * self.scale).max(f32::MIN_POSITIVE))
+    }
+
+    /// The stage's curve, with its tail, as a stretch-table row over 0 to
+    /// `top`: entry `i` is the curve of `(i / (width - 1))² × top`, so the
+    /// shader reads it by the square root of a texel, as a layer's row.
+    fn curve_row(&self, top: f32) -> Vec<f32> {
+        let last = (STRETCH_TABLE_WIDTH - 1) as f32;
+        let curve = self.curve.prepared(STRETCH_TABLE_WIDTH);
+        let peak = self.peak();
+        (0..STRETCH_TABLE_WIDTH)
+            .map(|index| (index as f32 / last).powi(2) * top)
+            .map(|value| self.stretch(&curve, value).clamp(0.0, peak))
+            .collect()
     }
 }
 
@@ -413,6 +455,7 @@ fn layered_stage(read: &InputRead) -> Option<Mapped<'_>> {
     read.transfer.stages.iter().find_map(|stage| match stage {
         TransferStage::Layered(stage) => Some(Mapped::Layered(stage)),
         TransferStage::Core(stage) => Some(Mapped::Core(stage)),
+        TransferStage::LuminanceCurve(stage) => Some(Mapped::LuminanceCurve(stage)),
         _ => None,
     })
 }
@@ -440,6 +483,29 @@ fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; 
     constants[24] = -1.0;
     constants[26] = -1.0;
     constants[34] = 1.0;
+    constants[36] = -1.0;
+    constants
+}
+
+/// The constants of a curve of a luminance, as `LayeredStep` holds them:
+/// the luminance's noise, the curve's black, the stage's peak, the guide,
+/// and the flag that has the shader read the curve from a row of the
+/// stretch table. The caller adds that row and the range it covers.
+fn luminance_curve_constants(
+    stage: &LuminanceCurveStage,
+    inputs: &[GpuInput],
+) -> [f32; LAYERED_CONSTANTS] {
+    let mut constants = [0.0_f32; LAYERED_CONSTANTS];
+    constants[4] = stage.noise;
+    constants[19] = stage.peak();
+    // Without the luminance input the sample is mapped by the curve itself.
+    constants[24] = inputs
+        .get(stage.luminance)
+        .map_or(-1.0, |place| place.layer as f32);
+    constants[25] = 1.0;
+    constants[26] = -1.0;
+    constants[30] = stage.black();
+    constants[34] = 2.0;
     constants[36] = -1.0;
     constants
 }
@@ -930,11 +996,11 @@ impl GpuScene {
                 if scene.rows.len() == LAYER_ROWS {
                     return None;
                 }
-                if !before_layered && layered_stage(read).is_some() {
-                    scene.left_out.push(
-                    "a layered stretch a mask or luminance layer reads, drawn with its curve alone"
-                        .to_string(),
-                );
+                if let (false, Some(stage)) = (before_layered, layered_stage(read)) {
+                    scene.left_out.push(format!(
+                        "a {} a mask or luminance layer reads, drawn with its curve alone",
+                        stage.named()
+                    ));
                 }
                 scene
                     .rows
@@ -959,6 +1025,21 @@ impl GpuScene {
             }
             let place = scene.layered.len();
             let mut constants = stage.constants(place, inputs);
+            // A curve of a luminance is read from a row of its own, over
+            // the range the luminance input covers; without that input,
+            // over what the stages before give the sample.
+            if let Mapped::LuminanceCurve(stage) = stage {
+                if scene.rows.len() >= LAYER_ROWS {
+                    return None;
+                }
+                let top = stage.guide_top(inputs).or_else(|| {
+                    let before = transfer_row(read, input(read)?.scale, true);
+                    Some(before.into_iter().fold(f32::MIN_POSITIVE, f32::max))
+                })?;
+                scene.rows.push(stage.curve_row(top));
+                constants[25] = top;
+                constants[35] = (scene.rows.len() - 1) as f32;
+            }
             // What follows the layered stretch, from a row of its own.
             constants[33] = -1.0;
             if let Some(after) = after_layered_row(read, stage.peak())
@@ -1041,9 +1122,10 @@ impl GpuScene {
                     // One place among the layered stretches serves every
                     // layer, mask and step that reads the input the same way.
                     let layered = layered_of(&mut scene, read);
-                    if layered_stage(read).is_some() && layered.is_none() {
+                    if let (Some(stage), None) = (layered_stage(read), layered) {
                         scene.left_out.push(format!(
-                            "{named}'s layered stretch past the GPU's {MAX_LAYERED}, drawn with its curve alone"
+                            "{named}'s {} past the GPU's {MAX_LAYERED}, drawn with its curve alone",
+                            stage.named()
                         ));
                         scene.overflow = true;
                     }
