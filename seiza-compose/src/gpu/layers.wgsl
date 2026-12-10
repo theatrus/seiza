@@ -358,19 +358,25 @@ fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
     return sample;
 }
 
-// Whether `band` has no sample at a place in a tile: a texel below 0. A
-// band of -1 is no band, and lacks nothing.
-fn band_lacks(uv: vec2f, band: f32) -> bool {
-    if band < 0.0 {
-        return false;
-    }
-    return textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r < 0.0;
+// Whether `band` has a sample at a place in a tile, as 1 or 0: a texel below
+// 0 is a place with no sample. A band of -1 is no band, and counts as
+// having one.
+//
+// This chooses with `select`, with no branch and no early return, and
+// `layer_cover` reads a layer's eight bands behind one test. Direct3D's FXC
+// compiler copies a function into every place that calls it; with a
+// branching copy for each band, it compiled a shader that drew every
+// picture wrongly.
+fn band_has(uv: vec2f, band: f32) -> f32 {
+    let texel = textureSampleLevel(tile, linear_sampler, uv, i32(max(band, 0.0)), 0.0).r;
+    return select(select(1.0, 0.0, texel < 0.0), 1.0, band < 0.0);
 }
 
-// Whether any of four bands has no sample at a place in a tile.
-fn bands_lack(uv: vec2f, bands: vec4f) -> bool {
-    return band_lacks(uv, bands.x) || band_lacks(uv, bands.y)
-        || band_lacks(uv, bands.z) || band_lacks(uv, bands.w);
+// Whether every one of four bands has a sample at a place in a tile, as 1
+// or 0.
+fn bands_have(uv: vec2f, bands: vec4f) -> f32 {
+    return band_has(uv, bands.x) * band_has(uv, bands.y)
+        * band_has(uv, bands.z) * band_has(uv, bands.w);
 }
 
 // `list` with `value` at `place`, for a place from 0 to 3; any other place
@@ -714,10 +720,12 @@ fn healed_value(index: i32, pixel: vec2i, doc: vec2f, uv: vec2f) -> f32 {
 // of it where a band the layer needs has no sample.
 fn layer_cover(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let layer = globals.layers[index];
-    if bands_lack(uv, layer.needs) || bands_lack(uv, layer.needs_more) {
-        return 0.0;
-    }
     var cover = layer.color.a;
+    // The bands a layer needs fill these places from the first, so a layer
+    // whose first place is -1 needs none.
+    if layer.needs.x >= 0.0 {
+        cover *= bands_have(uv, layer.needs) * bands_have(uv, layer.needs_more);
+    }
     if layer.adjust.z >= 0.0 {
         cover *= textureLoad(layer_masks, pixel, i32(layer.adjust.z), 0).r;
     }
