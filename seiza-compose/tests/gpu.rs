@@ -920,6 +920,81 @@ fn screen_keeps_values_above_sdr_white_in_order() {
     );
 }
 
+/// Soft light and Overlay, each over a picture that reaches above SDR
+/// white, and a layer with a raised black point of its own, are drawn by
+/// the GPU as by the CPU.
+#[test]
+fn soft_light_overlay_and_a_black_point_match_the_cpu() {
+    use seiza_compose::picture::{Adjustment, Blend, Layer, LayerKind};
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    for blend in [Blend::SoftLight, Blend::Overlay] {
+        let picture = Picture {
+            layers: vec![
+                Layer::added(read(0), [1.6, 1.1, 0.7]),
+                Layer {
+                    blend,
+                    opacity: 0.8,
+                    ..Layer::new(LayerKind::Input {
+                        read: read(1),
+                        color: [1.0, 0.8, 0.3],
+                        curve: 0.0,
+                    })
+                },
+                Layer {
+                    own: true,
+                    ..Layer::new(LayerKind::Adjustment(Adjustment::BlackPoint(0.25)))
+                },
+                Layer {
+                    blend: Blend::Screen,
+                    ..Layer::new(LayerKind::Input {
+                        read: read(2),
+                        color: [0.9, 0.7, 0.2],
+                        curve: 0.0,
+                    })
+                },
+                Layer {
+                    own: true,
+                    ..Layer::new(LayerKind::Adjustment(Adjustment::BlackPoint(0.4)))
+                },
+            ],
+            headroom: 1.0,
+            ..Picture::default()
+        };
+        let source = seiza_compose::render::ImageSource::new(images.clone()).unwrap();
+        let region = whole(images[0]);
+        let cpu_only = render_image(&picture, &source, region, &RenderOptions::default())
+            .unwrap()
+            .data;
+        // The blend changes the picture, and the picture has values on both
+        // sides of SDR white.
+        let plain = Picture {
+            layers: picture.layers[..1].to_vec(),
+            ..picture.clone()
+        };
+        let base = render_image(&plain, &source, region, &RenderOptions::default())
+            .unwrap()
+            .data;
+        let changed = base
+            .iter()
+            .zip(&cpu_only)
+            .filter(|(a, b)| a.is_finite() && (*a - *b).abs() > 1e-3)
+            .count();
+        assert!(changed > 1000, "{blend:?} changed {changed} samples");
+        assert!(base.iter().any(|value| *value > 1.05));
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{blend:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 2e-3 && p99 < 1e-2 && largest < 5e-2,
+            "{blend:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}
+
 /// Steps in the stack that map each pixel alone are drawn by the layers
 /// pass, as the CPU draws them.
 #[test]

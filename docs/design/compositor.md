@@ -35,16 +35,24 @@ A `Picture` lists:
   that is flattened, its members blending into the group around it. A layer
   can be limited by a painted mask, by the mask of the layer it is clipped
   to, and by a computed mask.
-- **Adjustments:** exposure, a contrast curve, saturation, and green
+- **Adjustments:** exposure, a contrast curve, saturation, green
   reduction (green toward the brighter of red and blue where it is above
-  both, as `seiza_stacking::reduce_green_excess`). A transfer can end with
+  both, as `seiza_stacking::reduce_green_excess`), and a raised black
+  point: a value at or beneath it becomes 0 and the values up to SDR white
+  spread over the whole range, so a layer with one of its own blends only
+  its bright parts. A transfer can end with
   a narrowband channel's balance (`TransferStage::Balance`), the curve
   `balance_narrowband` resolves for it, so a host can draw the balance
   live from a channel's statistics.
-- **Blends:** normal, screen, add, multiply, lighten, darken, luminance, and
-  two that LRGB needs: *luminance ratio*, which scales the colors beneath so
-  their Rec. 709 luminance becomes the layer's (opacity is LRGB's weight), and
-  *super luminance*, whose target is the layer plus `R + G + B`.
+- **Blends:** normal, screen, add, multiply, lighten, darken, luminance,
+  soft light and overlay. Soft light (the W3C compositing formula) and
+  overlay add contrast from the layer: a mid-gray layer changes nothing, a
+  brighter one brightens and a darker one darkens. Both shape the values up
+  to SDR white and keep what is above it, as both formulas keep 1. There
+  are also two blends that LRGB needs: *luminance ratio*, which scales the
+  colors beneath so their Rec. 709 luminance becomes the layer's (opacity
+  is LRGB's weight), and *super luminance*, whose target is the layer plus
+  `R + G + B`.
 - **Computed masks:** the product of one or two transferred inputs, shaped
   `p^(1−p)` and raised to a reach, optionally smoothed by Seiza's
   coverage-weighted Gaussian blur, with painted strokes added or removed.

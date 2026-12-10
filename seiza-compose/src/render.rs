@@ -1356,7 +1356,61 @@ fn blend(
             let shift = space.luma(layer) - space.luma(below);
             below.map(|channel| (channel + shift).max(0.0))
         }
+        Blend::SoftLight => [0, 1, 2].map(|channel| soft_light(below[channel], layer[channel])),
+        Blend::Overlay => [0, 1, 2].map(|channel| overlay(below[channel], layer[channel])),
     }
+}
+
+/// The most a black point is raised to. At 1 no value would be left
+/// between the black point and SDR white.
+pub(crate) const MOST_BLACK_POINT: f32 = 0.999;
+
+/// Soft light of `layer` over `below`, by the W3C compositing formula. A
+/// layer of 0.5 changes nothing. A value at or above SDR white is kept,
+/// as the formula keeps 1.
+pub(crate) fn soft_light(below: f32, layer: f32) -> f32 {
+    if below >= 1.0 {
+        return below;
+    }
+    let below = below.max(0.0);
+    let layer = layer.clamp(0.0, 1.0);
+    if layer <= 0.5 {
+        below - (1.0 - 2.0 * layer) * below * (1.0 - below)
+    } else {
+        let lifted = if below <= 0.25 {
+            ((16.0 * below - 12.0) * below + 4.0) * below
+        } else {
+            below.sqrt()
+        };
+        below + (2.0 * layer - 1.0) * (lifted - below)
+    }
+}
+
+/// Overlay of `layer` over `below`: multiply under mid gray and screen
+/// above it. A layer of 0.5 changes nothing. A value at or above SDR
+/// white is kept, as the formula keeps 1.
+pub(crate) fn overlay(below: f32, layer: f32) -> f32 {
+    if below >= 1.0 {
+        return below;
+    }
+    let below = below.max(0.0);
+    let layer = layer.clamp(0.0, 1.0);
+    if below <= 0.5 {
+        2.0 * below * layer
+    } else {
+        1.0 - 2.0 * (1.0 - below) * (1.0 - layer)
+    }
+}
+
+/// `value` with the black point raised to `black`: 0 at or beneath it, and
+/// the values up to SDR white spread over the whole range. A value above
+/// SDR white is kept.
+pub(crate) fn black_point(value: f32, black: f32) -> f32 {
+    if value >= 1.0 {
+        return value;
+    }
+    let black = black.clamp(0.0, MOST_BLACK_POINT);
+    ((value - black) / (1.0 - black)).max(0.0)
 }
 
 /// Screen over the range 0 to `peak`: `peak · (1 − (1 − a/peak)(1 − b/peak))`.
@@ -1379,6 +1433,7 @@ fn adjusted(color: [f32; 3], adjustment: Adjustment, space: WorkingSpace) -> [f3
             let excess = (green - red.max(blue)).max(0.0);
             [red, green - amount.clamp(0.0, 1.0) * excess, blue]
         }
+        Adjustment::BlackPoint(black) => color.map(|channel| black_point(channel, black)),
     }
 }
 
@@ -1461,7 +1516,57 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::screen;
+    use super::{black_point, overlay, screen, soft_light};
+
+    #[test]
+    fn a_mid_gray_layer_changes_nothing_under_soft_light_or_overlay() {
+        for below in [0.0, 0.1, 0.25, 0.4, 0.5, 0.8, 1.0, 2.5] {
+            assert!((soft_light(below, 0.5) - below).abs() < 1e-6, "{below}");
+            assert!((overlay(below, 0.5) - below).abs() < 1e-6, "{below}");
+        }
+    }
+
+    #[test]
+    fn soft_light_and_overlay_brighten_above_mid_gray_and_darken_beneath_it() {
+        for below in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            assert!(soft_light(below, 0.8) > below, "{below}");
+            assert!(soft_light(below, 0.2) < below, "{below}");
+            assert!(overlay(below, 0.8) > below, "{below}");
+            assert!(overlay(below, 0.2) < below, "{below}");
+        }
+    }
+
+    #[test]
+    fn soft_light_and_overlay_stay_in_range_and_rise_with_what_is_beneath() {
+        for layer in [0.0, 0.2, 0.5, 0.8, 1.0, 1.7] {
+            let mut last = (-1.0f32, -1.0f32);
+            for step in 0..=120 {
+                let below = step as f32 / 100.0;
+                let made = (soft_light(below, layer), overlay(below, layer));
+                assert!(made.0 >= last.0 - 1e-6 && made.1 >= last.1 - 1e-6);
+                assert!(made.0 >= 0.0 && made.1 >= 0.0);
+                if below <= 1.0 {
+                    assert!(made.0 <= 1.0 + 1e-6 && made.1 <= 1.0 + 1e-6);
+                } else {
+                    // What is above SDR white is kept.
+                    assert_eq!(made, (below, below));
+                }
+                last = made;
+            }
+        }
+    }
+
+    #[test]
+    fn a_raised_black_point_leaves_the_values_above_it_and_keeps_white() {
+        assert_eq!(black_point(0.1, 0.2), 0.0);
+        assert_eq!(black_point(0.2, 0.2), 0.0);
+        assert!((black_point(0.6, 0.2) - 0.5).abs() < 1e-6);
+        assert!((black_point(1.0, 0.2) - 1.0).abs() < 1e-6);
+        assert_eq!(black_point(1.8, 0.2), 1.8);
+        // At 0 nothing changes, and a value past the most is held to it.
+        assert_eq!(black_point(0.37, 0.0), 0.37);
+        assert!(black_point(0.5, 5.0).is_finite());
+    }
 
     #[test]
     fn a_stroke_at_part_strength_is_that_strength_along_its_whole_length() {

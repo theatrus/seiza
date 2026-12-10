@@ -532,6 +532,18 @@ pub enum Blend {
     /// The layer's Rec. 709 luminance added to the colors beneath, less
     /// theirs: a display-space luminance swap.
     Luminance,
+    /// Contrast from the layer: where the layer is above mid gray the
+    /// picture brightens, and where it is below the picture darkens, each
+    /// by a gentle curve (the W3C compositing formula). Mid gray changes
+    /// nothing. It shapes the values up to SDR white and keeps what is
+    /// above it.
+    SoftLight,
+    /// Multiply where the picture beneath is below mid gray and screen
+    /// where it is above, which adds contrast. A mid-gray layer changes
+    /// nothing, which is why a high-pass copy of a picture sharpens it
+    /// under this blend. It shapes the values up to SDR white and keeps
+    /// what is above it.
+    Overlay,
 }
 
 /// The luminance a [`LayerKind::Luminance`] layer gives the picture beneath
@@ -560,6 +572,11 @@ pub enum Adjustment {
     /// narrowband palette leaves, as `seiza_stacking::reduce_green_excess`
     /// takes it out.
     GreenReduction(f32),
+    /// Raises the black point to this value, from 0 to under 1: a value
+    /// at or beneath it becomes 0 and the values between it and SDR white
+    /// spread over the whole range. What is above SDR white is kept. On a
+    /// layer of its own it leaves only the layer's bright parts to blend.
+    BlackPoint(f32),
 }
 
 /// What one entry in a picture's list of layers is.

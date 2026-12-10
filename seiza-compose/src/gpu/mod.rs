@@ -1163,6 +1163,9 @@ impl GpuScene {
                         Adjustment::Curves(amount) => (2.0, *amount),
                         Adjustment::Saturation(amount) => (3.0, *amount),
                         Adjustment::GreenReduction(amount) => (4.0, amount.clamp(0.0, 1.0)),
+                        Adjustment::BlackPoint(black) => {
+                            (5.0, black.clamp(0.0, crate::render::MOST_BLACK_POINT))
+                        }
                     };
                     slot[12] = kind;
                     slot[13] = amount;
@@ -1775,6 +1778,8 @@ fn blend_index(blend: Blend) -> f32 {
         Blend::Lighten => 4.0,
         Blend::Darken => 5.0,
         Blend::Luminance => 6.0,
+        Blend::SoftLight => 7.0,
+        Blend::Overlay => 8.0,
     }
 }
 
