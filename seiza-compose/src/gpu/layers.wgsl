@@ -770,7 +770,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             // Pixel math that reads inputs takes them from the computed
             // slot that holds its reads.
             var reads = array<f32, 8>();
-            if step.kind.x > 12.5 && step.heal.x >= 0.0 {
+            if step.kind.x > 12.5 && step.kind.x < 13.5 && step.heal.x >= 0.0 {
                 let read = computed_reads(i32(step.heal.x), in.uv, in.doc);
                 reads = array<f32, 8>(
                     read.low.x, read.low.y, read.low.z, read.low.w,

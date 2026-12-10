@@ -592,8 +592,9 @@ mod tests {
 
     /// The means over a local step's wide window, worked out at a part of
     /// the drawn size, stay close to those at full size and to the CPU
-    /// render: a Tone step with Clarity and Dehaze, and a multiscale step,
-    /// with the viewport at an even place, at an odd one and across tiles.
+    /// render: a Tone step with Clarity and Dehaze, a multiscale step, and
+    /// a glow's Gaussian, with the viewport at an even place, at an odd one
+    /// and across tiles.
     #[test]
     fn wide_windows_measured_coarsely_stay_close_to_those_at_full_size() {
         use crate::multiscale::Multiscale;
@@ -665,6 +666,24 @@ mod tests {
                     starts_at: 0.2,
                     detail: 0.5,
                     ..Multiscale::hdr()
+                }),
+            ),
+            // A Gaussian of 20 pixels is worked out at a quarter of the
+            // size, one of 9 at a half.
+            (
+                "Glow",
+                FinishKind::Glow(crate::glow::Glow {
+                    amount: 1.0,
+                    radius: 20.0,
+                    black_point: 0.2,
+                }),
+            ),
+            (
+                "Glow, a narrower one",
+                FinishKind::Glow(crate::glow::Glow {
+                    amount: 1.0,
+                    radius: 9.0,
+                    black_point: 0.3,
                 }),
             ),
         ];

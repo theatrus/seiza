@@ -26,6 +26,8 @@
 //! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
 //!   finishing steps too: Temperature and Tint, and a sharpening of the
 //!   luminance.
+//! - [`glow::Glow`] is a finishing step that blurs the picture's bright
+//!   parts and adds them back as light.
 //! - [`roll_off::RollOff`] is a finishing step that brings values above a
 //!   knee under the picture's peak with each pixel's color kept, where a
 //!   host would clip them.
@@ -46,6 +48,7 @@ mod comet;
 mod crop;
 pub mod curve;
 mod fits;
+pub mod glow;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod grade;

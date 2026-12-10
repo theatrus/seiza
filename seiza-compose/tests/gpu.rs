@@ -3427,6 +3427,41 @@ fn an_unsharp_mask_matches_the_cpu() {
     );
 }
 
+/// A glow in the same placements: the GPU measures the light each pixel
+/// gives the glow and its Gaussian in the step's layer of the local
+/// textures, and adds it as the CPU does.
+#[test]
+fn a_glow_matches_the_cpu() {
+    use seiza_compose::glow::Glow;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        Glow {
+            amount: 0.8,
+            radius: 3.0,
+            black_point: 0.1,
+        },
+        Glow {
+            amount: 1.0,
+            radius: 12.0,
+            black_point: 0.3,
+        },
+    ] {
+        check_placements(
+            &format!("glow, radius {}", step.radius),
+            &FinishKind::Glow(step),
+            true,
+        );
+    }
+    check_placements(
+        "glow at an amount of 0",
+        &FinishKind::Glow(Glow {
+            radius: 8.0,
+            ..Glow::default()
+        }),
+        false,
+    );
+}
+
 /// A white balance and an unsharp mask of a picture with a channel below
 /// 0. At their defaults both renders leave the picture as it is, to the
 /// bit on the CPU. Set, neither render clips the negative channel: the

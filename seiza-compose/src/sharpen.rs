@@ -218,7 +218,7 @@ fn rows_blurred(plane: &[f32], width: usize, kernel: &[f64]) -> Vec<f32> {
 
 /// `plane` blurred by a Gaussian of `sigma` pixels, with the kernel
 /// `seiza_imgproc` gives: across, then down.
-fn gaussian_mean(plane: &[f32], width: usize, height: usize, sigma: f64) -> Vec<f32> {
+pub(crate) fn gaussian_mean(plane: &[f32], width: usize, height: usize, sigma: f64) -> Vec<f32> {
     use crate::multiscale::transposed;
     let kernel = seiza_imgproc::blur::gaussian_kernel(2 * kernel_radius(sigma) + 1, sigma);
     let across = rows_blurred(plane, width, &kernel);

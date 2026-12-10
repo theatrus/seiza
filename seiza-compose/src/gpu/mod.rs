@@ -300,11 +300,15 @@ enum LocalWindows {
     /// An unsharp mask's: a Gaussian of `sigma`, and a square window of
     /// half-width `window` whose means and range are taken.
     Unsharp { sigma: f32, window: usize },
+    /// A glow's: a Gaussian of `sigma`, of the light each pixel gives the
+    /// glow. It has no second window.
+    Glow { sigma: f32 },
 }
 
 /// A step in the stack that reads neighbors: a heal, a Tone step that
-/// reads neighborhoods, a multiscale step or an unsharp mask. The layers beneath it are drawn first, then the
-/// step on them, and the layers above it start from what it made.
+/// reads neighborhoods, a multiscale step, an unsharp mask or a glow. The
+/// layers beneath it are drawn first, then the step on them, and the
+/// layers above it start from what it made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StackStage {
     /// The step's layer.
@@ -918,6 +922,7 @@ impl GpuScene {
             FinishKind::Tone(tone) => tone.is_local(),
             FinishKind::Multiscale(step) => step.is_local(),
             FinishKind::Unsharp(step) => step.is_local(),
+            FinishKind::Glow(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -1388,6 +1393,7 @@ impl GpuScene {
                 FinishKind::Tone(tone) => tone.is_local(),
                 FinishKind::Multiscale(step) => step.is_local(),
                 FinishKind::Unsharp(step) => step.is_local(),
+                FinishKind::Glow(step) => step.is_local(),
                 _ => false,
             };
             if heal || local {
@@ -1708,6 +1714,28 @@ impl GpuScene {
                         self.local_windows.push(LocalWindows::Unsharp {
                             sigma: step.held().radius,
                             window: step.window(),
+                        });
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            FinishKind::Glow(step) => {
+                slot[0] = 14.0;
+                let [amount, black_point] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = black_point;
+                // A layer of the local textures, as an unsharp mask
+                // takes; without one, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(LocalWindows::Glow {
+                            sigma: step.held().radius,
                         });
                         slot[14] = self.local.len() as f32;
                     } else {
@@ -2483,6 +2511,9 @@ impl GpuCompositor {
     ///   32 drawn pixels to each side, for an eighth or a sixty-fourth of
     ///   the window's work. An unsharp mask's windows stay at full size.
     ///
+    ///   A glow's Gaussian is worked out at a half or a quarter of the
+    ///   size when it is at least 8 or 16 drawn pixels wide.
+    ///
     /// The picture differs a little from one drawn at full size, which a
     /// render for a file keeps: this is off until asked for.
     pub fn draw_coarsely(&mut self, coarsely: bool) {
@@ -2492,9 +2523,29 @@ impl GpuCompositor {
     /// How many drawn pixels one pixel of a local step's means covers,
     /// each way, for each of its two `windows` at `zoom` drawn pixels per
     /// picture pixel: 1 unless the draws work coarsely and the window is
-    /// wide. An unsharp mask's windows are always at full size.
+    /// wide. An unsharp mask's windows are always at full size. A glow's
+    /// Gaussian is also worked out at a part of the size wherever it is
+    /// wider, in drawn pixels, than the widest window a pass reads.
     fn window_scales(&self, windows: LocalWindows, zoom: f64) -> [u32; 2] {
         match windows {
+            LocalWindows::Glow { sigma } => {
+                let drawn = f64::from(sigma) * zoom;
+                let fits = |scale: u32| {
+                    crate::sharpen::kernel_radius(drawn / f64::from(scale)) as f64
+                        <= MAX_WINDOW_RADIUS
+                };
+                let needed = [1, 2, 4]
+                    .into_iter()
+                    .find(|scale| fits(*scale))
+                    .unwrap_or(8);
+                let coarse = match drawn {
+                    _ if !self.coarse => 1,
+                    drawn if drawn >= 16.0 => 4,
+                    drawn if drawn >= 8.0 => 2,
+                    _ => 1,
+                };
+                [needed.max(coarse), 1]
+            }
             LocalWindows::Boxes(windows) if self.coarse => {
                 windows.map(|window| match drawn_window(window, zoom) as u32 {
                     32.. => 4,
@@ -3178,6 +3229,17 @@ impl GpuCompositor {
                         sigma as f32,
                     ]
                 }
+                // The Gaussian in the pixels it is worked out in: drawn
+                // pixels, or those a part of that size.
+                LocalWindows::Glow { sigma } => {
+                    let sigma = f64::from(sigma) * self.zoom / f64::from(scales[0]);
+                    [
+                        step as f32,
+                        (crate::sharpen::kernel_radius(sigma) as f64).min(MAX_WINDOW_RADIUS) as f32,
+                        0.0,
+                        sigma as f32,
+                    ]
+                }
             }),
         );
         // A pass over the area drawn, or over it at one pixel to `scale`
@@ -3247,14 +3309,15 @@ impl GpuCompositor {
             range_down,
         ] = &self.window_pipelines;
         let pairs = match windows {
-            LocalWindows::Boxes(_) => [
+            LocalWindows::Boxes(_) => vec![
                 (local_across, local_down, &local.local_means),
                 (detail_across, detail_down, &local.detail_means),
             ],
-            LocalWindows::Unsharp { .. } => [
+            LocalWindows::Unsharp { .. } => vec![
                 (gauss_across, gauss_down, &local.local_means),
                 (range_across, range_down, &local.detail_means),
             ],
+            LocalWindows::Glow { .. } => vec![(gauss_across, gauss_down, &local.local_means)],
         };
         for (pair, (across, down, array)) in pairs.into_iter().enumerate() {
             let scale = scales[pair];

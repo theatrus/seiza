@@ -147,6 +147,10 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
             step,
         );
     }
+    if step.kind.x > 13.5 && step.local.z > 0.5 {
+        let layer = i32(step.local.z) - 1;
+        return glow(color, wide_means(pixel, layer).rgb, step);
+    }
     if step.kind.x > 8.5 && step.kind.x < 9.5 && step.local.z > 0.5 {
         let layer = i32(step.local.z) - 1;
         return multiscale(
@@ -175,10 +179,16 @@ fn before(pixel: vec2i, upto: i32) -> vec3f {
 
 // The local passes. The first measures, at each pixel, the luminance, its
 // square, the darkest channel and their product, of the picture as the
-// steps before the local Tone step leave it.
+// steps before the local Tone step leave it. For a glow it measures the
+// light the pixel gives the glow.
 @fragment
 fn local_measure_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let color = before(vec2i(position.xy), i32(globals.local.x));
+    let index = i32(globals.local.x);
+    let color = before(vec2i(position.xy), index);
+    let step = globals.finish[index];
+    if step.kind.x > 13.5 {
+        return vec4f(glow_source(color, step), 0.0);
+    }
     return alone(color)[0];
 }
 
@@ -285,13 +295,15 @@ fn detail_down_fragment(@builtin(position) position: vec4f) -> @location(0) vec4
     );
 }
 
-// An unsharp mask's Gaussian of `local_source` around `pixel`, across or
-// down: `local.w` its standard deviation and `local.y` its half-width, in
-// surface pixels. The kernel is cut at the edge of the picture drawn, and
-// its weights there made to sum to 1 again.
+// An unsharp mask's or a glow's Gaussian of `local_source` around `pixel`,
+// across or down: `local.w` its standard deviation and `local.y` its
+// half-width, in the pixels it is worked out in, which for a glow may be
+// a part of the drawn size. The kernel is cut at the edge of the picture
+// drawn, and its weights there made to sum to 1 again.
 fn window_gauss(pixel: vec2i, across: bool) -> vec4f {
-    let low = vec2i(globals.area.xy);
-    let high = low + vec2i(globals.area.zw) - vec2i(1);
+    let reduced = max(i32(globals.reduced.x), 1);
+    let low = area_low() / reduced;
+    let high = area_high() / reduced;
     let radius = i32(globals.local.y);
     let sigma = max(globals.local.w, 1.0e-3);
     let scale = -0.5 / (sigma * sigma);

@@ -992,6 +992,87 @@ fn white_balance_and_unsharp_mask_in_the_stack_are_the_finish_steps() {
     }
 }
 
+/// A glow in the stack and as a Finish step gives the same pixels to the
+/// bit in any tiling and on any number of threads: a tile reads the
+/// Gaussian's reach around it. On top of the stack it is the Finish step,
+/// and at an Amount of 0 it leaves the picture as it is.
+#[test]
+fn a_glow_does_not_depend_on_tiling_or_threads() {
+    use seiza_compose::glow::Glow;
+    use seiza_compose::picture::{FinishKind, FinishStep};
+    let (inputs, read) = stacked_inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let region = whole(&inputs[0]);
+    let glow = |amount: f32, radius: f32, black_point: f32| {
+        FinishKind::Glow(Glow {
+            amount,
+            radius,
+            black_point,
+        })
+    };
+    let finish = |kind: FinishKind| FinishStep {
+        kind,
+        opacity: 1.0,
+        mask: None,
+        range: None,
+    };
+    let plain = Picture {
+        layers: vec![
+            Layer::added(read(0), [1.0, 0.25, 0.1]),
+            Layer::added(read(1), [0.1, 0.8, 0.3]),
+        ],
+        ..Picture::default()
+    };
+    let mut picture = plain.clone();
+    picture.layers.push(Layer {
+        opacity: 0.7,
+        ..step(glow(0.8, 3.5, 0.1))
+    });
+    picture.layers.push(Layer::added(read(2), [0.2, 0.15, 0.9]));
+    picture.finish = vec![finish(glow(0.6, 9.0, 0.2))];
+    let one = render(&picture, &images, region, 4096);
+    for tile in [32, 90, 128] {
+        let tiled = render(&picture, &images, region, tile);
+        assert!(
+            same_bits(&one, &tiled),
+            "tiles of {tile} differ from one tile"
+        );
+    }
+    for threads in [1, 2, 7] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let threaded = pool.install(|| render(&picture, &images, region, 64));
+        assert!(same_bits(&one, &threaded), "{threads} threads differ");
+    }
+    let without = render(&plain, &images, region, 128);
+    for (kind, changes) in [(glow(0.7, 4.0, 0.05), true), (glow(0.0, 4.0, 0.05), false)] {
+        let finished = Picture {
+            finish: vec![finish(kind.clone())],
+            ..plain.clone()
+        };
+        let mut stacked = plain.clone();
+        stacked.layers.push(step(kind.clone()));
+        let as_finish = render(&finished, &images, region, 128);
+        assert!(
+            same_bits(&as_finish, &render(&stacked, &images, region, 128)),
+            "{kind:?}"
+        );
+        assert_eq!(same_bits(&as_finish, &without), !changes, "{kind:?}");
+        if changes {
+            // A glow adds light and takes none away.
+            assert!(
+                as_finish
+                    .iter()
+                    .zip(&without)
+                    .all(|(lit, plain)| lit >= plain || lit.is_nan())
+            );
+            assert!(!close(&as_finish, &without, 1e-3));
+        }
+    }
+}
+
 /// A white balance in a picture renders with the gains of the picture's
 /// working space, and a neutral patch a host samples from the render is
 /// neutral after the step `WhiteBalance::neutralizing` answers with.

@@ -1514,6 +1514,9 @@ pub enum FinishKind {
     /// An unsharp mask of the luminance, with each pixel's color kept. It
     /// reads each pixel's surroundings.
     Unsharp(crate::sharpen::UnsharpMask),
+    /// A glow: the picture's bright parts, blurred and added back as
+    /// light. It reads each pixel's surroundings.
+    Glow(crate::glow::Glow),
     /// Pixel math: the new red, green and blue as expressions of the
     /// picture beneath and of inputs by name.
     PixelMath(std::sync::Arc<crate::pixel_math::PixelMath>),

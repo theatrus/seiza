@@ -75,7 +75,7 @@ struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
     // 10 a white balance, 11 an unsharp mask, 12 a roll-off, 13 pixel
-    // math.
+    // math, 14 a glow.
     // y: amount; for tone and color, exposure; for a tone curve or a white
     // balance, 1 when it changes nothing; for a roll-off, where it starts. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
@@ -89,7 +89,7 @@ struct FinishStep {
     // step: where it starts, its detail gain, the share of its change that
     // is a lift into the headroom, and 1 for HDR to SDR. For an unsharp
     // mask, x: its threshold, y: the variance its masking gives half the
-    // step.
+    // step. For a glow, x: its black point.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
     // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
@@ -99,8 +99,9 @@ struct FinishStep {
     // For a roll-off, x: the peak it approaches.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation. z: for tone and color
-    // and for a multiscale step or an unsharp mask, the step's layer in
-    // the local passes' textures counted from 1, or 0 when it reads none,
+    // and for a multiscale step, an unsharp mask or a glow, the step's
+    // layer in the local passes' textures counted from 1, or 0 when it
+    // reads none,
     // w: the variance of
     // fine detail Texture treats as half noise.
     local: vec4f,
@@ -209,8 +210,9 @@ struct Globals {
     computed: array<ComputedMask, 8>,
     // x: the Finish step whose neighborhoods the local passes are
     // measuring, or -1. y: the half-width of the local window, z: of the detail window,
-    // both in surface pixels. w: for an unsharp mask, the standard
-    // deviation of its Gaussian in surface pixels, whose half-width is y.
+    // both in surface pixels. w: for an unsharp mask or a glow, the
+    // standard deviation of its Gaussian, whose half-width is y, in the
+    // pixels the Gaussian is worked out in.
     local: vec4f,
     // How many surface pixels one pixel of a window's means covers, each
     // way, while the local passes measure them: x for the first window, y
@@ -764,6 +766,21 @@ fn unsharp(color: vec3f, measured: f32, blurred: f32, around: vec4f, step: Finis
     return color + vec3f(sharpened - own);
 }
 
+// The light a pixel gives a glow, as `ResolvedGlow::source` in Rust:
+// each channel above the black point, `heal.x`, scaled so white stays
+// white, and no more than white.
+fn glow_source(color: vec3f, step: FinishStep) -> vec3f {
+    let black = step.heal.x;
+    return clamp((color - vec3f(black)) / (1.0 - black), vec3f(0.0), vec3f(1.0));
+}
+
+// A glow with the blurred light around a pixel, `around`, as
+// `ResolvedGlow::apply_around` in Rust: a screen blend up to white, and
+// nothing added above it.
+fn glow(color: vec3f, around: vec3f, step: FinishStep) -> vec3f {
+    return color + step.kind.y * around * (vec3f(1.0) - clamp(color, vec3f(0.0), vec3f(1.0)));
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -991,6 +1008,10 @@ fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
 // A step on a pixel alone, as `step_alone`, where pixel math also has the
 // inputs it reads in `reads`.
 fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
+    if step.kind.x > 13.5 {
+        // A glow of a pixel alone changes nothing.
+        return color;
+    }
     if step.kind.x > 12.5 {
         return pixel_math(color, step, reads);
     }

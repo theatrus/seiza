@@ -350,8 +350,8 @@ impl Plan {
             + stacked_heals;
         // A Tone step that reads neighborhoods reads that far around, in
         // a picture an earlier such step already read around; a multiscale
-        // step reads its wide window, and an unsharp mask its Gaussian and
-        // its window.
+        // step reads its wide window, an unsharp mask its Gaussian and
+        // its window, and a glow its Gaussian.
         let local = steps()
             .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
             .count()
@@ -365,6 +365,7 @@ impl Plan {
             + steps()
                 .filter_map(|kind| match kind {
                     FinishKind::Unsharp(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::Glow(step) if step.is_local() => Some(step.reach()),
                     _ => None,
                 })
                 .sum::<usize>();
@@ -1018,6 +1019,18 @@ fn apply_step(
                     *pixel = cover_mix(*pixel, sharpened, cover[at]);
                 });
         }
+        FinishKind::Glow(step) if step.is_local() => {
+            let around = crate::glow::surroundings(rgb, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let lit = step.apply_around(*pixel, around[at]);
+                    *pixel = cover_mix(*pixel, lit, cover[at]);
+                });
+        }
         kind => {
             let adjusted = adjust_finish(kind, rgb, space);
             for (at, (pixel, new)) in rgb
@@ -1198,6 +1211,23 @@ fn finish(
                         });
                 }
             }
+            FinishKind::Glow(step) if step.is_local() => {
+                // The glow is of the picture as the steps before left it,
+                // heals left out, as a local Tone step's surroundings are.
+                let around = crate::glow::surroundings(&plain, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let lit = step.apply_around(*pixel, around[at]);
+                            *pixel = cover_mix(*pixel, lit, cover(at));
+                        });
+                }
+            }
             kind => {
                 // Pixel math reads its inputs beside the picture.
                 let planes: Option<Vec<Vec<f32>>> = match kind {
@@ -1305,9 +1335,9 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| step.apply(*pixel))
             .collect(),
-        // An unsharp mask that changes the picture reads each pixel's
-        // surroundings, and is applied where they are measured.
-        FinishKind::Unsharp(_) | FinishKind::Heal { .. } => rgb.to_vec(),
+        // An unsharp mask or a glow that changes the picture reads each
+        // pixel's surroundings, and is applied where they are measured.
+        FinishKind::Unsharp(_) | FinishKind::Glow(_) | FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }
 
