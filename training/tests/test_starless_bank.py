@@ -245,7 +245,12 @@ def test_bright_cores_clip_where_the_stack_clips():
     np.testing.assert_allclose(made["starless"] + made["stars"], made["input"], atol=1e-3)
 
 
-def test_a_composite_is_fitted_as_the_runtime_fits_an_image():
+def test_a_composite_is_fitted_as_the_runtime_fits_an_image(monkeypatch):
+    # No made galaxy catalogued: within a catalogued galaxy the runtime
+    # leaves a star it fits poorly, as a bright star's fit is, for the
+    # galaxy's (test_the_fit_leaves_a_catalogued_made_galaxy_unmarked_...).
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED", 0.0)
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED_SHARP", 0.0)
     rng = np.random.default_rng(7)
     sky, table, summary, noise = clean_sky_case(rng, size=(500, 500), count=260, faintest=17.0)
     telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
@@ -254,7 +259,7 @@ def test_a_composite_is_fitted_as_the_runtime_fits_an_image():
     # The runtime's own fit of the composite from the catalogue's sources.
     listed = [(x, y, m) for x, y, m, _ in bank.catalogued(made)]
     free = np.nan_to_num(made["galaxies"]) > bank.HALO_FREE_GALAXY * noise
-    twin = ss.runtime_fit(made["input"], listed, noise=noise, halo_free=free)
+    twin = ss.runtime_fit(made["input"], listed, noise=noise, galaxies=made["catalogued"], halo_free=free)
     np.testing.assert_array_equal(fit["sky"], twin["sky"])
     assert fit["taken"] == twin["taken"] and fit["refine"] == twin["refine"]
     # The stars the composite shows: most of those put, not the faintest.
@@ -273,8 +278,8 @@ def test_a_listed_galaxy_may_carry_more_sources_about_its_middle(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_MORE", (2, 2))
     telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
     finite = np.ones((400, 400), bool)
-    _, listed = bank.made_galaxies(finite.shape, finite, np.array([14.0, 15.0, 16.0]), (1.0, -25.0),
-                                   telescope, np.random.default_rng(5))
+    _, listed, _ = bank.made_galaxies(finite.shape, finite, np.array([14.0, 15.0, 16.0]), (1.0, -25.0),
+                                      telescope, np.random.default_rng(5))
     # Each galaxy's middle, then two more sources about it, fainter.
     assert len(listed) == 3 * round(400 * 400 / 1e6 * 60.0)
     for core, *more in listed.reshape(-1, 3, 4):
@@ -285,9 +290,11 @@ def test_a_listed_galaxy_may_carry_more_sources_about_its_middle(monkeypatch):
             assert row[3] == pytest.approx(10 ** (-0.4 * (row[2] - 25.0)))
 
 
-def test_a_galaxy_as_sharp_as_a_star_is_no_brighter_than_a_compact_galaxy_shows(monkeypatch):
+def test_a_galaxy_no_catalogue_lists_as_sharp_as_a_star_is_no_brighter_than_a_compact_galaxy_shows(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (20.0, 20.0))
     monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED", 0.0)
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED_SHARP", 0.0)
     telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
     finite = np.ones((600, 600), bool)
     bright = np.array([10.0, 10.5, 11.0])
@@ -296,8 +303,10 @@ def test_a_galaxy_as_sharp_as_a_star_is_no_brighter_than_a_compact_galaxy_shows(
 
     def made(disc):
         monkeypatch.setattr(bank, "GALAXY_DISC", disc)
-        return bank.made_galaxies(finite.shape, finite, bright, (1.0, -25.0), telescope,
-                                  np.random.default_rng(8), floor=1.0)
+        light, listed, ellipses = bank.made_galaxies(finite.shape, finite, bright, (1.0, -25.0), telescope,
+                                                     np.random.default_rng(8), floor=1.0)
+        assert len(ellipses) == 0
+        return light, listed
 
     light, listed = made((0.25, 0.3))
     assert len(listed) == round(600 * 600 / 1e6 * 20.0)
@@ -311,6 +320,63 @@ def test_a_galaxy_as_sharp_as_a_star_is_no_brighter_than_a_compact_galaxy_shows(
     light, listed = made((5.0, 6.0))
     assert float(light.max()) > 2.0 * bank.GALAXY_POINT_PEAK
     assert float(listed[:, 2].max()) <= 13.0 + bank.GALAXY_CORE[1]
+
+
+def test_a_catalogued_galaxy_as_sharp_as_a_star_keeps_its_light_and_has_an_ellipse(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (20.0, 20.0))
+    monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_DISC", (0.25, 0.3))
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    finite = np.ones((600, 600), bool)
+
+    def made(share):
+        monkeypatch.setattr(bank, "GALAXY_CATALOGUED_SHARP", share)
+        return bank.made_galaxies(finite.shape, finite, np.array([10.0, 10.5, 11.0]), (1.0, -25.0), telescope,
+                                  np.random.default_rng(8), floor=1.0)
+
+    _, dimmed, none = made(0.0)
+    light, listed, ellipses = made(1.0)
+    assert len(none) == 0 and len(ellipses) == len(listed) == round(600 * 600 / 1e6 * 20.0)
+    # The same galaxies in the same places: the listing takes nothing from
+    # the composite's stream.
+    np.testing.assert_array_equal(listed[:, :2], dimmed[:, :2])
+    np.testing.assert_array_equal(ellipses[:, :2], listed[:, :2])
+    for (x, y, major, minor, _), core in zip(ellipses, listed[:, 2]):
+        # As bright as drawn, its source too, and as wide as it shows.
+        peak = float(light[int(round(y)) - 3:int(round(y)) + 4, int(round(x)) - 3:int(round(x)) + 4].max())
+        assert peak > 5.0 * bank.GALAXY_POINT_PEAK
+        assert core <= 13.0 + bank.GALAXY_CORE[1]
+        assert bank.GALAXY_CATALOGUE_REACH * 4.0 <= minor <= major < bank.GALAXY_CATALOGUE_REACH * 4.2
+    # The listing is drawn from the place alone, one in the share.
+    places = np.random.default_rng(9).uniform(0, 600, (4000, 2))
+    drawn = [bank.catalogued_draw(x, y, 0.6) for x, y in places]
+    assert drawn == [bank.catalogued_draw(x, y, 0.6) for x, y in places]
+    assert 0.57 < np.mean(drawn) < 0.63
+
+
+def test_the_fit_leaves_a_catalogued_made_galaxy_unmarked_and_marks_one_listed_nowhere(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (150.0, 150.0))
+    monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_DISC", (0.25, 0.3))
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    marked = {}
+    for share in (0.0, 1.0):
+        monkeypatch.setattr(bank, "GALAXY_CATALOGUED", share)
+        monkeypatch.setattr(bank, "GALAXY_CATALOGUED_SHARP", share)
+        rng = np.random.default_rng(23)
+        sky, table, summary, noise = clean_sky_case(rng, count=150)
+        made = bank.composite(sky, table, summary, telescope, rng, noise)
+        assert len(made["catalogued"]) == share * len(made["listed"])
+        fit = bank.fitted(made, noise)
+        taken = np.array([(x, y) for x, y, _ in fit["taken"]]).reshape(-1, 2)
+        put = made["placed"][:, :2]
+        # The galaxies' middles with no star put near them.
+        middles = [(x, y) for x, y in made["listed"][:, :2] if np.min(np.hypot(*(put - (x, y)).T)) > 6.0]
+        marked[share] = sum(bool(np.min(np.hypot(*(taken - middle).T)) < 1.5) for middle in middles)
+    assert len(middles) >= 10
+    # Listed nowhere, a galaxy is fitted and marked as a star; catalogued,
+    # its source is the galaxy's, as the runtime takes a catalogued one.
+    assert marked[1.0] == 0 and marked[0.0] >= 0.5 * len(middles)
 
 
 def test_a_points_plane_marks_each_star_by_its_light_share():

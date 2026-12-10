@@ -2444,6 +2444,48 @@ compact galaxies from stars needs the bank: its bright compact made
 galaxies should be there, and marked no more often than the catalogue
 marks real ones.
 
+#### Bank 17: made galaxies in the object catalogue (2026-12-09)
+
+The marks come from the fit, and the fit is where the bank and the runtime
+part. The runtime knows the object catalogue's galaxies: a catalogue
+source within one is the galaxy's when it lies near the middle or fits
+poorly as a star, and the detector's stars within one are not stars. So
+IC 4021, which the catalogue lists, reaches the network unmarked. No
+catalogue lists a bank's made galaxies, so its fit marks every bright
+compact one the detector finds. Bank 15 kept those bright and marked, and
+X44 learnt that a bright marked point may be a galaxy; bank 16 dimmed
+them, and X45 and X52 learnt that a bright compact source is a star,
+marked or not.
+
+How many real ones does the catalogue list? On the Coma cluster's stack,
+of the bright sources (over 50 times the noise, unclipped) 1.1 to 1.41
+times the stars' FWHM wide, as sharp as bank 16's dimmed galaxies, 63 lie
+in a catalogued galaxy and 46 lie in none and on no catalogue star; crops
+of the brightest of those 46 show galaxies, as do the 63, where those on a
+catalogue star show stars. Of those 1.41 to 2 times as wide, 147 lie in a
+catalogued galaxy and 13 do not. The other five test stacks hold a
+catalogued galaxy or less each, and few bright sources the catalogue lacks.
+
+Bank 17 lists 60% of the made galaxies as sharp as a star in the object
+catalogue and 90% of the others, large ones included, drawn from each
+galaxy's place so that its draws are bank 16's. Each listed galaxy is an
+ellipse at its angle, twice its disc's half-light radius along each axis
+with the blur's FWHM added in quadrature (IC 4021 is 8 px on a stack whose
+stars are 3.1 px across), and the fit takes it as the runtime takes a
+catalogued galaxy. A listed galaxy keeps its light, however sharp; only
+one listed nowhere is dimmed as bank 16 dims it, as the fit marks it. So
+the truth keeps bright compact galaxies left unmarked, and takes out every
+bright marked point.
+
+The fit also takes a catalogued galaxy's ellipse as the runtime does when
+a bright star lies within it: a bright star fits poorly at its peak, so
+the runtime leaves it as the galaxy's, unmarked. Bank 17 does the same,
+and its truth takes such a star out.
+
+X59 is X52's recipe on bank 17's plain half with version 13's sharpened
+bank, seed 0, after the seed race; beside X52 only the plain bank changes,
+and the two banks hold the same draws.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
