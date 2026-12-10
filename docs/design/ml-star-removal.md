@@ -2396,7 +2396,8 @@ On the test stacks X52 has X44's strengths and bank 16's:
   stacks with nebula, less of the light taken out is away from every
   listed star: 0.19% to 0.65%, X44 0.30% to 0.70%.
 
-But it takes compact galaxies for stars. On the Coma stack IC 4021 keeps
+But it takes compact galaxies for stars (three are named here; a count of
+every galaxy, under X60 below, found 31). On the Coma stack IC 4021 keeps
 8% of its light, IC 4011 13% and NGC 4851 83% (X44 100%, 96% and 100%;
 X45 71%, 74% and 99%); the crops show them in the stars layer, with faint
 rings left where they were. The blocks around them lose up to 3,700
@@ -2641,6 +2642,92 @@ to their own output, so that its light is the layer's:
   keep 92%, 99%, 98% and 99% of its light within 60 px, X57 no worse
   than X56, and all leave more of the dashes (99.9th percentile 12.8 to
   23.2 times the noise; X44 5.9 at the end).
+
+#### Thirtieth run: X60, on from the race's best leg (2026-12-10)
+
+X60 is X44's recipe and banks, going on from X56's weights at 30,000 steps
+for 130,000 more, with a new optimizer and learning rate schedule. Medians
+on version 16's 128 validation windows:
+
+| median | X44 | X52 | X60 |
+|---|---|---|---|
+| `stars_rms` | 0.447 | 0.446 | 0.459 |
+| `sky_rms` | 0.083 | 0.073 | 0.071 |
+| `cores_mean` | 0.033 | 0.027 | 0.043 |
+| `structure_rms` | 0.320 | 0.201 | 0.238 |
+| `galaxies_kept` | 0.980 | 0.976 | 0.969 |
+| `galaxies_stray` | 0.016 | 0.013 | 0.014 |
+| `halos_rms` | 0.878 | 0.886 | 1.073 |
+| `spikes_rms` | 0.861 | 0.827 | 0.911 |
+
+**The leg's lead did not last.** At 30,000 steps it stood at 0.157 on
+validation against X44's 0.178; at the end X60 stands at 0.119, X44 at
+0.120 and X52 at 0.118. On the 3,200 windows of banks 15 and 13s X60's
+loss is 0.144, X44's 0.145 and X52's 0.142. X60 did stay in the lower group
+to the end, with a clean galaxy layer (510,000 noise-pixels on the nebula
+stack, X44 550,000). On this one leg, a race sorts the groups and says
+little about the order within one.
+
+Better than X44:
+
+- **The Ultracat galaxy's bright stars.** At the seven stars of X45's table
+  it leaves 6, 8, 7, 6, 54, 6 and 1,110 (X44 91, 36, 206, 312, 435, 10 and
+  1,324).
+- **The sharpened Coma stack's two brightest stars** at the first setting:
+  cores left at 6 and 2 times the noise (X44 10 and 12, X52 12 and 20). At
+  the stronger one it is worse: 9 and 15 (X44 4 and −1, X52 5 and 18).
+
+Worse:
+
+- **The comet dims.** 92% of its light within 60 px of the nucleus and 93%
+  within 200 px (X44 99% and 97%); the rest goes to the stars. The nucleus
+  is whole, and the dashes are at 5.6 (X44 5.9).
+- **M51 is bitten.** Beside its nucleus X60 takes a piece of a bright knot,
+  1,800 noise-pixels (X44 171), and the sharpened stack has 28 blocks over
+  300 and 11 over 1,000 (X44 18 and 2).
+- **More of Coma's galaxies are taken for stars**, below.
+
+**Two galaxies were too few to judge by.** The runs since X52 were judged
+on IC 4021 and IC 4011, and X60 keeps both (97% and 96%). So every
+catalogued galaxy on the Coma stack was counted: 312 of the 402 are bright
+enough, clear of the edge and not lit by a star that the fit takes out.
+
+| run | keep under 70% | keep under 90% | all their light lost |
+|---|---|---|---|
+| X38 | 1 | 2 | 0.5% |
+| X40 | 2 | 4 | 0.7% |
+| X41 | 2 | 4 | 10.0% |
+| X42 | 3 | 7 | 2.4% |
+| X44 | 2 | 8 | 2.6% |
+| X45 | 11 | 24 | 12.9% |
+| X46 | 1 | 7 | 4.2% |
+| X51 | 1 | 4 | 1.4% |
+| X52 | 31 | 39 | 7.1% |
+| X53 | 2 | 8 | 1.9% |
+| X60 | 7 | 12 | 3.6% |
+
+- **X52 takes 31 galaxies, not three**: NGC 4898, 4867, 4875 and 4876 and
+  IC 4026 and 4041 go whole. Its section above says three, the ones looked
+  at.
+- **X60 takes seven**, NGC 4867, 4858, 4898, 4853 and 4842 among them.
+- **The runs whose galaxy layer takes nebula (X46, X51, X53) take one or
+  two**, as few as any, so this count alone does not choose a run.
+- One galaxy, PGC 83722, is taken by all but those three runs; its light
+  is probably a star's.
+- The last column hangs on NGC 4789, the brightest of those X41 and X45
+  take.
+
+Bright stars, counted the same way: of 2,808 places on the Ultracat
+galaxy's stack where the fit takes over 200 times the noise, X44 leaves
+eight over 20 times the noise, X60 three and X52 two; on the two stacks
+with the most stars no run leaves more than four. So X44's fault is a
+handful of stars, and X52's is a tenth of a cluster's galaxies.
+
+X60 and X44 share their banks, and X60 takes more of both. So the trade
+between stars and galaxies moves between two runs of one bank, and the bank
+is not all of it; X52's 31 is far outside what those two runs span. **X44
+stays the run for galaxies and comets.** X59 is to be judged by both
+counts and the comet.
 
 ## Runtime
 
