@@ -2347,6 +2347,102 @@ to the end. That also shows how often a run lands in the sink. X52 and X53
 (running) first split bank 16's two halves; at 30,000 steps X52's loss is
 0.253, level with X44's.
 
+#### Twenty-eighth run: X52, bank 16 with the older sharpened bank (2026-12-09)
+
+X52 is X45's recipe and seed on version 16's plain bank with version 13's
+sharpened bank, the one X44 trained on. Against X45 only the sharpened bank
+changed; against X44 only the plain bank. Medians on version 16's 128
+validation windows:
+
+| median | X44 | X45 | X52 |
+|---|---|---|---|
+| `stars_rms` | 0.447 | 0.459 | 0.446 |
+| `sky_rms` | 0.083 | 0.088 | 0.073 |
+| `cores_mean` | 0.033 | 0.028 | 0.027 |
+| `structure_rms` | 0.320 | 0.285 | 0.201 |
+| `galaxies_kept` | 0.980 | 0.968 | 0.976 |
+| `galaxies_stray` | 0.016 | 0.020 | 0.013 |
+| `halos_rms` | 0.878 | 1.051 | 0.886 |
+| `spikes_rms` | 0.861 | 0.938 | 0.827 |
+
+Its mean structure is twice X44's (2.16 against 1.01), from two windows.
+In window 202 the truth keeps two bright compact made galaxies; every run
+takes them out, X52 most (`structure_rms` 44, X44 11). In window 145 X52's
+galaxy layer takes short pieces of a faint trail that the truth keeps in
+the starless image (24, X44 4.6).
+
+On the test stacks X52 has X44's strengths and bank 16's:
+
+- **A clean galaxy layer, the nebula kept.** In the three Ultracat blocks
+  where X51's layer took 79,000, 73,000 and 11,000 noise-pixels, X52's
+  takes 2,300, 1,200 and 1,200 (X44 under 400 each), and the starless
+  image keeps 131,000 of the first block's 138,000 (X44 132,000).
+- **The comet whole.** 99.9% of its light within 60 px of the nucleus and
+  98.2% within 200 px (X44 99.3% and 97.0%), the nucleus at 267 times the
+  noise (the stack's 268); the star dashes at 5.6 (X44 5.9).
+- **The Ultracat galaxy's bright stars taken.** At the seven stars of
+  X45's table it leaves 2, 4, 2, 1, 3 and 2, and 964 at (5742, 4285), the
+  one every run keeps some of (X44 1,324).
+- **Sharpened cores taken.** On the sharpened Coma stack the two brightest
+  stars' cores are left at 12 and 20 times the noise (X44 10 and 12, X45
+  128 and 22): with the older sharpened bank the cores go.
+- **None of X45's own faults.** In the window of wide stars it leaves at
+  most 44 times the noise (X44 180, X45 2,433); within 32 px of the Coma
+  pair's core it keeps all the input's light (657,000 of 652,000
+  noise-pixels); NGC 4738 and IC 4277 keep 100%.
+- **Few ridges, and less light taken from nebula.** On the Ultracat
+  galaxy's stack 12 blocks over 300 and none over 1,000 (X44 11 and 0, X51
+  36 and 5), sharpened 2 and 0 (X44 4 and 0, X51 62 and 10). On the four
+  stacks with nebula, less of the light taken out is away from every
+  listed star: 0.19% to 0.65%, X44 0.30% to 0.70%.
+
+But it takes compact galaxies for stars. On the Coma stack IC 4021 keeps
+8% of its light, IC 4011 13% and NGC 4851 83% (X44 100%, 96% and 100%;
+X45 71%, 74% and 99%); the crops show them in the stars layer, with faint
+rings left where they were. The blocks around them lose up to 3,700
+noise-pixels of light away from every listed star, where X44 loses 26 to
+460, and the Coma stack has more bright ridges: 207 blocks over 300 and
+54 over 1,000 (X44 174 and 33), sharpened 111 and 23 (X44 88 and 6). It
+also adds a little light on the Ultracat galaxy (196 noise-pixels below
+−10 times the noise, X44 31).
+
+Both bank 16 runs at seed 0 do this, X45 to a quarter of the light and
+X52 to nearly all of it; both bank 15 runs keep the compact galaxies; X46
+keeps them on bank 16, but in its sink of a galaxy layer. Bank 16 dims
+every made galaxy as compact as a star to at most 50 times the noise, so
+in its truth nothing bright and compact is a galaxy, and a model trained on
+it takes every bright compact source for a star. Bank 15 taught the
+opposite: its bright compact made galaxies mostly carry a catalogue mark,
+so X44 keeps some bright marked stars. The Ultracat galaxy's bright stars
+and Coma's compact galaxies are one confusion, seen from either side.
+
+The training loss does not see it. On the same 3,200 windows of each pair
+of training banks:
+
+| windows from | X52 | X44 | X45 | X51 | X46 | baseline |
+|---|---|---|---|---|---|---|
+| banks 15 and 13s | 0.142 | 0.145 | 0.193 | 0.274 | 0.276 | 0.740 |
+| banks 16 and 16s | 0.140 | 0.142 | 0.189 | 0.274 | 0.273 | 0.754 |
+| banks 16 and 13s | 0.142 | 0.145 | 0.192 | 0.274 | 0.276 | 0.739 |
+
+X52 is lowest in 130 to 145 of each set's 200 batches, by 0.002 to 0.003
+against X44 (standard error 0.0007), on bank 15's windows too, where the
+bright compact galaxies are: they are too few in any batch to count. And
+X52 and X45 share seed 0 and the plain bank, yet X45 is a worse fit even
+on its own windows. Adding a bank changes the windows drawn, and with them
+the run's path, so it is the path, not the seed's number, that lands well
+or badly: two runs of five (X44 and X52) landed well.
+
+So the seed race (queue 31) runs on X44's banks, 15 and 13s, where both
+seeds keep the compact galaxies: seeds 2 to 5 for 30,000 steps each,
+checked on seed 0's validation windows, against X44's checks over the same
+steps (mean validation 0.178 from 25,000 to 30,000). A seed that beats
+X44 runs the whole schedule as X58; if none does, X44 stands. It starts
+when X53 (X52 with seed 1) is done, about 02:00 on 2026-12-10. Telling
+compact galaxies from stars needs the bank: its bright compact made
+galaxies should be there, and marked no more often than the catalogue
+marks real ones.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
