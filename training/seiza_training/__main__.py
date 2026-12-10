@@ -274,6 +274,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="draw the validation batches with this seed, so runs of other seeds are checked on "
                              "the same windows (default: --seed)")
     trains.add_argument("--init-from", help="start from this starless run's weights")
+    trains.add_argument("--stop-at", type=int, help="stop after this step of --steps, keeping what --resume needs")
+    trains.add_argument("--resume", metavar="RUN", help="go on from this starless run, stopped by --stop-at and "
+                        "otherwise asked for as this one is")
 
     judges = commands.add_parser("evaluate-starless", help="measure a starless run beside its baseline on a "
                                                            "bank's windows, and draw a sheet of them")
@@ -1006,7 +1009,8 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       steps=arguments.steps, batch=arguments.batch,
                                       learning_rate=arguments.learning_rate, seed=arguments.seed,
                                       validation_seed=arguments.validation_seed,
-                                      init_from=arguments.init_from, spike_share=arguments.spike_share,
+                                      init_from=arguments.init_from, stop_at=arguments.stop_at,
+                                      resume=arguments.resume, spike_share=arguments.spike_share,
                                       spikeless_share=arguments.spikeless_share,
                                       galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak,
                                       more_banks=tuple(arguments.more_banks))

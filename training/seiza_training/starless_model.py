@@ -108,6 +108,8 @@ ASINH = 5.0
 STAR_WEIGHT = 10.0
 CHARBONNIER = 0.01
 VALIDATION_STREAM = 1 << 20
+# What a run stopped short keeps to go on from, beside its weights.
+STATE = "state.pt"
 # A run has collapsed when, having once come `COLLAPSE_GAIN` under its
 # baseline on the validation batches, it stands within `COLLAPSE_MARGIN` of
 # the baseline at `COLLAPSE_CHECKS` checks in a row: its network has died and
@@ -560,7 +562,8 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
           checkpoint_every: int = 1000, validation_batches: int = 8, where: torch.device | None = None,
           init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
           galaxy_share: float = 0.0, skip_peak: float = 0.0, more_banks: tuple[Path, ...] = (),
-          validation_seed: int | None = None) -> dict[str, Any]:
+          validation_seed: int | None = None, stop_at: int | None = None,
+          resume: str | None = None) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
@@ -573,7 +576,19 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     that many times their noise are drawn for nothing (`bright_windows`).
     The validation batches are drawn with `validation_seed` (default
     `seed`): one validation seed for runs of several seeds checks them all
-    on the same windows, so their losses can be set side by side."""
+    on the same windows, so their losses can be set side by side.
+
+    With `stop_at`, the run stops after that step of its `steps` and keeps
+    what it needs to go on (`state.pt`). With `resume`, the run `resume` so
+    stopped goes on under `name`, at its next step; the two must ask for the
+    same training. One seed does not give one run: on a CUDA device two
+    runs of a seed part by rounding within a few thousand steps and can end
+    in different optima, so a run picked by how it stood at `stop_at` must
+    go on, not start again."""
+    if stop_at is not None and not (0 < stop_at <= steps and stop_at % log_every == 0):
+        raise ValueError(f"a run of {steps} steps logged every {log_every} cannot stop at {stop_at}")
+    if resume and init_from:
+        raise ValueError("a resumed run has its weights already")
     for share, needs in ((spike_share, settings.layers), (spikeless_share, settings.layers),
                          (galaxy_share, settings.galaxies)):
         if not 0.0 <= share <= 1.0 or (share and not needs):
@@ -619,6 +634,15 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
               "spikeless_windows": len(spikeless), "galaxy_share": galaxy_share, "galaxy_windows": len(galactic),
               "skip_peak": skip_peak, "skipped_windows": [int(index) for index in skipped],
               "parameters": sum(p.numel() for p in model.parameters())}
+    state: dict[str, Any] | None = None
+    if resume:
+        state = torch.load(run_directory(store, resume) / STATE, map_location=where)
+        asked = {key: value for key, value in config.items() if key != "name"}
+        kept = {key: value for key, value in state["config"].items() if key != "name"}
+        # As JSON, which is how a run's configuration is read back.
+        if json.loads(json.dumps(asked)) != json.loads(json.dumps(kept)):
+            differ = sorted(key for key in asked.keys() | kept.keys() if asked.get(key) != kept.get(key))
+            raise ValueError(f"{resume} was trained with other {', '.join(differ)}")
     (directory / "config.json").write_text(json.dumps(config, indent=2))
     checks = []
     if held is not None and held.count:
@@ -647,7 +671,18 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     since: list[tuple[float, float]] = []
     restores: list[dict[str, Any]] = []
     rates = [{key: group[key] for key in ("initial_lr", "max_lr", "min_lr")} for group in optimizer.param_groups]
-    for step in range(1, steps + 1):
+    first, last = 1, steps if stop_at is None else stop_at
+    if state is not None:
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        schedule.load_state_dict(state["schedule"])
+        first, history, best, since, restores = (state["step"] + 1, state["history"], state["best"],
+                                                 state["since"], state["restores"])
+        if first > last:
+            raise ValueError(f"{resume} is at step {first - 1} already")
+        began -= history[-1]["seconds"]
+        print(f"starless {name}: going on from {resume} at step {first - 1}", flush=True)
+    for step in range(first, last + 1):
         rng = np.random.default_rng([seed, step])
         chosen = drawn(pool, [(spiky, spike_share), (spikeless, spikeless_share),
                                           (galactic, galaxy_share)], batch, rng)
@@ -691,10 +726,15 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
                   + (f", validation {entry['validation']:.4f} (baseline {entry['validation_baseline']:.4f})"
                      if checks else "") + shown + f" ({entry['seconds']:.0f} s)", flush=True)
             running = {}
-        if step % checkpoint_every == 0 or step == steps:
+        if step % checkpoint_every == 0 or step == last:
             torch.save({key: value.detach().cpu() for key, value in model.state_dict().items()},
                        directory / "weights.tmp")
             (directory / "weights.tmp").replace(directory / "weights.pt")
+    if last < steps:
+        torch.save({"config": config, "step": last, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                    "schedule": schedule.state_dict(), "history": history, "best": best, "since": since,
+                    "restores": restores}, directory / "state.tmp")
+        (directory / "state.tmp").replace(directory / STATE)
     record = {"config": config, "history": history, "restores": restores}
     (directory / "run.json").write_text(json.dumps(record, indent=2))
     return record
