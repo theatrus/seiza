@@ -101,7 +101,7 @@ pub const CONTROLS: [(&str, &str, f32, f32); 3] = [
 pub const CONTROL_DEFAULTS: [f32; 3] = [0.0, 20.0, 0.25];
 /// The smallest change of each control a slider makes, in the order of
 /// [`CONTROLS`].
-pub const CONTROL_STEPS: [f32; 3] = [0.01, 0.5, 0.01];
+pub const CONTROL_STEPS: [f32; 3] = [0.01, 1.0, 0.01];
 
 impl Glow {
     /// The same settings with each held to its range. A setting that is
