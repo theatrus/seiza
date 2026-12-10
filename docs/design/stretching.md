@@ -19,7 +19,7 @@ let display_f32 = plan.apply_f32(samples, channels)?;
 
 Explicit identity, linear, asinh, MTF, HT, and GHS requests can skip the first
 phase with `config.resolve_explicit(channels)`. Percentile-asinh, Auto-MTF,
-median anchor and layered require analysis. This keeps later informed auto modes separate from their
+median anchor, masked and layered require analysis. This keeps later informed auto modes separate from their
 deterministic application curves.
 
 One-shot consumers can use `config.resolve_for(samples, channels)`, which
@@ -132,8 +132,61 @@ layered stage rather than guess the image's size.
   at most 2.8 at 1, which stays monotonic), and a rescale so the brightest
   analysed sample reaches 1. With `LuminancePreserving` it stretches Rec.709
   luminance and scales each pixel's RGB by one factor.
+- `Masked` brightens in many small midtones passes, each held back by the
+  sample's own brightness. It is described below.
 - `Layered` applies the median anchor curve to luminance and treats large and
   fine structure apart. It is described below.
+
+## Masked
+
+The masked stretch lifts the background to a target while bright structure
+and star cores stay under white with their colour. The result has less
+contrast than an ordinary stretch and usually needs a contrast step after it.
+The curve is worked out in these steps:
+
+1. **Black point.** The level that clips `clipping_fraction` of the samples
+   (default 0.0005), counted past those at or below zero, and at least 0.
+   Samples at or below zero, such as a registered frame's empty border, are
+   black already.
+   The rest is rescaled so the black point maps to 0 and 1 stays at 1.
+2. **Background.** The median of the rescaled samples above
+   `background_low` and below `background_high` (defaults 0 and 0.05).
+3. **Passes.** With a background `b`, a target `T` (`target_background`,
+   default 0.125) and `n` passes (`iterations`, default 100, at most 1,000),
+   pass `i` aims the background at `a = b + (T - b) / (n - i)` with the
+   midtones balance `m` that takes `b` to `a`, and applies that midtones
+   curve through the sample as its own mask:
+   `x ← x·x + (1 - x)·MTF(m, x)`. The mask holds the background at
+   `b·b + (1 - b)·a`, a little short of `a`, and the next pass starts from
+   there. After the last pass the background is just under the target: within
+   0.0005 of it with 100 passes.
+
+With the sample as its own mask the whole stretch is one curve of the
+sample's value, `ResolvedCurve::Masked`, which holds the black point, the
+background, the target and the number of passes. A host draws it from
+`ResolvedCurve::map` like any other curve. Applied to a whole image, the
+curve is read from a table from 2²¹ samples up: 2²⁰ intervals evenly spaced
+in the square root of the sample, joined by straight lines, within 2·10⁻⁷ of
+the passes.
+
+Two cases:
+
+- **Colour.** The curve runs through a `ColorStrategy`:
+  each channel masks itself under `Linked` and `Unlinked`, and
+  `LuminancePreserving` stretches Rec.709 luminance and scales the pixel by
+  one factor. `Linked` takes the black point and background from the
+  samples of every channel together.
+- **Nothing to lift.** With no sample between the background limits, or
+  with a background at or above the target, the curve runs no pass and only
+  clips at the black point.
+
+The passes are too strong for a very dark background. With 100 passes and the default target, the curve falls where it
+should rise once the background is under about 0.00007 of white after the
+black point: the mid-tones come out up to a few hundredths darker than the
+tones below them. More passes cure it: 1,000 passes rise everywhere down to
+a background of 0.00001. The default black point leaves the background
+about three times the sky noise above 0, so this takes a stack whose sky
+noise is under about 0.00002 of its brightest sample.
 
 ## Layered
 
@@ -238,7 +291,7 @@ an explicit output-format decision, not an incidental refactor.
 - `seiza stretch` exposes every current model as an explicit subcommand,
   through the shape-aware methods. Its `--sample-domain` (default `auto`)
   maps a stack's ADU onto 0 to 1 before a model that takes its levels from
-  the data (percentile asinh, Auto-MTF, median anchor, layered): their
+  the data (percentile asinh, Auto-MTF, median anchor, masked, layered): their
   curves place highlights at 1, so ADU fed straight in come out black or
   white. Explicit levels (linear, asinh, MTF, HT, GHS) stay in the samples'
   own units unless `--sample-domain physical` asks otherwise.

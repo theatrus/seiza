@@ -32,6 +32,10 @@ The crate consolidates Seiza's existing behavior:
   with one closed-form curve, from a black point a number of robust sigmas
   below the median, with optional curves boost, soft-knee highlight
   compression and normalization;
+- a masked stretch: many small midtones passes,
+  each held back by the sample's own brightness, so the background reaches a
+  target while bright structure and star cores stay under white. It is one
+  curve of the sample's value, read from a table on large images;
 - a layered stretch that applies the median anchor curve to luminance and
   treats large and fine structure apart: optional contrast recovery on bright
   structure, star-core compression, and a saturation lift. It needs the

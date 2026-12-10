@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use seiza_stretch::{
-    ColorStrategy, GhsParams, ImageShape, LayeredParams, MedianAnchorParams, SampleDomain,
-    SampleNormalization, StretchConfig, StretchModel, StretchParams,
+    ColorStrategy, GhsParams, ImageShape, LayeredParams, MaskedParams, MedianAnchorParams,
+    SampleDomain, SampleNormalization, StretchConfig, StretchModel, StretchParams,
 };
 use std::path::PathBuf;
 
@@ -121,6 +121,7 @@ fn reads_levels_from_data(model: &StretchModel) -> bool {
         StretchModel::PercentileAsinh { .. }
             | StretchModel::AutoMtf(_)
             | StretchModel::MedianAnchor(_)
+            | StretchModel::Masked(_)
             | StretchModel::Layered(_)
     )
 }
@@ -253,6 +254,27 @@ enum StretchModelArgs {
         #[arg(long)]
         normalize: bool,
     },
+    /// Brighten in many small midtones passes, each held back by the
+    /// sample's own brightness
+    Masked {
+        /// The level the background is brought to, between 0 and 1
+        #[arg(long, default_value_t = 0.125)]
+        target_background: f64,
+        /// Number of passes, from 1 through 1000
+        #[arg(long, default_value_t = 100)]
+        iterations: u32,
+        /// Share of the samples that the black point clips, counted past
+        /// those at or below zero; from 0 to below 1
+        #[arg(long, default_value_t = 0.0005)]
+        clipping_fraction: f64,
+        /// The background is the median of the samples above this level
+        /// and below --background-high, once the black point is taken off
+        #[arg(long, default_value_t = 0.0)]
+        background_low: f64,
+        /// Upper limit of the samples read as background, at most 1
+        #[arg(long, default_value_t = 0.05)]
+        background_high: f64,
+    },
     /// Stretch luminance with a median anchor curve, treating large and fine
     /// structure apart
     Layered {
@@ -373,6 +395,19 @@ impl StretchModelArgs {
                 hdr_knee,
                 normalize,
             }),
+            Self::Masked {
+                target_background,
+                iterations,
+                clipping_fraction,
+                background_low,
+                background_high,
+            } => StretchModel::Masked(MaskedParams {
+                target_background,
+                iterations,
+                clipping_fraction,
+                background_low,
+                background_high,
+            }),
             Self::Layered {
                 target_background,
                 aggressiveness,
@@ -457,6 +492,15 @@ impl StretchModelArgs {
                     format!("{black_point_sigma} sigma below the median")
                 },
                 if normalize { ", normalized" } else { "" }
+            ),
+            Self::Masked {
+                target_background,
+                iterations,
+                clipping_fraction,
+                background_low,
+                background_high,
+            } => format!(
+                "masked target background {target_background}, {iterations} iterations, clipping fraction {clipping_fraction}, background between {background_low} and {background_high}"
             ),
             Self::Layered {
                 target_background,
