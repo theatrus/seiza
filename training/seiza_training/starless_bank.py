@@ -101,8 +101,13 @@ from .store import Store
 # stars' tracks cross it. 16: no made galaxy as sharp as a star peaks past
 # `GALAXY_POINT_PEAK` times the noise: X44, trained on 15, kept bright stars
 # in its galaxies' layer, as half of 15's bright made galaxies were as
-# compact as its stars, most of those marked.
-BANK_VERSION = 16
+# compact as its stars, most of those marked. 17: the object catalogue
+# lists some made galaxies (`GALAXY_CATALOGUED`), and the fit takes them as
+# the runtime takes a catalogued galaxy, so no source on one is marked; only
+# a galaxy no catalogue lists is dimmed as 16 dims it. X45 and X52, trained
+# on 16, took the Coma cluster's compact galaxies, which the catalogue lists
+# and the runtime leaves unmarked, for stars.
+BANK_VERSION = 17
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -263,12 +268,32 @@ GALAXY_MORE_FAINTER = (0.0, 3.0)
 GALAXY_REACH = 6.0
 GALAXY_BLUR = 3.0
 GALAXY_FINE = 2.0
-# A made galaxy whose peak is at least `GALAXY_POINT_SHARE` of a star's of
-# the same light (as sharp as a star, near enough) peaks at most
-# `GALAXY_POINT_PEAK` times the noise: the sky's bright galaxies are large,
-# and a bright point the truth keeps teaches a network to keep stars.
+# A made galaxy no catalogue lists whose peak is at least
+# `GALAXY_POINT_SHARE` of a star's of the same light (as sharp as a star,
+# near enough) peaks at most `GALAXY_POINT_PEAK` times the noise: the fit
+# marks it as a star, and a bright marked point the truth keeps teaches a
+# network to keep stars.
 GALAXY_POINT_SHARE = 0.5
 GALAXY_POINT_PEAK = 50.0
+# The object catalogue lists `GALAXY_CATALOGUED` of the made galaxies, large
+# ones too, and `GALAXY_CATALOGUED_SHARP` of those as sharp as a star (as
+# on the Coma cluster's stack, where of the bright sources 1.1 to 1.41
+# times the stars' FWHM that are galaxies, 63 lie in a catalogued galaxy and
+# 46 in none, and of those 1.41 to 2 times, 147 and 13), each as an
+# ellipse at the galaxy's angle reaching `GALAXY_CATALOGUE_REACH` times its
+# disc's half-light radius along each axis with the blur's FWHM added in
+# quadrature (`catalogue_ellipse`; at least `starless_sky.GALAXY_LEAST`), as
+# a catalogue gives a compact galaxy the size it shows: IC 4021, 8 px on a
+# stack whose stars are 3.1 px across. The fit takes them as the
+# runtime takes the catalogue's galaxies (`starless_sky.runtime_stars`): a
+# source near the middle of one, or fitted poorly as a star, is the
+# galaxy's, and the detector's stars within one are not stars. So a
+# catalogued galaxy is left unmarked however sharp and bright it is. Which
+# galaxies are listed is drawn from their places (`catalogued_draw`), not
+# from the composite's stream, so a bank's draws are those it had before.
+GALAXY_CATALOGUED = 0.9
+GALAXY_CATALOGUED_SHARP = 0.6
+GALAXY_CATALOGUE_REACH = 2.0
 # Large galaxies, as a near one fills a window and its bulge looks like a
 # bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
 # within the window's middle `LARGE_MIDDLE` of its side, its disc of
@@ -468,19 +493,42 @@ def blur_for(telescope: Telescope, x: float, y: float) -> np.ndarray:
     return source / source.sum()
 
 
+def catalogued_draw(x: float, y: float, share: float) -> bool:
+    """Whether the object catalogue lists the made galaxy at (x, y), one in
+    `share`: drawn from its place, so that the composite's own stream draws
+    what it drew before catalogues were made."""
+    return bool(np.random.default_rng([int(x * 1e6), int(y * 1e6), 17]).random() < share)
+
+
+def catalogue_ellipse(x: float, y: float, disc: float, ratio: float, angle: float,
+                      fwhm: float) -> tuple[float, ...]:
+    """The object catalogue's ellipse for a made galaxy at (x, y) of disc
+    half-light radius `disc` px, axis ratio `ratio` and angle `angle`
+    (degrees), seen through a blur `fwhm` px wide, as
+    `starless_sky.GALAXY_COLUMNS`: `GALAXY_CATALOGUE_REACH` times the disc's
+    radius and the blur's width added in quadrature along each axis."""
+    least = starless_sky.GALAXY_LEAST
+    return (x, y, max(GALAXY_CATALOGUE_REACH * math.hypot(disc, fwhm), least),
+            max(GALAXY_CATALOGUE_REACH * math.hypot(disc * ratio, fwhm), least), angle)
+
+
 def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.ndarray, scale: tuple[float, float],
                   telescope: Telescope, rng: np.random.Generator, floor: float | None = None
-                  ) -> tuple[np.ndarray, np.ndarray]:
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Galaxies for a composite of `shape` (the module's `GALAXY_*`): their
-    light, noise-free, and the catalogue sources some carry, as (x, y,
-    magnitude, flux). Over the noise `floor`, a galaxy as concentrated as
-    a star (`GALAXY_POINT_SHARE`) peaks at most `GALAXY_POINT_PEAK` times
-    it, dimmed with its sources to that."""
+    light, noise-free, the catalogue sources some carry, as (x, y,
+    magnitude, flux), and the object catalogue's ellipses of those it lists
+    (`GALAXY_CATALOGUED`, `GALAXY_CATALOGUED_SHARP`,
+    `starless_sky.GALAXY_COLUMNS`). Over the noise
+    `floor`, a galaxy no catalogue lists as concentrated as a star
+    (`GALAXY_POINT_SHARE`) peaks at most `GALAXY_POINT_PEAK` times it,
+    dimmed with its sources to that."""
     height, width = shape
     light = np.zeros(shape, dtype=np.float64)
     listed: list[tuple[float, float, float, float]] = []
+    ellipses: list[tuple[float, ...]] = []
     if GALAXY_DENSITY[1] <= 0.0 or not len(magnitudes):
-        return light, np.zeros((0, 4))
+        return light, np.zeros((0, 4)), np.zeros((0, len(starless_sky.GALAXY_COLUMNS)))
     slope, zero = scale
     fwhm = telescope.fwhm
     count = int(round(height * width / 1e6 * log_uniform(rng, GALAXY_DENSITY)))
@@ -506,10 +554,12 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         blurred = blurred / blurred.sum()
         flux = 10 ** (-0.4 * (slope * magnitude + zero))
         peak = float(blurred.max())
-        if floor is not None and peak >= GALAXY_POINT_SHARE * float(blur.max()) \
-                and flux * peak > GALAXY_POINT_PEAK * floor:
-            # As sharp as a star and brighter than a compact galaxy shows:
-            # dimmed, so no bright point a catalogue marks is kept.
+        sharp = peak >= GALAXY_POINT_SHARE * float(blur.max())
+        if catalogued_draw(x, y, GALAXY_CATALOGUED_SHARP if sharp else GALAXY_CATALOGUED):
+            ellipses.append(catalogue_ellipse(x, y, disc, ratio, shares[3], fwhm))
+        elif floor is not None and sharp and flux * peak > GALAXY_POINT_PEAK * floor:
+            # Listed nowhere, as sharp as a star and brighter than a compact
+            # galaxy shows: dimmed, so no bright point the fit marks is kept.
             dimmer = GALAXY_POINT_PEAK * floor / (flux * peak)
             flux *= dimmer
             core += -2.5 * math.log10(dimmer) / slope
@@ -522,18 +572,21 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
                     more = core + rng.uniform(*GALAXY_MORE_FAINTER)
                     listed.append((x + reach * math.cos(angle), y + reach * math.sin(angle), more,
                                    10 ** (-0.4 * (slope * more + zero))))
-    return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
+    return (light, np.array(listed, dtype=np.float64).reshape(-1, 4),
+            np.array(ellipses, dtype=np.float64).reshape(-1, len(starless_sky.GALAXY_COLUMNS)))
 
 
 def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], scale: tuple[float, float],
                    telescope: Telescope, floor: float, rng: np.random.Generator,
-                   most: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+                   most: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """A large galaxy at each of `places` (the module's `LARGE_*`) for a
     composite of `shape` whose noise is `floor`, its disc's and bulge's
-    peaks at most `most`: their light, noise-free, and the catalogue
-    sources some carry, as (x, y, magnitude, flux)."""
+    peaks at most `most`: their light, noise-free, the catalogue sources
+    some carry, as (x, y, magnitude, flux), and the object catalogue's
+    ellipses of those it lists (`GALAXY_CATALOGUED`)."""
     light = np.zeros(shape, dtype=np.float64)
     listed: list[tuple[float, float, float, float]] = []
+    ellipses: list[tuple[float, ...]] = []
     slope, zero = scale
     fwhm = telescope.fwhm
     for x, y in places:
@@ -562,11 +615,14 @@ def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], sc
                    + peak / float(bulge_blurred.max()) * bulge_blurred)
         flux = float(blurred.sum())
         add_star(light, blurred / flux, x, y, flux)
+        if catalogued_draw(x, y, GALAXY_CATALOGUED):
+            ellipses.append(catalogue_ellipse(x, y, disc, ratio, angle, fwhm))
         if is_listed:
             within = blurred[radii(size) <= fwhm].sum() * core
             magnitude = (-2.5 * math.log10(within) - zero) / slope
             listed.append((x, y, magnitude, within))
-    return light, np.array(listed, dtype=np.float64).reshape(-1, 4)
+    return (light, np.array(listed, dtype=np.float64).reshape(-1, 4),
+            np.array(ellipses, dtype=np.float64).reshape(-1, len(starless_sky.GALAXY_COLUMNS)))
 
 
 def large_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray,
@@ -685,8 +741,9 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
     both truths, the stars' noise-free light and, of it, the halos' and
     rings' (`halos`) and the diffraction spikes' (`spikes`), the stars as (x,
     y, magnitude, flux) in the order they were put, the galaxies' light
-    (`galaxies`, in the starless truth) and the catalogue sources some carry
-    (`listed`, as the stars)."""
+    (`galaxies`, in the starless truth), the catalogue sources some carry
+    (`listed`, as the stars) and the object catalogue's ellipses of those it
+    lists (`catalogued`, `starless_sky.GALAXY_COLUMNS`)."""
     height, width = sky.shape
     col = {name: index for index, name in enumerate(starless_sky.STAR_COLUMNS)}
     scale = magnitude_light(table)
@@ -740,10 +797,13 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
                 for target in (light, halo_light):
                     add_star(target, ring, x, y, ring_flux)
         placed.append((x, y, listed_as, flux))
-    galaxies, listed = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng, floor)
+    galaxies, listed, known = made_galaxies((height, width), finite, magnitudes, (slope, zero), telescope, rng,
+                                            floor)
     if large_at:
-        large, large_listed = large_galaxies((height, width), large_at, (slope, zero), telescope, floor, rng, most)
+        large, large_listed, large_known = large_galaxies((height, width), large_at, (slope, zero), telescope,
+                                                          floor, rng, most)
         galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
+        known = np.concatenate([known, large_known])
     photon = float(summary.get("photon_term") or 0.0)
     shot = rng.standard_normal((height, width)) * np.sqrt(photon * np.clip(light, 0, None))
     starless = sky.astype(np.float64)
@@ -759,7 +819,7 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
     return {"input": image, "starless": starless, "stars": (image - starless).astype(np.float32),
             "light": light.astype(np.float32), "halos": halo_light.astype(np.float32),
             "spikes": spike_light.astype(np.float32), "placed": np.array(placed, dtype=np.float64).reshape(-1, 4),
-            "galaxies": galaxies.astype(np.float32), "listed": listed}
+            "galaxies": galaxies.astype(np.float32), "listed": listed, "catalogued": known}
 
 
 def drawn_track(rng: np.random.Generator) -> dict[str, Any]:
@@ -947,8 +1007,10 @@ def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None 
     """The catalogue fit of a composite, as the runtime fits an image
     (`starless_sky.runtime_fit`): of the catalogue's sources, its stars at
     the places they were put and the galaxies' listed sources, those a
-    first fit at their places shows, less the catalogue `galaxies`' own,
-    and the detector's stars the catalogue lacks; refined where the first
+    first fit at their places shows, less the own of the object catalogue's
+    galaxies (the sky's `galaxies` and the made galaxies it lists,
+    `catalogued`), and the detector's stars the catalogue lacks outside
+    them; refined where the first
     fit's flux (not the light a star was put with) reaches
     `starless_sky.REFINE_SNR` over a Gaussian's footprint; with the field
     and clip level measured on the composite and bright stars carried on
@@ -960,7 +1022,10 @@ def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None 
     halo_free = np.nan_to_num(made["galaxies"]) > HALO_FREE_GALAXY * noise
     if galaxy_mask is not None:
         halo_free |= galaxy_mask.astype(bool)
-    return starless_sky.runtime_fit(made["input"], listed, noise=noise, galaxies=galaxies, halo_free=halo_free)
+    columns = len(starless_sky.GALAXY_COLUMNS)
+    known = np.concatenate([np.zeros((0, columns)) if galaxies is None else galaxies,
+                            made.get("catalogued", np.zeros((0, columns)))]).reshape(-1, columns)
+    return starless_sky.runtime_fit(made["input"], listed, noise=noise, galaxies=known, halo_free=halo_free)
 
 
 def catalogued(made: dict[str, Any]) -> np.ndarray:
