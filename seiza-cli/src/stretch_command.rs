@@ -260,7 +260,8 @@ enum StretchModelArgs {
         /// The level the background is brought to, between 0 and 1
         #[arg(long, default_value_t = 0.125)]
         target_background: f64,
-        /// Number of passes, from 1 through 1000
+        /// Least number of passes, from 1 through 1000; more run when the
+        /// background is too dark for the curve to rise everywhere
         #[arg(long, default_value_t = 100)]
         iterations: u32,
         /// Share of the samples that the black point clips, counted past

@@ -1822,9 +1822,10 @@ with the black point `black_point_sigma` robust sigmas below the median
 (`None` uses the image minimum), then optional `curves_boost`, `hdr_amount`
 and `hdr_knee` highlight compression, and `normalize`. `masked` brightens in
 `iterations` small midtones passes (1 to 1,000, default 100), each held back
-by the sample's own brightness: the
-background reaches `target_background` (default 0.125) while bright structure
-and star cores stay under white. Its black point clips `clipping_fraction` of
+by the sample's own brightness: the background reaches `target_background` (default 0.125) while bright structure
+and star cores stay under white. It runs more passes than asked when the
+background is so dark that the curve would otherwise fall where it should
+rise; a resolved stretch's `iterations` is the number run. Its black point clips `clipping_fraction` of
 the samples (default 0.0005), counted past those at or below zero, and its
 background is the median of
 the samples between `background_low` and `background_high` (defaults 0 and

@@ -163,30 +163,45 @@ The curve is worked out in these steps:
 
 With the sample as its own mask the whole stretch is one curve of the
 sample's value, `ResolvedCurve::Masked`, which holds the black point, the
-background, the target and the number of passes. A host draws it from
-`ResolvedCurve::map` like any other curve. Applied to a whole image, the
-curve is read from a table from 2²¹ samples up: 2²⁰ intervals evenly spaced
-in the square root of the sample, joined by straight lines, within 2·10⁻⁷ of
-the passes.
+background, the target and the number of passes that run. A host draws it
+from `ResolvedCurve::map` like any other curve.
 
-Two cases:
+`ResolvedCurve::map` works the passes out for every sample. Two faster
+readings give the same curve:
 
-- **Colour.** The curve runs through a `ColorStrategy`:
-  each channel masks itself under `Linked` and `Unlinked`, and
-  `LuminancePreserving` stretches Rec.709 luminance and scales the pixel by
-  one factor. `Linked` takes the black point and background from the
+- Applied to a whole image, the curve is read from a table from 2²¹ samples
+  up: 2²⁰ intervals evenly spaced in the square root of the sample, joined
+  by straight lines, within 2·10⁻⁷ of the passes.
+- A host that maps samples itself, such as the compositor drawing a picture
+  tile by tile, calls `ResolvedCurve::prepared` for each run of samples and
+  maps through the `PreparedCurve` it returns. For 2¹⁵ samples or more that
+  reads the same table. The newest four tables are kept, so the tiles of a
+  picture build theirs once. A shorter run, such as the row of a lookup
+  texture, runs the passes, which give the bits `map` gives.
+
+Colour, and images the passes do not suit:
+
+- **Colour.** The curve runs through a `ColorStrategy`: each channel masks
+  itself under `Linked` and `Unlinked`, and `LuminancePreserving` stretches
+  Rec.709 luminance and scales the pixel by one factor. `Linked` takes the black point and background from the
   samples of every channel together.
 - **Nothing to lift.** With no sample between the background limits, or
   with a background at or above the target, the curve runs no pass and only
   clips at the black point.
-
-The passes are too strong for a very dark background. With 100 passes and the default target, the curve falls where it
-should rise once the background is under about 0.00007 of white after the
-black point: the mid-tones come out up to a few hundredths darker than the
-tones below them. More passes cure it: 1,000 passes rise everywhere down to
-a background of 0.00001. The default black point leaves the background
-about three times the sky noise above 0, so this takes a stack whose sky
-noise is under about 0.00002 of its brightest sample.
+- **More passes for a very dark background.** A pass that lifts the
+  background too far at once falls where it should rise: the pass is
+  `x·x + (1 - x)·MTF(m, x)`, and a strong midtones curve is close to 1 over
+  most of its range, which leaves about `x·x + 1 - x`. A pass rises
+  everywhere when its balance `m` is at least `(11 - 6√3) / 13`, about
+  0.0467; below that its slope is under zero around a third of white, and
+  the mid-tones come out darker than the tones below them. The first pass
+  is the strongest. With 100 passes and the default target it is too strong
+  once the background is under about 0.000065 of white after the black
+  point. The stretch then runs more passes than `iterations`: the fewest
+  with which every pass rises, and at most 1,000, which are enough down to a background of about 0.000006. The resolved
+  curve's `iterations` is the number that runs. More passes change the
+  picture little: on a stack whose curve rises either way, 1,000 passes
+  drew the 99.9th percentile 0.004 lower than 100.
 
 ## Layered
 

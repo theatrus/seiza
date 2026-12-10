@@ -494,9 +494,9 @@ pub enum StretchModel {
     /// a robust black point; see [`MedianAnchorParams`].
     MedianAnchor(MedianAnchorParams),
     /// Brighten in many small midtones passes, each held back by the
-    /// sample's own brightness: the
-    /// background reaches the target while bright structure and star cores
-    /// stay under white. See [`MaskedParams`].
+    /// sample's own brightness: the background reaches the target while
+    /// bright structure and star cores stay under white. See
+    /// [`MaskedParams`].
     Masked(MaskedParams),
     /// Stretch luminance with the median anchor curve while treating large
     /// and fine structure apart; see [`LayeredParams`]. It needs the image's
@@ -1561,6 +1561,22 @@ impl ResolvedCurve {
         CurveMapper::new(self).map(value)
     }
 
+    /// The curve made ready to map about `samples` samples, for a caller
+    /// that maps them itself: a tile of a picture, or the row of a lookup
+    /// texture. See [`PreparedCurve`].
+    pub fn prepared(self, samples: usize) -> PreparedCurve {
+        let masked = match self {
+            Self::Masked(masked) => {
+                Some(masked.prepared(samples >= masked::MASKED_TILE_MIN_LOOKUPS))
+            }
+            _ => None,
+        };
+        PreparedCurve {
+            curve: self,
+            masked,
+        }
+    }
+
     /// Whether this could be a resolved curve. It is looser than the models'
     /// own checks, which a curve resolved from an image of one value fails.
     fn is_valid(self) -> bool {
@@ -1588,6 +1604,35 @@ impl ResolvedCurve {
             Self::Masked(curve) => curve.is_valid(),
             Self::Layered(layered) => layered.is_valid(),
         }
+    }
+}
+
+/// A resolved curve with what mapping many samples needs worked out once.
+///
+/// [`ResolvedCurve::map`] works a masked stretch's passes out for every
+/// sample it maps. This holds them, so a sample only runs them. Made for a
+/// tile's worth of samples or more, it reads the curve from a table, which
+/// is kept and read by the other tiles of the picture: its values are
+/// within 0.0000002 of the passes'. Every other kind of curve maps to the
+/// same bits as [`ResolvedCurve::map`].
+#[derive(Clone, Debug)]
+pub struct PreparedCurve {
+    curve: ResolvedCurve,
+    masked: Option<masked::MaskedPrepared>,
+}
+
+impl PreparedCurve {
+    /// The curve this was made from.
+    pub fn curve(&self) -> ResolvedCurve {
+        self.curve
+    }
+
+    /// The curve at `value`, as [`ResolvedCurve::map`] gives it.
+    #[inline]
+    pub fn map(&self, value: f32) -> f32 {
+        CurveMapper::new(self.curve)
+            .with_masked(self.masked.as_ref())
+            .map(value)
     }
 }
 
@@ -1949,7 +1994,9 @@ impl StretchPlan {
         self.curves
             .iter()
             .map(|curve| match curve {
-                ResolvedCurve::Masked(masked) => Some(masked.prepared(lookups)),
+                ResolvedCurve::Masked(masked) => {
+                    Some(masked.prepared(lookups >= masked::MASKED_TABLE_MIN_LOOKUPS))
+                }
                 _ => None,
             })
             .collect()
@@ -5133,5 +5180,49 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(f64::from(worst) < masked::MASKED_TABLE_TOLERANCE, "{worst}");
         assert!(read.iter().any(|value| (0.05..0.2).contains(value)));
+    }
+
+    /// A caller that maps samples itself, tile by tile, prepares the curve
+    /// for each tile. A masked curve then reads its table, and a short run
+    /// of samples runs the passes, which give the bits `map` gives. Every
+    /// other kind of curve is mapped as `map` maps it.
+    #[test]
+    fn a_prepared_curve_maps_as_the_curve_does() {
+        let plan = masked_config(MaskedParams::default(), ColorStrategy::Linked)
+            .resolve_for(&masked_field(20_000, 1), 1)
+            .unwrap();
+        let curve = plan.curves()[0];
+        let values = masked_field(5_000, 1);
+        let tile = curve.prepared(masked::MASKED_TILE_MIN_LOOKUPS);
+        let row = curve.prepared(masked::MASKED_TILE_MIN_LOOKUPS - 1);
+        assert!(matches!(
+            tile.masked,
+            Some(masked::MaskedPrepared::Table(_))
+        ));
+        assert!(matches!(
+            row.masked,
+            Some(masked::MaskedPrepared::Passes(_))
+        ));
+        assert_eq!(tile.curve(), curve);
+        for value in values
+            .iter()
+            .copied()
+            .chain([0.0, 1.0, -0.5, 1.5, f32::NAN])
+        {
+            let mapped = curve.map(value);
+            assert_eq!(row.map(value).to_bits(), mapped.to_bits(), "{value}");
+            let read = f64::from((tile.map(value) - mapped).abs());
+            assert!(read < masked::MASKED_TABLE_TOLERANCE, "{value}: {read}");
+        }
+        let anchor = ResolvedCurve::Mtf {
+            shadows: 0.01,
+            midtone: 0.2,
+            highlights: 0.9,
+        };
+        let prepared = anchor.prepared(1 << 20);
+        assert!(prepared.masked.is_none());
+        for value in values {
+            assert_eq!(prepared.map(value).to_bits(), anchor.map(value).to_bits());
+        }
     }
 }

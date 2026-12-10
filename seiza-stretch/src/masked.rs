@@ -13,13 +13,21 @@
 //! stay under white with their colour. The result has less contrast than an
 //! ordinary stretch.
 //!
-//! With the sample as its own mask the whole stretch is one curve of the sample's value, which is
-//! what [`ResolvedMasked`] holds.
+//! With the sample as its own mask the whole stretch is one curve of the
+//! sample's value, which is what [`ResolvedMasked`] holds.
+//!
+//! A pass that lifts the background too far at once falls where it should
+//! rise: samples around a third of white come out darker than the samples
+//! below them. That happens when the background is very dark for the number
+//! of passes asked for. Seiza then runs more passes, the fewest with which
+//! every pass rises; see [`MaskedParams::iterations`].
 //!
 //! On colour the curve runs through a [`crate::ColorStrategy`]: each
 //! channel masks itself under the linked and unlinked strategies, and the
 //! luminance is stretched and the pixel scaled under the
 //! luminance-preserving one.
+
+use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -40,12 +48,17 @@ pub struct MaskedParams {
     /// (default 0.125). The background ends just under it: within 0.0005
     /// with 100 passes.
     pub target_background: f64,
-    /// Number of passes, from 1 through [`MASKED_MAX_ITERATIONS`] (default
-    /// 100). More passes hold bright structure back more evenly. With too
-    /// few for how dark the background is, the curve falls where it should
-    /// rise: 100 passes are enough down to a background of about 0.00007
-    /// of white once the black point is taken off, and 1,000 down to
-    /// 0.00001.
+    /// The least number of passes, from 1 through
+    /// [`MASKED_MAX_ITERATIONS`] (default 100). More passes hold bright
+    /// structure back more evenly.
+    ///
+    /// The stretch runs more passes than this when the background is so
+    /// dark that the curve would otherwise fall where it should rise: the
+    /// fewest with which it rises everywhere, and at most
+    /// [`MASKED_MAX_ITERATIONS`]. With a target of 0.125, 100 passes are
+    /// enough down to a background of about 0.000065 of white once the
+    /// black point is taken off, and 1,000 down to about 0.000006.
+    /// [`ResolvedMasked::iterations`] is the number that runs.
     pub iterations: u32,
     /// Share of the samples that the black point clips, counted past those
     /// at or below zero; at least 0 and below 1 (default 0.0005). 0 leaves
@@ -117,7 +130,9 @@ pub struct ResolvedMasked {
     pub background: f64,
     /// The level the background is brought to.
     pub target: f64,
-    /// Number of passes.
+    /// Number of passes that run: the number asked for, or more when the
+    /// background is too dark for that many; see
+    /// [`MaskedParams::iterations`].
     pub iterations: u32,
 }
 
@@ -141,11 +156,12 @@ impl ResolvedMasked {
                 }
             }
         };
+        let target = params.target_background;
         Ok(Self {
             black,
             background,
-            target: params.target_background,
-            iterations: params.iterations,
+            target,
+            iterations: rising_iterations(background, target, params.iterations),
         })
     }
 
@@ -160,12 +176,7 @@ impl ResolvedMasked {
     }
 
     fn passes(self) -> Passes {
-        let runs = self.background > 0.0 && self.background < self.target;
-        Passes {
-            background: self.background,
-            target: self.target,
-            left: if runs { self.iterations } else { 0 },
-        }
+        Passes::new(self.background, self.target, self.iterations)
     }
 
     /// The curve at `value`, from 0 to 1.
@@ -177,15 +188,49 @@ impl ResolvedMasked {
         value
     }
 
-    /// The curve made ready for `lookups` samples: its passes worked out
-    /// once, or from [`MASKED_TABLE_MIN_LOOKUPS`] up a table of the curve.
-    pub(crate) fn prepared(self, lookups: usize) -> MaskedPrepared {
+    /// The curve made ready for many samples: its passes worked out once,
+    /// or with `as_table` a table of the curve.
+    pub(crate) fn prepared(self, as_table: bool) -> MaskedPrepared {
         let passes = self.passes().collect::<Vec<_>>();
-        if lookups >= MASKED_TABLE_MIN_LOOKUPS && !passes.is_empty() {
-            MaskedPrepared::Table(table(&passes))
+        if as_table && !passes.is_empty() {
+            MaskedPrepared::Table(self.shared_table(&passes))
         } else {
             MaskedPrepared::Passes(passes)
         }
+    }
+
+    /// The table of this curve's `passes`: one kept from an earlier call
+    /// with the same background, target and number of passes, or a new one,
+    /// which is kept. A picture drawn tile by tile builds its table once.
+    fn shared_table(self, passes: &[Pass]) -> Arc<Vec<f32>> {
+        let key = (
+            self.background.to_bits(),
+            self.target.to_bits(),
+            self.iterations,
+        );
+        let kept = |tables: &Vec<(TableKey, Arc<Vec<f32>>)>| {
+            tables
+                .iter()
+                .find(|(other, _)| *other == key)
+                .map(|(_, table)| table.clone())
+        };
+        if let Some(table) = TABLES.lock().ok().and_then(|tables| kept(&tables)) {
+            return table;
+        }
+        // Built outside the lock: two callers may each build the table of a
+        // new curve, and the first to finish keeps its own.
+        let built = Arc::new(table(passes));
+        let Ok(mut tables) = TABLES.lock() else {
+            return built;
+        };
+        if let Some(table) = kept(&tables) {
+            return table;
+        }
+        if tables.len() == KEPT_TABLES {
+            tables.remove(0);
+        }
+        tables.push((key, built.clone()));
+        built
     }
 
     /// The curve at `value` from what [`Self::prepared`] made. Passes give
@@ -213,16 +258,33 @@ pub(crate) enum MaskedPrepared {
     /// Each pass, for a sample to run through.
     Passes(Vec<Pass>),
     /// The curve at [`MASKED_TABLE_INTERVALS`] + 1 levels; see [`table`].
-    Table(Vec<f32>),
+    Table(Arc<Vec<f32>>),
 }
+
+/// What a kept table is the curve of: the bits of its background and its
+/// target, and its number of passes. The black point is taken off before a
+/// table is read, so it is not part of the curve a table holds.
+type TableKey = (u64, u64, u32);
+
+/// How many tables are kept, 4 MiB each: the newest.
+const KEPT_TABLES: usize = 4;
+
+/// The tables built lately; see [`ResolvedMasked::shared_table`].
+static TABLES: Mutex<Vec<(TableKey, Arc<Vec<f32>>)>> = Mutex::new(Vec::new());
 
 /// Intervals in a masked stretch's table: 4 MiB of levels.
 const MASKED_TABLE_INTERVALS: usize = 1 << 20;
 
-/// How many samples a call must map for a table to pay: building one runs
-/// the passes on every level, so below this the passes on each sample are
-/// quicker.
+/// How many samples a stretch of a whole image must map for a table to
+/// pay: building one runs the passes on every level, so below this the
+/// passes on each sample are quicker.
 pub(crate) const MASKED_TABLE_MIN_LOOKUPS: usize = 1 << 21;
+
+/// How many samples a [`crate::PreparedCurve`] must be made for to read a
+/// table. It is often made for one tile of a larger picture, whose other
+/// tiles read the same kept table, so a tile is enough. A short run, such
+/// as the row of a lookup texture, runs the passes.
+pub(crate) const MASKED_TILE_MIN_LOOKUPS: usize = 1 << 15;
 
 /// The most a table's reading of the curve differs from the passes.
 #[cfg(test)]
@@ -297,6 +359,11 @@ impl Pass {
         }
     }
 
+    /// The balance `m` of the pass's midtones curve.
+    fn balance(self) -> f64 {
+        self.offset / (self.gain + self.offset)
+    }
+
     /// The pass on a sample from 0 to 1.
     #[inline(always)]
     fn run(self, value: f64) -> f64 {
@@ -316,6 +383,58 @@ struct Passes {
     target: f64,
     /// Passes still to run.
     left: u32,
+}
+
+impl Passes {
+    /// The passes that take `background` to `target` in `iterations`
+    /// passes: none unless the background is above 0 and below the target.
+    fn new(background: f64, target: f64, iterations: u32) -> Self {
+        let runs = background > 0.0 && background < target;
+        Self {
+            background,
+            target,
+            left: if runs { iterations } else { 0 },
+        }
+    }
+}
+
+/// The least balance of a midtones curve whose pass rises everywhere:
+/// `(11 - 6 √3) / 13`.
+///
+/// A pass is `x * x + (1 - x) * mtf(m, x)`. A strong midtones curve, one
+/// with a small `m`, is close to 1 over most of its range, which leaves
+/// about `x * x + 1 - x`: that falls up to half of white. The pass's slope
+/// is least at a third of white, where it is `(-13 m² + 22 m - 1)` over a
+/// positive number, and so below zero for a smaller `m` than this.
+const LEAST_RISING_BALANCE: f64 = 0.046_745_781_122_056_66;
+
+/// Whether every one of `iterations` passes from `background` to `target`
+/// rises everywhere, and so the curve does.
+fn rises(background: f64, target: f64, iterations: u32) -> bool {
+    Passes::new(background, target, iterations).all(|pass| pass.balance() >= LEAST_RISING_BALANCE)
+}
+
+/// The number of passes to run for `asked`: `asked` when the curve rises
+/// everywhere with it, and otherwise the fewest more with which it does,
+/// up to [`MASKED_MAX_ITERATIONS`]. Fewer passes each lift the background
+/// further, so once a number of passes rises, every larger one does.
+fn rising_iterations(background: f64, target: f64, asked: u32) -> u32 {
+    if rises(background, target, asked) {
+        return asked;
+    }
+    if !rises(background, target, MASKED_MAX_ITERATIONS) {
+        return MASKED_MAX_ITERATIONS;
+    }
+    let (mut falls, mut rising) = (asked, MASKED_MAX_ITERATIONS);
+    while rising - falls > 1 {
+        let middle = falls + (rising - falls) / 2;
+        if rises(background, target, middle) {
+            rising = middle;
+        } else {
+            falls = middle;
+        }
+    }
+    rising
 }
 
 impl Iterator for Passes {
@@ -402,7 +521,7 @@ mod tests {
     #[test]
     fn the_curve_rises_and_stays_under_white() {
         let curve = resolved(0.002, 100);
-        let prepared = curve.prepared(0);
+        let prepared = curve.prepared(false);
         assert!(matches!(prepared, MaskedPrepared::Passes(_)));
         let mut last = 0.0;
         for step in 0..=10_000 {
@@ -438,7 +557,7 @@ mod tests {
         // real stack's gets.
         for (background, iterations) in [(1e-5, 100), (0.002, 100), (0.02, 7)] {
             let curve = resolved(background, iterations);
-            let table = curve.prepared(MASKED_TABLE_MIN_LOOKUPS);
+            let table = curve.prepared(true);
             assert!(matches!(table, MaskedPrepared::Table(_)));
             let mut worst = 0.0_f64;
             for step in 0..=200_000 {
@@ -450,13 +569,137 @@ mod tests {
             assert!(worst < MASKED_TABLE_TOLERANCE, "{background}: {worst}");
         }
         let curve = resolved(0.002, 100);
-        let table = curve.prepared(MASKED_TABLE_MIN_LOOKUPS);
+        let table = curve.prepared(true);
         assert_eq!(curve.map_prepared(&table, 0.0), 0.0);
         assert_eq!(curve.map_prepared(&table, 1.0), 1.0);
-        assert!(matches!(
-            curve.prepared(MASKED_TABLE_MIN_LOOKUPS - 1),
-            MaskedPrepared::Passes(_)
-        ));
+    }
+
+    /// A picture drawn tile by tile asks for the same curve's table once
+    /// for each tile, and builds it once. The black point is taken off
+    /// before the table is read, so curves that differ only in it share
+    /// one.
+    #[test]
+    fn a_table_built_before_is_used_again() {
+        let curve = resolved(0.0031, 60);
+        let table = |curve: ResolvedMasked| match curve.prepared(true) {
+            MaskedPrepared::Table(table) => table,
+            MaskedPrepared::Passes(_) => panic!("no table"),
+        };
+        let first = table(curve);
+        assert!(Arc::ptr_eq(&first, &table(curve)));
+        let clipped = ResolvedMasked {
+            black: 0.01,
+            ..curve
+        };
+        assert!(Arc::ptr_eq(&first, &table(clipped)));
+        let other = ResolvedMasked {
+            iterations: 61,
+            ..curve
+        };
+        assert!(!Arc::ptr_eq(&first, &table(other)));
+    }
+
+    /// The least and the greatest slope of one pass with a midtones curve
+    /// of `balance`, over 0 to 1.
+    fn slopes(balance: f64) -> (f64, f64) {
+        let pass =
+            |value: f64| value * value + (1.0 - value) * midtones_transfer_function(balance, value);
+        let steps = 200_000;
+        let mut slopes = (f64::INFINITY, f64::NEG_INFINITY);
+        for step in 0..steps {
+            let (low, high) = (
+                f64::from(step) / f64::from(steps),
+                f64::from(step + 1) / f64::from(steps),
+            );
+            let slope = (pass(high) - pass(low)) * f64::from(steps);
+            slopes = (slopes.0.min(slope), slopes.1.max(slope));
+        }
+        slopes
+    }
+
+    #[test]
+    fn a_pass_rises_everywhere_from_the_least_rising_balance_up() {
+        let exact = (11.0 - 6.0 * 3.0_f64.sqrt()) / 13.0;
+        assert!((LEAST_RISING_BALANCE - exact).abs() < 1e-15);
+        assert!(slopes(LEAST_RISING_BALANCE * 1.02).0 > 0.0);
+        assert!(slopes(LEAST_RISING_BALANCE * 0.98).0 < 0.0);
+        // A pass's balance is its midtones curve's.
+        let pass = Pass::new(0.002, 0.01);
+        let balance = pass.balance();
+        for value in [0.001, 0.3, 0.9] {
+            let by_curve =
+                value * value + (1.0 - value) * midtones_transfer_function(balance, value);
+            assert!((pass.run(value) - by_curve).abs() < 1e-14, "{value}");
+        }
+    }
+
+    /// Whether the curve of a stretch from `background` in `iterations`
+    /// passes falls anywhere.
+    fn falls(background: f64, iterations: u32) -> bool {
+        let curve = resolved(background, iterations);
+        let mut last = 0.0;
+        (0..=20_000).any(|step| {
+            let mapped = curve.map((f64::from(step) / 20_000.0).powi(2));
+            let fell = mapped < last - 1e-12;
+            last = mapped;
+            fell
+        })
+    }
+
+    #[test]
+    fn a_dark_background_runs_the_fewest_passes_that_rise() {
+        // A background bright enough for the passes asked for runs them.
+        assert_eq!(rising_iterations(0.002, 0.125, 100), 100);
+        assert_eq!(rising_iterations(0.002, 0.125, 7), 7);
+        assert!(!falls(0.002, 7));
+        // With a target of 0.125, 100 passes are enough down to a
+        // background of about 0.000065.
+        assert_eq!(rising_iterations(0.000_066, 0.125, 100), 100);
+        assert!(rising_iterations(0.000_064, 0.125, 100) > 100);
+        // A darker one runs more: the fewest with which the curve rises.
+        for background in [0.000_05, 0.000_01] {
+            let run = rising_iterations(background, 0.125, 100);
+            assert!(run > 100 && run < MASKED_MAX_ITERATIONS, "{run}");
+            assert!(falls(background, 100), "{background}");
+            assert!(!falls(background, run), "{background}: {run}");
+            assert!(!rises(background, 0.125, run - 1), "{background}: {run}");
+            assert!(falls(background, run * 9 / 10), "{background}: {run}");
+            // Asking for more than that runs what was asked for.
+            assert_eq!(rising_iterations(background, 0.125, run + 50), run + 50);
+        }
+        // Once a number of passes rises, every larger one does.
+        let mut rose = false;
+        for iterations in (50..=MASKED_MAX_ITERATIONS).step_by(25) {
+            let now = rises(0.000_02, 0.125, iterations);
+            assert!(now || !rose, "{iterations}");
+            rose = now;
+        }
+        assert!(rose);
+        // The most passes there are, when even they fall.
+        assert_eq!(
+            rising_iterations(0.000_000_1, 0.125, 100),
+            MASKED_MAX_ITERATIONS
+        );
+        // Nothing to lift runs what was asked for, which is no pass.
+        assert_eq!(rising_iterations(0.0, 0.125, 100), 100);
+        assert_eq!(rising_iterations(0.3, 0.125, 100), 100);
+    }
+
+    #[test]
+    fn a_resolved_stretch_holds_the_passes_that_run() {
+        // A sky 0.00002 above black under a few bright samples.
+        let mut sorted: Vec<f32> = (0..10_000)
+            .map(|index| 0.000_01 + 0.000_02 * index as f32 / 10_000.0)
+            .collect();
+        sorted.extend([0.5, 0.9, 1.0]);
+        let params = MaskedParams {
+            clipping_fraction: 0.0,
+            ..MaskedParams::default()
+        };
+        let curve = ResolvedMasked::new(&sorted, params).unwrap();
+        assert!(curve.background > 0.0 && curve.background < 0.000_03);
+        assert!(curve.iterations > params.iterations, "{curve:?}");
+        assert!(!falls(curve.background, curve.iterations));
     }
 
     #[test]
@@ -524,7 +767,7 @@ mod tests {
         assert_eq!(lit.map(0.2), 0.2);
         // With no pass there is nothing for a table to hold.
         assert!(matches!(
-            lit.prepared(usize::MAX),
+            lit.prepared(true),
             MaskedPrepared::Passes(passes) if passes.is_empty()
         ));
     }

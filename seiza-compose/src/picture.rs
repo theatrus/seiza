@@ -271,16 +271,22 @@ impl Transfer {
                     // A mono plane cannot be refused for its channel count.
                     let _ = domain.apply_in_place(samples, 1);
                 }
-                TransferStage::Curve(curve) => samples.iter_mut().for_each(|sample| {
-                    if sample.is_finite() {
-                        *sample = curve.map(*sample);
-                    }
-                }),
-                TransferStage::BelowWhite(curve) => samples.iter_mut().for_each(|sample| {
-                    if sample.is_finite() && *sample <= 1.0 {
-                        *sample = curve.map(*sample);
-                    }
-                }),
+                TransferStage::Curve(curve) => {
+                    let curve = curve.prepared(samples.len());
+                    samples.iter_mut().for_each(|sample| {
+                        if sample.is_finite() {
+                            *sample = curve.map(*sample);
+                        }
+                    })
+                }
+                TransferStage::BelowWhite(curve) => {
+                    let curve = curve.prepared(samples.len());
+                    samples.iter_mut().for_each(|sample| {
+                        if sample.is_finite() && *sample <= 1.0 {
+                            *sample = curve.map(*sample);
+                        }
+                    })
+                }
                 TransferStage::Balance {
                     background,
                     midtone,
@@ -297,9 +303,10 @@ impl Transfer {
                     }
                 }),
                 TransferStage::TailedCurve { curve, tail } => {
+                    let curve = curve.prepared(samples.len());
                     samples.iter_mut().for_each(|sample| {
                         if sample.is_finite() {
-                            *sample = tail.map(*curve, *sample);
+                            *sample = tail.map_prepared(&curve, *sample);
                         }
                     })
                 }

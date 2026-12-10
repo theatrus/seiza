@@ -1798,8 +1798,10 @@ with the black point `--black-point-sigma` robust sigmas below the median
 (`--no-black-clip` uses the image minimum), then optional `--curves-boost`,
 `--hdr-amount`/`--hdr-knee` highlight compression, and `--normalize`.
 `masked` brightens in `--iterations` small midtones passes (1 to 1,000,
-default 100), each held back by the sample's own brightness: the background reaches `--target-background` (default
-0.125) while bright structure and star cores stay under white. The black
+default 100), each held back by the sample's own brightness: the
+background reaches `--target-background` (default 0.125) while bright structure and star cores stay under white. It runs more
+passes than asked when the background is so dark that the curve would
+otherwise fall where it should rise. The black
 point clips `--clipping-fraction` of the samples (default 0.0005), counted
 past those at or below zero,
 and the background is the median of the samples between `--background-low`
