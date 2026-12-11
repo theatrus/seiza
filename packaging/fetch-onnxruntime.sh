@@ -78,7 +78,12 @@ if [ -z "$fetched" ]; then
 fi
 case "$archive" in
   # Most of the Windows archive is a 429 MB debug database nothing ships.
-  *.zip) unzip -q "$work/$archive" "$name/lib/*.dll" "$name/LICENSE" "$name/ThirdPartyNotices.txt" -d "$work" ;;
+  # Windows' own tar reads zip files; Git Bash's GNU tar does not, and not
+  # every Git Bash has unzip.
+  *.zip)
+    "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$work/$archive")" -C "$(cygpath -w "$work")" \
+      "$name/lib/*.dll" "$name/LICENSE" "$name/ThirdPartyNotices.txt"
+    ;;
   *) tar xzf "$work/$archive" -C "$work" ;;
 esac
 
