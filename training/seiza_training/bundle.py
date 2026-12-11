@@ -313,11 +313,22 @@ def starless_fit_card() -> dict[str, Any]:
 
 def network_reach(model: Any, inputs: int, side: int = 384) -> int:
     """How far, in pixels, a starless network's output at a tile's middle
-    sees: the farthest input pixel its gradient reaches."""
+    sees: the farthest input pixel its gradient reaches. It is the network's
+    shape that says, so it is read off a copy whose weights are all alike
+    and positive: in the trained one, SiLU's slope is exactly 0 in single
+    precision where a channel is far below zero, which hides every path
+    through it (networks of one shape read 4, 13, 33 and 109 px). Off the
+    coarsest level's grid lines, a pixel sees a little farther on one side
+    (122 px at most, of five levels)."""
+    import copy
+
     import torch
 
-    model = model.cpu().eval().float()
-    planes = torch.randn(1, inputs, side, side, requires_grad=True)
+    model = copy.deepcopy(model).cpu().eval().double()
+    with torch.no_grad():
+        for weights in model.parameters():
+            weights.fill_(1.0 / weights[0].numel() if weights.dim() > 1 else 0.0)
+    planes = torch.ones(1, inputs, side, side, dtype=torch.float64, requires_grad=True)
     middle = side // 2
     model(planes)[0, :, middle, middle].sum().backward()
     touched = planes.grad.abs().sum(dim=(0, 1)) > 0
