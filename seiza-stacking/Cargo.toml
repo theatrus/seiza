@@ -29,6 +29,7 @@ wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 rayon.workspace = true
+rustfft.workspace = true
 same-file = "1.0"
 fs2.workspace = true
 schemars = { workspace = true, optional = true }

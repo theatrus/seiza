@@ -3686,6 +3686,7 @@ dependencies = [
  "postcard",
  "quick-xml",
  "rayon",
+ "rustfft",
  "same-file",
  "schemars",
  "seiza",

@@ -2726,6 +2726,7 @@ dependencies = [
  "postcard",
  "quick-xml",
  "rayon",
+ "rustfft",
  "same-file",
  "seiza",
  "seiza-calibration",

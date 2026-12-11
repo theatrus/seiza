@@ -294,6 +294,14 @@ typedef struct SeizaFileRestoration SeizaFileRestoration;
 typedef struct SeizaFlatGroups SeizaFlatGroups;
 
 /*
+ An opaque fusion input: a master on the common grid with its noise
+ spectrum, clipped cores, native scale and PSF. Release it with
+ [`seiza_fusion_input_free`]. [`seiza_fuse`] only reads it, so one input
+ may serve several fusions.
+ */
+typedef struct SeizaFusionInput SeizaFusionInput;
+
+/*
  A whole image and its header, read by [`seiza_read_image`].
  */
 typedef struct SeizaImageFile SeizaImageFile;
@@ -5145,6 +5153,141 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
                                     const float *noise,
                                     size_t length,
                                     char **error_out);
+
+/*
+ Puts a master on the common grid for fusion, as
+ `seiza_stacking::FusionInput::prepare` does: resampled from
+ `from_wcs_json` onto an `output_width` × `output_height` grid solved by
+ `to_wcs_json` (both as [`super::seiza_reproject`] takes them), with its
+ noise spectrum measured in its own pixels and carried to the grid, and
+ its clipped cores marked.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels); a non-finite sample counts as missing. `options_json`, when
+ non-null, is `{"interpolation": "lanczos3" | "bilinear", "saturation":
+ number, "seed": integer, "psfFwhm": number, "psfStamp": {"size": odd,
+ "samples": [...]}}`, every field optional: `saturation` is the master's
+ clipping level in its own units (absent: the largest sample when nine or
+ more lie within 2% of it, else none clipped), and a PSF (FWHM on the
+ grid for a Gaussian, or a stamp on the grid) replaces measuring it from
+ stars.
+
+ Returns a handle to free with [`seiza_fusion_input_free`], or null with
+ `error_out` set; free that string with [`super::seiza_string_free`].
+
+ # Safety
+ `samples` must point to `length` readable floats. Both WCS arguments,
+ and a non-null `options_json`, must be valid NUL-terminated UTF-8
+ strings. When non-null, `error_out` must point to writable storage for
+ one pointer.
+ */
+SeizaFusionInput *seiza_fusion_input_prepare(const float *samples,
+                                             size_t length,
+                                             size_t width,
+                                             size_t height,
+                                             size_t channels,
+                                             const char *from_wcs_json,
+                                             const char *to_wcs_json,
+                                             size_t output_width,
+                                             size_t output_height,
+                                             const char *options_json,
+                                             char **error_out);
+
+/*
+ Makes a fusion input of a master already on the common grid, as
+ `seiza_stacking::FusionInput` holds one.
+
+ `samples` holds `width * height * channels` interleaved floats (1 or 3
+ channels), non-finite where the master has no data. Its noise is either
+ `noise_samples`, an image of the same size holding its noise alone (such
+ as a noise image of the native master resampled as the master was),
+ whose spectrum is measured, or, with null `noise_samples` and zero
+ `noise_length`, white noise of `noiseSigma` (one per channel) in
+ `options_json`. `clipped` is null with zero `clipped_length`, or `width *
+ height` bytes where `1` marks a clipped sample. `options_json` is
+ `{"nativeScale": number, "noiseSigma": [...], "psfFwhm": number,
+ "psfStamp": {"size": odd, "samples": [...]}}`, every field optional but
+ one of the two noises required.
+
+ Returns a handle to free with [`seiza_fusion_input_free`], or null with
+ `error_out` set.
+
+ # Safety
+ `samples` must point to `length` readable floats, a non-null
+ `noise_samples` to `noise_length`, and a non-null `clipped` to
+ `clipped_length` readable bytes, each zero or one. A non-null
+ `options_json` must be a valid NUL-terminated UTF-8 string. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+SeizaFusionInput *seiza_fusion_input_new(const float *samples,
+                                         size_t length,
+                                         size_t width,
+                                         size_t height,
+                                         size_t channels,
+                                         const float *noise_samples,
+                                         size_t noise_length,
+                                         const uint8_t *clipped,
+                                         size_t clipped_length,
+                                         const char *options_json,
+                                         char **error_out);
+
+/*
+ Describes a fusion input as owned JSON: `width`, `height`, `channels`,
+ `nativeScale`, `clippedPixels`, `noiseVariance` (one per channel: the
+ noise variance of one grid pixel) and `psfFwhm` (one per channel, or null
+ when the PSF is to be measured). Free it, or an `error_out` string, with
+ [`super::seiza_string_free`].
+
+ # Safety
+ `input` must be a live pointer from [`seiza_fusion_input_prepare`] or
+ [`seiza_fusion_input_new`]. When non-null, `error_out` must point to
+ writable storage for one pointer.
+ */
+char *seiza_fusion_input_info_json(const SeizaFusionInput *input, char **error_out);
+
+/*
+ Releases a fusion input. Null is ignored.
+
+ # Safety
+ `input` must be null or a live pointer from
+ [`seiza_fusion_input_prepare`] or [`seiza_fusion_input_new`], not used
+ again.
+ */
+void seiza_fusion_input_free(SeizaFusionInput *input);
+
+/*
+ Fuses `count` inputs, masters of one target on one grid, into one image,
+ as `seiza_stacking::fuse` does.
+
+ `options_json`, when non-null, is `{"align": true, "matchLevels": true,
+ "reference": 0, "edgeTaper": 32}`, every field optional: whether to take
+ out residual shifts measured on shared stars, whether to put
+ each input on the reference input's levels, which input that is, and
+ the taper inside each footprint's edge in multiples of the broadest
+ FWHM.
+
+ `image_out` receives the fused image, `width * height * channels` floats
+ of the inputs' size, NaN where no input has data. Returns the report as
+ owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
+ `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
+ per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
+ `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
+ and `message`). Returns null with
+ `error_out` set on an error; free either string with
+ [`super::seiza_string_free`].
+
+ # Safety
+ `inputs` must point to `count` live fusion input pointers. `image_out`
+ must point to `image_length` writable floats. A non-null `options_json`
+ must be a valid NUL-terminated UTF-8 string. When non-null, `error_out`
+ must point to writable storage for one pointer.
+ */
+char *seiza_fuse(const SeizaFusionInput *const *inputs,
+                 size_t count,
+                 const char *options_json,
+                 float *image_out,
+                 size_t image_length,
+                 char **error_out);
 
 /*
  Split a linear one-shot-color stack, interleaved RGB, into its red, green
