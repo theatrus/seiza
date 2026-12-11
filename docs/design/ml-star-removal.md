@@ -2208,7 +2208,9 @@ only the sharpened cores follow the bank.)
   nebula arc's at (5840, 3344). In the validation windows the layer holds a
   comet's coma, with dark dashes where the stars crossed it, and in another
   the sky with holes at the stars.
-- **Bright star cores survive sharpening.** On the sharpened Coma stack the
+- **Bright star cores survive sharpening** (the Coma cores: the test's fault: see "The sharpened
+  tests had no saturation level").
+  On the sharpened Coma stack the
   two brightest stars' cores are left at 71 and 206 times the noise (X45
   128 and 22, X44 9.6 and 12). On the sharpened Ultracat galaxy's stack,
   71 of the 32 px blocks along bright ridges hold over 300 noise-pixels,
@@ -2292,7 +2294,9 @@ with above comes with seed 1:
 
 Two follow the bank at both seeds:
 
-- **Bright cores survive sharpening.** On the sharpened Coma stack the two
+- **Bright cores survive sharpening** (the test's fault: see "The sharpened
+  tests had no saturation level").
+  On the sharpened Coma stack the two
   brightest stars' cores are left at 17 and 14 times the noise by X51 and
   10 and 12 by X44, against 128 and 22 (X45) and 71 and 206 (X46).
 - **The Ultracat galaxy's bright stars.** Through the runtime, the light
@@ -2549,7 +2553,9 @@ steps, on seed 0's side.
 
 Two earlier readings are now checked at a second seed:
 
-- **Version 16's sharpened bank leaves bright cores.** From X46 to X53 only
+- **Version 16's sharpened bank leaves bright cores** (the test's fault: see "The sharpened
+  tests had no saturation level";
+  the choice stands, on other grounds). From X46 to X53 only
   the sharpened bank changes, and on the sharpened Coma stack the two
   brightest stars' cores go from 71 and 206 times the noise to 17 and 15,
   as from X45 to X52 at seed 0 (128 and 22 to 12 and 20). Version 13's
@@ -2765,7 +2771,9 @@ the brightest of the 312, which keeps 65%.
 **X59 is not a better run than X44.** Every full image was looked at whole,
 raw and sharpened, all five outputs:
 
-- **It leaves a bright star.** On the sharpened Coma stack at the first
+- **It leaves a bright star** (the test's fault: see "The sharpened
+  tests had no saturation level").
+  On the sharpened Coma stack at the first
   setting the brightest star keeps 13,300 times the noise at its peak in
   the starless image, a plain star (X44 43, X52 57), and another by the
   middle shows too. On the raw stack and at the stronger setting neither
@@ -2868,10 +2876,30 @@ leave on sharpened images it takes.
 
 So what is said above of bright stars, dark pits and bright ridges on the
 sharpened Coma, Sh2 230 and NGC 6820 stacks measures the fault as much as
-the run, and is open again: the older runs' account of stars left whole
-after sharpening, the bright cores that kept version 13's sharpened bank
-over version 16's, and X59's bright star. M51's core bitten on the
-sharpened stack is the runs' own: those numbers do not change.
+the run. M51's core bitten on the sharpened stack is the runs' own: those
+numbers do not change.
+
+**Six older runs tested again**, on sharpened Coma, Sh2 230 and M51 with
+the image's own level, the starless images all looked at whole. The light
+left within 8 px of Coma's two brightest stars, over the noise (the input
+1,294 and 1,143, then 723 and 692):
+
+| | X45 | X52 | X46 | X53 | X59 | X60 |
+|---|---|---|---|---|---|---|
+| banks | 16, 16s | 16, 13s | 16, 16s | 16, 13s | 17, 13s | 15, 13s |
+| seed | 0 | 0 | 1 | 1 | 0 | 4, on |
+| first setting | 2, 1 | 1, 2 | -2, 0 | 2, 4 | 1, 1 | 1, 1 |
+| the stronger | 3, 3 | 1, 2 | 4, 7 | 7, 7 | 3, 3 | 4, 3 |
+| dark pits on Coma | 49, 83 | 35, 56 | 42, 64 | 31, 52 | 34, 44 | 6, 8 |
+
+- **No run leaves a bright core.** Version 16's sharpened bank was dropped
+  for that, and wrongly. It stays dropped: with it X45 leaves most of the
+  right star's halo, as a ring, where X52 takes it; its starless Coma has
+  more small dark pits; and its galaxies' layer takes detail from all of
+  Sh2 230's nebula, which X52's does not. At seed 1 both runs do all
+  three, so that is one pair's word.
+- **X59's bright star goes too.** Its other faults stand (M51's core, the
+  comet, the pits), and so does the verdict on it.
 
 #### Thirty-second runs: X61, X62 and X63, on from X44 (2026-12-11)
 
