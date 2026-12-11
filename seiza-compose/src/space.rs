@@ -313,8 +313,15 @@ impl WorkingSpace {
     /// `color`, encoded in this space, for a display whose primaries are
     /// `target`'s, as a file written with `proof` would show there: brought
     /// inside the file's space as [`WorkingSpace::map_to_with`] does, then
-    /// inside the display's gamut as [`WorkingSpace::map_to_display`] does.
-    pub fn proof_on_display(self, color: [f32; 3], proof: Proof, target: WorkingSpace) -> [f32; 3] {
+    /// inside the display's gamut as `intent` does, for a file that holds
+    /// colors the display lacks.
+    pub fn proof_on_display(
+        self,
+        color: [f32; 3],
+        proof: Proof,
+        target: WorkingSpace,
+        intent: Intent,
+    ) -> [f32; 3] {
         let source = color.map(|value| extended_srgb_decode(value.max(0.0)));
         let light = apply(multiply(proof.space.from_xyz(), self.to_xyz()), source);
         let written = bring_inside(
@@ -326,7 +333,14 @@ impl WorkingSpace {
         );
         let display = OutputSpace::from(target);
         let light = apply(multiply(display.from_xyz(), proof.space.to_xyz()), written);
-        within_gamut(light, target.luma_weights()).map(extended_srgb_encode)
+        bring_inside(
+            light,
+            target.luma_weights(),
+            intent,
+            written,
+            proof.space.luma_weights(),
+        )
+        .map(extended_srgb_encode)
     }
 }
 
@@ -792,19 +806,22 @@ mod tests {
                 // the file's numbers.
                 let space = OutputSpace::DisplayP3;
                 let proof = Proof { space, intent };
-                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
+                let relative = Intent::Relative;
+                let shown =
+                    working.proof_on_display(color, proof, WorkingSpace::DisplayP3, relative);
                 let file = working.map_to_with(color, space, intent);
                 assert!(
                     close(shown, file, 2e-3),
                     "{color:?} {intent}: {shown:?}, {file:?}"
                 );
-                // A file that holds every working color changes nothing.
+                // A file that holds every working color changes nothing,
+                // whatever the display's intent.
                 let proof = Proof {
                     space: OutputSpace::Rec2020,
-                    intent,
+                    intent: relative,
                 };
-                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
-                let plain = working.map_to_display(color, WorkingSpace::DisplayP3);
+                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3, intent);
+                let plain = working.map_to_display_with(color, WorkingSpace::DisplayP3, intent);
                 assert!(
                     close(shown, plain, 2e-3),
                     "{color:?} {intent}: {shown:?}, {plain:?}"
@@ -814,7 +831,8 @@ mod tests {
                     space: OutputSpace::Srgb,
                     intent,
                 };
-                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
+                let shown =
+                    working.proof_on_display(color, proof, WorkingSpace::DisplayP3, relative);
                 let in_srgb = WorkingSpace::DisplayP3.convert(shown, WorkingSpace::Srgb);
                 assert!(
                     in_srgb.iter().all(|value| *value > -0.03),

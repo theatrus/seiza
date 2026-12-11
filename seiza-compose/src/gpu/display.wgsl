@@ -1,13 +1,14 @@
 // A picture's color for a display: `seiza_compose::space::WorkingSpace`'s
-// `map_to_display`, and `proof_on_display` for a soft proof, on the GPU. A
-// host's present pass includes this source and
+// `map_to_display_with`, and `proof_on_display` for a soft proof, on the
+// GPU. A host's present pass includes this source and
 // calls `to_display` with a `DisplayMapping` it fills from
 // `seiza_compose::gpu::DisplayMapping`.
 
 struct DisplayMapping {
     // Linear light in the working space to linear light in the display's.
     matrix: mat3x3f,
-    // xyz: the display's luminance weights.
+    // xyz: the display's luminance weights. w: 1 to bring a color inside
+    // the display's gamut with the perceptual intent, 0 with the relative.
     weights: vec4f,
     // xyz: the working space's luminance weights.
     working_weights: vec4f,
@@ -100,17 +101,27 @@ fn to_display(color: vec3f, mapping: DisplayMapping) -> vec3f {
         display_decode(max(color.b, 0.0)),
     );
     var light = mapping.matrix * decoded;
+    // The light to bring inside the display's gamut, in the space it comes
+    // from, and that space's weights.
+    var source = decoded;
+    var source_weights = mapping.working_weights.xyz;
     if mapping.proof_weights.w > 0.5 {
         // What the file holds, then what the display shows of it.
         let weights = mapping.proof_weights.xyz;
         var written = mapping.to_proof * decoded;
         if mapping.proof_weights.w > 1.5 {
-            written = display_compressed(written, weights, decoded, mapping.working_weights.xyz);
+            written = display_compressed(written, weights, source, source_weights);
         } else {
             written = display_within_gamut(written, weights);
         }
         light = mapping.proof_to_display * written;
+        source = written;
+        source_weights = weights;
     }
-    light = display_within_gamut(light, mapping.weights.xyz);
+    if mapping.weights.w > 0.5 {
+        light = display_compressed(light, mapping.weights.xyz, source, source_weights);
+    } else {
+        light = display_within_gamut(light, mapping.weights.xyz);
+    }
     return vec3f(display_encode(light.r), display_encode(light.g), display_encode(light.b));
 }

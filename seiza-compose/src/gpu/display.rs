@@ -5,7 +5,7 @@ use crate::space::{Intent, OutputSpace, Proof, WorkingSpace};
 use bytemuck::{Pod, Zeroable};
 
 /// The WGSL of `to_display(color, mapping)`, the GPU twin of
-/// [`WorkingSpace::map_to_display`] and, for a mapping with a proof,
+/// [`WorkingSpace::map_to_display_with`] and, for a mapping with a proof,
 /// [`WorkingSpace::proof_on_display`], for a host to include in its present
 /// shader.
 pub const DISPLAY_SHADER: &str = include_str!("display.wgsl");
@@ -17,7 +17,9 @@ pub const DISPLAY_SHADER: &str = include_str!("display.wgsl");
 pub struct DisplayMapping {
     /// The matrix from working light to display light, by columns of four.
     pub matrix: [f32; 12],
-    /// The display's luminance weights, and a 0.
+    /// The display's luminance weights, then 0 to bring a color inside the
+    /// display's gamut with [`Intent::Relative`] or 1 with
+    /// [`Intent::Perceptual`].
     pub weights: [f32; 4],
     /// The working space's luminance weights, and a 0.
     pub working_weights: [f32; 4],
@@ -60,10 +62,20 @@ impl DisplayMapping {
     }
 
     /// The mapping from a picture in `working` to a display whose
-    /// primaries are `display`'s, as a file written with `proof` would
-    /// show there. `None` is [`Self::new`].
-    pub fn with_proof(working: WorkingSpace, display: WorkingSpace, proof: Option<Proof>) -> Self {
-        let mapping = Self::new(working, display);
+    /// primaries are `display`'s, with `intent` bringing a color inside the
+    /// display's gamut. With a `proof`, the display shows the picture as a
+    /// file written with it would look.
+    pub fn for_screen(
+        working: WorkingSpace,
+        display: WorkingSpace,
+        intent: Intent,
+        proof: Option<Proof>,
+    ) -> Self {
+        let mut mapping = Self::new(working, display);
+        mapping.weights[3] = match intent {
+            Intent::Relative => 0.0,
+            Intent::Perceptual => 1.0,
+        };
         let Some(Proof { space, intent }) = proof else {
             return mapping;
         };
@@ -192,23 +204,30 @@ mod tests {
                 }
             }
         }
-        // A soft proof of every file, on a screen wider and one narrower.
+        // Every screen intent, alone and with a soft proof of every file, on
+        // a screen wider and one narrower.
         let working = WorkingSpace::Rec2020;
+        let mut proofs = vec![None];
         for space in OutputSpace::ALL {
+            proofs.extend(Intent::ALL.map(|intent| Some(Proof { space, intent })));
+        }
+        for proof in proofs {
             for intent in Intent::ALL {
                 for display in [WorkingSpace::DisplayP3, WorkingSpace::Srgb] {
-                    let proof = Proof { space, intent };
-                    let mapping = DisplayMapping::with_proof(working, display, Some(proof));
+                    let mapping = DisplayMapping::for_screen(working, display, intent, proof);
                     let gpu = on_gpu(&context, mapping, &colors);
                     for (color, shown) in colors.iter().zip(&gpu) {
-                        let cpu = working.proof_on_display(*color, proof, display);
-                        for channel in 0..3 {
-                            assert!(
-                                (cpu[channel] - shown[channel]).abs()
-                                    < 5e-4 * cpu[channel].max(1.0),
-                                "{proof:?} on {display:?}, {color:?}: {cpu:?} on the CPU, {shown:?}"
-                            );
-                        }
+                        let cpu = match proof {
+                            Some(proof) => working.proof_on_display(*color, proof, display, intent),
+                            None => working.map_to_display_with(*color, display, intent),
+                        };
+                        let near = |channel: usize| {
+                            (cpu[channel] - shown[channel]).abs() < 5e-4 * cpu[channel].max(1.0)
+                        };
+                        assert!(
+                            (0..3).all(near),
+                            "{proof:?}, {intent} on {display:?}, {color:?}: {cpu:?} on the CPU, {shown:?}"
+                        );
                     }
                 }
             }
