@@ -16,7 +16,9 @@ input through its `Transfer` (Seiza stretch curves, a sample domain,
 normalization) in a color, solid colors, groups, adjustments, and LRGB's
 luminance layers, limited by painted and computed masks, with heals and
 finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
-tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR).
+tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR, a
+white balance, an unsharp mask, a glow, color noise reduction, local
+histogram equalization, a roll-off).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
 edge-preserving base, so stars get no halos. Texture scale and Clarity

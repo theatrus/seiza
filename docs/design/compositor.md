@@ -85,7 +85,9 @@ A `Picture` lists:
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
   plans), Tone and color, curves and saturation, a tone curve, a color
   mixer and a color grading, the multiscale steps (Multiscale HDR and HDR
-  to SDR), heals.
+  to SDR), a white balance, an unsharp mask, a glow, a color noise
+  reduction, a local histogram equalization, a roll-off, pixel math,
+  heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,
   which changes what is beneath it: inside a group, the group's members
   beneath it; at the top, every layer beneath it. Its opacity, masks and
@@ -167,6 +169,29 @@ difference from the identity: the table is half floats, whose 11 bits then
 go to the change the curve makes and not to values up to 1, and a curve
 that changes nothing is exact. The step's uniforms hold the value at white
 and the slope above it.
+
+## Color noise reduction
+
+`seiza_compose::color_noise::ColorNoise` draws each pixel's color toward
+the blurred color of its surroundings and keeps the pixel's luminance, so
+colored speckle goes and the grain stays. **Amount** is how much of the
+color changes, **Radius** is the Gaussian's standard deviation in picture
+pixels, and areas brighter than **Protect above** keep their color. A pixel
+far brighter or darker than its surroundings keeps its color too, so a star
+keeps its color and gives the sky beside it none.
+
+## Local histogram equalization
+
+`seiza_compose::equalize::LocalEqualization` raises contrast in a square
+window around each pixel, to at most **Contrast limit** times what it was.
+The window's histogram has eight bins, counted from the luminances of its
+pixels. Cut at the limit, its running sum is the curve that gives the pixel
+its new luminance. The curve is then shifted to keep the window's mean, so
+a dark window stays dark. A pixel's color channels scale alike, and a
+luminance above SDR white does not change.
+
+The GPU counts the bins as four channels in each of two layers of its local
+textures, so this step uses two of the four windows one draw measures.
 
 ## Multiscale HDR and HDR to SDR
 

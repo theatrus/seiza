@@ -28,6 +28,10 @@
 //!   luminance.
 //! - [`glow::Glow`] is a finishing step that blurs the picture's bright
 //!   parts and adds them back as light.
+//! - [`color_noise::ColorNoise`] is a finishing step that smooths a
+//!   picture's colored speckle and keeps its grain, and
+//!   [`equalize::LocalEqualization`] is one that raises contrast within a
+//!   window, up to a limit.
 //! - [`roll_off::RollOff`] is a finishing step that brings values above a
 //!   knee under the picture's peak with each pixel's color kept, where a
 //!   host would clip them.

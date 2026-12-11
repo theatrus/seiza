@@ -401,6 +401,6 @@ mod tests {
         assert!(wild.checked().is_err());
         let held = wild.held();
         assert_eq!((held.amount, held.limit, held.radius), (0.5, 4.0, 8.0));
-        assert!(bins_of(0.3).iter().sum::<f32>() - 1.0 < 1e-6);
+        assert!((bins_of(0.3).iter().sum::<f32>() - 1.0).abs() < 1e-6);
     }
 }
