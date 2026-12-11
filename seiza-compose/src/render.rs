@@ -366,9 +366,11 @@ impl Plan {
         // step reads its wide window, an unsharp mask its Gaussian and
         // its window, and a glow its Gaussian.
         let local = steps()
-            .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
-            .count()
-            * crate::tone::LOCAL_RADIUS
+            .filter_map(|kind| match kind {
+                FinishKind::Tone(tone) if tone.is_local() => Some(tone.windows().reach()),
+                _ => None,
+            })
+            .sum::<usize>()
             + steps()
                 .filter_map(|kind| match kind {
                     FinishKind::Multiscale(step) if step.is_local() => Some(step.windows()[0]),
@@ -1052,7 +1054,8 @@ fn apply_step(
             }
         }
         FinishKind::Tone(tone) if tone.is_local() => {
-            let around = crate::tone::neighborhoods(rgb, padded.width, padded.height, space);
+            let around =
+                crate::tone::neighborhoods(rgb, padded.width, padded.height, tone.windows(), space);
             let measured: Vec<f32> = rgb
                 .as_chunks::<3>()
                 .0
@@ -1226,8 +1229,13 @@ fn finish(
             FinishKind::Tone(tone) if tone.is_local() => {
                 // The neighborhoods are of the picture as the steps before
                 // left it, heals left out, as a heal's source is.
-                let around =
-                    crate::tone::neighborhoods(&plain, padded.width, padded.height, picture.space);
+                let around = crate::tone::neighborhoods(
+                    &plain,
+                    padded.width,
+                    padded.height,
+                    tone.windows(),
+                    picture.space,
+                );
                 let measured: Vec<f32> = plain
                     .as_chunks::<3>()
                     .0

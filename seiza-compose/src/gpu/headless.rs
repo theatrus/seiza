@@ -673,6 +673,23 @@ mod tests {
                     ..Multiscale::hdr()
                 }),
             ),
+            (
+                "Multiscale on dark structure",
+                FinishKind::Multiscale(Multiscale {
+                    amount: 1.0,
+                    protect_below: 0.05,
+                    ..Multiscale::dark()
+                }),
+            ),
+            (
+                "Clarity over a window of its own",
+                FinishKind::Tone(Tone {
+                    clarity: 0.8,
+                    clarity_scale: 120.0,
+                    shadows: 0.3,
+                    ..Tone::default()
+                }),
+            ),
             // A Gaussian of 20 pixels is worked out at a quarter of the
             // size, one of 9 at a half.
             (

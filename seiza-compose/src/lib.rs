@@ -21,8 +21,8 @@
 //!   [`grade::ColorGrading`] are finishing steps modeled on Camera Raw's
 //!   and Lightroom's panels.
 //! - [`multiscale::Multiscale`] is a finishing step that moves a picture's
-//!   large-scale brightness and keeps its detail: Multiscale HDR, and HDR
-//!   to SDR.
+//!   large-scale brightness and keeps its detail: Multiscale HDR, of bright
+//!   areas or of dark structure, and HDR to SDR.
 //! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
 //!   finishing steps too: Temperature and Tint, and a sharpening of the
 //!   luminance.

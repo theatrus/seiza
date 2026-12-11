@@ -128,10 +128,18 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
     if step.kind.x > 4.5 && step.kind.x < 5.5 {
         if step.local.z > 0.5 {
             let layer = i32(step.local.z) - 1;
+            let wide = wide_means(pixel, layer);
+            // Clarity's window may be in a layer of its own.
+            var clarity = wide.xy;
+            let own = i32(step.matched.x) - 1;
+            if own != layer {
+                clarity = wide_means(pixel, own).xy;
+            }
             return tone(
                 color,
                 textureLoad(local_measured, pixel, layer, 0).x,
-                wide_means(pixel, layer),
+                wide,
+                clarity,
                 fine_means(pixel, layer).xy,
                 step,
             );

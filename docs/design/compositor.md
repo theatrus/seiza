@@ -110,14 +110,15 @@ rather than every pixel of one brightness alike:
 | Control | What it does |
 |---|---|
 | Highlights, Shadows | Move the tones of the local base, a pixel's surroundings, and keep the detail above it. A star in a lifted field stays as far above the field. |
-| Clarity | Raises or lowers the detail around the local base, most in the midtones. |
-| Texture | Raises or lowers the detail around the mean of a few pixels, as far as the window holds more than noise. A host measures the picture's noise with `tone::luminance_noise` and gives it to the step; unmeasured, a fixed level stands in. |
+| Clarity, Clarity scale | Clarity raises or lowers the detail around its own local base, most in the midtones. Clarity scale, 8 to 256 pixels, is the half-width of that base's window: how large the structure is that Clarity changes. |
+| Texture, Texture scale | Texture raises or lowers the detail around the mean of a few pixels, as far as the window holds more than noise. A host measures the picture's noise with `tone::luminance_noise` and gives it to the step; unmeasured, a fixed level stands in. Texture scale, 1 to 12 pixels, is the half-width of the window. A wider one would draw a dark ring around each star, whose light raises the mean there. |
 | Dehaze | Takes away a veil estimated from the darkest channel nearby, so a gray sky glow goes and a colored nebula stays. Negative adds a veil. |
 | HDR, headroom | With HDR on, the brightest areas rise above SDR white, 1, instead of clipping at it: values pass as they are through the first 80 % of the headroom, then a shoulder that starts with slope 1 flattens toward the peak, so a core an HDR stretch already placed in the headroom keeps its contrast. Values above 1 continue on the extended sRGB curve that macOS's extended color spaces use, so the peak is the encoded value of 2 to the headroom (up to four stops) times SDR white's light: about 1.82 for two stops. Exposure and Whites push areas there; Vibrance and Saturation never push a channel past the peak. Below SDR white nothing changes. |
 
 A neighborhood is the means of the luminance, its square, the darkest
 channel and their product over a square window: 97 pixels across for the
-local base, 7 for the fine one. A base is the window's mean drawn toward
+local base, and unless their scales are changed, 97 for Clarity's base and
+7 for Texture's. A base is the window's mean drawn toward
 the pixel where the window's variance is large, as a guided filter does, so
 an edge, such as a star's, is its own base and gets no halo. The veil is the
 darkest channel's base, guided by the luminance. A pixel's neighborhood is
@@ -169,16 +170,17 @@ and the slope above it.
 
 ## Multiscale HDR and HDR to SDR
 
-`seiza_compose::multiscale::Multiscale` is one operator that makes two
-steps. Each splits a pixel's luminance into a large-scale base and the
-detail over it, maps the base with a curve, puts the detail back, and
-scales red, green and blue alike so the pixel keeps its color. Each is a
+`seiza_compose::multiscale::Multiscale` is one operator that makes three
+steps. The first two split a pixel's luminance into a large-scale base and the
+detail over it, map the base with a curve, put the detail back, and scale
+red, green and blue alike so the pixel keeps its color. Each is a
 `FinishKind`: a step on the picture or an adjustment layer in the stack.
 
 | Step | What it does |
 |---|---|
 | Multiscale HDR (`MultiscaleMode::Hdr`) | Where the base is above **Starts at**, it moves by **Amount**. **Into headroom** divides the move: at 0 the base is compressed beneath SDR white, as PixInsight's HDRMultiscaleTransform compresses a bright core (a base at white comes a quarter of the way down to the threshold at full Amount); at 1 the base rises into the picture's headroom (a base at white goes to the peak). A picture with no headroom is compressed whatever the setting. |
 | HDR to SDR (`MultiscaleMode::ToSdr`) | The base's range from the knee, **Starts at**, to the picture's peak is brought onto the range from the knee to SDR white, with slope 1 at the knee and still rising at the peak. A pixel's detail rolls off toward white from its mapped base, and no channel is left above 1. |
+| Multiscale HDR on dark structure (`MultiscaleMode::Dark`) | What is darker than its surroundings is made darker, so a dark nebula stands out from what it lies in front of. Nothing is made brighter. |
 
 **Scale**, 4 to 256 picture pixels, is the half-width of the window whose
 mean is the base. **Detail**, 0 to 1, adds up to twice the detail again
@@ -205,6 +207,17 @@ local textures. On the CPU a row's running sum is of whole numbers, each
 sample in steps of 2 to the -32, so a window of any width costs the same
 and a mean is the same to the bit wherever a tile starts. A tile's margin
 grows by the wide window.
+
+On dark structure the fine base is compared with the surroundings, the
+wide window's mean. A pixel is multiplied by the share of the surroundings
+its fine base is, to a power of two and a half at full **Amount**. The
+surroundings are drawn toward the fine base only at edges far sharper than
+a dark cloud's, so the sky beside a bright star is not taken for dark.
+**Protect below**, 0 to 0.5, is the brightness of the surroundings beneath
+which the picture stays as it is, and the darkening comes in over a tenth
+above it: in the darkest sky, what is darker than its surroundings is
+noise. Inverting the picture and compressing it there was tried and left
+out: it lifts every dark area toward gray, the sky with it.
 
 A picture with headroom gives the step its peak when it renders it, as it
 makes a Tone step an HDR one. `Picture::peak` is 1 after an HDR to SDR
@@ -463,7 +476,8 @@ past about five times, a window is capped at 256 drawn pixels either side.
 Up to four steps per draw read windows, Tone steps that read neighborhoods
 and multiscale steps together, each measured into its own layer of the
 local textures after the steps before it, with its own half-widths; a
-picture with more is drawn in batches.
+picture with more is drawn in batches. A Tone step takes two layers when
+Clarity's window is not the one its Highlights, Shadows or Dehaze read.
 A step in the stack that maps each pixel alone is drawn by the layers
 pass itself, from its entry after the Finish steps in their table. One
 that reads neighbors, a heal, a Tone step with local controls or a

@@ -19,7 +19,8 @@ finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
 tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
-edge-preserving base, so stars get no halos.
+edge-preserving base, so stars get no halos. Texture scale and Clarity
+scale set how large the detail is that the two change.
 `grade::ColorMixer` changes the hue, saturation and luminance of each of
 eight ranges of hue, and `grade::ColorGrading` tints the shadows, midtones
 and highlights, as Lightroom's color panels do. Both work in OKLCh, so a
@@ -33,7 +34,8 @@ picture keeps its highlights.
 the detail over it: Multiscale HDR compresses a bright core beneath white,
 as HDRMultiscaleTransform does, or lifts it into the HDR headroom, and HDR
 to SDR brings an HDR picture under SDR white. Its base is edge-aware over
-two window sizes, so stars get no halos.
+two window sizes, so stars get no halos. On dark structure, Multiscale HDR
+darkens what is darker than its surroundings.
 `render::render` renders one in tiles from a `Source` into a `Sink`, in
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and

@@ -100,7 +100,8 @@ const LOCAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 pub const MAX_LAYERED: usize = 12;
 /// The most steps one draw measures windows for, Tone steps that read
 /// neighborhoods and multiscale steps together; another is drawn with each
-/// pixel alone and named in `left_out`.
+/// pixel alone and named in `left_out`. A Tone step whose Clarity reads a
+/// window other than the one its other controls read counts as two.
 pub const MAX_LOCAL_TONES: usize = 4;
 /// The widest a local window is drawn, in drawn pixels either side, however
 /// far the view is zoomed in.
@@ -284,7 +285,8 @@ pub struct GpuScene {
     /// the stack follow them.
     finish_count: usize,
     /// The Finish steps whose neighborhoods the local passes measure, in
-    /// order: each one's layer in the local textures is its place here.
+    /// order: each one's layer in the local textures is its place here. A
+    /// Tone step whose Clarity has a window of its own may be here twice.
     local: Vec<usize>,
     /// Each such step's two windows.
     local_windows: Vec<LocalWindows>,
@@ -330,7 +332,8 @@ pub struct GpuScene {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LocalWindows {
     /// The half-widths of two square windows whose means are taken: Tone's
-    /// local and detail windows, or a multiscale step's wide and fine ones.
+    /// local and detail windows, its Clarity and detail windows, or a
+    /// multiscale step's wide and fine ones.
     Boxes([usize; 2]),
     /// An unsharp mask's: a Gaussian of `sigma`, and a square window of
     /// half-width `window` whose means and range are taken.
@@ -350,8 +353,6 @@ struct StackStage {
     layer: usize,
     /// Its place in the Finish steps' table.
     step: usize,
-    /// Its layer in the local textures, for a Tone step.
-    local: Option<usize>,
     /// How many groups the step is inside, and how many past the deepest
     /// kept are open there: where the next stage starts.
     depth: usize,
@@ -1522,11 +1523,9 @@ impl GpuScene {
             };
             if heal || local {
                 let packed = scene.pack_step(&kind, -2.0, 1.0, layer.range, true, at);
-                let local = (packed.0[14] > 0.5).then(|| packed.0[14] as usize - 1);
                 scene.stages.push(StackStage {
                     layer: at,
                     step: scene.finish.len(),
-                    local,
                     depth,
                     flattened,
                 });
@@ -1902,13 +1901,26 @@ impl GpuScene {
                     // veil is the pixel's own darkest channel.
                     slot[11] = 0.0;
                 } else if tone.is_local() {
-                    if self.local.len() < MAX_LOCAL_TONES {
+                    let windows = tone.windows();
+                    // Clarity's window takes the local one's place while
+                    // nothing else reads that, and otherwise a second layer.
+                    let wide = if tone.reads_local() {
+                        windows.local
+                    } else {
+                        windows.clarity
+                    };
+                    let layers = if wide == windows.clarity { 1 } else { 2 };
+                    if self.local.len() + layers <= MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
-                        self.local_windows.push(LocalWindows::Boxes([
-                            crate::tone::LOCAL_RADIUS,
-                            crate::tone::DETAIL_RADIUS,
-                        ]));
+                        self.local_windows
+                            .push(LocalWindows::Boxes([wide, windows.detail]));
                         slot[14] = self.local.len() as f32;
+                        if layers == 2 {
+                            self.local.push(self.finish.len());
+                            self.local_windows
+                                .push(LocalWindows::Boxes([windows.clarity, windows.detail]));
+                        }
+                        slot[20] = self.local.len() as f32;
                     } else {
                         // Drawn with each pixel alone, where a veil is the
                         // pixel's own darkest channel: Dehaze is left out.
@@ -3813,15 +3825,19 @@ impl GpuCompositor {
                 std::mem::offset_of!(Globals, counts),
                 bytemuck::bytes_of(&counts(stage.step + 1, stage.step)),
             );
-            if let (Some(layer), Some(local)) = (stage.local, &local) {
-                self.measure_local(
-                    encoder,
-                    targets,
-                    local,
-                    (layer, stage.step),
-                    scene.local_windows[layer],
-                    (rect, scissor),
-                );
+            if let Some(local) = &local {
+                for (layer, step) in scene.local.iter().enumerate() {
+                    if *step == stage.step {
+                        self.measure_local(
+                            encoder,
+                            targets,
+                            local,
+                            (layer, *step),
+                            scene.local_windows[layer],
+                            (rect, scissor),
+                        );
+                    }
+                }
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

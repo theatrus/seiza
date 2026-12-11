@@ -108,7 +108,17 @@ fn a_tone_step_s_neighborhoods_do_not_depend_on_tiling() {
         mask: None,
         range: None,
     });
-    for picture in [&picture, &twice] {
+    // Windows wider than the usual ones are read as far around.
+    let mut scaled = picture.clone();
+    scaled.finish[0].kind = FinishKind::Tone(Tone {
+        shadows: 0.6,
+        clarity: 0.8,
+        clarity_scale: 90.0,
+        texture: 0.5,
+        texture_scale: 9.0,
+        ..Tone::default()
+    });
+    for picture in [&picture, &twice, &scaled] {
         let one = render(picture, &[&input], whole(&input), 4096);
         for tile in [32, 100] {
             let tiled = render(picture, &[&input], whole(&input), tile);

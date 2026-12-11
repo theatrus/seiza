@@ -247,6 +247,84 @@ fn two_local_tone_steps_match_the_cpu() {
     );
 }
 
+/// A Tone step whose Texture and Clarity have scales of their own, in the
+/// Finish stage and in the stack: the GPU measures Clarity's window in a
+/// layer of its own where another control reads the usual one, and in its
+/// place where none does, and matches the CPU either way.
+#[test]
+fn tone_steps_with_scales_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{FinishKind, FinishStep, Layer, LayerKind};
+    use seiza_compose::tone::Tone;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let place: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let alone = Tone {
+        clarity: 0.9,
+        clarity_scale: 110.0,
+        texture: 0.6,
+        texture_scale: 8.0,
+        ..Tone::default()
+    };
+    let beside = Tone {
+        shadows: 0.5,
+        dehaze: 0.3,
+        clarity: -0.7,
+        clarity_scale: 14.0,
+        ..Tone::default()
+    };
+    let picture = |kind: Tone, stacked: bool| {
+        let mut picture = everything();
+        picture.computed[0].smoothing = 0.0;
+        picture.finish.clear();
+        if stacked {
+            picture
+                .layers
+                .push(Layer::new(LayerKind::Step(FinishKind::Tone(kind))));
+        } else {
+            picture.finish.push(FinishStep {
+                kind: FinishKind::Tone(kind),
+                opacity: 0.9,
+                mask: None,
+                range: None,
+            });
+        }
+        picture
+    };
+    for (name, kind, stacked) in [
+        ("Clarity alone", alone, false),
+        ("Clarity beside Shadows", beside, false),
+        ("Clarity alone, in the stack", alone, true),
+        ("Clarity beside Shadows, in the stack", beside, true),
+    ] {
+        let with = picture(kind, stacked);
+        assert_eq!(
+            GpuScene::new(&with, &place).left_out,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        let Some((cpu, gpu)) = both(&with, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // The scale is what the comparison is of: with Clarity's usual one
+        // the picture is another.
+        let usual = Tone {
+            clarity_scale: Tone::default().clarity_scale,
+            ..kind
+        };
+        let (without, _) = both(&picture(usual, stacked), &images).unwrap();
+        let (moved, _, _) = gap(&without, &cpu);
+        assert!(moved > 10.0 * mean, "{name}: the scale moved it {moved:e}");
+    }
+}
+
 /// A picture with headroom of its own makes its Tone steps HDR ones, on the
 /// GPU as on the CPU.
 #[test]
@@ -1704,6 +1782,12 @@ fn multiscale_steps_match_the_cpu() {
         detail: 0.4,
         ..Multiscale::to_sdr()
     };
+    let dark = Multiscale {
+        amount: 0.9,
+        scale: 24.0,
+        protect_below: 0.05,
+        ..Multiscale::dark()
+    };
     let layers = vec![
         Layer::added(read(0), [1.0, 0.5, 0.3]),
         Layer::added(read(1), [0.2, 0.6, 0.9]),
@@ -1724,6 +1808,15 @@ fn multiscale_steps_match_the_cpu() {
             Picture {
                 layers: layers.clone(),
                 finish: vec![finish(FinishKind::Multiscale(compress))],
+                ..Picture::default()
+            },
+        ),
+        (
+            "dark structure",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![finish(FinishKind::Multiscale(dark))],
+                headroom: 2.0,
                 ..Picture::default()
             },
         ),
@@ -1770,7 +1863,7 @@ fn multiscale_steps_match_the_cpu() {
         let brightest = cpu.iter().copied().fold(0.0_f32, f32::max);
         match *name {
             "lifted" => assert!(brightest > 1.2, "{name}: {brightest}"),
-            "compressed, SDR" => {}
+            "compressed, SDR" | "dark structure" => {}
             _ => assert!(brightest <= 1.0, "{name}: {brightest}"),
         }
         let (mean, p99, largest) = gap(&cpu, &gpu);

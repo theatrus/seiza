@@ -92,7 +92,8 @@ struct FinishStep {
     // contrast, highlights, shadows, whites. For a tone curve, z: its row
     // of the stretch table, w: 1 when it maps luminance. For a multiscale
     // step: where it starts, its detail gain, the share of its change that
-    // is a lift into the headroom, and 1 for HDR to SDR. For an unsharp
+    // is a lift into the headroom, and 1 for HDR to SDR or 2 for dark
+    // structure. For an unsharp
     // mask, x: its threshold, y: the variance its masking gives half the
     // step. For a glow, x: its black point.
     heal: vec4f,
@@ -114,6 +115,8 @@ struct FinishStep {
     // of SDR white: 1 for SDR. y, z, w: the range mask by the luminance of
     // the picture beneath the step: low, high and feather, -1 for none.
     range: vec4f,
+    // For tone and color, x: the layer in the local passes' textures of
+    // Clarity's window, counted from 1: `local.z` when it is the same.
     // For a heal, what it adds beside `shift`, which varies over its
     // stroke. xy: where the surface's axis starts, in picture pixels.
     // zw: the axis's direction.
@@ -387,9 +390,17 @@ fn colorfulness(color: vec3f, vibrance: f32, saturation: f32) -> vec3f {
 }
 
 // Tone and color with the means over a pixel's windows, as
-// `Tone::apply_around` applies it. `measured` is the luminance the means
-// were measured with at this pixel.
-fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishStep) -> vec3f {
+// `Tone::apply_around` applies it: `local` over the local window,
+// `around_clarity` over Clarity's and `detail` over Texture's. `measured` is the luminance
+// the means were measured with at this pixel.
+fn tone(
+    start: vec3f,
+    measured: f32,
+    local: vec4f,
+    around_clarity: vec2f,
+    detail: vec2f,
+    step: FinishStep,
+) -> vec3f {
     let exposure = step.kind.y;
     let contrast = step.heal.x;
     let highlights = step.heal.y;
@@ -405,6 +416,9 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
     var base = mean + edge * (measured - mean);
     let guided = (local.w - mean * local.z) / (variance + LOCAL_EDGE);
     let veil = clamp(min(local.z + guided * (measured - mean), local.z), 0.0, 1.0);
+    let wide_variance = max(around_clarity.y - around_clarity.x * around_clarity.x, 0.0);
+    var wide = around_clarity.x
+        + wide_variance / (wide_variance + LOCAL_EDGE) * (measured - around_clarity.x);
     let fine_variance = max(detail.y - detail.x * detail.x, 0.0);
     let detailed = fine_variance / (fine_variance + step.local.w);
     var fine = detail.x;
@@ -426,6 +440,7 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
         color = max(fma(vec3f(scale), color, vec3f(offset)), vec3f(0.0));
         own = fma(scale, own, offset);
         base = fma(scale, base, offset);
+        wide = fma(scale, wide, offset);
         fine = fma(scale, fine, offset);
     }
 
@@ -439,7 +454,9 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
     let lifted = toned + SHIFT * shadows * 6.75 * toned * (1.0 - toned) * (1.0 - toned);
     let moved = lifted + SHIFT * highlights * 6.75 * lifted * lifted * (1.0 - lifted);
     var value = pixel + (moved - toned);
-    value += clarity * CLARITY_GAIN * (pixel - around) * 4.0 * toned * (1.0 - toned);
+    let large = (max(wide, 0.0) * gain - black) / (white - black);
+    let midtone = clamp(large, 0.0, 1.0);
+    value += clarity * CLARITY_GAIN * (pixel - large) * 4.0 * midtone * (1.0 - midtone);
     value += texture * TEXTURE_GAIN * detailed * (pixel - small);
     let peak = step.range.x;
     var mapped = contrast_curve(clamp(value, 0.0, 1.0), contrast);
@@ -644,13 +661,28 @@ const MULTISCALE_EDGE: f32 = 0.1;
 const MULTISCALE_EDGE_FLOOR: f32 = 1.0e-4;
 const MULTISCALE_COMPRESSION: f32 = 3.0;
 
-// A window's mean, drawn toward `value` where the window's variance is
-// large against its mean.
-fn multiscale_toward(means: vec2f, value: f32) -> f32 {
+const MULTISCALE_DARK_POWER: f32 = 2.5;
+const MULTISCALE_DARK_EDGE: f32 = 0.35;
+const MULTISCALE_DARK_RAMP: f32 = 0.1;
+
+// A window's mean, drawn toward `value` where the window's standard
+// deviation is large beside `share` of the mean.
+fn multiscale_toward(means: vec2f, value: f32, share: f32) -> f32 {
     let variance = max(means.y - means.x * means.x, 0.0);
-    let edge = MULTISCALE_EDGE * means.x;
+    let edge = share * means.x;
     return means.x
         + variance / (variance + edge * edge + MULTISCALE_EDGE_FLOOR) * (value - means.x);
+}
+
+// What a pixel of dark structure is multiplied by, as
+// `ResolvedMultiscale::darkening` in Rust.
+fn multiscale_darkening(measured: f32, wide: vec2f, fine: vec2f, step: FinishStep) -> f32 {
+    let small = multiscale_toward(fine, measured, MULTISCALE_EDGE);
+    let surroundings = max(multiscale_toward(wide, small, MULTISCALE_DARK_EDGE), 0.0);
+    let left = clamp(small / max(surroundings, 1.0e-4), 1.0e-3, 1.0);
+    let along = clamp((wide.x - step.heal.x) / MULTISCALE_DARK_RAMP, 0.0, 1.0);
+    let applies = along * along * (3.0 - 2.0 * along);
+    return pow(left, MULTISCALE_DARK_POWER * step.kind.y * applies);
 }
 
 // The curve of the base, as `ResolvedMultiscale::curve` in Rust.
@@ -678,6 +710,9 @@ fn multiscale_curve(base: f32, step: FinishStep) -> f32 {
 // as `ResolvedMultiscale::apply_around` applies it. `measured` is the
 // luminance the means were measured with at this pixel.
 fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: FinishStep) -> vec3f {
+    if step.heal.w > 1.5 {
+        return color * multiscale_darkening(measured, wide, fine, step);
+    }
     let start = step.heal.x;
     let to_sdr = step.heal.w > 0.5;
     let peak = step.shift.x;
@@ -692,7 +727,8 @@ fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: Finis
     if to_sdr {
         limit = ceiling;
     }
-    let base = max(multiscale_toward(wide, multiscale_toward(fine, measured)), 0.0);
+    let small = multiscale_toward(fine, measured, MULTISCALE_EDGE);
+    let base = max(multiscale_toward(wide, small, MULTISCALE_EDGE), 0.0);
     let own = dot(color, globals.luma.xyz);
     let mapped = multiscale_curve(base, step);
     let along = clamp((base - start) / (top - start), 0.0, 1.0);
@@ -1134,7 +1170,7 @@ fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     }
     if step.kind.x > 4.5 {
         let means = alone(color);
-        return tone(color, means[0].x, means[0], means[1].xy, step);
+        return tone(color, means[0].x, means[0], means[0].xy, means[1].xy, step);
     }
     if step.kind.x > 3.5 {
         return stretch_picture(color, step);
