@@ -16,7 +16,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # macOS jobs run on our self-hosted Apple silicon runner, except for pull
+    # requests from forks, which stay on GitHub's runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -131,7 +133,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     name: model runtime (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # macOS jobs run on our self-hosted Apple silicon runner, except for pull
+    # requests from forks, which stay on GitHub's runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@1.99.1
