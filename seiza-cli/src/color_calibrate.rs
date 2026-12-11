@@ -18,12 +18,12 @@ pub(crate) struct ColorCalibrateArgs {
     /// Calibrated linear 32-bit floating-point FITS output
     #[arg(short, long)]
     output: PathBuf,
-    /// JSON report: gains, offsets, colour fits, and every measured star
+    /// JSON report: gains, offsets, color fits, and every measured star
     #[arg(long)]
     report: Option<PathBuf>,
-    /// Also write a display-referred PNG, JPEG or TIFF, stretched after
+    /// Also write a display-referred PNG, JPEG, or TIFF, stretched after
     /// calibration. When calibration cannot run (no solution in the
-    /// headers, no Gaia colours to be had, too few stars), both images are
+    /// headers, no Gaia colors available, or too few stars), both images are
     /// written uncalibrated, the reason is printed and written to --report,
     /// and the command succeeds
     #[arg(long)]
@@ -42,7 +42,7 @@ pub(crate) struct ColorCalibrateArgs {
     /// the calibrated FITS and the display instead of tinted by the gains
     #[arg(long)]
     clipped: Option<PathBuf>,
-    /// Gaia BP-RP colour to render neutral; the default is the Sun's (G2V)
+    /// Gaia BP-RP color to render neutral; the default is the Sun's (G2V)
     #[arg(long, default_value_t = SOLAR_BP_RP)]
     white_bp_rp: f32,
     /// Faintest Gaia G magnitude to fetch from the archive or read from a
@@ -79,8 +79,8 @@ pub(crate) struct ColorCalibrateArgs {
     /// sony-imx571
     #[arg(long, requires = "filters")]
     sensor: Option<String>,
-    /// Emission-line wavelengths in nanometres, one per --filters channel:
-    /// render lines of equal flux equal rather than a star of
+    /// Emission-line wavelengths in nanometers, one per --filters channel:
+    /// scale lines of equal flux equally rather than matching a star of
     /// --white-bp-rp, for narrowband channels
     #[arg(long, value_delimiter = ',', requires = "filters")]
     lines: Option<Vec<f64>>,
@@ -91,11 +91,11 @@ pub(crate) struct ColorCalibrateArgs {
     /// the camera's channels
     #[arg(long, requires = "filters", conflicts_with = "lines")]
     space: Option<seiza_compose::space::WorkingSpace>,
-    /// Offline Gaia XP spectra catalog, or a directory holding
+    /// Offline Gaia XP spectra catalog, or a directory containing
     /// stars-gaia-spectra.bin (built by `seiza build-data gaia-spectra`).
     /// With --filters, stars in it are predicted from their own spectra.
     /// Seiza's catalog directories are searched when omitted; without a
-    /// catalog, each star is the black body of its Gaia colour
+    /// catalog, each star is modeled as a black body from its Gaia color
     #[arg(long, requires = "filters")]
     gaia_spectra: Option<PathBuf>,
 }
@@ -172,10 +172,10 @@ fn spectral_model(
 }
 
 pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
-    let mut frame = crate::common::open_frame(&args.input, "colour calibration input")?;
+    let mut frame = crate::common::open_frame(&args.input, "color calibration input")?;
     if frame.image.channels != 3 {
         anyhow::bail!(
-            "{} has {} channel(s); colour calibration needs a debayered RGB image",
+            "{} has {} channel(s); color calibration needs a debayered RGB image",
             args.input.display(),
             frame.image.channels
         );
@@ -256,7 +256,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
             let mut image = frame.image.clone();
             let outcome = calibrate_color_image(&mut image, wcs.as_ref(), gaia.colors(), &options);
             if let ColorCalibrationOutcome::Skipped(skip) = &outcome {
-                anyhow::bail!("colour calibration failed: {}", skip.detail);
+                anyhow::bail!("color calibration failed: {}", skip.detail);
             }
             outcome
         }
@@ -324,7 +324,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
                 .collect();
             crate::preview::write_display_image(display, width, height, 3, pixels)?;
             let summary = match &outcome {
-                ColorCalibrationOutcome::Calibrated(_) => "colour-calibrated, stretched",
+                ColorCalibrationOutcome::Calibrated(_) => "color-calibrated, stretched",
                 ColorCalibrationOutcome::Skipped(_) => "uncalibrated, stretched",
             };
             crate::common::wrote(display, format_args!("{summary}"));
@@ -341,7 +341,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
             write_calibrated(&args, &frame, &calibration)
         }
         ColorCalibrationOutcome::Skipped(skip) => {
-            println!("not colour calibrated: {}", skip.detail);
+            println!("not color calibrated: {}", skip.detail);
             if let Some(map) = &clipped {
                 neutralize_clipped(&mut frame.image, map)?;
             }
@@ -511,7 +511,7 @@ fn write_calibrated(
     });
     let cards = [
         WriteHeaderCard::new("COLORCAL", HeaderValue::String("Gaia DR3 BP-RP".into()))
-            .with_comment("photometric colour calibration"),
+            .with_comment("photometric color calibration"),
         WriteHeaderCard::new(
             "CCWHITE",
             HeaderValue::Float(f64::from(calibration.white_bp_rp)),
@@ -536,7 +536,7 @@ fn write_calibrated(
             "CCSTARS",
             HeaderValue::Integer(calibration.red_fit.stars as i64),
         )
-        .with_comment("stars in the red colour fit"),
+        .with_comment("stars in the red color fit"),
     ];
     let cards: Vec<WriteHeaderCard> = cards.into_iter().chain(space).collect();
     write_processed_image_fits_f32(&args.output, &frame.image, &frame.headers, &cards)
@@ -548,7 +548,7 @@ fn write_calibrated(
     crate::common::wrote(
         &args.output,
         format_args!(
-            "colour-calibrated against {} Gaia stars, linear f32",
+            "color-calibrated against {} Gaia stars, linear f32",
             calibration.red_fit.stars.min(calibration.blue_fit.stars)
         ),
     );

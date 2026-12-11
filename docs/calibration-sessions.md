@@ -13,10 +13,10 @@ and is already integrated. Push the remaining lights. C exposes
 `seiza_live_stacker_open_fits_sessions` and Python exposes
 `LiveStacker.open_fits_sessions`.
 
-A session holds optional master bias, dark and flat paths, a dark exposure
-override, complete matching tolerances and optional input scaling. An absent
+A session specifies optional master bias, dark, and flat paths, a dark exposure
+override, complete matching tolerances, and optional input scaling. An absent
 master means none for that session. Every transition replaces the whole gate,
-including recorded/measured/ignored light rotation. Manual master or gate
+including recorded, measured, or ignored light rotation. Manual master or gate
 replacement and anonymous prepared-pixel pushes are refused on assigned stacks.
 
 PSF Guard's fitted-pedestal recipe is a normalized flat plus a nonnegative

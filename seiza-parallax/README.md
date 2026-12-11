@@ -19,7 +19,7 @@ both, matching stars to Gaia DR3 for their Bailer-Jones distances.
   star.
 - **Cutting them out:** `Scene::new` gives each star a soft footprint that
   grows until it reaches the star image's background. Overlapping light is
-  shared in proportion to each star's modelled light, so a bright star keeps
+  shared in proportion to each star's modeled light, so a bright star keeps
   its halo. Star light no star takes forms a plane of its own at the star
   field's distance. `CutOptions::max_stars` lets only the brightest stars
   fly; the rest are dropped or stay on that plane (`SmallStars`).
@@ -41,31 +41,31 @@ both, matching stars to Gaia DR3 for their Bailer-Jones distances.
   of the smooth fill behind a plane (`Shot::fill_shown`), the fit flies
   that stop less far and zooms its lens to keep its target's size. Where a region in front of the
   target is darker than the fill, a dark cloud blocks the light behind: the
-  plane keeps a `Transmission`, each colour's, the light behind is
+  plane keeps a `Transmission` for each color, the light behind is
   restored, and everything behind the cloud dims by it at the cloud's own
   depth.
 - **Dust:** `Dust::from_star_counts` maps the dust's transmission from how
   few stars show through it, and `Dust::with_darkness` adds globules too
   small for the counts: darker than their surroundings and short of stars.
-  With `Scene::dust` set, far stars, the far star field and lifted galaxies
+  With `Scene::dust` set, far stars, the far star field, and lifted galaxies
   dim as they slide behind thicker dust. `Parallax` splits the counted dust
   into clouds, each at one distance: a dark nebula moves with the cloud it
-  lies in, and a cloud the catalogue does not place lies where the Gaia
-  stars seen through it run short.
+  lies in, and a cloud the catalog does not place lies where the Gaia
+  stars seen through it drop off.
 - **Blending:** layers combine as a screen blend, done as addition of "light"
   `−ln(1 − v)` taken from each pixel's brightest channel, so stars keep their
   hue as they brighten.
 - **The camera:** `Shot` dollies toward the background plane, optionally
   trucks sideways (reduced by `Shot::fitted` so no layer slides off the image),
-  can lengthen its lens, and can roll the frame about its centre from one
-  angle to another (`Shot::fitted` zooms the first frame in to keep the turned
+  can lengthen its lens, and can roll the frame about its center from one
+  angle to another (`Shot::fitted` zooms the first frame in to keep the rotated
   frame inside the image). Stars stay points: they keep their first-frame
   size and only swell and brighten as the camera nears them, fading out as it
   passes.
 - **Placing marks:** `Shot::view` gives the camera at any frame, and
   `View::project` puts a point of any depth in it, so a caller can draw
   labels that move with what they mark (`seiza parallax-video --overlay`
-  does). `Shot::star_fade` says how far a star the camera passes has faded.
+  does). `Shot::star_fade` reports how far a star the camera passes has faded.
 - **Over the frames:** `Parallax` draws the labels, a tour's titles, a
   watermark of text, an image or both (`VideoOptions::watermark_image`,
   in any `Corner`), and title cards: images with transparency, shown in
@@ -74,10 +74,10 @@ both, matching stars to Gaia DR3 for their Bailer-Jones distances.
   a video is set up, premultiplied by its alpha and scaled to its drawn
   size, then blended over the finished frame in sRGB.
 - **Output:** frames go to `ffmpeg` (H.264 with libx264, or libopenh264 when
-  that is the build's H.264 encoder, or HEVC with libx265), in MP4, MOV or
-  Matroska by the file's extension, with BT.709 colour; to numbered PNG
+  that is the build's H.264 encoder, or HEVC with libx265), in MP4, MOV, or
+  Matroska by the file's extension, with BT.709 color; to numbered PNG
   files; or, with the `openh264` feature, to an in-process OpenH264 encoder
-  and MP4 muxer. A video stopped or failed part way leaves no file.
+  and MP4 muxer. A video stopped or failed partway leaves no file.
 
 ## License
 

@@ -485,7 +485,7 @@ enum Command {
         /// (cyan) on the annotated copy
         #[arg(long)]
         objects: Option<PathBuf>,
-        /// Write a labelled sky map (PNG or JPEG): constellation figures,
+        /// Write a labeled sky map (PNG or JPEG): constellation figures,
         /// IAU-named stars, and deep-sky objects drawn through the solution
         /// under a title bar and solve statistics. Star names and objects
         /// come from the catalogs next to --data or in the standard places
@@ -622,7 +622,7 @@ enum Command {
         /// Write a FITS WCS header for the EXIF-oriented pixel coordinates
         #[arg(long)]
         wcs: Option<PathBuf>,
-        /// Write a labelled sky map (PNG or JPEG): constellation figures,
+        /// Write a labeled sky map (PNG or JPEG): constellation figures,
         /// IAU-named stars, and deep-sky objects drawn through the solution
         /// under a title bar and solve statistics. Star names and objects
         /// come from the catalogs next to --data or in the standard places
@@ -689,7 +689,7 @@ enum Command {
     Stretch(stretch_command::StretchArgs),
     /// Estimate and remove a smooth background gradient from linear FITS
     Background(background::BackgroundArgs),
-    /// Calibrate a linear RGB image's colour against Gaia DR3 star colours
+    /// Calibrate a linear RGB image's color against Gaia DR3 star colors
     ColorCalibrate(color_calibrate::ColorCalibrateArgs),
     /// Fly toward a point of a stretched image, with its stars at their
     /// Gaia distances, and write the video
@@ -929,7 +929,7 @@ enum CatalogOutputFormat {
 enum GaiaArchiveArg {
     /// ESA's Gaia archive
     Esa,
-    /// The GAVO data centre's mirror
+    /// The GAVO data center's mirror
     Gavo,
 }
 
@@ -1023,7 +1023,7 @@ enum DownloadSource {
         chunks: u64,
     },
     /// Gaia DR3 stars with Bailer-Jones distances, and the Hipparcos
-    /// catalogue, for build-data star-distances: the sky in small HEALPix
+    /// catalog, for build-data star-distances: the sky in small HEALPix
     /// tiles on the ESA and GAVO synchronous services (resumable; can take
     /// hours)
     StarDistances {
@@ -1038,13 +1038,13 @@ enum DownloadSource {
         concurrency: usize,
     },
     /// Gaia DR3 XP spectra (400 to 800 nm every 10 nm) with positions and
-    /// proper motions, from GAVO, for an offline catalog that spectral
-    /// colour calibration predicts stars from (resumable)
+    /// proper motions, from GAVO, for an offline catalog used by spectral
+    /// color calibration (resumable)
     GaiaSpectra {
         /// Directory to download into
         #[arg(long)]
         output: PathBuf,
-        /// Magnitude limit; colour calibration measures stars to G 13
+        /// Magnitude limit; color calibration measures stars to G 13
         #[arg(long, default_value_t = 13.0, allow_negative_numbers = true)]
         max_mag: f32,
         /// Sky chunks, by source_id
@@ -1056,13 +1056,13 @@ enum DownloadSource {
         chunks: u64,
     },
     /// Gaia DR3 photometry (G, BP, RP, RUWE) via ESA TAP for an offline
-    /// colour-calibration catalog (resumable; can take hours)
+    /// color-calibration catalog (resumable; can take hours)
     GaiaPhotometry {
         /// Directory to download into
         #[arg(long)]
         output: PathBuf,
-        /// Magnitude limit for the download; colour calibration uses stars
-        /// two magnitudes brighter and the rest as neighbours
+        /// Magnitude limit for the download; color calibration uses stars
+        /// two magnitudes brighter and the rest as neighbors
         #[arg(long, default_value_t = 15.0, allow_negative_numbers = true)]
         max_mag: f32,
         /// Sky chunks; deeper magnitude limits need more to stay under the

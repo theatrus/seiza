@@ -274,9 +274,9 @@ pub(crate) struct StackArgs {
     /// against ringing, which is sharper and slower
     #[arg(long, value_enum, default_value = "lanczos3")]
     interpolation: InterpolationArg,
-    /// How Bayer frames are demosaiced: VNG keeps stars' colour across their
-    /// profile; MHC is sharper but rings around small stars; bilinear is
-    /// fastest and softest
+    /// How Bayer frames are demosaiced: VNG preserves stars' color across
+    /// their profile; MHC is sharper but rings around small stars; bilinear
+    /// is fastest and softest
     #[arg(long, value_enum, default_value = "vng")]
     demosaic: DemosaicArg,
     /// Geometry fitted to each frame after the similarity match: similarity

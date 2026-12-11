@@ -1,21 +1,27 @@
 # seiza-cabi
 
+A C ABI over Seiza for native application front-ends. It is the single, shared
+successor to the near-identical `seiza-cabi` crates that previously lived in the
+[`seiza-win`](https://github.com/theatrus/seiza-win) (.NET) and
+[`seiza-mac`](https://github.com/theatrus/seiza-mac) (Swift) repositories, and it
+exposes the **superset** of what both apps need.
+
 ## Project analysis
 
-`seiza_analyze_project_json(request_json, error_out)` analyzes mono, raw Bayer and RGB
+`seiza_analyze_project_json(request_json, error_out)` analyzes mono, raw Bayer, and RGB
 FITS/XISF projects without producing a stack. Example request:
 
 ```json
 {"inputs":["lights"],"samples":262144,"filter":"Ha","maxFrames":100,"metricsOnly":true}
 ```
 
-Only `inputs` is required. Inputs may be files, nonrecursive directories or
+Only `inputs` is required. Inputs may be files, nonrecursive directories, or
 UTF-8 text lists. The response is the core analysis report with camelCase
 keys (`schemaVersion`, `algorithmVersion`, `options`, `frames`, `groups`,
 `timings`, `warnings`), with schema/algorithm version 3. `metricsOnly` defaults
-to false; true skips registration, normalization, sampling and replay. Frames
+to false; true skips registration, normalization, sampling, and replay. Frames
 have separate `measurementStatus` and `depthStatus`, with `error` and
-`depthError` respectively. Groups expose `measuredFrames`, `depthFrames` and
+`depthError` respectively. Groups expose `measuredFrames`, `depthFrames`, and
 `normalizedNoiseFrames`; native quality medians use all measured frames.
 An empty `groups` array means no frames were measured. Use separate invocations
 per panel/pointing; processing outcomes are not quality verdicts. Invalid requests return null and set `error_out`.
@@ -25,12 +31,6 @@ These calls write no source images or report files. The Python counterparts are
 `analyze_project` and `analysis_html`.
 
 See [the analysis contract and limitations](../seiza-analysis/README.md).
-
-A C ABI over Seiza for native application front-ends. It is the single, shared
-successor to the near-identical `seiza-cabi` crates that previously lived in the
-[`seiza-win`](https://github.com/theatrus/seiza-win) (.NET) and
-[`seiza-mac`](https://github.com/theatrus/seiza-mac) (Swift) repositories, and it
-exposes the **superset** of what both apps need.
 
 ## What it exposes
 

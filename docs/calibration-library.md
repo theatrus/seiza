@@ -1,7 +1,7 @@
 # Shared calibration library policy
 
-`seiza_calibration::library` holds PSF Guard's calibration library policy, so
-every host matches, grades and builds alike. The policy was extracted from
+`seiza_calibration::library` implements PSF Guard's calibration library policy
+so every host matches, grades, and builds alike. The policy was extracted from
 PSF Guard revision
 `79f5e31d53b8371e8fcd0b22a9b69692412cd8b4`, rather than reconstructed from
 metadata matching. The grouping stage is described in [flat-groups.md](flat-groups.md).
@@ -19,13 +19,13 @@ The code is PSF Guard's, moved, and there are three ways in:
 - **Python binds the same native API**: the same objects and calls, as
   Python classes ([Python](#python)).
 - **The C ABI runs a whole workflow as one JSON call** (`library::json`, built
-  with the `json` feature that only seiza-cabi enables), so the apps need few
-  exports. Each call checks its request and runs the native API; it holds no
+  with the `json` feature that only `seiza-cabi` enables), so apps need few
+  exports. Each call checks its request and runs the native API; it contains no
   policy of its own. `seiza_calibration_library_schema_json` returns the JSON
-  Schema of every call's request and answer, and
+  Schema of every call's request and response, and
   `seiza-cabi/include/seiza_calibration_library.schema.json` is the same
   document, for an app build to generate its types from. Most of this page
-  describes these calls' records; the native types are the same records.
+  describes these calls' records; the native types use the same records.
 
 Session identity covers what each master is made from and how: resolved
 external-master adoption, or the raw inputs as a set with their
@@ -179,9 +179,9 @@ Native Rust consumers hold these models directly (`CalibrationSelection`,
 `Session`, `FlatBasis`, `FlatFamily`, `rules::RuleNote`, `rules::FieldSpec`)
 and pattern-match them without serializing through JSON.
 
-A recipe's action is `external`, `integrate`, `unavailable`, `failed` or
-`blocked`. It names input UUIDs, declared dependencies, coherence exclusions,
-exposure and native builder options. Exposure comes from the adopted external
+A recipe's action is `external`, `integrate`, `unavailable`, `failed`, or
+`blocked`. It lists input UUIDs, declared dependencies, coherence exclusions,
+exposure, and native builder options. Exposure comes from the adopted external
 master or first selected coherent raw input, and remains absent if that input
 does not record it. Build order is bias, dark-flat, dark, flat.
 An external master is adopted as-is, never integrated with raw frames. The
@@ -322,8 +322,8 @@ key alone cannot validate an executed master cache entry.
 ### Python records and execution example
 
 Python binds the native objects: `CalibrationRules`, `CalibrationQuality`,
-`CalibrationLibrary`, `CalibrationSelection`, `CalibrationSession` and
-`FlatRetry`. Records it takes and gives are `TypedDict`s and `Literal`s for
+`CalibrationLibrary`, `CalibrationSelection`, `CalibrationSession`, and
+`FlatRetry`. Input and output records use `TypedDict`s and `Literal`s for
 completion and static checking, including `CalibrationFrame`,
 `CalibrationLight`, `CalibrationQualityRecord`, `CalibrationSessionRecord`,
 `FlatRetryPolicy`, `FlatAttempt`, `CalibrationFlatRetryDecision` and

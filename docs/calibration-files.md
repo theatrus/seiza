@@ -33,25 +33,25 @@ seiza_stacking::calibration_files::verify_sources(&prepared.sources)?;
 // Use prepared.paths, file_sessions and snapshot.assignments on either canvas.
 ```
 
-`PreparationOptions` holds native builder/association policy and source-bound
-quality/group/side choices. Defaults stop when a light's calibration is
-incomplete. `Keep` prepares available calibration; `Exclude` returns original
-order and `missing` flags so the host can omit those lights without reordering
-the rest. The review's `missing` flags come before that choice, so changing
-`options.incomplete` after analysis needs no new review. Review integrates no
-masters. Execution rebuilds the review from
-current sources/settings/choices before accepting its identity. A required
-correction that cannot be produced is an error, never an uncorrected flat
-presented as corrected. Source inputs are never modified.
+`PreparationOptions` stores native builder and association policy along with
+source-bound quality, group, and side choices. Defaults stop when a light's
+calibration is incomplete. `Keep` prepares available calibration; `Exclude`
+returns original order and `missing` flags so the host can omit those lights
+without reordering the rest. The review's `missing` flags are computed before
+that choice, so changing `options.incomplete` after analysis needs no new
+review. Review integrates no masters. Execution rebuilds the review from
+current sources, settings, and choices before accepting its identity. A
+required correction that cannot be produced is an error, never an uncorrected
+flat presented as corrected. Source inputs are never modified.
 
-Rust receives typed report records and native session/selection explanations.
-There is no JSON call between the Rust coordinator and the calibration engine.
-`PreparationError` says what the host does next: `Cancelled`; `ReviewChanged`
-(analyze again; `changed` names the reviewed file that changed, when one did);
-`Incomplete` (`IncompleteLights::Stop` refused lights without complete
-calibration: review them or choose another policy); or `Failed(reason)`.
-Cancellation interrupts cache lock waits,
-measurement boundaries and master building; completed immutable cache entries
+Rust receives typed report records and native session and selection
+explanations. There is no JSON call between the Rust coordinator and the
+calibration engine. `PreparationError` tells the host how to respond:
+`Cancelled`; `ReviewChanged` (analyze again; `changed` identifies the reviewed
+file that changed, when one did); `Incomplete` (`IncompleteLights::Stop`
+refused lights without complete calibration: review them or choose another
+policy); or `Failed(reason)`. Cancellation interrupts cache lock waits,
+measurement boundaries, and master building; completed immutable cache entries
 remain reusable. No partial master is published.
 
 Progress is synchronous on the coordinating thread: a `PreparationPhase`,
@@ -88,10 +88,10 @@ An analysis request uses camelCase properties:
 Execute sends the same configuration, `operation: "execute"`, and the returned
 `reviewKey`. Verify takes `operation: "verify"` and the returned `sources`;
 schema takes `operation: "schema"` and returns native settings controls.
-Every request property, nested row and report property is camelCase; enum
+Every request property, nested row, and report property is camelCase; enum
 values and setting-key strings retain native spellings. Unknown and snake_case
 properties are refused. The generated calibration-library JSON Schema describes
-request and operation-dependent answers; bindings hold no selection policy.
+request and operation-dependent responses; bindings contain no selection policy.
 
 ## Python
 

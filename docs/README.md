@@ -41,7 +41,7 @@ without the solver. See [dependency and release rules](../RELEASE.md).
 | [seiza-stretch](../seiza-stretch/README.md) | Display analysis, transfer plans, and ordered stretches |
 | [seiza-stacking](../seiza-stacking/README.md) | Calibration, registration, normalization, rejection, mosaics, and live stacking |
 | [seiza-compose](../seiza-compose/README.md) | Color composition: palettes, LRGB, Gaia color calibration, narrowband balance, and star layers |
-| [seiza-pipeline](../seiza-pipeline/README.md) | Distributed stacking: partial stacks that describe themselves, combined and resumed by key |
+| [seiza-pipeline](../seiza-pipeline/README.md) | Distributed stacking: self-describing partial stacks combined and resumed by key |
 | [seiza-deconvolution](../seiza-deconvolution/README.md) | Experimental linear-image restoration |
 | [seiza-model](../seiza-model/README.md) | Learned restoration: tiling, noise input, hole guard and an ONNX Runtime backend |
 | [seiza-stars](../seiza-stars/src/lib.rs) | Peak-star detection and centroid refinement |
@@ -93,6 +93,6 @@ background matching and independent RGB star stretching, and the
 [0.44.1 notes](releases/v0.44.1.md) for faster blind registration and its fix
 to local normalization on an expanded canvas. The
 [0.44.2 notes](releases/v0.44.2.md) describe RC-Astro calls without console
-windows on Windows, and the [0.45.0 notes](releases/v0.45.0.md) mosaic frames
-prepared within a memory budget, global normalization for CLI mosaics, and
-flats at another gain or offset.
+windows on Windows, and the [0.45.0 notes](releases/v0.45.0.md) cover mosaic
+frames prepared within a memory budget, global normalization for CLI mosaics,
+and flats at another gain or offset.

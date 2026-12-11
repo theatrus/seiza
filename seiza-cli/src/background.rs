@@ -51,7 +51,7 @@ pub(crate) struct BackgroundArgs {
     /// the image's longest side, from 1/64 to 1/2
     #[arg(long, default_value_t = 0.125)]
     scale: f64,
-    /// Multiscale model: smoothing of each scale across its neighbours, 0 to 1
+    /// Multiscale model: smoothing of each scale across its neighbors, 0 to 1
     #[arg(long, default_value_t = 0.5)]
     smoothness: f64,
     /// Multiscale model: how far a region one cell across is held to its

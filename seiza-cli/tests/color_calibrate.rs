@@ -264,7 +264,7 @@ fn color_calibrate_cli_recovers_channel_gains_from_a_gaia_csv() {
         "--display",
         uncalibrated.to_str().unwrap(),
     ]);
-    assert!(stdout.contains("not colour calibrated"), "{stdout}");
+    assert!(stdout.contains("not color calibrated"), "{stdout}");
     assert!(uncalibrated.is_file());
 
     // A header without a solution: with --display the image is still
@@ -291,7 +291,7 @@ fn color_calibrate_cli_recovers_channel_gains_from_a_gaia_csv() {
         "--display",
         directory.path().join("unsolved.png").to_str().unwrap(),
     ]);
-    assert!(stdout.contains("not colour calibrated"), "{stdout}");
+    assert!(stdout.contains("not color calibrated"), "{stdout}");
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&skip_report).unwrap()).unwrap();
     assert_eq!(report["status"], "skipped");

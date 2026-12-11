@@ -1,5 +1,10 @@
 # seiza-cli
 
+The `seiza` command-line tool: star detection, hinted and blind plate solving,
+image calibration and stacking, color processing, and star/object dataset
+management for astrophotography. The library lives in the
+[seiza](https://crates.io/crates/seiza) crate.
+
 ## Analyze a project without stacking
 
 ```sh
@@ -15,10 +20,10 @@ already exist. Input images are never modified. Files, nonrecursive directories,
 and UTF-8 text lists are accepted; relative list entries resolve beside the list.
 `--max-frames N` limits sorted, deduplicated paths before header filtering.
 
-Mono, raw Bayer and RGB FITS/XISF are supported. Each filter/component gets its own
-reference, registration, photometric normalization, common sampling footprint
+Mono, raw Bayer, and RGB FITS/XISF are supported. Each filter/component gets its own
+reference, registration, photometric normalization, common sampling footprint,
 and noise curve in full mode. `--metrics-only` skips all depth processing.
-Use separate input lists/invocations per panel or pointing. Measurement and depth
+Use separate input lists or invocations per panel or pointing. Measurement and depth
 outcomes are separate processing outcomes, not quality verdicts. Quality medians
 include every measured frame, regardless of depth participation. Errors remain
 visible per frame; if no frame can be measured,
@@ -30,10 +35,6 @@ even depths and requires at least 32 patches common to every depth-included fram
 Shared systematic errors cancel in the difference: this is not a prediction of
 production stacking or a guarantee that more exposure will help. See
 [the analysis method and report contract](../seiza-analysis/README.md).
-
-The `seiza` command-line tool: star detection, hinted and blind plate
-solving, and star/object dataset management for astrophotography. The
-library lives in the [seiza](https://crates.io/crates/seiza) crate.
 
 ## Install
 
@@ -84,7 +85,7 @@ seiza image-info phone.jpg
 seiza solve-blind phone.jpg --data data --sip-order 2 \
   --annotate solved.png --wcs solved.wcs
 
-# A labelled chart: constellation figures, named stars, deep-sky objects,
+# A labeled chart: constellation figures, named stars, and deep-sky objects,
 # with marks on the ground below the horizon left out
 seiza solve-blind phone.jpg --data data --sip-order 2 --sky-map sky-map.png \
   --sky-map-foreground
@@ -167,9 +168,9 @@ subseconds, timezone offset, GPS position/altitude, heading and focal length.
 It recognizes the file type from its content, not its name, and declines
 FITS and XISF, whose headers carry this instead. Subseconds retain leading
 zeros. The UTC acquisition time comes from DateTimeOriginal with
-OffsetTimeOriginal, or else from the GPS date and time stamps, which are UTC
-by definition (`capture_time_source` says which); the machine's timezone is
-never assumed. An explicit `solve --time`
+OffsetTimeOriginal, or from the GPS date and time stamps, which are UTC
+by definition (`capture_time_source` identifies which source was used); the
+machine's timezone is never assumed. An explicit `solve --time`
 overrides the EXIF acquisition hint used for minor bodies. Missing/malformed
 EXIF fields remain optional and do not prevent a stellar solve.
 
@@ -215,16 +216,15 @@ in a thousand.
 `--annotate` on `solve` and `solve-blind` circles detected stars (green) and
 catalog stars (red). Fields wider than 10° across the diagonal, such as phone
 and camera-lens frames, get small markers and up to 600 catalog stars;
-narrower telescope fields get larger markers and 300 stars. Annotated
-images, like sky maps, are pictures to look at: FITS and XISF input is drawn
-from an automatic display stretch, in colour when the file has colour,
-whatever `--detection-backend` the solve used.
+narrower telescope fields get larger markers and 300 stars. Annotated images, like sky maps, are intended for viewing: FITS and XISF inputs
+are drawn from an automatic display stretch, in color when the file has color,
+regardless of which `--detection-backend` the solve used.
 
 ### Sky map
 
 `--sky-map <out.png>` on `solve` and `solve-blind` writes a chart of the
 solved image (EXIF-oriented, as loaded) for sharing. FITS and XISF images
-get an automatic display stretch, in colour when the file has colour:
+use an automatic display stretch, in color when the file has color:
 
 - constellation stick figures (light blue) and constellation names;
 - stars with IAU proper names down to magnitude 4.5 (gold), plus figure
@@ -234,19 +234,19 @@ get an automatic display stretch, in colour when the file has colour:
   catalog ellipses for large ones, and "(edge)" when only the extent
   reaches the frame;
 - a title bar, and a footer with matched stars, SIP order, pixel scale, RMS,
-  field centre and the line-data credit.
+  field center, and the line-data credit.
 
-Labels go where they overlap nothing placed before them, brightest stars
-first, and are dropped when nowhere fits. `--sky-map-width` sets the width,
+Labels are placed where they do not overlap earlier labels, brightest stars
+first, and are dropped when no space fits. `--sky-map-width` sets the width,
 from 640 to 12000 pixels (default 2100).
 
-`--sky-map-foreground` is for a photo with a horizon, trees or buildings in
-it: marks below the lowest detected stars that a catalog star confirms are
-left out, and figure lines fade there. It looks only at fields over 10°
-across, and only where the stars stop well short of the bottom of the frame
-across several neighbouring columns, so a frame with stars everywhere loses
-nothing. A named star the image shows is kept even below that line. The
-footer says when marks were left out.
+`--sky-map-foreground` is for a photo with a horizon, trees, or buildings in
+it: marks below the lowest detected stars confirmed by a catalog star are
+omitted, and figure lines fade there. It applies only to fields wider than 10°
+across, and only where stars stop well short of the bottom of the frame
+across several neighboring columns, so a frame with stars everywhere loses
+nothing. A named star visible in the image is kept even below that line. The
+footer notes when marks were omitted.
 
 Star names come from the star-identifier sidecar and objects from
 `objects.bin`, found next to `--data` or in the standard places (`solve
@@ -304,18 +304,19 @@ record or touch every index page. Add `--all-sources` to audit every normalized
 upstream row, preferred facet selection, and source-qualified geometry.
 
 `catalog distance` reads `object-distances.bin`, an optional download that
-gives about 180,000 catalog objects a distance in parsecs: clusters, nebulae,
-supernova remnants, dark clouds and galaxies. Each comes with its range where
-the source gives one, the method, the source and its licence, and the
-publication. An object no source measures may borrow a distance: from the
-galaxy it lies in (a cluster in the Large Magellanic Cloud), from a nebula or
-remnant that contains it (the Veil's filaments), or for a dark cloud from the
-nearest molecular-cloud sightline. The output says which. With no entry at
-all, the command reports a typical distance for the object's kind, marked
-`kind-default`. The file records the fingerprint of the `objects.bin` it was
-built from, and the command refuses any other: object IDs change between
-catalog builds, so a mismatched pair would answer for the wrong objects. The
-file is released under the ODbL 1.0 because it is built from SIMBAD.
+provides distances in parsecs for about 180,000 catalog objects: clusters,
+nebulae, supernova remnants, dark clouds, and galaxies. Each entry includes its
+range where the source provides one, the method, the source and its license,
+and the publication. An object with no direct measurement may borrow a distance
+from the galaxy it lies in (for example, a cluster in the Large Magellanic
+Cloud), from an enclosing nebula or remnant (such as the Veil's filaments), or,
+for a dark cloud, from the nearest molecular-cloud sightline. The output
+identifies which basis was used. With no entry at all, the command reports a
+typical distance for the object's kind, marked `kind-default`. The file records
+the fingerprint of the `objects.bin` it was built from, and the command refuses
+any other: object IDs change between catalog builds, so a mismatched pair would
+return results for the wrong objects. The file is released under the ODbL 1.0
+because it is built from SIMBAD.
 Applications find the object at a pixel of a solved image, with its distance,
 through `ObjectDistances::object_at_pixel` in the `seiza` crate.
 
@@ -341,51 +342,53 @@ output, model, and diagnostics must be distinct paths. Raw Bayer mosaics are
 rejected because fitting the interleaved CFA colors as one channel would create
 a false surface; debayer or stack them first.
 
-## Photometric colour calibration
+<a id="photometric-colour-calibration"></a>
+## Photometric color calibration
 
-Calibrate a linear RGB stack's colour against Gaia DR3 star colours:
+Calibrate a linear RGB stack's color against Gaia DR3 star colors:
 
 ```
-seiza color-calibrate stack.fits --output stack-cc.fits --report colour.json
+seiza color-calibrate stack.fits --output stack-cc.fits --report color.json
 ```
 
 The image needs an astrometric solution: FITS WCS cards, which `seiza stack`
 keeps from the reference frame, or the `AstrometricSolution` properties
 PixInsight writes into XISF files. A PixInsight solution's distortion layers
-have no TAN-SIP equivalent and are left out, which moves stars near the corners
-of a distorted field by a few pixels; the photometry finds them anyway. Seiza reads Gaia DR3 photometry from an offline catalog
-when one is installed (`stars-gaia-photometry.bin` in a catalog directory, or
-`--gaia-catalog`). Otherwise it fetches the field from ESA's Gaia archive, or
-from GAVO's mirror when ESA's fails, and caches it (`--gaia-cache`); a CSV you
-supply also works (`--gaia-csv`). It measures every isolated, unsaturated Gaia star in R, G and
-B, fits each instrumental colour against Gaia BP−RP, and sets the gains that
-render a star of the white reference's colour neutral: the Sun's (BP−RP 0.82)
-unless `--white-bp-rp` says otherwise. No filter or sensor curves are needed;
-the stars measure the camera's own response. Background neutralization then
-gives the sky the same level in every channel (`--no-background-neutralization`
-leaves it).
+have no TAN-SIP equivalent and are omitted, which shifts stars near the corners
+of a distorted field by a few pixels; photometry still finds them. Seiza reads
+Gaia DR3 photometry from an offline catalog when one is installed
+(`stars-gaia-photometry.bin` in a catalog directory, or `--gaia-catalog`).
+Otherwise it fetches the field from ESA's Gaia archive (or from GAVO's mirror
+if ESA's fails) and caches it (`--gaia-cache`); a supplied CSV also works
+(`--gaia-csv`). Seiza measures every isolated, unsaturated Gaia star in R, G,
+and B, fits each instrumental color against Gaia BP−RP, and sets the gains that
+render a star of the white reference's color neutral: the Sun's (BP−RP 0.82)
+unless `--white-bp-rp` sets another value. No filter or sensor curves are
+needed; the stars measure the camera's own response. Background neutralization
+then aligns the sky level across all channels (`--no-background-neutralization`
+disables it).
 
 On the 126-frame M45 stack (ASI2600MC, 173 mm), about 1,670 isolated Gaia
 stars brighter than G 13 calibrated it, with 0.044 and 0.032 mag of scatter
-about the red and blue colour fits. PixInsight's SPCC, given the same image and
+about the red and blue color fits. PixInsight's SPCC, given the same image and
 a G2V white reference, chose a red gain 4.8% lower and a blue gain 3.2% higher.
-The colour model is not the cause: on the stars both tools measured, SPCC's
+The color model is not the cause: on the stars both tools measured, SPCC's
 filter-curve method and Seiza's BP−RP fit agree within 0.7% when given the same
 fluxes. The fluxes differ instead. For 60 isolated stars SPCC's PSF photometry
 reports R/G 0.712, while apertures from 4 to 36 px all give 0.667–0.697.
 
 Given the channels' filter and sensor curves, the calibration is
-spectrophotometric: each star's colours are predicted through the curves, and
-the stars fix only each channel's scale. Name the curves Seiza ships:
+spectrophotometric: each star's colors are predicted through the curves, and
+the stars fix only each channel's scale. Specify the curves Seiza ships:
 
 ```
 seiza color-calibrate stack.fits --output stack-cc.fits --sensor sony-imx571 \
   --filters chroma-27041-red,chroma-27042-green,chroma-27043-blue
 ```
 
-For a narrowband image, `--lines` gives each channel's emission line in
-nanometres; the gains then render lines of equal flux equal instead of a
-star:
+For a narrowband image, `--lines` specifies each channel's emission line in
+nanometers; the gains then scale lines of equal flux equally instead of
+balancing a white reference star:
 
 ```
 seiza color-calibrate sho.fits --output sho-cc.fits --sensor sony-imx571 \
@@ -393,9 +396,9 @@ seiza color-calibrate sho.fits --output sho-cc.fits --sensor sony-imx571 \
   --lines 671.6,656.28,500.7
 ```
 
-To see the result, add a display image. The calibrated colours are
-stretched with a linked Auto-MTF unless `--stretch` gives another stretch, as
-JSON or a file of it (one stage, or an array of stages applied in order):
+To see the result, add a display image. The calibrated colors are
+stretched with a linked Auto-MTF unless `--stretch` specifies another stretch, as
+JSON or a JSON file (one stage, or an array of stages applied in order):
 
 ```
 seiza color-calibrate stack.fits --output stack-cc.fits --display stack-cc.png
@@ -403,9 +406,9 @@ seiza color-calibrate stack.fits --output stack-cc.fits --display stack-cc.png \
   --stretch '{"model": {"type": "auto-mtf", "target_median": 0.25, "shadows_clip": -2.8}, "color_strategy": "linked", "max_analysis_samples": 200000}'
 ```
 
-With `--display`, a calibration that cannot run (too few stars, say) does not
-fail the command: it prints the reason and writes both images uncalibrated.
-See the [colour calibration design](../docs/design/color-calibration.md).
+With `--display`, a calibration that cannot run (too few stars, for example)
+does not fail the command: it prints the reason and writes both images
+uncalibrated. See the [color calibration design](../docs/design/color-calibration.md).
 
 The offline catalog is built from Gaia DR3 itself (CC BY-SA 3.0 IGO), not from
 PixInsight's databases. Seiza hosts a prebuilt copy (about 460 MB, downloaded zstd-compressed) that is
@@ -433,9 +436,9 @@ gaia-photometry --input chunks --output stars-gaia-photometry.bin`.
 
 A spectral calibration (`--filters` and `--sensor`) also predicts stars to
 G 13 from their own Gaia XP spectra when the optional spectra catalog is
-installed, or given with `--gaia-spectra`; the report then says how many
+installed or passed with `--gaia-spectra`; the report then lists how many
 stars used them. Seiza hosts a prebuilt copy (716 MB, from Gaia DR3 under
-the same licence):
+the same license):
 
 ```
 seiza setup --preset solver-lite --gaia-spectra
@@ -448,76 +451,80 @@ raw/gaia-xp --output stars-gaia-spectra.bin`.
 
 ## Learned models (experimental)
 
-`seiza model denoise` takes the noise out of a calibrated, stacked linear
-mono/RGB FITS/XISF image, from any stacker, with a trained model. It needs
-nothing but the image:
+`seiza model denoise` reduces noise in a calibrated, stacked linear mono or RGB
+FITS/XISF image from any stacker using a trained model. It needs only the input
+image:
 
 ```text
 seiza model denoise stack.fits -o clean.fits --high-amount 0.7 --low-amount 0.9
 ```
 
-The first run fetches the model. With no noise model installed and no
-`--model` given, `seiza model denoise` downloads the latest one Seiza publishes
-at downloads.seiza.fyi, with its progress shown, installs it and runs; if the
-download site cannot be reached it stops and says to run `seiza model install`.
-Once a model is installed, runs use it without touching the network. A newer
-published model is never fetched over it: `seiza model install` brings the
-latest, and while more than one noise model is installed `--model` chooses.
-`--model NAME|DIR` always wins and is never downloaded.
+The first run fetches the model. When no noise model is installed and `--model`
+is omitted, `seiza model denoise` downloads the latest published model from
+downloads.seiza.fyi (showing progress), installs it, and runs. If the download
+site cannot be reached, the command stops and instructs you to run
+`seiza model install`. Once a model is installed, later runs use it offline.
+Newer published models are never downloaded automatically over an installed
+model: run `seiza model install` to fetch the latest version, and use `--model`
+to choose when more than one noise model is installed. `--model NAME|DIR`
+always takes precedence and never triggers a download.
 
 `seiza model install` downloads the latest published noise model, and
-`seiza model install NAME` a model by name, as `download-data prebuilt` does a
-catalog: each file is verified by its SHA-256 as it arrives, and the model is
-installed once its card matches the published manifest and its graphs match its
-card. The download is about 520 MB. A name the manifest does not offer is
-refused with the names it does. `seiza setup --noise-model`, or answering yes
-when interactive setup offers it, installs the latest noise model alongside the
-catalogs.
+`seiza model install NAME` installs a specific model by name, using the same
+SHA-256 verification flow as `download-data prebuilt`. The model is installed
+once its card matches the published manifest and its graphs match its card. The
+download is about 520 MB. If a requested name is not in the manifest, the
+command fails and lists the available names. Run `seiza setup --noise-model`
+(or accept the prompt during interactive setup) to install the latest noise
+model alongside the catalogs.
 
-`--high-amount` and `--low-amount` set how much of the pixel-scale grain and of
-the wider mottle is taken out; below 1, some of each is kept. A model runs on the
-best backend the machine has, or the one `--backend` names, and `--tile` changes
-only the speed and memory of a run.
+`--high-amount` and `--low-amount` control how much pixel-scale grain and wider
+mottle are removed; values below 1 retain part of each. A model runs on the
+best available backend on the machine, or on the backend specified by
+`--backend`. `--tile` changes only runtime speed and memory use.
 
-`seiza model sharpen` brings such an image's stars, and everything that is not
-a star, to a share of their width, with a trained sharpening model. It too needs
-nothing but the image: the PSF and how it changes over the field, the point
-sources and the noise are measured from it.
+`seiza model sharpen` narrows stars and non-star structure in a linear stack to
+a target fraction of their original width using a trained sharpening model. It
+also needs only the input image: the PSF and its variation across the field,
+the point sources, and the noise are measured from the image itself.
 
 ```text
 seiza model sharpen stack.fits -o sharp.fits --stars 0.46 --rest 0.5
 ```
 
-`--stars` and `--rest` are those shares: 1 leaves things as they are, and less
-is sharper. No star is asked to be narrower than the model's floor in pixels.
-Left out, each is the model's own. `--rolloff 1` holds back the finest part of
-the change where it lies under the image's noise. An image with too few stars to
-measure a PSF from is refused. Each channel of a colour image is measured and
-sharpened on its own. No sharpening model is published yet, so none is fetched:
-give `--model` a bundle's directory, or install one with `seiza model install DIR`.
+`--stars` and `--rest` set those target width fractions: 1 leaves widths
+unchanged, and smaller values sharpen more strongly. No star is sharpened below
+the model's floor in pixels. When omitted, each uses the model's default.
+`--rolloff 1` suppresses the finest sharpening detail where it falls below the
+image's noise floor. An image with too few stars to measure a PSF is refused.
+Each channel of a color image is measured and sharpened independently. No
+sharpening model is published yet, so none is fetched automatically: pass a
+bundle directory to `--model`, or install one with `seiza model install DIR`.
 
-Where the model's card has a scaled pass, which `seiza model list` shows, an
-image whose stars are far wider than the model was trained on is also sharpened
-binned, toward the width the card names, and the two runs are put together by
-scale: the binned run makes the finest detail, the full-size run the rest. The
-stars keep the full-size run's change, so they stay round. `--binned-rest` is
-the share asked of what is not a star on the binned image (left out, the
-card's), and `--full-size-only` keeps a run at full size.
+When a model's card includes a scaled pass (shown by `seiza model list`), an
+image whose stars are much wider than the model's training range is also
+sharpened in a binned pass toward the card's target width, and the two runs are
+combined by scale: the binned run supplies the finest detail and the full-size
+run supplies the rest. Stars keep the full-size run's adjustment so they stay
+round. `--binned-rest` sets the target width fraction for non-star detail on
+the binned pass (defaulting to the card's value), and `--full-size-only`
+disables the binned pass.
 
 ```text
-seiza model backends        # which backends run here, and why the others do not
+seiza model backends        # list available backends and why others are unavailable
 seiza model list | verify
-seiza model install [NAME]  # a published model (default: the latest noise model)
-seiza model install DIR     # a bundle's directory, once its hashes match
+seiza model install [NAME]  # download a published model (default: latest noise model)
+seiza model install DIR     # install a local bundle directory after verifying hashes
 seiza model remove NAME
 ```
 
-Models run through ONNX Runtime, which a build does not link. The deb, rpm,
-Windows zip and MSI carry it, with the Visual C++ runtime on Windows; a build of
-your own needs it installed. Seiza looks for its library beside the binary, in
-`../lib/seiza`, in the shared data directory and in the system's, or where
-`SEIZA_ONNXRUNTIME` or `--onnxruntime` says. Microsoft's builds report to Microsoft
-unless told not to, and Seiza always tells them not to.
+Models run through ONNX Runtime, which is loaded dynamically rather than linked
+at build time. The deb, rpm, Windows ZIP, and MSI packages include it (along
+with the Visual C++ runtime on Windows); a local source build requires ONNX
+Runtime to be installed separately. Seiza searches for the library beside the
+binary, in `../lib/seiza`, in the shared data directory, in the system library
+paths, or at the path given by `SEIZA_ONNXRUNTIME` or `--onnxruntime`. Seiza
+always disables telemetry on Microsoft ONNX Runtime builds.
 
 ## Light deconvolution (experimental)
 
@@ -572,89 +579,86 @@ parallax for. Both come from the optional star distance dataset (`seiza setup
 --star-distances`, every Gaia star to G 16), or are queried online in small
 cones and cached when it is not installed. To build that dataset, `seiza
 download-data star-distances` fetches the sky in small HEALPix tiles and
-`seiza build-data star-distances` packs them. The starless image is placed at
-the distance of the catalogued object at `--distance-focus x,y` (default
-`--focus`, the first tour stop flown in toward, or an automatic tour's best
-target), from the optional object distance dataset (`seiza setup --object-distances`), or at `--distance`
-parsecs. Stars too faint to match sit at the star field's median
-distance. Only the distance focus sets the scene's depth, so moving the
-camera's destination never moves the nebula.
+`seiza build-data star-distances` packs them. The starless image is placed at the distance of the cataloged object at
+`--distance-focus x,y` (defaulting to `--focus`, the first tour stop, or an
+automatic tour's best target) from the optional object distance dataset
+(`seiza setup --object-distances`), or at `--distance` parsecs. Stars too faint
+to match sit at the star field's median distance. Only the distance focus sets
+the scene's depth, so moving the camera's destination never moves the nebula.
 
 The camera flies `--dolly` of the way to the target (default 0.4) toward
-`--focus x,y` (default the image centre). It never turns: every change of view
-comes from moving it, so near stars slide across far ones as they would.
-`--start focus` (the default) opens on the widest view centred on the focus
-point and flies straight at it; `--start whole` opens on the whole image and
-moves sideways as it flies in, until the focus point is ahead. `--pan F` has
-it turn for that fraction of the way instead, which sweeps the far star field
-with the nebula. `--truck`
-swings the camera sideways and back (`--truck-angle` sets the direction),
-reduced if the far stars would slide off the image, and `--zoom-end`
-lengthens the lens over the shot. `--rotate` and `--rotate-end` turn the frame
-about its centre, in degrees anticlockwise, from the first frame to the last;
-every depth turns alike, and the first frame zooms in as far as the turned
-frame needs to stay inside the image. A tour visits several places instead: give two or more `--stop "X,Y
-dolly=D zoom=Z rotate=DEG pan=P travel=S hold=S"` (or `whole` for the image's
-centre), and the camera glides through them in turn, easing to a halt
-where it holds, turning and panning as each stop asks. The first stop is
-the opening view, and the stops' times set the video's length; if a turn
-or pan would show the image's edge, every view zooms in together as far as
-it must. The camera never quite stops: it moves on through a stop it holds
-at at a fifth of its pace between stops (`--tour-glide`, 0 to come to rest).
-A stop's `spin=DEG` turns the frame while it holds there, and `push=P` flies
-on in by that share of the remaining way, which with a spin turns the near
-stars in a spiral past the far ones. The last stop's hold is a final drift
-that slows to rest. `--loop` ends the tour where it began instead, adding a
-last stop at the first's view unless the tour ends there, so the last frame
-leads into the first and the video loops. A stop on a depth plane (below)
-centres its place on that plane, turning to look along the line of sight
-through it; `depth=PARSECS` names the plane's distance, by default that of
-the plane the image shows there. Behind a lifted plane the image keeps only
-a smooth fill, which looks smeared where the photograph had texture: where
-more than 15% of a frame would show it, as when the camera flies far in
-toward the nebula to frame a plane far behind it, that stop flies less far
-and zooms in to keep its target's size, and a note says so. A warning names any stop whose depth the
-image does not show at its place, as in a tour planned before the planes
-changed: drop its depth, or plan the tour again. A stop's `title="TEXT"` names it,
-and `--tour-titles` shows each title low in the frame while the camera
-drifts through its stop, fading in and out. `--auto-tour[=N]` plans a tour itself from the catalogued objects
-in the field: every one worth a visit (the well-known catalogues, and
-broad regions that are large, bright or named), up to twelve, or the N
-most worth it, visited in a short round
-from the whole image and back to a final drift three times as long, each framed to its size, with turns that
-alternate in direction and a little pan; a long way between two targets
-pulls back on the way. `--tour-hold` sets the seconds at each target and
-`--tour-motion` how much it turns and pans (0 for none, 2 for twice the
-default). To edit a planned tour first, `--plan-tour FILE` writes the plan,
-one `--stop` a line, each target's titled with its name, and a `focus
-X,Y` line for the distance focus, and stops; remove, move or change lines,
-then render it with `--tour-file FILE`. `--seconds`, `--fps` and `--size` set the
-video (`--size` takes `720p`, `1080p`, the default, `1440p` or `4k`, any of
-them with `-portrait` for vertical video or with `-image` for the image's own
-shape, so `4k-image` films a 4:3 image at 3840x2880, all of it; or
-`WIDTHxHEIGHT`). When the image and the frame differ in shape, the widest
-view fills the frame and cuts the ends of the image's longer side;
-`--framing fit` shows all of it instead, with black beside it. The picture
-ends where the far stars end, and they grow little as the camera flies in,
-so the bars stay nearly fixed, as in a letterboxed film. `--crop X,Y,WIDTH,HEIGHT` films part of the
-image; every other image point, such as `--focus`, the stops and a planned
-tour's, counts in the cropped image. `--quality high` draws each frame at twice the size and averages it
-down, blending levels of detail so fine detail neither shimmers nor steps in
-sharpness as the camera moves, for about four times the rendering time. A deep image holds so many faint stars that, each moving on its own,
-they crowd the view: `--max-stars N` lets only the N brightest fly, and
-`--small-stars` drops the rest (`drop`, the default) or keeps them on the
-distant star field's plane (`field`). Frames go to ffmpeg (H.264 with libx264 or
-libopenh264, or with `--codec hevc` HEVC with libx265, about a fifth smaller at the same quality but slower to encode), in MP4, MOV or Matroska as `-o`'s extension says, to PNG files with `--encoder png`, or, in a build with the
-`openh264` feature, to a built-in encoder. Catalogued galaxies, which a star remover leaves in the starless image, are
-lifted out of it onto the far field, where they hold still while the nebula
-grows past them; the nebula behind is filled in from around each one.
-`--keep-galaxies` leaves them in place. Dust hides the stars behind it, so
-the star counts map how much light it lets through, and a patch of the
-starless image darker than its surroundings and short of stars marks a
-globule thick enough to black out everything; whatever lies behind the
-nebula dims as the camera's move slides it behind thicker dust than it was
-photographed through. `--dust-opacity` (default 3) darkens or lightens the
-dust, and `--no-dust` turns this off.
+`--focus x,y` (default: the image center). It does not rotate during a basic
+dolly: every change of view comes from translation, so near stars slide across
+far ones naturally. `--start focus` (the default) opens on the widest view
+centered on the focus point and flies straight at it; `--start whole` opens on
+the whole image and moves sideways as it flies in until the focus point is
+ahead. `--pan F` pans for that fraction of the travel instead, sweeping the far
+star field with the nebula. `--truck` swings the camera sideways and back
+(`--truck-angle` sets the direction), scaled back if far stars would leave the
+image, and `--zoom-end` lengthens the lens over the shot. `--rotate` and
+`--rotate-end` rotate the frame about its center in degrees counterclockwise
+from the first frame to the last; every depth rotates together, and the first
+frame zooms in enough to stay inside the image. A tour visits several places
+instead: pass two or more `--stop "X,Y dolly=D zoom=Z rotate=DEG pan=P travel=S hold=S"`
+options (or `whole` for the image center), and the camera glides through them
+in turn, easing where it holds and rotating and panning as each stop specifies.
+The first stop sets the opening view, and the stops' times determine the video
+length; if a rotation or pan would expose the image edge, every view zooms in
+together as needed. The camera never fully stops: it drifts through a hold at
+one-fifth of its travel speed (`--tour-glide`; set to 0 to come to rest). A
+stop's `spin=DEG` rotates the frame during the hold, and `push=P` flies forward
+by that fraction of the remaining distance, spiraling near stars past far ones
+when combined with a spin. The last stop's hold slows gently to rest. `--loop`
+ends the tour where it began by adding a return stop to the opening view unless
+the tour already ends there. A stop on a depth plane centers its location on
+that plane and aims along the line of sight through it; `depth=PARSECS`
+specifies the plane's distance (defaulting to the plane shown at that
+location). Behind a lifted plane, the background holds only a smooth fill that
+can look smeared where the photograph had texture: when more than 15% of a
+frame would expose that fill, the stop flies less far forward and zooms in to
+preserve the target's size, and a note explains the adjustment. A warning
+identifies any stop whose depth is not visible at that location (for example,
+in a tour planned before planes changed): drop its depth or replan the tour. A
+stop's `title="TEXT"` sets its title, and `--tour-titles` displays each title
+near the bottom of the frame while the camera drifts through the stop, fading
+in and out. `--auto-tour[=N]` plans a tour automatically from the cataloged
+objects in the field: prominent objects (from major catalogs and large, bright,
+or named regions), up to twelve or the top N, visited in a short round trip
+from the whole image and back to a final drift three times as long, each framed
+to its size with alternating turns and subtle pan; long moves between targets
+pull back along the way. `--tour-hold` sets the seconds at each target and
+`--tour-motion` scales turning and panning (0 for none, 2 for twice the
+default). To edit a planned tour before rendering, `--plan-tour FILE` writes
+the plan (one `--stop` per line, titled with each target's name, plus a
+`focus X,Y` line for the distance focus) and exits; edit lines as needed, then
+render with `--tour-file FILE`. `--seconds`, `--fps`, and `--size` set the
+video geometry (`--size` accepts `720p`, `1080p` [default], `1440p`, `4k`, any
+of them with `-portrait` for vertical video or `-image` to match the image
+aspect ratio—so `4k-image` renders a 4:3 image at 3840×2880—or `WIDTHxHEIGHT`).
+When the image and output frame differ in aspect ratio, the widest view fills
+the frame and crops the longer side; `--framing fit` shows the entire image
+with black bars instead. Because the far stars barely grow as the camera flies
+in, those bars stay nearly fixed. `--crop X,Y,WIDTH,HEIGHT` renders a subregion
+of the image; all other image coordinates (`--focus`, stops, and planned tours)
+are measured in the cropped image. `--quality high` renders each frame at 2×
+resolution and downsamples it, preventing fine detail from shimmering or
+stepping as the camera moves at roughly four times the rendering time. Deep
+images contain so many faint stars that moving every one individually crowds
+the view: `--max-stars N` animates only the N brightest stars, and
+`--small-stars` either drops the rest (`drop`, the default) or keeps them on
+the distant star field (`field`). Frames are encoded with `ffmpeg` (H.264 via
+`libx264` or `libopenh264`, or HEVC via `libx265` with `--codec hevc`, roughly
+a fifth smaller at equal quality but slower to encode) in MP4, MOV, or Matroska
+based on the `-o` extension, written as PNGs with `--encoder png`, or encoded
+with a built-in encoder when built with the `openh264` feature. Cataloged
+galaxies left in the starless image by a star remover are lifted onto the far
+field, where they stay nearly fixed while the nebula grows past them, and the
+nebula behind them is filled from its surroundings. `--keep-galaxies` leaves
+them in place. Dust hides stars behind it, so star counts estimate its
+transmission, and a patch of the starless image darker than its surroundings
+with few stars marks an opaque globule; objects behind the nebula dim when the
+camera moves them behind thicker dust. `--dust-opacity` (default 3) adjusts
+dust darkness, and `--no-dust` disables this effect.
 
 `--dust-map FILE` gives the dust as an image to use in place of the counted
 map: white (1) where the dust is opaque, black (0) where the sky is clear,
@@ -687,63 +691,60 @@ image belongs to the region and black elsewhere, with grays for a soft edge
 starless image onto a plane at that distance, and what lay behind it is
 filled in from the light around it, so the first frame is still the
 photograph. As the camera moves, a cloud in front of the nebula grows and
-slides past it, and a cloud behind it barely moves. Where the region is
-brighter than what fills in behind it, the plane takes the light above
-that; where it is darker, and the plane lies in front of the nebula, a dark
-cloud blocks the light behind, and the plane keeps the share it lets
-through, each colour's. Everything behind the cloud then dims or brightens
-as the cloud slides across it, and a star seen where the cloud is opaque
-flies in front of it. A plane behind the nebula cannot darken it, and
+slides past it, and a cloud behind it barely moves. Where the region is brighter than what fills in behind it, the plane takes the
+light above that; where it is darker, and the plane lies in front of the
+nebula, a dark cloud blocks the light behind, and the plane keeps the
+transmission fraction for each color. Everything behind the cloud then dims or
+brightens as the cloud slides across it, and a star seen where the cloud is
+opaque flies in front of it. A plane behind the nebula cannot darken it, and
 leaves the darkness where it is. Within a twentieth of the fill either way,
-the light is the background's own. Repeat the option
-for more planes; where one lies inside another, the smaller keeps
-its own light and the larger takes the rest. A star within 2% of a plane's
-distance, inside the plane, joins it, and a label on a plane moves with it.
-A plane fades as the camera flies through it, and where the image's edge
-cuts a plane off, the camera keeps that edge out of view, as it does the
-far star field's. Each plane costs a draw over the share of the frame it
-covers:
+the light belongs to the background. Repeat the option for more planes; where
+one lies inside another, the smaller keeps its own light and the larger takes
+the rest. A star within 2% of a plane's distance, inside the plane, joins it,
+and a label on a plane moves with it. A plane fades as the camera flies through
+it, and where the image's edge cuts a plane off, the camera keeps that edge out
+of view, as it does for the far star field. Each plane adds one draw pass over
+the portion of the frame it covers:
 
 ```
 seiza parallax-video field.tif --starless field-starless.tif --stars field-stars.tif \
   --plane near-cloud.png=900 --plane far-shell.png=2400 --output field.mp4
 ```
 
-`--auto-planes` finds planes in the object catalogue: the nebulae in the
-field whose distance was measured, or borrowed from an object around them,
-that lie at least 15% nearer or farther than the nebula. A distance typical
-of an object's kind never counts, and nor does one whose range takes in the
-nebula's own, as it cannot say which lies nearer. Each plane takes the
-object's outermost catalogued outline, or else its ellipse, grown to where
-the image's light levels off. It takes the nebula's light alone: darkness
-about it is dust, which stays with its cloud. A nebula that would cover more
-than a third of the image is the scene's backdrop and stays with the
-nebula, unless you give its distance; so does one that spans most of the
-image or holds the nebula. A nebula inside one of these that the catalogue
-places at its distance stays with it, and the notes name them.
+`--auto-planes` finds planes in the object catalog: nebulae in the field whose
+distance was measured, or borrowed from an enclosing object, that lie at least
+15% nearer or farther than the nebula. A typical distance for an object's kind
+never qualifies, nor does one whose uncertainty range overlaps the nebula's
+distance, since it cannot distinguish which lies nearer. Each plane uses the
+object's outermost cataloged outline, or else its ellipse, grown until the
+image's light levels off. It captures the nebula's light alone: surrounding
+darkness is dust, which stays with its cloud. A nebula covering more than a
+third of the image acts as the scene's backdrop and stays with the nebula
+unless you specify its distance; so does one that spans most of the image or
+encloses the nebula. A nebula inside one of these that the catalog places at
+the same distance stays with it, and the notes list them.
 
-A dark nebula is the thickest part of a cloud of dust, so it moves with
-that cloud rather than on its own. The star counts split the dust into
-clouds, faint dust included, each at one distance. A cloud that holds the
-nebula stays with it, its dark nebulae too: the notes say which, and where
-the Gaia stars put that dust. A cloud lying at least 15% in front of the
-nebula moves as one plane, dark and glowing parts together, at the distance
-of its largest dark nebula: measured, borrowed from an object around it, or
-that of the nearest cloud measured. A cloud the catalogue gives no distance
-lies where the Gaia stars seen through its thickest part run short: in front
-of a cloud there are as many stars at each distance as over clear sky, and
-behind it fewer, which is how published distances to dark clouds are
-measured. It needs a few stars in front, and a clear fall behind. A cloud
-that would cover more than a third of the image stays with the nebula,
-unless you give a distance for a dark nebula in it. A dark nebula in clear
-sky gets a plane of its own. The dust mapped from the star
-counts clears where a dark cloud's plane blocks the light itself. The notes
-name each plane, its distance and how that was found. `--object-distance NAME=PARSECS` gives an object's
-distance in place of the catalogue's, for the nebula's distance and for the
-automatic planes; repeat it for more objects. An automatic tour frames each
-target at its own plane's depth: a nearer plane grows sooner, so the camera
-flies less far, and the camera cannot fly past the nebula to a plane behind
-it, so the lens makes up the rest.
+A dark nebula is the thickest part of a dust cloud, so it moves with that cloud
+rather than on its own. Star counts split the dust into clouds, including faint
+dust, each at one distance. A cloud that encloses the nebula stays with it
+along with its dark nebulae; the notes identify which clouds stay and where
+Gaia stars place that dust. A cloud lying at least 15% in front of the nebula
+moves as one plane, dark and glowing parts together, at the distance of its
+largest dark nebula (measured, borrowed from an enclosing object, or from the
+nearest measured cloud). For a cloud with no catalog distance, Seiza estimates
+where Gaia stars seen through its thickest part drop off: in front of a cloud
+there are as many stars at each distance as over clear sky, and fewer behind
+it, which is how published dark-cloud distances are measured. This requires a
+few stars in front and a clear drop behind. A cloud covering more than a third
+of the image stays with the nebula unless you specify a distance for a dark
+nebula inside it. A dark nebula in clear sky gets a plane of its own. The dust
+mapped from star counts clears where a dark cloud's plane blocks light itself.
+The notes list each plane, its distance, and how that distance was determined.
+`--object-distance NAME=PARSECS` overrides an object's catalog distance for the
+nebula and for automatic planes; repeat it for additional objects. An automatic
+tour frames each target at its own plane's depth: a nearer plane grows sooner,
+so the camera flies less far, and the camera cannot fly past the nebula to a
+plane behind it, so the lens zooms to make up the rest.
 
 `--export-planes DIR` writes the planes the video uses, automatic ones
 included, as masks the size of the image (16-bit PNG), with `planes.txt`
@@ -766,41 +767,39 @@ cut-out star tinted by distance, each depth plane, a dark cloud's dust as
 `plane-N-dust.png`, and the dust (white where opaque), for checking a
 result.
 
-`--overlay` labels the catalogued objects in the field the way Seiza's image
-overlays do, with the same colours, names, outlines and ranking. Each label
-sits at the depth of the layer that shows its object: the nebula's plane, a
-named star's own distance, or the far field for a lifted galaxy, so it moves
-with what it marks. Labels fade in and out rather than popping: as they near
-the frame's edge, as a star the camera passes fades, and as smaller objects
-take or lose their share of the view. `--overlay-density` (default 0.6) sets
-that share. Once the camera is inside an object, its name moves to a "Field
-within" line in the corner. `--label 'X,Y:TEXT'` adds a label of your own at
-image pixel X,Y on the nebula's plane, and `--label 'X,Y,R:TEXT'` circles R
-pixels about it as well; repeat it for more, and set their colour with
-`--label-color '#RRGGBB'`. `--watermark` writes "Rendered with seiza.fyi" in
-the bottom-right corner, or `--watermark='TEXT'` your own line. Labels,
-titles and the watermark are drawn in Inter, which holds Latin and Greek
-letters; others are left blank, with a warning.
+`--overlay` labels cataloged objects in the field the way Seiza's image
+overlays do, with the same colors, names, outlines, and ranking. Each label
+sits at the depth of the layer that shows its object—the nebula's plane, a
+named star's own distance, or the far field for a lifted galaxy—so it moves
+with what it marks. Labels fade in and out rather than popping as they near the
+frame's edge, as a star passes the camera, and as smaller objects enter or
+leave their share of the view. `--overlay-density` (default 0.6) sets that
+threshold. Once the camera is inside an object, its name moves to a "Field
+within" line in the corner. `--label 'X,Y:TEXT'` adds a custom label at image
+pixel X,Y on the nebula's plane, and `--label 'X,Y,R:TEXT'` draws a circle of
+radius R pixels around it as well; repeat for more labels and set their color
+with `--label-color '#RRGGBB'`. `--watermark` writes "Rendered with seiza.fyi"
+in the bottom-right corner, or `--watermark='TEXT'` for a custom line. Labels,
+titles, and the watermark are drawn in Inter, which supports Latin and Greek
+letters; unsupported characters are left blank with a warning.
 
-Images go over the video as well, each a PNG or TIFF whose transparency is
-kept. `--watermark-image FILE` draws one, such as a logo, in the
-watermark's corner of every frame, its height 6% of the frame's shorter
-side (`--watermark-size`) and at most a third of its width; with
-`--watermark` too, it sits just inside the text. `--watermark-corner` moves
-both to `top-left`, `top-right`, `bottom-left` or `bottom-right`, and
-`--watermark-opacity` (0.8) sets how strongly both show. A title card is an
-image you design yourself, in any typeface, laid over the frame: fitted
-inside it and centred, so make it the frame's size (1920×1080, or 1080×1920
-for `-portrait`) for sharp lettering. `--intro-card FILE` shows one whole
-from the first frame and then fades it out, and `--outro-card FILE` fades
-one in for the end, each for `--card-seconds` (3); with `--loop` they show
-across the join instead, the closing card giving way to the opening one,
-so the video still loops. A tour stop's `card=FILE` shows a card while the
-camera drifts through the stop, as its title would, in its place, with or
-without `--tour-titles`; in a tour file the path is taken from the file's
-folder. A card without transparency, or of another shape than the frame,
-is drawn with a warning, and a file that cannot be read stops the video
-before it renders.
+Images can also be overlaid on the video as PNG or TIFF files with transparency
+preserved. `--watermark-image FILE` draws an image (such as a logo) in the
+watermark corner of every frame, sized to 6% of the frame's shorter side
+(`--watermark-size`) and at most a third of its width; when combined with
+`--watermark`, it sits just inside the text. `--watermark-corner` moves both to
+`top-left`, `top-right`, `bottom-left`, or `bottom-right`, and
+`--watermark-opacity` (0.8) sets their opacity. A title card is a custom image,
+in any typeface, overlaid on the frame, fitted inside and centered—match the
+video frame size (1920×1080, or 1080×1920 for `-portrait`) for sharp lettering.
+`--intro-card FILE` displays a card from the first frame and fades it out, and
+`--outro-card FILE` fades one in at the end, each for `--card-seconds` (3);
+with `--loop`, they cross-fade across the seam so the video still loops. A tour
+stop's `card=FILE` displays a card in place of the stop's title while the
+camera drifts through that stop, with or without `--tour-titles`; in a tour
+file, relative paths resolve from the tour file's folder. A card without
+transparency or with a different aspect ratio than the frame is drawn with a
+warning, and an unreadable file stops rendering before it begins.
 
 ## Image stacking
 
@@ -837,12 +836,12 @@ changed:
 | `--local-tile-size` | `256` | Tile size for `local` and `local-background`. |
 | `--weighting equal\|inverse-noise` | `inverse-noise` | Weight each frame by the inverse of its noise variance relative to the reference, so hazy frames count for less. |
 | `--interpolation bilinear\|lanczos3` | `lanczos3` | Lanczos-3 resampling, with PixInsight-style clamping against ringing; sharper, at about twice the resampling cost. |
-| `--demosaic vng\|mhc\|bilinear` | `vng` | Bayer frames: VNG keeps each star's colour across its profile; MHC gives slightly sharper stars but rings around small ones; bilinear is fastest and softest. All three balance the mosaic's channels first. |
+| `--demosaic vng\|mhc\|bilinear` | `vng` | Bayer frames: VNG preserves each star's color across its profile; MHC gives slightly sharper stars but rings around small ones; bilinear is fastest and softest. All three balance the mosaic's channels first. |
 | `--bayer-drizzle` | off | Integrate each Bayer frame's photosites without demosaicing, on the reference grid; pays off on well-dithered data. Not the same as `--drizzle`. |
-| `--defects auto\|on\|off` | `auto` | Learn the sensor's hot and dead pixels from up to 16 of the lights, and repair each in every light before demosaicing and registration: a steady hot pixel has its learned excess subtracted, as a dark would, so a star dithered onto it keeps its core; a dead or flickering one takes its same-colour neighbours' median. A defect stays on its pixel while dithering or drift moves the sky, so a pixel counts only when it stands out in most of the lights, and never when its neighbours rise as a star's do. `auto` does this only without `--dark`, `on` also with one, for the defects a master leaves. Without it, uncalibrated lights' hot pixels reach the stack through the first frames, which online rejection cannot reject, and demosaicing turns them into coloured dots that registration can take for stars. The report gives `defect_pixels` and `defect_frames`. |
+| `--defects auto\|on\|off` | `auto` | Learn the sensor's hot and dead pixels from up to 16 lights, and repair each in every light before demosaicing and registration: a steady hot pixel has its learned excess subtracted, as a dark would, so a star dithered onto it keeps its core; a dead or flickering pixel takes the median of its same-color neighbors. Because a defect stays fixed while dithering or drift moves the sky, a pixel qualifies only when it stands out in most lights and never when its neighbors rise like a star. `auto` runs only without `--dark`; `on` also runs with a master dark to catch remaining defects. Without repair, hot pixels in uncalibrated lights reach the stack through the first frames (which online rejection cannot reject), and demosaicing turns them into colored dots that registration can mistake for stars. The report records `defect_pixels` and `defect_frames`. |
 | `--reintegrate` | off | After stacking, integrate every admitted frame again in three passes with leave-one-out rejection. This removes trails in the first frames, which online rejection cannot revisit, and refits each frame's background against an integration of the best twenty. |
-| `--scratch-directory <PATH>` | output's directory | Where `--reintegrate` keeps each admitted frame's registered image. Stacking writes it while it has the frame in hand, so reintegration reads it back rather than calibrating, demosaicing and resampling the frame again. It needs 4 bytes per pixel per channel for every admitted frame, about 29 GB for 92 ASI2600MC frames, and deletes them when done; a frame that does not fit is prepared afresh each pass. Ctrl-C or SIGTERM stops the run at the next frame and deletes them too (a second interrupt quits at once, still deleting them), exiting with status 130; files left by a run that was killed outright are deleted by the next run in the same directory. |
-| `--drizzle 1\|2\|3\|4` | off | Drizzle the stack onto a grid this many times finer than the reference, as WBPP's DrizzleIntegration does. Turns on `--reintegrate`, whose rejection decides which pixels each frame drops. The output is the drizzled image with the reference WCS scaled to it. Bayer frames drop each photosite into its own colour, with no demosaicing. `2` recovers detail in undersampled, well-dithered data. |
+| `--scratch-directory <PATH>` | output's directory | Where `--reintegrate` stores each admitted frame's registered image. Stacking writes it while the frame is in memory, so reintegration reads it back rather than calibrating, demosaicing, and resampling again. It needs 4 bytes per pixel per channel for every admitted frame (about 29 GB for 92 ASI2600MC frames) and deletes the files on completion; frames that do not fit are prepared again on each pass. Ctrl-C or SIGTERM stops at the next frame and deletes scratch files (a second interrupt quits immediately while still cleaning up), exiting with status 130; files left by a hard kill are cleaned up by the next run in the same directory. |
+| `--drizzle 1\|2\|3\|4` | off | Drizzle the stack onto a grid this many times finer than the reference, as WBPP's DrizzleIntegration does. Enables `--reintegrate`, whose rejection determines which pixels each frame drops. The output is the drizzled image with the reference WCS scaled to match. Bayer frames drop each photosite into its own color channel without demosaicing. `2` recovers detail in undersampled, well-dithered data. |
 | `--drizzle-drop-shrink` | `0.9` mono, `1.0` Bayer | Each drop's side as a fraction of a source pixel. Smaller drops keep more detail and need more dithered frames to fill the grid. |
 | `--workers`, `--pipeline-memory-mib` | derived, `4096` | Frames read and prepared at once, and the memory for them; the memory also bounds the bands of rows of every frame `--reintegrate` reads back at once. |
 | `--no-gpu`, `--cpu-pass` | off, none | Keep every pass on the CPU and never open the GPU, or keep only the passes named (`defects`, `debayer`, `detection`, `resampling`, `accumulator`, `integration`, comma-separated); otherwise stacking's heavy passes run on the GPU when there is one. `seiza color` accepts the same GPU flags. |
@@ -916,25 +915,26 @@ seiza color comet --comet comet.fits --stars stars.fits --output picture.fits
 ```
 
 StarXTerminator (`rc-astro` on `PATH`, or the path in `SEIZA_RC_ASTRO`)
-removes what is left of the stars from the comet stack and takes the stars out
-of the star stack. The picture is the starless comet plus those stars, still
-linear, for `seiza color-calibrate`, which measures its stars against Gaia and
-so sets the colour of comet and stars alike, and for `seiza stretch`. The
-stars lie where the reference frame has them
-and so does the comet, so it shows the sky at that frame's time.
+removes residual stars from the comet stack and extracts the stars from
+the star stack. The result is the starless comet plus those stars, still
+linear, ready for `seiza color-calibrate` (which measures the stars against
+Gaia to set the color of comet and stars alike) and `seiza stretch`. Both the
+stars and the comet sit at their reference-frame positions, showing the sky at
+that frame's time.
 
-Two places get special care. Within `--head-radius` pixels of the nucleus the
-comet stack's own pixels are kept, since a star removal tool takes parts of a
-coma for stars. Within `--path-radius` of the comet's path across the star
-stack the stars are left out, since what the tool finds there is pieces of the
-smeared comet. They default to 4% and 3% of the longer side. The nucleus and
-the path come from the comet stack's cards; `--nucleus` and `--path` give
-them for a stack without, and `--path-from` adds other comet stacks' paths.
+Two regions receive special handling. Within `--head-radius` pixels of the
+nucleus, the comet stack's original pixels are kept because star removal can
+mistake parts of a coma for stars. Within `--path-radius` of the comet's path
+across the star stack, extracted stars are omitted because star removal can
+pick up pieces of the smeared comet. They default to 4% and 3% of the longer
+side. The nucleus and path come from the comet stack's header cards; `--nucleus`
+and `--path` supply them when headers are missing, and `--path-from` adds paths
+from other comet stacks.
 
-`--save-comet-starless` and `--save-star-layer` keep the two images
-StarXTerminator made, and `--comet-starless` and `--star-layer` take them
-back, or the output of another tool, so a second run needs no licence. The
-star layer is the star stack less its starless image.
+`--save-comet-starless` and `--save-star-layer` save the two images
+StarXTerminator created, and `--comet-starless` and `--star-layer` reuse them
+(or outputs from another tool), so a second run needs no license. The star
+layer is the star stack minus its starless image.
 
 ### Expanding beyond the reference frame
 
@@ -983,10 +983,9 @@ expanded. The default overlap threshold is 5%; change it with
 IC 1318 mosaic (6248x4176, 450 mm) planned that way, they overlapped by 0.088
 to 0.094, so a 10% threshold kept only the anchor's panel, while 5% joined all
 four at a median 0.1 px RMS. The threshold does not guard against chance
-matches; the star-pairing, scale and residual checks above do. When lights do
-not join, a note on stderr and in the report's
-`configuration.expansion_planning_notes` says how many, and how close those
-that matched a panel came to the threshold. Expansion bounds each search by
+matches; the star-pairing, scale and residual checks above do. When lights do not join, a note on stderr and in the report's
+`configuration.expansion_planning_notes` reports how many failed to join and
+how close matched frames came to the overlap threshold. Expansion bounds each search by
 the panels it matches; `--max-registration-drift` and `--max-registration-drift-fraction` are
 intended for ordinary fixed-reference stacks.
 
@@ -1502,11 +1501,11 @@ session. See [distributed stacking](../docs/design/distributed-stacking.md).
 seiza pipeline run ngc7000-ha.json --store ~/stacks/store --output ngc7000-ha.fits
 ```
 
-The plan names the reference, the sessions and how to stack them; each
-`calibration` takes the session fields of the calibration-session planner
+The plan specifies the reference, the sessions, and the stacking options; each
+`calibration` accepts the session fields of the calibration-session planner
 (`bias`, `dark`, `flat`, `dark_exposure_seconds`, `pedestal`,
-`normalized_full_scale`, `tolerances`), and `stack` the stacking options.
-`reintegration` reruns each session with leave-one-out rejection:
+`normalized_full_scale`, `tolerances`), and `stack` accepts the stacking
+options. `reintegration` reruns each session with leave-one-out rejection:
 
 ```json
 {"reference": {"image": "night1/L_001.fits", "light": "night1/L_001.fits",
@@ -1613,9 +1612,9 @@ seiza download-data prebuilt --output data --file objects.bin --file transients.
 # for deep blind solving.
 seiza download-data prebuilt --output data \
   --file stars-deep-gaia20.bin --file blind-gaia16.idx
-# The optional Gaia photometry catalog for colour calibration is explicit too.
+# The optional Gaia photometry catalog for color calibration is explicit too.
 seiza download-data prebuilt --output data --file stars-gaia-photometry.bin
-# So is the Gaia XP spectra catalog for spectral colour calibration.
+# So is the Gaia XP spectra catalog for spectral color calibration.
 seiza download-data prebuilt --output data --file stars-gaia-spectra.bin
 # So are distances to deep-sky objects (or: seiza setup --object-distances).
 seiza download-data prebuilt --output data --file object-distances.bin
@@ -1703,9 +1702,8 @@ Reffert 2024 (clusters, Gaia DR3), Cosmicflows-4 (galaxies), Chornay & Walton
 2015 (HII regions), Ranasinghe & Leahy 2023 (supernova remnants), Zucker et
 al. 2020 (named molecular clouds), the parallax of the star lighting a van den
 Bergh nebula, Harris 1997 (globular clusters), SIMBAD's distance
-measurements, Stanghellini & Haywood 2010 (planetary nebulae), Hilton &
-Lahulla 1995 (Lynds clouds), the WISE HII region catalogue (kinematic), and
-last the redshift of a galaxy (H0 = 75 km/s/Mpc, as Cosmicflows-4 uses).
+measurements, Stanghellini & Haywood 2010 (planetary nebulae), Hilton & Lahulla 1995 (Lynds clouds), the WISE HII region catalog (kinematic),
+and last the redshift of a galaxy (H0 = 75 km/s/Mpc, as Cosmicflows-4 uses).
 
 The optional curation directory is a pinned local checkout; the builder never
 fetches it. Its `curation.json` records repository, commit, and schema version.
@@ -1802,9 +1800,10 @@ with the black point `--black-point-sigma` robust sigmas below the median
 pixels, default 256) splits large structure from detail;
 `--contrast-recovery` (0 to 1) keeps detail on bright structure,
 `--dynamic-range-compression` (0 to 1) shrinks star cores, and
-`--saturation-amount` and `--saturation-boost` (both 0 to 1) lift colour,
-scaled by each pixel's value unless `--no-lightness-mask` is given. It carries
-colour by luminance, so it takes `linked` or `luminance-preserving`. Other
+`--saturation-amount` and `--saturation-boost` (both 0 to 1) boost color,
+scaled by each pixel's value unless `--no-lightness-mask` is given. Because it
+carries color through luminance, it accepts `linked` or
+`luminance-preserving`. Other
 model subcommands are `identity`, `linear`, explicit `mtf`, and `ht`. `mtf`
 shifts samples by its clipping points as N.I.N.A. does, so `--shadows 0.2
 --highlights 0.8` gives the same output as 0 and 1; `ht` clips to them and
@@ -1820,10 +1819,7 @@ Stretching is never applied to linear stack output unless this command or a
 library caller explicitly requests it. See the
 [stretching design](../docs/design/stretching.md).
 
-## License
-
-Apache-2.0
-
+### Clipping masks and emission blending
 
 Producer clipping maps can replace an unknown physical ceiling:
 
@@ -1890,8 +1886,8 @@ identities, calibrated NB/reference response arrays, line order, revision and
 common unit. Use one output per residual. The solver accounts for broadband
 line leakage and coupled responses, retaining signed flux and declared BUNIT.
 The report includes complete provenance and optional propagated residual
-covariance. Unknown covariance is not a zero-error claim. Response/fit
-uncertainty and unmodelled lines remain outside that covariance.
+covariance. Unknown covariance is not a zero-error claim. Response and fit uncertainty and
+unmodeled lines remain outside that covariance.
 
 Matching also requires `target_fwhm <= aperture_radius` and
 `annulus_inner >= 1.5 * target_fwhm`. The default 8/12/20 photometry therefore
@@ -2054,3 +2050,7 @@ correlations; it must not be interpreted as independent raw detector samples.
 Both HTML renderers select filter/layout/component explicitly. Schema 1/2
 reports remain renderable; new reports use schema/algorithm version 3.
 Stacking and stretching numerical output versions do not change.
+
+## License
+
+Apache-2.0
