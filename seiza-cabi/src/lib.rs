@@ -2,6 +2,7 @@ mod analysis;
 mod continuum;
 mod emission;
 mod field_deconvolution;
+mod fusion;
 mod osc;
 mod photometry;
 

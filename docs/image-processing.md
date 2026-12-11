@@ -81,6 +81,31 @@ See the [CLI stacking guide](../seiza-cli/README.md#image-stacking),
 [Python stacking API](../seiza-py/README.md#image-stacking),
 [stacking design](design/image-stacking.md), and [GPU controls](#gpu-controls).
 
+### Fusing masters from different telescopes
+
+`seiza_stacking::fuse` makes masters of one target from different
+telescopes and cameras, on one grid, into one image as sharp as the
+sharpest and as deep as all of them. Each input counts at each spatial
+frequency in proportion to the signal its PSF passes there over its noise
+there. `FusionInput::prepare` puts a master on the grid together with the
+noise spectrum measured in its own pixels; a reprojected image's spectrum
+cannot be measured directly. Each input's PSF, the shift left between the
+inputs and their levels are measured from the stars and sky they share.
+Where an input has no data, outside its footprint or in a saturated core,
+what it would have recorded is predicted from the others.
+
+The default, `target_psf`, gives the sky through a Gaussian 1.25 times the
+sharpest input's width. It falls back to the weighted mean around the
+brightest 2% of stars, where a stacked PSF is least true. `weighted` is a
+mean weighted by point-source signal to noise. It never rings, but it is
+softer. In a comparison of fusion methods on narrowband masters of one
+field, the default kept the sharpest master's fine detail and was as deep
+at large scales as all of them together; the weighted mean was nearly as
+deep and kept about half of that detail. Only one field was tried, so
+undersampled inputs, PSFs that vary across the field and colour data are
+untested. The [Python guide](../seiza-py/README.md#fusing-masters-from-different-telescopes)
+has an example.
+
 ## Light deconvolution (experimental)
 
 Apply deconvolution to a calibrated linear stack after background correction

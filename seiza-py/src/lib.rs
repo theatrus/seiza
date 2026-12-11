@@ -16,6 +16,7 @@ mod emission;
 mod field_deconvolution;
 mod field_objects;
 mod flat_response;
+mod fusion;
 mod imgproc;
 mod jpeg;
 mod library;
@@ -1622,6 +1623,7 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     field_objects::register(m)?;
     imgproc::register(m)?;
     stacking::register(m)?;
+    fusion::register(m)?;
     pipeline::register(m)?;
     stars::register(m)?;
     psf_field::register(m)?;

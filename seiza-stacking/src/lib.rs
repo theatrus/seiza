@@ -63,6 +63,7 @@ mod exchange;
 mod expand;
 mod external;
 mod fits;
+mod fusion;
 mod image;
 mod lens;
 pub use lens::ExpandedLens;
@@ -137,6 +138,11 @@ pub use fits::{
     rescaled_reference_headers, write_drizzle_fits_f32, write_fits_f32,
     write_linear_image_fits_f32, write_master_fits_f32, write_processed_image_fits_f32,
     write_stack_export_fits_f32,
+};
+pub use fusion::{
+    Fusion, FusionError, FusionInput, FusionInputReport, FusionMethod, FusionOptions,
+    FusionPrepareOptions, FusionPsf, FusionReport, FusionWarning, FusionWarningKind, NoiseSpectrum,
+    fuse,
 };
 pub use gpu_options::GpuOptions;
 pub use image::{BayerLayout, Demosaic, LinearImage};

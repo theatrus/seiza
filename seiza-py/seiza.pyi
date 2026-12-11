@@ -2543,6 +2543,118 @@ def match_linear(
     bin: int | None = None,
     clip_sigma: float = 3.0,
 ) -> list[ChannelMatch]: ...
+class FusionInput:
+    """A master on the common grid, ready to fuse."""
+    def __init__(
+        self,
+        image: npt.NDArray[np.float32],
+        *,
+        noise: npt.NDArray[np.float32] | None = None,
+        noise_sigma: Sequence[float] | None = None,
+        clipped: npt.NDArray[np.bool_] | None = None,
+        native_scale: float = 1.0,
+        psf_fwhm: float | None = None,
+        psf_stamp: npt.NDArray[np.float32] | None = None,
+    ) -> None: ...
+    @staticmethod
+    def prepare(
+        image: npt.NDArray[np.float32],
+        from_wcs: Wcs,
+        to_wcs: Wcs,
+        width: int,
+        height: int,
+        *,
+        interpolation: Literal["bilinear", "lanczos3"] = "lanczos3",
+        saturation: float | None = None,
+        seed: int = 0,
+        psf_fwhm: float | None = None,
+        psf_stamp: npt.NDArray[np.float32] | None = None,
+    ) -> FusionInput: ...
+    @property
+    def image(self) -> npt.NDArray[np.float32]: ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+    @property
+    def channels(self) -> int: ...
+    @property
+    def native_scale(self) -> float: ...
+    @property
+    def clipped_pixels(self) -> int: ...
+    @property
+    def noise_variance(self) -> list[float]: ...
+    @property
+    def psf_fwhm(self) -> list[float] | None: ...
+
+class FusionWarning:
+    """Something to know about a fusion."""
+    @property
+    def kind(self) -> Literal["undersampled", "misregistered", "few_stars", "no_guard_stars"]: ...
+    @property
+    def input(self) -> int | None: ...
+    @property
+    def value(self) -> float: ...
+    @property
+    def message(self) -> str: ...
+
+class FusionInputReport:
+    """What ``fuse`` made of one input."""
+    @property
+    def gain(self) -> list[float]: ...
+    @property
+    def offset(self) -> list[float]: ...
+    @property
+    def fwhm(self) -> list[float]: ...
+    @property
+    def shift_x(self) -> float: ...
+    @property
+    def shift_y(self) -> float: ...
+    @property
+    def alignment_scatter(self) -> float | None: ...
+    @property
+    def weight(self) -> list[float]: ...
+    @property
+    def clipped(self) -> float: ...
+    @property
+    def filled(self) -> float: ...
+
+class FusionReport:
+    """How ``fuse`` made its image."""
+    @property
+    def method(self) -> Literal["target_psf", "weighted"]: ...
+    @property
+    def target_fwhm(self) -> list[float]: ...
+    @property
+    def stars(self) -> int: ...
+    @property
+    def guarded_stars(self) -> int: ...
+    @property
+    def guarded_area(self) -> float: ...
+    @property
+    def inputs(self) -> list[FusionInputReport]: ...
+    @property
+    def warnings(self) -> list[FusionWarning]: ...
+
+class Fusion:
+    """A fused image and its report."""
+    @property
+    def image(self) -> npt.NDArray[np.float32]: ...
+    @property
+    def report(self) -> FusionReport: ...
+
+def fuse(
+    inputs: Sequence[FusionInput],
+    *,
+    method: Literal["target_psf", "weighted"] = "target_psf",
+    target_fwhm_factor: float = 1.25,
+    regularization: float = 0.001,
+    guard: float = 0.02,
+    align: bool = True,
+    match_levels: bool = True,
+    reference: int = 0,
+    edge_taper: float = 32.0,
+) -> Fusion: ...
 def reproject(
     image: npt.NDArray[np.float32],
     from_wcs: Wcs,

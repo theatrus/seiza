@@ -1764,6 +1764,40 @@ images (an empty border), and clips blocks more than `clip_sigma` (default 3)
 from the line. It raises `StackError` when a channel has too few blocks left,
 or too little signal in common to measure a gain.
 
+### Fusing masters from different telescopes
+
+`seiza.fuse` makes masters of one target, taken with different telescopes
+and cameras, into one image as sharp as the sharpest of them and as deep as
+all of them. It weighs every input at every spatial frequency by its signal
+(from its PSF) over its noise (from its measured noise spectrum).
+`FusionInput.prepare` puts a master on the common grid with the noise
+spectrum and clipped cores fusion needs; PSFs, residual shifts and levels
+are measured from the stars and sky the inputs share.
+
+```python
+# A north-up grid at the sharpest master's scale, covering all of them.
+grid = seiza.Wcs.from_center_scale_rotation((ra, dec), ((width - 1) / 2, (height - 1) / 2), 0.8, 0.0, False)
+inputs = [
+    seiza.FusionInput.prepare(image, wcs, grid, width, height)
+    for image, wcs in [(sharp, sharp_wcs), (medium, medium_wcs), (wide, wide_wcs)]
+]
+fusion = seiza.fuse(inputs)                     # method="target_psf"
+print(fusion.report.target_fwhm, [w.message for w in fusion.report.warnings])
+for report in fusion.report.inputs:
+    print(report.fwhm, report.shift_x, report.shift_y, report.weight, report.filled)
+```
+
+`method="target_psf"` (the default) gives the least-squares sky through a
+Gaussian `target_fwhm_factor` (1.25) times the sharpest input's width, and
+falls back to the weighted mean around the brightest `guard` share (2%) of
+stars, where a stacked PSF is least true. `method="weighted"` is a mean
+weighted by point-source signal to noise, `1 / (σ² FWHM²)`: it never rings
+but is softer. Outside an input's footprint and in its clipped cores, what
+it would have recorded is predicted from the others, so the result changes
+smoothly across the narrow inputs' edges. Inputs already on the grid can be
+built directly: `seiza.FusionInput(image, noise_sigma=[σ], native_scale=4.0)`
+or with `noise=` an image of their noise alone.
+
 ### Parameterized display stretching
 
 `seiza.stretch` applies the shared `seiza-stretch` model to mono `(H, W)` or

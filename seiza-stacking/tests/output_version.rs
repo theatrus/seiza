@@ -6004,3 +6004,206 @@ fn detector_sky_on_an_integrated_reference_keeps_its_output() {
         &[4.0183405e2, 4.0405328e2, 4.0476782e2],
     );
 }
+
+/// Multi-resolution fusion: a sharp, noisy master seeing only part of the
+/// field and with a saturated star; a middling master on other levels; and
+/// a broad, deep master at twice the grid's pixel size, put on the grid by
+/// `FusionInput::prepare`. PSFs, shifts and levels are measured; both
+/// methods are summarised, the target-PSF one with its bright-star guard.
+#[test]
+fn multiresolution_fusion_keeps_its_output() {
+    use seiza_stacking::{
+        FusionInput, FusionMethod, FusionOptions, FusionPrepareOptions, NoiseSpectrum, fuse,
+    };
+    const W: usize = 416;
+    const H: usize = 352;
+    // Stars on a grid wide enough that none crowds another, and a nebula.
+    let mut stars = Vec::new();
+    for row in 0..7 {
+        for column in 0..9 {
+            let i = row * 9 + column;
+            let x = 30.0 + 44.5 * column as f64 + 0.31 * (i % 3) as f64;
+            let y = 30.0 + 48.5 * row as f64 + 0.17 * (i % 5) as f64;
+            stars.push((x, y, 2.0e3 * 100.0_f64.powf(((i * 13) % 63) as f64 / 62.0)));
+        }
+    }
+    // The scene through a Gaussian of `fwhm` grid pixels, sampled on
+    // pixels `scale` grid pixels wide, `w` by `h` of them.
+    let render = |fwhm: f64, scale: f64, w: usize, h: usize| -> Vec<f32> {
+        let s2 = (fwhm / 2.354_820_045).powi(2);
+        let mut out = vec![0.0_f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (gx, gy) = (
+                    (x as f64 + 0.5) * scale - 0.5,
+                    (y as f64 + 0.5) * scale - 0.5,
+                );
+                let mut value = 100.0
+                    + 60.0
+                        * (-((gx - 220.0).powi(2) + (gy - 170.0).powi(2))
+                            / (2.0 * (50.0 * 50.0 + s2)))
+                            .exp();
+                for &(sx, sy, flux) in &stars {
+                    let r2 = (gx - sx).powi(2) + (gy - sy).powi(2);
+                    if r2 < 900.0 {
+                        value += flux * scale * scale / (2.0 * std::f64::consts::PI * s2)
+                            * (-r2 / (2.0 * s2)).exp();
+                    }
+                }
+                out[y * w + x] = value as f32;
+            }
+        }
+        out
+    };
+    let noisy = |mut data: Vec<f32>, w: usize, h: usize, sigma: f64, seed: u64| {
+        let noise = NoiseSpectrum::white(&[sigma])
+            .unwrap()
+            .realize(w, h, seed)
+            .unwrap();
+        for (v, n) in data.iter_mut().zip(&noise.data) {
+            *v += n;
+        }
+        LinearImage::new(w, h, 1, data).unwrap()
+    };
+
+    // Sharp: only the left three quarters, one star saturated.
+    let mut sharp = noisy(render(2.6, 1.0, W, H), W, H, 3.0, 1);
+    let level = 2500.0_f32;
+    let mut clipped = vec![false; W * H];
+    for (i, value) in sharp.data.iter_mut().enumerate() {
+        if i % W >= 3 * W / 4 {
+            *value = f32::NAN;
+        } else if *value >= level {
+            *value = level;
+            clipped[i] = true;
+        }
+    }
+    let mut sharp = FusionInput::new(sharp, NoiseSpectrum::white(&[3.0]).unwrap());
+    sharp.clipped = clipped;
+    // Middling, on other levels.
+    let mut middle = noisy(render(4.2, 1.0, W, H), W, H, 1.5, 2);
+    for value in &mut middle.data {
+        *value = 0.5 * *value + 10.0;
+    }
+    let middle = FusionInput::new(middle, NoiseSpectrum::white(&[0.75]).unwrap());
+    // Broad and deep, at 2 grid pixels a pixel.
+    let (nw, nh) = (W / 2, H / 2);
+    let native = noisy(render(6.5, 2.0, nw, nh), nw, nh, 2.0, 3);
+    let centre = |w: usize, h: usize| ((w as f64 - 1.0) / 2.0, (h as f64 - 1.0) / 2.0);
+    let from =
+        seiza::Wcs::from_center_scale_rotation((150.0, 30.0), centre(nw, nh), 2.0, 0.0, false);
+    let to = seiza::Wcs::from_center_scale_rotation((150.0, 30.0), centre(W, H), 1.0, 0.0, false);
+    let broad = FusionInput::prepare(
+        &native,
+        &from,
+        &to,
+        W,
+        H,
+        &FusionPrepareOptions {
+            seed: 7,
+            ..FusionPrepareOptions::default()
+        },
+    )
+    .unwrap();
+    let inputs = [sharp, middle, broad];
+
+    let target = fuse(&inputs, &FusionOptions::default()).unwrap();
+    let mut actual = summary(&target.image);
+    actual.extend(target.report.target_fwhm.iter().copied());
+    actual.push(target.report.guarded_stars as f64);
+    for input in &target.report.inputs {
+        actual.extend([
+            input.gain[0],
+            input.offset[0],
+            input.fwhm[0],
+            input.weight[0],
+            input.filled,
+        ]);
+    }
+    let weighted = fuse(
+        &inputs,
+        &FusionOptions {
+            method: FusionMethod::Weighted,
+            ..FusionOptions::default()
+        },
+    )
+    .unwrap();
+    actual.extend(summary(&weighted.image));
+    check("MULTIRESOLUTION_FUSION", &actual, MULTIRESOLUTION_FUSION);
+}
+
+const MULTIRESOLUTION_FUSION: &[f64] = &[
+    1.2888877e2,
+    2.9793400e2,
+    1.0329669e4,
+    9.8006889e1,
+    9.7446678e1,
+    7.9265602e1,
+    9.8923141e1,
+    9.3563042e1,
+    9.3985367e1,
+    1.0064337e2,
+    1.0954905e2,
+    1.0559140e2,
+    9.6616196e1,
+    9.4415436e1,
+    1.4144327e2,
+    1.2176407e3,
+    5.4863731e1,
+    9.8714897e1,
+    9.7511597e1,
+    9.3000282e1,
+    1.1331583e2,
+    1.0093018e2,
+    1.0202332e2,
+    9.9728821e1,
+    9.6351501e1,
+    1.0035289e2,
+    9.9096092e1,
+    8.6725502e1,
+    3.2700493e0,
+    1.0000000e1,
+    1.0000000e0,
+    0.0000000e0,
+    2.6160395e0,
+    3.5472566e-1,
+    7.7977491e-1,
+    1.9992238e0,
+    -1.9946997e1,
+    4.1770038e0,
+    5.5699152e-1,
+    0.0000000e0,
+    9.9702755e-1,
+    2.5520658e-1,
+    6.5309666e0,
+    8.8282816e-2,
+    8.2167832e-2,
+    1.3053008e2,
+    2.8333987e2,
+    1.0329669e4,
+    9.8666496e1,
+    9.9587158e1,
+    1.0086265e2,
+    1.0018786e2,
+    1.0017238e2,
+    9.8624481e1,
+    1.0199704e2,
+    1.1939376e2,
+    1.0484790e2,
+    1.0019828e2,
+    9.9370193e1,
+    1.4144327e2,
+    9.7571899e2,
+    1.3934311e2,
+    1.0035428e2,
+    9.8343224e1,
+    1.0075720e2,
+    1.1256436e2,
+    1.0344049e2,
+    1.0202332e2,
+    1.0120866e2,
+    1.0330083e2,
+    1.0035289e2,
+    1.0148045e2,
+    9.9928970e1,
+];
