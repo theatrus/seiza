@@ -36,7 +36,7 @@ use crate::picture::{
 use bytemuck::{Pod, Zeroable};
 use seiza_stretch::LayeredMaps;
 use seiza_stretch::{ColorStrategy, ResolvedCurve};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The most layers one draw combines.
 pub const MAX_LAYERS: usize = 24;
@@ -456,10 +456,12 @@ impl Mapped<'_> {
         }
     }
 
-    fn constants(&self, map_layer: usize, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
+    /// The stage's constants, but for the layer of the maps texture its
+    /// maps are in ([`MAP_LAYER`]), which each draw sets.
+    fn constants(&self, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
         match self {
-            Mapped::Layered(stage) => layered_constants(stage, map_layer, inputs),
-            Mapped::Core(stage) => core_constants(stage, map_layer),
+            Mapped::Layered(stage) => layered_constants(stage, inputs),
+            Mapped::Core(stage) => core_constants(stage),
             Mapped::LuminanceCurve(stage) => luminance_curve_constants(stage, inputs),
         }
     }
@@ -503,7 +505,7 @@ fn layered_stage(read: &InputRead) -> Option<Mapped<'_>> {
 /// background median and noise, the compression's threshold, amount and
 /// knee, its map, and the flag that has the shader compress alone, leaving
 /// the stretch to the row after it.
-fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; LAYERED_CONSTANTS] {
+fn core_constants(stage: &crate::picture::CoreStage) -> [f32; LAYERED_CONSTANTS] {
     let core = &stage.core;
     let maps = &stage.maps;
     let mut constants = [0.0_f32; LAYERED_CONSTANTS];
@@ -515,7 +517,6 @@ fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; 
     constants[10] = seiza_stretch::CORE_FLOOR as f32;
     constants[11] = seiza_stretch::CORE_KNEE_WIDTH as f32;
     constants[19] = 1.0;
-    constants[20] = map_layer as f32;
     constants[22] = maps.width as f32;
     constants[23] = maps.height as f32;
     // No guides: the sample is compressed by its own value.
@@ -551,11 +552,7 @@ fn luminance_curve_constants(
 
 /// A layered stage's constants as the shader reads them; see `LayeredStep`
 /// in `globals.wgsl`.
-fn layered_constants(
-    stage: &LayeredStage,
-    map_layer: usize,
-    inputs: &[GpuInput],
-) -> [f32; LAYERED_CONSTANTS] {
+fn layered_constants(stage: &LayeredStage, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
     let layered = &stage.layered;
     let curve = layered.curve;
     let maps = &stage.maps;
@@ -583,7 +580,6 @@ fn layered_constants(
         constants[18] = tail.relax as f32;
     }
     constants[19] = stage.peak();
-    constants[20] = map_layer as f32;
     constants[21] = if maps.large.is_empty() { 0.0 } else { 1.0 };
     constants[22] = maps.width as f32;
     constants[23] = maps.height as f32;
@@ -621,6 +617,75 @@ fn layered_constants(
 /// The constants of one layered stretch, as `LayeredStep` in
 /// `globals.wgsl` holds them: ten vectors of four.
 const LAYERED_CONSTANTS: usize = 40;
+
+/// Where a layered stretch's constants hold the layer of the maps texture
+/// its maps are in.
+const MAP_LAYER: usize = 20;
+
+/// What one layer of the maps texture holds.
+struct MapSlot {
+    /// The maps copied into the layer. Held weakly, so maps no picture
+    /// reads any more are freed. While this is held their address is not
+    /// used again, so maps at the same address are the same maps.
+    maps: Weak<LayeredMaps>,
+    /// The number of the last placing that wanted the maps.
+    used: u64,
+}
+
+/// Finds a layer of the maps texture for each of the `wanted` maps, at most
+/// [`MAX_LAYERED`] of them, and records it in `slots`. `now` is a number
+/// higher than at any placing before. Returns the layer of each, and the
+/// places in `wanted` of the maps that are not in their layer yet and have
+/// to be copied there. Maps with no pixels are in no layer and get 0.
+fn place_maps(
+    slots: &mut Vec<MapSlot>,
+    wanted: &[&Arc<LayeredMaps>],
+    now: u64,
+) -> (Vec<usize>, Vec<usize>) {
+    let find = |slots: &[MapSlot], maps: &Arc<LayeredMaps>| {
+        slots
+            .iter()
+            .position(|slot| std::ptr::eq(slot.maps.as_ptr(), Arc::as_ptr(maps)))
+    };
+    // The layers in use are marked first, so none of them is replaced.
+    for maps in wanted {
+        if let Some(at) = find(slots, maps) {
+            slots[at].used = now;
+        }
+    }
+    let mut new = Vec::new();
+    let layers = wanted
+        .iter()
+        .enumerate()
+        .map(|(place, maps)| {
+            if maps.width == 0 || maps.height == 0 {
+                return 0;
+            }
+            if let Some(at) = find(slots, maps) {
+                return at;
+            }
+            let slot = MapSlot {
+                maps: Arc::downgrade(maps),
+                used: now,
+            };
+            new.push(place);
+            if let Some(gone) = slots.iter().position(|slot| slot.maps.strong_count() == 0) {
+                slots[gone] = slot;
+                return gone;
+            }
+            if slots.len() < MAX_LAYERED {
+                slots.push(slot);
+                return slots.len() - 1;
+            }
+            let oldest = (0..slots.len())
+                .min_by_key(|at| slots[*at].used)
+                .unwrap_or(0);
+            slots[oldest] = slot;
+            oldest
+        })
+        .collect();
+    (layers, new)
+}
 
 /// A texture of `width` by `height` texels with a layer for each layered
 /// stretch's maps.
@@ -1064,7 +1129,7 @@ impl GpuScene {
                 return None;
             }
             let place = scene.layered.len();
-            let mut constants = stage.constants(place, inputs);
+            let mut constants = stage.constants(inputs);
             // A curve of a luminance is read from a row of its own, over
             // the range the luminance input covers; without that input,
             // over what the stages before give the sample.
@@ -2057,6 +2122,11 @@ pub struct GpuCompositor {
     /// The layered stretches' maps, a layer each: the core compression's
     /// base in red and the large-scale layer in green.
     layered_maps: wgpu::Texture,
+    /// What each layer of `layered_maps` holds.
+    map_slots: Vec<MapSlot>,
+    /// How many times maps have been placed, so the layers used longest
+    /// ago are replaced first.
+    map_draws: u64,
     tile_layout: wgpu::BindGroupLayout,
     masks_layout: wgpu::BindGroupLayout,
     finish_layout: wgpu::BindGroupLayout,
@@ -2558,6 +2628,8 @@ impl GpuCompositor {
             stretch_view,
             stretch_table,
             layered_maps,
+            map_slots: Vec::new(),
+            map_draws: 0,
             tile_layout,
             masks_layout,
             finish_layout,
@@ -2944,7 +3016,8 @@ impl GpuCompositor {
         let single = batches.len() == 1;
         for (at, batch) in batches.iter().enumerate() {
             let last = at + 1 == batches.len();
-            self.write_globals(batch, targets, view, (rect, area), overlay_strength);
+            let maps = self.place_layered_maps(batch);
+            self.write_globals(batch, targets, view, (rect, area), overlay_strength, &maps);
             // One batch's tables stay for the next draw of the same version;
             // batches replace each other's.
             let kept = if single { version } else { None };
@@ -3014,6 +3087,7 @@ impl GpuCompositor {
         view: GpuView,
         (rect, area): ([u32; 4], [u32; 4]),
         overlay_strength: f32,
+        maps: &[usize],
     ) {
         let window = |radius: usize| drawn_window(radius, view.zoom);
         let (width, height) = (f64::from(rect[2]), f64::from(rect[3]));
@@ -3079,8 +3153,11 @@ impl GpuCompositor {
             slot[0] = first as f32;
             slot[1] = second as f32;
         }
-        for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
+        for ((slot, (constants, _)), layer) in
+            globals.layered.iter_mut().zip(&scene.layered).zip(maps)
+        {
             *slot = *constants;
+            slot[MAP_LAYER] = *layer as f32;
         }
         for (slot, layer) in globals.layers.iter_mut().zip(&scene.layers) {
             *slot = *layer;
@@ -3133,9 +3210,12 @@ impl GpuCompositor {
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
 
-    /// The layered stretches' maps, into a layer each of the maps texture,
-    /// which grows to the largest. A layer's unused texels are never read.
-    fn upload_layered_maps(&mut self, scene: &GpuScene) {
+    /// Makes sure every layered stretch's maps of `scene` are in a layer of
+    /// the maps texture, and returns the layer of each stretch's maps. Maps
+    /// an earlier draw put there stay: a large picture's are tens of
+    /// megabytes, so they go up once and not for every draw. The texture
+    /// grows to the largest maps. A layer's unused texels are never read.
+    fn place_layered_maps(&mut self, scene: &GpuScene) -> Vec<usize> {
         let width = scene
             .layered
             .iter()
@@ -3154,6 +3234,7 @@ impl GpuCompositor {
         if size.width < width || size.height < height {
             self.layered_maps =
                 layered_maps_texture(&self.device, width.max(size.width), height.max(size.height));
+            self.map_slots.clear();
             self.common = common_group(
                 &self.device,
                 &self.common_layout,
@@ -3163,10 +3244,11 @@ impl GpuCompositor {
                 &self.layered_maps,
             );
         }
-        for (layer, (_, maps)) in scene.layered.iter().enumerate() {
-            if maps.width == 0 || maps.height == 0 {
-                continue;
-            }
+        self.map_draws += 1;
+        let wanted: Vec<&Arc<LayeredMaps>> = scene.layered.iter().map(|(_, maps)| maps).collect();
+        let (places, new) = place_maps(&mut self.map_slots, &wanted, self.map_draws);
+        for at in new {
+            let maps = wanted[at];
             let pixels = maps.width * maps.height;
             let texels: Vec<[f32; 2]> = (0..pixels)
                 .map(|at| {
@@ -3183,7 +3265,7 @@ impl GpuCompositor {
                     origin: wgpu::Origin3d {
                         x: 0,
                         y: 0,
-                        z: layer as u32,
+                        z: places[at] as u32,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -3200,10 +3282,10 @@ impl GpuCompositor {
                 },
             );
         }
+        places
     }
 
     fn upload_tables(&mut self, scene: &GpuScene) {
-        self.upload_layered_maps(scene);
         let mut bits = vec![0u16; STRETCH_TABLE_WIDTH * STRETCH_TABLE_ROWS];
         let finish_rows = scene
             .finish_rows
@@ -3926,7 +4008,61 @@ fn within(rect: [u32; 4], size: (u32, u32)) -> [u32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{FINISH_SHADER, LAYERS_SHADER, shader_source};
+    use super::{FINISH_SHADER, LAYERS_SHADER, MAX_LAYERED, place_maps, shader_source};
+    use seiza_stretch::LayeredMaps;
+    use std::sync::Arc;
+
+    fn maps() -> Arc<LayeredMaps> {
+        Arc::new(LayeredMaps {
+            width: 1,
+            height: 1,
+            core: vec![0.5],
+            ..LayeredMaps::default()
+        })
+    }
+
+    /// Maps are copied to the GPU once, however many draws read them, and
+    /// two scenes drawn in turn do not displace each other's.
+    #[test]
+    fn maps_already_on_the_gpu_are_not_copied_again() {
+        let (a, b, c) = (maps(), maps(), maps());
+        let mut slots = Vec::new();
+        assert_eq!(
+            place_maps(&mut slots, &[&a, &b], 1),
+            (vec![0, 1], vec![0, 1])
+        );
+        assert_eq!(place_maps(&mut slots, &[&b, &c], 2), (vec![1, 2], vec![1]));
+        assert_eq!(place_maps(&mut slots, &[&a, &b], 3), (vec![0, 1], vec![]));
+        assert_eq!(place_maps(&mut slots, &[&b, &c], 4), (vec![1, 2], vec![]));
+        // Maps two stretches share are copied once, and maps with no
+        // pixels not at all.
+        let none = Arc::new(LayeredMaps::default());
+        let d = maps();
+        assert_eq!(
+            place_maps(&mut slots, &[&d, &none, &d], 5),
+            (vec![3, 0, 3], vec![0])
+        );
+    }
+
+    /// Maps no picture reads any more give up their layer first, then the
+    /// maps drawn longest ago. A layer the draw itself reads is kept.
+    #[test]
+    fn new_maps_take_the_layer_of_maps_out_of_use() {
+        let kept: Vec<_> = (0..MAX_LAYERED).map(|_| maps()).collect();
+        let mut slots = Vec::new();
+        place_maps(&mut slots, &kept.iter().collect::<Vec<_>>(), 1);
+        place_maps(&mut slots, &kept[2..].iter().collect::<Vec<_>>(), 2);
+        // Layers 0 and 1 were used longest ago, and the draw reads 0.
+        let new = maps();
+        assert_eq!(
+            place_maps(&mut slots, &[&new, &kept[0]], 3),
+            (vec![1, 0], vec![0])
+        );
+        let mut kept = kept;
+        drop(kept.remove(5));
+        let newer = maps();
+        assert_eq!(place_maps(&mut slots, &[&newer], 4), (vec![5], vec![0]));
+    }
 
     /// Every shader parses and validates, so a mistake in one is found by
     /// the tests rather than when a canvas starts.

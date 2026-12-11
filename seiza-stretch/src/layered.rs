@@ -389,6 +389,11 @@ impl PartialEq for LayeredMaps {
     }
 }
 
+/// Maps always equal themselves, so two `Arc`s of the same maps are equal
+/// without a look at the samples, which for a large image are tens of
+/// megabytes.
+impl Eq for LayeredMaps {}
+
 /// A layered stretch's maps at one image pixel: the core compression's base
 /// and the large-scale layer, each `None` where the stretch has no such map.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
