@@ -1003,7 +1003,9 @@ at a middle and a strong setting, and run through X24 and X30:
 
   On the 10 px stars the sharpened halos come out as cleanly as the raw
   ones. On every Ultracat stack at least one of the two brightest is left
-  in part or whole, often brighter than it came in.
+  in part or whole, often brighter than it came in. (Those four stacks are
+  the ones the test fitted without a saturation level; see "The sharpened
+  tests had no saturation level" below.)
 
 **Sharpened composites.** `cut-starless --sharpened SHARE` sharpens that
 share of the composites before they are fitted, by a sharpener drawn from
@@ -2834,6 +2836,99 @@ all leave more than that.
 X63 is X62 on such copies of its banks (15 and 13s), with the same start,
 steps and draws, so X63 beside X62 is the test: the Trunk's stars, Sh2 230's
 corner, and Coma's galaxies.
+
+#### The sharpened tests had no saturation level (2026-12-11)
+
+The fit leaves a star's saturated pixels out, so it must know the level a
+stack saturates at. The app reads it off the image's own peaks, and so do
+the banks (`starless_sky.runtime_fit`). The script that renders the
+sharpened test images did not: where sharpening lifted the brightest pixel
+past the raw stack's level, it gave the fit none, and the fit took the flat
+tops of the brightest stars for their shape. What it took out then
+fell short by up to 15,600 times the noise or overshot by up to 10,700, and
+the network was left to heal that.
+
+It has done so since the first sharpened tests (2026-11-29, "After
+sharpening" above), on the four stacks that saturate: Coma, Sh2 230 and
+both of NGC 6820. M51 and the Elephant's Trunk were not touched, and raw
+images never were. On sharpened Coma, over 18 shifts and quarter turns of
+the tiles, the light left within 12 px of each bright star, in percent of
+it:
+
+| star | level | X44 | X61 | X62 | X63 |
+|---|---|---|---|---|---|
+| (8706, 2361) | none | 0.6 to 54 | 0.1 to 0.2 | 7 to 44 | 26 to 41 |
+| | the image's | 0.1 to 0.3 | 0.1 to 0.3 | 0.1 to 0.3 | 0.1 to 0.3 |
+| (435, 2151) | none | 0 to 44 | 0 | 0 to 28 | 0 to 30 |
+| | the image's | 0.1 to 0.3 | 0.1 to 0.3 | 0.1 to 0.3 | 0.1 to 0.3 |
+
+The app itself leaves 0.2% and under 0.1% of them, with X44 and X63 alike.
+**The app never had this fault**, and the bright stars it was thought to
+leave on sharpened images it takes.
+
+So what is said above of bright stars, dark pits and bright ridges on the
+sharpened Coma, Sh2 230 and NGC 6820 stacks measures the fault as much as
+the run, and is open again: the older runs' account of stars left whole
+after sharpening, the bright cores that kept version 13's sharpened bank
+over version 16's, and X59's bright star. M51's core bitten on the
+sharpened stack is the runs' own: those numbers do not change.
+
+#### Thirty-second runs: X61, X62 and X63, on from X44 (2026-12-11)
+
+All three start from X44's weights and run 60,000 steps more at a third of
+the learning rate, on the same draws: X61 on bank 17, X62 on X44's own bank
+15, and X63 on bank 15 and 13s with their star-like galaxies made stars.
+
+| | X44 | X61 | X62 | X63 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s | 0.145 | 0.143 | 0.142 | 0.144 |
+| loss on banks 17 and 13s | 0.147 | 0.143 | 0.144 | |
+| `stars_rms` | 0.447 | 0.445 | 0.441 | 0.437 |
+| `structure_rms` | 0.320 | 0.312 | 0.290 | 0.276 |
+| `galaxies_kept` | 0.982 | 0.975 | 0.981 | 0.953 |
+| `halos_rms` | 0.878 | 0.782 | 0.766 | 0.830 |
+| Coma's galaxies that keep under 70% | 2 | 19 | 2 | 2 |
+| and under 90% | 8 | 27 | 9 | 3 |
+| all their light lost | 2.6% | 7.1% | 1.4% | 0.7% |
+| the Trunk's stars the galaxies' layer claims | 27 | 8 | 15 | 3 |
+| bright stars left about Sh2 230, of 2,808 | 8 | 5 | 3 | 2 |
+| M51's core taken, sharpened, thousand noise-pixels | 11, 18 | 40, 75 | 10, 15 | 9, 15 |
+| dark pits over 8 times the noise, raw Coma | 108 | | 87 | 74 |
+| and sharpened | 14, 20 | 5, 10 | 7, 14 | 7, 13 |
+| the comet's light kept within 60 px | 99.3% | 96.5% | 96.6% | 96.3% |
+
+`galaxies_kept` falls for X63 because bank 15 still counts the star-like
+galaxies as galaxies; on the copies it keeps 0.994 (X62 0.997). The raw
+pits are the model's own galaxies' layer taken away: the runtime's rule
+fills them.
+
+**X63 is the best run yet.** Every full image was looked at whole, the six
+stacks raw and sharpened at both settings, all five outputs, beside X44's:
+
+- **The stars the galaxies' layer used to claim come out.** The left side
+  of the Elephant's Trunk and the lower right corner of Sh2 230's stack are
+  clean, and so is M51's left edge. Of the stars in the table above, only
+  (5741, 4285), in its small round nebula, stays, as it should.
+- **Galaxies are kept better too**, though it was taught to give some away:
+  of Coma's 312 three lose over a tenth of their light. Two of them (PGC
+  44803 and 83722) are low in every run.
+- **Sharpened images** are as clean as X44's or cleaner: M51's right-edge
+  star goes at the first setting, and so does most of a smudge NGC 6820's
+  red stack keeps. At the stronger setting M51's right-edge star and a pair
+  of small dots on the Trunk are left by both runs, and X44 leaves two more
+  stars by M51 and a bright dot on the Trunk.
+- **The comet's nucleus** is the one thing X44 does better.
+
+**X61 and X62 are not better than X44.** X61, on bank 17, takes 19 of Coma's
+galaxies and bites M51's core, as X59 did on that bank (and X60 did without
+it): bank 17 is dropped.
+X62 shows that the longer training alone brings a part of X63's gain.
+
+Still there in all of them: the galaxies' layer claims bright nebula (the
+Trunk's rim, Sh2 230's knots), so on nebulas galaxies should be kept; and
+with Coma's galaxies moved out, its middle keeps faint dots.
+
+X64 runs X63's banks for 60,000 steps more.
 
 ## Runtime
 
