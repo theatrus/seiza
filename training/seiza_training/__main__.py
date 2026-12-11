@@ -260,6 +260,9 @@ def main(argv: list[str] | None = None) -> int:
     trains.add_argument("--marks", action="store_true", help="also read where the points plane marks any star")
     trains.add_argument("--reach", action="store_true", help="also read the fit's starlight about each pixel "
                         "from further off than the network reaches, so a bright star's far halo is taken out")
+    trains.add_argument("--context", type=int, nargs="+", default=(), metavar="DILATION",
+                        help="widen the network's own reach with convolutions of these dilations at its coarsest "
+                        "level (2 4 doubles it, at five levels); it goes on from a run without them (--init-from)")
     trains.add_argument("--compressed-noise", action="store_true", help="read the noise map through asinh, as "
                         "the other planes are compressed, so a bright star's raised noise cannot throw the network")
     trains.add_argument("--skip-peak", type=float, default=0.0, help="draw no window whose stars' light peaks "
@@ -1010,7 +1013,7 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                            level_jitter=arguments.level_jitter, galaxies=arguments.galaxies,
                                            marks=arguments.marks, compressed_noise=arguments.compressed_noise,
                                            structure_weight=arguments.structure_weight, reach=arguments.reach,
-                                           **spike)
+                                           context=tuple(arguments.context), **spike)
         record = starless_model.train(store, name=arguments.name, bank=arguments.bank,
                                       validation_bank=arguments.validation_bank, settings=settings,
                                       steps=arguments.steps, batch=arguments.batch,

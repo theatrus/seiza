@@ -31,11 +31,37 @@ class Block(nn.Sequential):
         )
 
 
+class Context(nn.Module):
+    """A feature map's surroundings, added back to it: a 3×3 convolution for
+    each of `dilations`, its taps that many pixels apart and each followed
+    by SiLU, then a 1×1 convolution. At a U-Net's coarsest level it widens
+    what an output pixel sees by the dilations' sum of that level's pixels,
+    at little cost, where every tile still agrees. The last convolution
+    starts at zero, so the block starts as the identity: a network with it
+    goes on from one trained without."""
+
+    def __init__(self, channels: int, dilations: tuple[int, ...]) -> None:
+        super().__init__()
+        layers: list[nn.Module] = []
+        for dilation in dilations:
+            layers += [nn.Conv2d(channels, channels, 3, padding=dilation, dilation=dilation), nn.SiLU()]
+        self.around = nn.Sequential(*layers)
+        self.last = nn.Conv2d(channels, channels, 1)
+        nn.init.zeros_(self.last.weight)
+        nn.init.zeros_(self.last.bias)
+
+    def forward(self, y: torch.Tensor) -> torch.Tensor:
+        return y + self.last(self.around(y))
+
+
 class ResidualUNet(nn.Module):
     """`levels` resolutions, `width` channels at the first and twice as many
-    at each one below. The output is a residual the caller adds back."""
+    at each one below, and at the coarsest, with `context`, convolutions of
+    those dilations to see farther (`Context`). The output is a residual the
+    caller adds back."""
 
-    def __init__(self, inputs: int = 2, outputs: int = 1, width: int = 16, levels: int = 4) -> None:
+    def __init__(self, inputs: int = 2, outputs: int = 1, width: int = 16, levels: int = 4,
+                 context: tuple[int, ...] = ()) -> None:
         super().__init__()
         widths = [width * 2**level for level in range(levels)]
         self.levels = levels
@@ -46,6 +72,7 @@ class ResidualUNet(nn.Module):
         )
         self.lift = nn.ModuleList(nn.Conv2d(widths[i + 1], widths[i], 1) for i in range(levels - 1))
         self.up = nn.ModuleList(Block(2 * widths[i], widths[i]) for i in range(levels - 1))
+        self.context = Context(widths[-1], tuple(context)) if context else None
         self.last = nn.Conv2d(widths[0], outputs, 1)
         # Start as the identity: the residual is zero until training moves it.
         nn.init.zeros_(self.last.weight)
@@ -61,6 +88,8 @@ class ResidualUNet(nn.Module):
         for down in self.down:
             skips.append(down(skips[-1]))
         y = skips.pop()
+        if self.context is not None:
+            y = self.context(y)
         for level in reversed(range(self.levels - 1)):
             y = nn.functional.interpolate(y, scale_factor=2.0, mode="nearest")
             y = self.up[level](torch.cat([self.lift[level](y), skips[level]], dim=1))

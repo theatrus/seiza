@@ -269,7 +269,8 @@ def write_sharpen_bundle(store: Store, run: str, directory: Path, *, name: str, 
 STARLESS_PLANES = {"input": "image", "fit_starless": "fit-starless", "fit_model": "fit-model", "noise": "noise",
                    "points": "star-places", "marks": "star-marks", "reach": "reach"}
 STARLESS_AXES = {"planes": {2: "height", 3: "width"}, "output": {2: "height", 3: "width"}}
-# Tiles of 512 px every 256 px, as the whole-image examples are run.
+# Tiles of 512 px every 256 px, as the whole-image examples are run; twice
+# both for a network that sees too far to leave a ramp in that overlap.
 STARLESS_TILE, STARLESS_OVERLAP = 512, 256
 
 
@@ -319,7 +320,8 @@ def network_reach(model: Any, inputs: int, side: int = 384) -> int:
     precision where a channel is far below zero, which hides every path
     through it (networks of one shape read 4, 13, 33 and 109 px). Off the
     coarsest level's grid lines, a pixel sees a little farther on one side
-    (122 px at most, of five levels)."""
+    (122 px at most, of five levels). Read again on twice the side where it
+    sees to the edge of `side`."""
     import copy
 
     import torch
@@ -333,7 +335,8 @@ def network_reach(model: Any, inputs: int, side: int = 384) -> int:
     model(planes)[0, :, middle, middle].sum().backward()
     touched = planes.grad.abs().sum(dim=(0, 1)) > 0
     rows, columns = torch.nonzero(touched, as_tuple=True)
-    return int(max((rows - middle).abs().max(), (columns - middle).abs().max()))
+    reach = int(max((rows - middle).abs().max(), (columns - middle).abs().max()))
+    return reach if reach < middle - 16 else network_reach(model, inputs, 2 * side)
 
 
 def starless_card(name: str, settings: Any, graphs: list[dict[str, str]], parity: list[str], reach_px: int,
@@ -354,8 +357,9 @@ def starless_card(name: str, settings: Any, graphs: list[dict[str, str]], parity
         raise ValueError(f"the runtime makes the image map of revision 2, not {IMAGE_MAP_REVISION}")
     multiple = 2 ** (settings.levels - 1)
     margin = -(-reach_px // 8) * 8
-    if STARLESS_OVERLAP - 2 * margin <= 0:
-        raise ValueError(f"a network that sees {reach_px} px leaves no ramp in an overlap of {STARLESS_OVERLAP}")
+    tile, overlap = STARLESS_TILE, STARLESS_OVERLAP
+    while overlap - 2 * margin <= 0:
+        tile, overlap = 2 * tile, 2 * overlap
     section = {
         "baseline": STARLESS_PLANES[sm.BASELINE[settings.way]],
         "layers": list(settings.channels),
@@ -384,8 +388,7 @@ def starless_card(name: str, settings: Any, graphs: list[dict[str, str]], parity
             "image_map_scale": IMAGE_MAP_SCALE,
             "noise_correlation": NOISE_CORRELATION,
         },
-        "tiling": {"tile": STARLESS_TILE, "margin": margin, "ramp": STARLESS_OVERLAP - 2 * margin,
-                   "multiple": multiple},
+        "tiling": {"tile": tile, "margin": margin, "ramp": overlap - 2 * margin, "multiple": multiple},
         "parity": parity,
         "starless": section,
     }

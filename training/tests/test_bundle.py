@@ -46,6 +46,19 @@ def test_a_network_s_reach_is_its_shape_s_whatever_its_weights():
         reaches.append(bundle.network_reach(model, 5))
         assert all(torch.equal(*pair) for pair in zip(before, model.parameters())), "the model is left as it was"
     assert reaches == [109, 109]
+    # A wider context at the bottleneck (16 px a pixel there) adds its own.
+    wider = ResidualUNet(5, 4, width=4, levels=5, context=(2, 4))
+    assert bundle.network_reach(wider, 5) == 109 + 16 * (2 + 4)
+
+
+def test_a_starless_card_s_tiles_leave_room_for_a_network_that_sees_far():
+    from seiza_training.starless_model import Settings
+
+    settings = Settings(layers=True, galaxies=True, level_jitter=True, marks=True)
+    near = bundle.starless_card("x", settings, [], [], 109)
+    far = bundle.starless_card("x", settings, [], [], 205)
+    assert near["tiling"] == {"tile": 512, "margin": 112, "ramp": 32, "multiple": 16}
+    assert far["tiling"] == {"tile": 1024, "margin": 208, "ramp": 96, "multiple": 16}
 
 
 def test_a_model_trained_on_the_stack_s_map_must_say_what_it_reads(monkeypatch, tmp_path):

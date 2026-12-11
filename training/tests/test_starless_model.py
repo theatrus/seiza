@@ -253,6 +253,35 @@ def test_a_stopped_run_goes_on_as_if_it_had_not_been(small_bank):
             trained("another", stop_at=stop_at)
 
 
+def test_a_run_with_context_goes_on_from_one_without(small_bank):
+    store, directory = small_bank
+
+    def trained(name: str, **asked):
+        context = asked.pop("context", ())
+        return sm.train(store, name=name, bank=directory, validation_bank=directory,
+                        settings=sm.Settings(way="image", tile=64, width=8, levels=3, context=context),
+                        **{"steps": 8, "batch": 4, "log_every": 8, "checkpoint_every": 8, "validation_batches": 1,
+                           "where": torch.device("cpu"), **asked})
+
+    trained("near")
+    near, settings = sm.load_run(store, "near", torch.device("cpu"))
+    far = sm.Settings(way="image", tile=64, width=8, levels=3, context=(2, 4)).network()
+    found = far.load_state_dict(near.state_dict(), strict=False)
+    assert found.missing_keys and all(key.startswith("context.") for key in found.missing_keys)
+    planes = torch.randn(1, len(settings.reads), 64, 64)
+    with torch.no_grad():
+        torch.testing.assert_close(far(planes), near(planes))  # it starts as the run it goes on from
+    trained("far", context=(2, 4), init_from="near")
+    far, settings = sm.load_run(store, "far", torch.device("cpu"))
+    assert settings.context == (2, 4), "read back from its configuration"
+    assert far.context is not None and far.context.last.weight.abs().max() > 0, "its context learns"
+    # Not the other way, nor from another network.
+    with pytest.raises(ValueError, match="another network"):
+        trained("nearer", init_from="far")
+    with pytest.raises(ValueError, match="dilations"):
+        sm.Settings(context=(0,))
+
+
 def test_banks_are_drawn_as_one(small_bank, tmp_path):
     store, directory = small_bank
     one = sm.Bank(directory)
