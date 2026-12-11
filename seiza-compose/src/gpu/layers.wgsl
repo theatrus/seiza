@@ -155,6 +155,18 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     if step.guides.x >= 0.0 {
         luminance = layered_guide(uv, step.guides.x, step.guides.y);
     }
+    // A star's core stands above the fine blur of the luminance itself.
+    let own = luminance;
+    // In the sky a channel reads the mean of red, green and blue, so noise
+    // there stays neutral, as `ResolvedLayered::channel_guide` gives it.
+    if step.average.x >= 0.0 {
+        let average = layered_guide(uv, step.average.x, step.average.y);
+        if average == average && luminance == luminance {
+            let sigmas = (average - step.curve.w) / max(step.detail.x, 1.0e-12);
+            let share = smoothstep(0.0, 1.0, clamp((sigmas - step.average.z) / (step.average.w - step.average.z), 0.0, 1.0));
+            luminance = average + share * (luminance - average);
+        }
+    }
     var read = luminance;
     // The core compression: the part above the background scaled by one
     // smooth gain from the base.
@@ -190,7 +202,7 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     if step.cores.x > 0.0 && step.guides.z >= 0.0 {
         let fine = layered_guide(uv, step.guides.z, step.guides.w);
         let noise = max(step.detail.x, 1.0e-6);
-        let mask = smoothstep(0.0, 1.0, clamp((luminance - fine - 3.0 * noise) / (12.0 * noise), 0.0, 1.0));
+        let mask = smoothstep(0.0, 1.0, clamp((own - fine - 3.0 * noise) / (12.0 * noise), 0.0, 1.0));
         out += step.cores.x * mask * (star_core_curve(out, step.cores.w, step.cores.y) - out);
     }
     // The sky floor goes to black, and the range above it fills to the
