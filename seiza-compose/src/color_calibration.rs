@@ -422,9 +422,14 @@ impl ColorCalibration {
 /// after the gains and offsets. A colour the camera saw outside the space
 /// comes out with a negative channel; it is brought inside as
 /// [`crate::space::within_gamut`] does, toward the gray of its luminance,
-/// so it keeps its brightness and hue and loses saturation. A pixel with no
-/// positive luminance, the sky's noise below zero, is left as the matrix
-/// gives it. Non-finite samples are left as they are.
+/// so it keeps its brightness and hue and loses saturation. Non-finite
+/// samples are left as they are.
+///
+/// A pixel no brighter than the image's own noise is left as the matrix
+/// gives it, negative channels and all. In a sky levelled to zero, noise
+/// alone puts a channel below zero in most pixels, and bringing in only
+/// those above zero would tint the sky and flatten its noise. The noise is
+/// measured from the samples, so pass a whole image rather than its parts.
 ///
 /// Fails when `samples` is empty or not a multiple of three, or when the
 /// matrix is not finite.
@@ -442,24 +447,69 @@ pub fn apply_color_matrix(
         return Err(Error::Color("a colour matrix must be finite".into()));
     }
     let weights = space.luma_weights();
+    let luminance_of = |light: [f32; 3]| {
+        weights[0].mul_add(
+            light[0],
+            weights[1].mul_add(light[1], weights[2] * light[2]),
+        )
+    };
+    let noise = luminance_noise(samples, |pixel| {
+        luminance_of(crate::space::apply(matrix, pixel))
+    });
+    let (from, to) = (GAMUT_NOISE.0 * noise, GAMUT_NOISE.1 * noise);
     samples.par_chunks_mut(3 * 4096).for_each(|pixels| {
         for pixel in pixels.as_chunks_mut::<3>().0.iter_mut() {
             if pixel.iter().any(|value| !value.is_finite()) {
                 continue;
             }
             let light = crate::space::apply(matrix, *pixel);
-            let luminance = weights[0].mul_add(
-                light[0],
-                weights[1].mul_add(light[1], weights[2] * light[2]),
-            );
-            *pixel = if luminance > 0.0 {
+            let luminance = luminance_of(light);
+            *pixel = if luminance <= from {
+                light
+            } else if luminance >= to {
                 crate::space::within_gamut(light, weights)
             } else {
-                light
+                let share = (luminance - from) / (to - from);
+                let inside = crate::space::within_gamut(light, weights);
+                std::array::from_fn(|channel| {
+                    share.mul_add(inside[channel] - light[channel], light[channel])
+                })
             };
         }
     });
     Ok(())
+}
+
+/// The luminance, in multiples of the image's noise, up to which
+/// [`apply_color_matrix`] leaves a color outside the space alone, and from
+/// which it brings the color all the way inside.
+const GAMUT_NOISE: (f32, f32) = (3.0, 6.0);
+
+/// The noise of an image of interleaved RGB samples, as the standard
+/// deviation of what `luminance` gives a pixel: from the differences between
+/// neighboring pixels, which a nebula hardly changes. 0 for an image too
+/// small to measure.
+fn luminance_noise(samples: &[f32], luminance: impl Fn([f32; 3]) -> f32) -> f32 {
+    const FEWEST: usize = 1024;
+    const PAIRS: usize = 65_536;
+    let pixels = samples.as_chunks::<3>().0;
+    if pixels.len() < FEWEST {
+        return 0.0;
+    }
+    let step = (pixels.len() / PAIRS).max(1);
+    let mut differences: Vec<f32> = pixels
+        .windows(2)
+        .step_by(step)
+        .map(|pair| luminance(pair[1]) - luminance(pair[0]))
+        .filter(|difference| difference.is_finite())
+        .map(f32::abs)
+        .collect();
+    if differences.len() < FEWEST / 2 {
+        return 0.0;
+    }
+    // The median absolute difference of two samples, as a standard
+    // deviation of one.
+    median_in_place(&mut differences).unwrap_or(0.0) * 1.4826 / std::f32::consts::SQRT_2
 }
 
 /// Scale and offset each channel of interleaved linear RGB samples in place:
@@ -2321,6 +2371,66 @@ mod tests {
         let mut broken = matrix;
         broken[1][1] = f32::NAN;
         assert!(apply_color_matrix(&mut [1.0; 3], broken, space).is_err());
+    }
+
+    /// A sky levelled to zero keeps its mean and its noise: only light above
+    /// the noise is brought inside the space.
+    #[test]
+    fn a_color_matrix_leaves_a_sky_at_zero_neutral() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let mut gauss = || {
+            let (a, b) = (uniform(), uniform());
+            (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+        };
+        let space = WorkingSpace::Rec2020;
+        let matrix = crate::spectral::SpectralModel::chroma_rgb_imx571()
+            .camera_matrix(f64::from(SOLAR_BP_RP))
+            .unwrap()
+            .to_space(space);
+        let pixels = 60_000;
+        let mut sky: Vec<f32> = (0..pixels * 3).map(|_| gauss() as f32).collect();
+        // A star the camera sees as pure red, far above the noise.
+        sky.extend([500.0, 0.0, 0.0]);
+        let plain: Vec<f32> = sky
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|pixel| crate::space::apply(matrix, *pixel))
+            .collect();
+        apply_color_matrix(&mut sky, matrix, space).unwrap();
+        let star = &sky[pixels * 3..];
+        assert!(plain[pixels * 3..].iter().any(|value| *value < 0.0));
+        assert!(star.iter().all(|value| *value >= 0.0), "{star:?}");
+        let moments = |data: &[f32], channel: usize| {
+            let values = || {
+                data[..pixels * 3]
+                    .iter()
+                    .skip(channel)
+                    .step_by(3)
+                    .map(|value| f64::from(*value))
+            };
+            let mean = values().sum::<f64>() / pixels as f64;
+            let variance = values().map(|value| (value - mean).powi(2)).sum::<f64>();
+            (mean, (variance / pixels as f64).sqrt())
+        };
+        for channel in 0..3 {
+            let ((mean, deviation), (plain_mean, plain_deviation)) =
+                (moments(&sky, channel), moments(&plain, channel));
+            assert!(
+                (mean - plain_mean).abs() < 0.005 * plain_deviation,
+                "channel {channel}: {mean} and {plain_mean}"
+            );
+            assert!(
+                (deviation / plain_deviation - 1.0).abs() < 0.01,
+                "channel {channel}: {deviation} and {plain_deviation}"
+            );
+        }
     }
 
     #[test]

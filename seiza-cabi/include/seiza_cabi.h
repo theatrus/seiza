@@ -1390,9 +1390,10 @@ bool seiza_color_calibration_apply(float *data,
  each pixel goes through `matrix`, the calibration's `matrix` from
  [`seiza_color_calibrate_json`] as nine floats by rows, and a colour that
  comes out with a negative channel is brought inside the space toward the
- gray of its luminance. Pixels with a non-finite sample, and pixels with
- no positive luminance, keep what the matrix gives them. `space` is the
- calibration's `space`: `srgb`, `display_p3` or `rec2020`.
+ gray of its luminance. Pixels with a non-finite sample, and pixels no
+ brighter than the image's noise, keep what the matrix gives them. The
+ noise is measured from the samples, so pass a whole image. `space` is
+ the calibration's `space`: `srgb`, `display_p3` or `rec2020`.
 
  # Safety
  `data` must point to `length` writable floats, a multiple of three.
