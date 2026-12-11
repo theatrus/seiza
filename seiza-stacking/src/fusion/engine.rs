@@ -100,19 +100,30 @@ impl Model<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum Target<'a> {
     /// A circular Gaussian of this FWHM, pixels.
+    #[cfg(test)]
     Gaussian(f64),
     /// One input's own transfer.
     Psf(&'a FusionPsf, usize),
+    /// One input's own transfer, widened by a Gaussian of this FWHM: never
+    /// sharper than that input at any frequency, whatever its PSF's shape,
+    /// so it asks for no detail the input does not hold.
+    Widened(&'a FusionPsf, usize, f64),
+}
+
+fn gaussian_transfer(fwhm: f64, k: f64) -> f64 {
+    let sigma = fwhm / (8.0 * 2.0_f64.ln()).sqrt();
+    (-2.0 * (std::f64::consts::PI * sigma * k).powi(2)).exp()
 }
 
 impl Target<'_> {
     fn transfer(&self, k: f64) -> f64 {
         match self {
-            Target::Gaussian(fwhm) => {
-                let sigma = fwhm / (8.0 * 2.0_f64.ln()).sqrt();
-                (-2.0 * (std::f64::consts::PI * sigma * k).powi(2)).exp()
-            }
+            #[cfg(test)]
+            Target::Gaussian(fwhm) => gaussian_transfer(*fwhm, k),
             Target::Psf(psf, channel) => psf.transfer(*channel, k),
+            Target::Widened(psf, channel, fwhm) => {
+                psf.transfer(*channel, k) * gaussian_transfer(*fwhm, k)
+            }
         }
     }
 }
@@ -142,6 +153,22 @@ pub(crate) fn fuse_planes(
     pad: usize,
     combinations: &[(Combination<'_>, OutputShift)],
 ) -> Vec<Vec<f32>> {
+    // An input's band discounts it only against inputs that reach higher.
+    // The input that reaches highest keeps everything it holds: past its
+    // Nyquist frequency no input holds more, and cutting it there cuts
+    // the output, which rings around every star.
+    let widest = models
+        .iter()
+        .map(|m| m.nyquist.unwrap_or(f64::INFINITY))
+        .fold(0.0, f64::max);
+    let models: Vec<Model<'_>> = models
+        .iter()
+        .map(|&m| Model {
+            nyquist: m.nyquist.filter(|&n| n < widest),
+            ..m
+        })
+        .collect();
+    let models = models.as_slice();
     let padded_width = fast_length(width + 2 * pad);
     let padded_height = fast_length(height + 2 * pad);
     let fft = RealFft2::new(padded_width, padded_height);

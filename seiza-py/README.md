@@ -1787,14 +1787,14 @@ for report in fusion.report.inputs:
     print(report.fwhm, report.shift_x, report.shift_y, report.weight, report.filled)
 ```
 
-`method="target_psf"` (the default) gives the least-squares sky through a
-Gaussian `target_fwhm_factor` (1.25) times the sharpest input's width, and
+`method="target_psf"` (the default) gives the least-squares sky through the
+sharpest input's PSF widened to `target_fwhm_factor` (1.25) times its width, and
 falls back to the weighted mean around the brightest `guard` share (2%) of
 stars, where a stacked PSF is least true. `method="weighted"` is a mean
 weighted by point-source signal to noise, `1 / (σ² FWHM²)`: it never rings
-but is softer. Outside an input's footprint and in its clipped cores, what
-it would have recorded is predicted from the others, so the result changes
-smoothly across the narrow inputs' edges. Inputs already on the grid can be
+but is softer. Outside an input's footprint and in its clipped cores, the
+image comes from the other inputs alone, at the resolution the sharpest of
+them reaches, and changes smoothly across the narrow inputs' edges. Inputs already on the grid can be
 built directly: `seiza.FusionInput(image, noise_sigma=[σ], native_scale=4.0)`
 or with `noise=` an image of their noise alone.
 

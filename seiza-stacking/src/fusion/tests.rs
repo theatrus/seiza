@@ -406,7 +406,9 @@ fn a_narrow_footprint_is_filled_without_a_step() {
             .iter()
             .all(|s| (s.0 - x as f64).hypot(s.1 - y as f64) > 20.0)
     };
-    for x0 in (40..SIZE - 48).step_by(8) {
+    // Across the edge, at x = 160; farther right the sharp input is absent
+    // and the fusion is, by design, softer than the reference.
+    for x0 in (104..216).step_by(8) {
         let values: Vec<f64> = (40..SIZE - 40)
             .flat_map(|y| (x0..x0 + 8).map(move |x| (x, y)))
             .filter(|&(x, y)| clear(x, y))
@@ -447,6 +449,76 @@ fn a_thin_rim_costs_an_input_only_its_edge() {
     // An 8-pixel band at most, not the whole frame within the edge taper.
     let band = 1.0 - ((SIZE - 18) as f64 / SIZE as f64).powi(2);
     assert!(filled > 0.0 && filled < band, "{filled} vs {band}");
+}
+
+#[test]
+fn where_only_a_wide_input_has_data_it_is_not_sharpened() {
+    // The sharp and middling inputs see only the left half; the broad one,
+    // at four grid pixels a pixel, sees everything. On the right only the
+    // broad input holds data: the fusion there must be that input, not a
+    // version sharpened towards the narrow inputs, which rings around
+    // every star.
+    let scene = scene();
+    let mut inputs = three(&scene);
+    for input in &mut inputs[..2] {
+        for y in 0..SIZE {
+            for x in SIZE / 2..SIZE {
+                input.image.data[y * SIZE + x] = f32::NAN;
+            }
+        }
+    }
+    inputs[2].native_scale = 4.0;
+    for (input, (fwhm, _)) in inputs.iter_mut().zip(INSTRUMENTS) {
+        input.psf = Some(FusionPsf::gaussian(fwhm, 1).unwrap());
+    }
+    let options = FusionOptions {
+        guard: 0.0,
+        align: false,
+        edge_taper: 4.0,
+        ..unmatched()
+    };
+    let broad = &inputs[2].image.data;
+    let right = |x: usize, y: usize| {
+        (SIZE / 2 + 50..SIZE - 20).contains(&x) && (20..SIZE - 20).contains(&y)
+    };
+    // The weighted mean is the broad input itself there.
+    let weighted = fuse(
+        &inputs,
+        &FusionOptions {
+            method: FusionMethod::Weighted,
+            ..options
+        },
+    )
+    .unwrap();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if right(x, y) {
+                let (got, expected) = (weighted.image.data[y * SIZE + x], broad[y * SIZE + x]);
+                assert!(
+                    (got - expected).abs() < 1e-3,
+                    "({x}, {y}): {got} vs {expected}"
+                );
+            }
+        }
+    }
+    // Target-PSF fusion there is the broad input, smoothed a little: dark
+    // rings, which sharpening it would leave around the bright stars,
+    // would dip far below the sky.
+    let sharp = fuse(&inputs, &options).unwrap();
+    let mut worst = 0.0_f32;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if right(x, y) {
+                worst = worst.min(sharp.image.data[y * SIZE + x] - SKY as f32);
+            }
+        }
+    }
+    // The broad input's own noise, which smoothing lowers, reaches a few
+    // sigma below the sky and no further.
+    assert!(
+        worst > -5.0 * INSTRUMENTS[2].1 as f32,
+        "deepest dip {worst}"
+    );
 }
 
 #[test]
@@ -666,6 +738,43 @@ fn a_single_input_is_returned_through_the_weighted_mean() {
     for (a, b) in fused.image.data.iter().zip(&inputs[0].image.data) {
         assert!((a - b).abs() < 1e-2);
     }
+}
+
+#[test]
+fn a_coarse_input_keeps_its_whole_band_where_nothing_reaches_higher() {
+    // One input on pixels four times the grid's, without noise. Its band
+    // falls to zero at its own Nyquist frequency, where it still holds a
+    // little signal; cutting the output there would ring, dark around
+    // every bright star. Target-PSF fusion is the input widened to the
+    // target, the sky through a Gaussian 1.25 times as wide.
+    let scene = scene();
+    let fwhm = 8.0;
+    let mut input = input(render(&scene, fwhm, (0.0, 0.0)), 0.01);
+    input.native_scale = 4.0;
+    input.psf = Some(FusionPsf::gaussian(fwhm, 1).unwrap());
+    let fused = fuse(
+        &[input],
+        &FusionOptions {
+            guard: 0.0,
+            align: false,
+            ..unmatched()
+        },
+    )
+    .unwrap();
+    let truth = render(&scene, 1.25 * fwhm, (0.0, 0.0));
+    let peak = truth.iter().fold(0.0_f32, |a, &v| a.max(v - SKY as f32));
+    let mut worst = 0.0_f32;
+    for y in 30..SIZE - 30 {
+        for x in 30..SIZE - 30 {
+            let i = y * SIZE + x;
+            // Off the cores, where rings show: the regularisation's
+            // gentle roll-off takes a little from the brightest peaks.
+            if truth[i] - (SKY as f32) < 0.02 * peak {
+                worst = worst.max((fused.image.data[i] - truth[i]).abs());
+            }
+        }
+    }
+    assert!(worst < 1e-3 * peak, "{worst} of a peak of {peak}");
 }
 
 #[test]

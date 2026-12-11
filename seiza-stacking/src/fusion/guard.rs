@@ -40,7 +40,13 @@ pub(crate) fn guard(
     }
     let config = seiza::DetectConfig {
         sigma: 10.0,
-        max_stars: 20_000,
+        // Every star: the guarded share is of all of them, so a capped
+        // count would guard fewer of a large frame's stars than of a crop's.
+        max_stars: usize::MAX,
+        // Bright stars merged with a neighbour, and the largest halos, are
+        // the ones that ring most: guard them whatever their shape.
+        max_elongation: f32::INFINITY,
+        max_area: u32::MAX,
         ignore_border: 0,
         ..seiza::DetectConfig::default()
     };
@@ -82,4 +88,39 @@ pub(crate) fn guard(
         }
     });
     Guard { mask, stars: count }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_share_is_of_every_star_however_many() {
+        // 2240 × 2240 pixels, a star every 14: 25 600 stars, of peaks
+        // spread over two decades.
+        let (width, height, step) = (2240, 2240, 14);
+        let mut plane = vec![10.0_f32; width * height];
+        let mut count = 0;
+        for cy in (step / 2..height).step_by(step) {
+            for cx in (step / 2..width).step_by(step) {
+                let peak = 100.0 * 100.0_f32.powf(((count * 7919) % 1000) as f32 / 1000.0);
+                for y in cy - 3..=cy + 3 {
+                    for x in cx - 3..=cx + 3 {
+                        let r2 =
+                            ((x as f32 - cx as f32).powi(2) + (y as f32 - cy as f32).powi(2)) / 2.0;
+                        plane[y * width + x] += peak * (-r2).exp();
+                    }
+                }
+                count += 1;
+            }
+        }
+        let guarded = guard(&plane, width, height, 2.5, 0.02);
+        assert!(count > 20_000);
+        let expected = (count as f64 * 0.02).ceil() as usize;
+        assert!(
+            guarded.stars.abs_diff(expected) <= expected / 20,
+            "{} of {count} stars guarded, not {expected}",
+            guarded.stars
+        );
+    }
 }

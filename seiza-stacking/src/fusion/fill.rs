@@ -1,8 +1,12 @@
 //! Missing samples: outside an input's footprint, and in its clipped star
 //! cores, it recorded nothing. Each such sample is predicted from the inputs
 //! that do have data there, at the input's own resolution (or the sharpest
-//! of theirs, if that is broader), and blended in with a taper, so the
-//! final fusion sees complete inputs and no edge.
+//! of theirs, if that is broader), and blended with the input's own samples
+//! over a taper, so that every plane is complete and can be transformed
+//! without a step. A prediction never stands for the input's own data:
+//! alongside the planes, filling gives how far each input's own data
+//! counts at each pixel, falling to 0 over the same taper, and the fusion
+//! combines at each pixel only the inputs that count there.
 
 use super::engine::{Combination, Model, Target, fuse_planes, padding};
 use super::support::{components, distance_to, push_pull_fill, ramp};
@@ -27,11 +31,13 @@ pub(crate) struct FillInput<'a> {
     pub(crate) weight: f64,
 }
 
-/// What filling made of each input: a complete plane, and the share of
-/// the frame's data pixels where its own samples were replaced, wholly or
-/// in part.
+/// What filling made of each input: a complete plane, how far its own data
+/// counts at each pixel (1 inside its footprint, away from gaps and
+/// clipped cores, 0 in them), and the share of the frame's data pixels
+/// where it counts less than fully.
 pub(crate) struct Filled {
     pub(crate) planes: Vec<Vec<f32>>,
+    pub(crate) keep: Vec<Vec<f32>>,
     pub(crate) replaced: Vec<f64>,
 }
 
@@ -133,6 +139,7 @@ pub(crate) fn fill(
         .collect();
 
     let mut planes = provisional.clone();
+    let mut keeps = vec![vec![1.0_f32; pixels]; n];
     let mut replaced = vec![0.0; n];
     for j in 0..n {
         let missing_own: Vec<bool> = inputs[j].plane.iter().map(|v| !v.is_finite()).collect();
@@ -172,7 +179,10 @@ pub(crate) fn fill(
         let mut patterns: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
         let mut count = 0usize;
         for i in 0..pixels {
-            if keep[i] >= 1.0 || !any_data[i] {
+            if !any_data[i] {
+                continue;
+            }
+            if keep[i] >= 1.0 {
                 continue;
             }
             count += 1;
@@ -187,6 +197,7 @@ pub(crate) fn fill(
                 .or_insert_with(|| vec![false; pixels])[i] = true;
         }
         replaced[j] = count as f64 / data_pixels as f64;
+        keeps[j] = keep.clone();
         for (pattern, region) in patterns {
             let present: Vec<usize> = (0..n)
                 .filter(|&u| u != j && pattern & (1 << u) == 0)
@@ -279,10 +290,13 @@ pub(crate) fn fill(
                             predicted[(y - y0) * w + (x - x0)]
                         })
                     };
+                // Blended over the taper, so that the plane has no step
+                // where its own data meet the prediction: transformed, a
+                // step rings even where the input's share is whole.
                 for &i in &pixels_of {
                     let a = keep[i];
                     let prediction = prediction_at(i);
-                    planes[j][i] = if a > 0.0 && inputs[j].plane[i].is_finite() {
+                    planes[j][i] = if a > 0.0 && !missing[j][i] {
                         a * inputs[j].plane[i] + (1.0 - a) * prediction
                     } else {
                         prediction
@@ -291,5 +305,9 @@ pub(crate) fn fill(
             }
         }
     }
-    Filled { planes, replaced }
+    Filled {
+        planes,
+        keep: keeps,
+        replaced,
+    }
 }

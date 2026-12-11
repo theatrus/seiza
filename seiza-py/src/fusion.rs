@@ -371,8 +371,8 @@ struct PyFusion {
 /// them.
 ///
 /// ``method`` is ``"target_psf"``, the least-squares estimate of the sky
-/// through a Gaussian ``target_fwhm_factor`` times the sharpest input's
-/// width, regularised by ``regularization``, which falls back to the
+/// through the sharpest input's PSF widened to ``target_fwhm_factor`` times
+/// its width, regularised by ``regularization``, which falls back to the
 /// weighted mean around the brightest ``guard`` share of stars (0 for
 /// none); or ``"weighted"``, a mean weighted by point-source signal to
 /// noise, ``1 / (σ² FWHM²)``, which never rings but is softer. With

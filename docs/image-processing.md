@@ -92,10 +92,11 @@ noise spectrum measured in its own pixels; a reprojected image's spectrum
 cannot be measured directly. Each input's PSF, the shift left between the
 inputs and their levels are measured from the stars and sky they share.
 Where an input has no data, outside its footprint or in a saturated core,
-what it would have recorded is predicted from the others.
+the image there comes from the inputs that do, at the resolution the
+sharpest of them reaches, and changes smoothly across each edge.
 
-The default, `target_psf`, gives the sky through a Gaussian 1.25 times the
-sharpest input's width. It falls back to the weighted mean around the
+The default, `target_psf`, gives the sky through the sharpest input's PSF
+widened to 1.25 times its width. It falls back to the weighted mean around the
 brightest 2% of stars, where a stacked PSF is least true. `weighted` is a
 mean weighted by point-source signal to noise. It never rings, but it is
 softer. In a comparison of fusion methods on narrowband masters of one

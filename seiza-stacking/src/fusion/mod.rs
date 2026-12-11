@@ -12,8 +12,8 @@
 //! methods ([`FusionMethod`]):
 //!
 //! - [`FusionMethod::TargetPsf`] (the default) is the least-squares estimate
-//!   of the sky as seen through a target PSF, a Gaussian 1.25 times the
-//!   sharpest input's width. It keeps the sharpest input's fine detail and,
+//!   of the sky as seen through a target PSF: the sharpest input's own,
+//!   widened to 1.25 times its width. It keeps the sharpest input's fine detail and,
 //!   at large scales, is as deep as all inputs together. Around the
 //!   brightest stars, where a stacked-star PSF is least true and dividing by
 //!   it rings, it falls back to the weighted mean ([`FusionOptions::guard`]).
@@ -35,6 +35,7 @@
 //! puts a master on the grid with the noise spectrum and clipped cores
 //! fusion needs.
 
+mod coverage;
 mod engine;
 mod fft;
 mod fill;
@@ -51,7 +52,7 @@ use crate::LinearImage;
 use crate::linear_match::{LinearMatchError, LinearMatchOptions, match_linear};
 use crate::registration::Interpolation;
 use crate::reproject::{ReprojectOptions, reproject};
-use engine::{Combination, Model, Target, fuse_planes, padding};
+use engine::{Model, padding};
 use rayon::prelude::*;
 use seiza::Wcs;
 use support::{channel_plane, dilate, gaussian_blur};
@@ -155,9 +156,8 @@ pub struct FusionInput {
     /// Its noise spectrum on the common grid; see [`NoiseSpectrum`].
     pub noise: NoiseSpectrum,
     /// Per pixel, row by row, `true` where the master clipped: a saturated
-    /// star core. Fusion grows each by the PSF's reach and predicts what the
-    /// master would have recorded there from the other inputs. Empty when
-    /// none clipped.
+    /// star core. Fusion grows each by the PSF's reach and takes the image
+    /// there from the other inputs. Empty when none clipped.
     pub clipped: Vec<bool>,
     /// The master's own pixel size in grid pixels (its scale over the
     /// grid's, 1 when it was not resampled). Above 1 its weight falls to
@@ -325,8 +325,9 @@ pub struct Fusion {
 pub struct FusionReport {
     /// The method used.
     pub method: FusionMethod,
-    /// The target PSF's FWHM per channel, pixels; empty for
-    /// [`FusionMethod::Weighted`].
+    /// The target PSF's FWHM per channel where every input has data,
+    /// pixels; empty for [`FusionMethod::Weighted`]. Where the sharpest
+    /// input has none, the target is wider.
     pub target_fwhm: Vec<f64>,
     /// Stars the PSFs and shifts were measured from; 0 when neither was
     /// measured.
@@ -363,10 +364,10 @@ pub struct FusionInputReport {
     pub weight: Vec<f64>,
     /// The share of the image's data pixels where it clipped.
     pub clipped: f64,
-    /// The share of the image's data pixels where its own samples were
-    /// replaced, wholly or in part, by what the other inputs predict:
-    /// outside its footprint and inside the taper at its edge, and in its
-    /// clipped cores.
+    /// The share of the image's data pixels where it counts less than
+    /// fully, or not at all: outside its footprint and inside the taper at
+    /// its edge, and in its clipped cores. There the image comes from the
+    /// other inputs.
     pub filled: f64,
 }
 
@@ -515,19 +516,21 @@ fn single_channel(data: Vec<f32>, width: usize, height: usize) -> LinearImage {
 /// as misregistered.
 const MISREGISTERED: f64 = 0.35;
 
-/// Fuse `inputs`, masters of one target on one grid, into one image: see
-/// the [module documentation](self).
+/// Fuse `inputs`, masters of one target on one grid, into one image, by
+/// one of the methods [`FusionMethod`] describes.
 ///
 /// Each input is put on the reference input's levels
 /// ([`FusionOptions::match_levels`]), its PSF is measured where not given
 /// from isolated, unclipped stars all inputs share, and the shift that
 /// remains between it and the sharpest input is measured on those stars and
 /// taken out ([`FusionOptions::align`]). Where an input has no data, outside
-/// its footprint or in a clipped core, what it would have recorded is
-/// predicted from the inputs that do, at its own resolution, and blended in
-/// over a taper, so the output's resolution and noise change smoothly
-/// across the edges of the narrow inputs. Where no input has data the
-/// output is NaN.
+/// its footprint or in a clipped core, the image comes from the inputs that
+/// do, alone: each set of inputs that has data somewhere is fused on its
+/// own, towards a target its sharpest input can reach, so no input is
+/// sharpened past what it holds, and the sets are blended over a taper at
+/// each edge, so the output's resolution and noise change smoothly across
+/// the edges of the narrow inputs. Where no input has data the output is
+/// NaN.
 ///
 /// Every input is transformed whole, so the result does not depend on how
 /// a caller might tile it, and the frame must fit in memory several times
@@ -760,27 +763,32 @@ pub fn fuse<I: Borrow<FusionInput>>(
             *share = f64::max(*share, replaced);
         }
         let sources: Vec<&[f32]> = completed.planes.iter().map(Vec::as_slice).collect();
-        let weighted = Combination::Weighted(weights.iter().map(|w| w[channel]).collect());
-        let mut combinations = vec![(weighted, (0.0, 0.0))];
+        let fwhm: Vec<f64> = (0..n).map(|i| measured.psfs[i].fwhm(channel)).collect();
         if target_psf {
-            let sharpest = (0..n)
-                .map(|i| measured.psfs[i].fwhm(channel))
-                .fold(f64::INFINITY, f64::min);
-            let fwhm = options.target_fwhm_factor * sharpest;
-            target_fwhm.push(fwhm);
-            combinations.push((
-                Combination::TargetPsf {
-                    target: Target::Gaussian(fwhm),
-                    lambda: options.regularization,
-                },
-                (0.0, 0.0),
+            let everyone = if n == 64 { u64::MAX } else { (1_u64 << n) - 1 };
+            target_fwhm.push(coverage::pattern_target(
+                &fwhm,
+                everyone,
+                options.target_fwhm_factor,
             ));
         }
-        let mut outputs = fuse_planes(&sources, &models, width, height, pad, &combinations);
-        if target_psf {
-            sharp_planes.push(outputs.pop().unwrap());
+        let combined = coverage::combine(
+            &coverage::Coverage {
+                planes: &sources,
+                models: &models,
+                keep: &completed.keep,
+                snr: &raw,
+                fwhm: &fwhm,
+                width,
+                height,
+                pad,
+            },
+            target_psf.then_some((options.target_fwhm_factor, options.regularization)),
+        );
+        if let Some(sharp) = combined.sharp {
+            sharp_planes.push(sharp);
         }
-        mean_planes.push(outputs.pop().unwrap());
+        mean_planes.push(combined.mean);
     }
 
     // The bright-star guard.
