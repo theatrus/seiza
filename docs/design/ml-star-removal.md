@@ -2776,6 +2776,7 @@ raw and sharpened, all five outputs:
 - **The comet dims**, as X60's does, and its nucleus stays.
 - **Dark pits** stand at some stars of the sharpened Coma stack, 23 and 29
   over 8 times the noise deep (X44 18 and 18, X52 31 and 50, X60 6 and 9).
+
 X60 and X59 share two of these faults, the comet's and M51's core, on
 different banks. So one run against one is a poor test still, though both
 came from legs in the lower group. **The next two runs start from X44's
@@ -2798,11 +2799,41 @@ image by default. Peaks over the noise:
 | about Sh2 230 (9237, 5747) | 923 | 796 | 418 | 726 |
 | about Sh2 230 (9196, 6320) | 247 | 221 | 206 | 194 |
 
-Most of those about Sh2 230 are in the frame's lower right corner. The
-Trunk's stars are broad. Where the fit takes a star well and the object
-catalogue has no galaxy, the runtime could take the star out whatever the
-layer says. The other stars left are cut by the frame's edge (x or y of 0)
-and no list has them.
+Most of those about Sh2 230 are in the frame's lower right corner, and
+(5741, 4285) lies in a small round nebula. The Trunk's stars are broad. The
+other stars left are cut by the frame's edge (x or y of 0) and no list has
+them.
+
+The runtime cannot overrule the layer by its lists. On Coma's stack X44's
+layer claims 110 listed sources over 8 times the noise, 100 of them Gaia's
+and none in a catalogued galaxy, and the 28 brightest are all galaxies to
+the eye. What tells them from stars is the light the fit leaves about the
+core: over 20% of the star's on all 110, and under it on 22 of the Trunk's
+27 claimed sources, 14 of the 25 about Sh2 230 and M51's one.
+
+#### Banks whose star-like galaxies are the stars' (2026-12-10)
+
+**The banks teach it.** A made galaxy's disc is of 0.25 to 6 star widths,
+so some are a star to look at; 30% carry a catalogue source, which the fit
+takes whole as a star; and the truth keeps them all, with the galaxies'
+layer weighed four times. So a network learns that a star the fit takes
+cleanly may be a galaxy. In the validation windows of banks 15 and 13s, the
+pair X44 trained on, about a quarter and a sixth of the made galaxies that
+peak over 8 times the noise are such. Bank 16 dimmed those to 50 times the
+noise, and 17 hides most from the fit, but their sharpened half, 13s, has
+them all.
+
+`relabel-starless` copies a bank with those taken out with the stars
+(`starless_bank.star_like_galaxies`): a patch of made galaxies' light of
+which the fit takes at least half, and over which its estimate lies by
+under 15% of that light, and under the sky by as little. Each counts alone:
+the first rule let a hole dug in a large galaxy's middle cancel the light
+left about it, and gave the stars several plain galaxies. Coma's galaxies
+all leave more than that.
+
+X63 is X62 on such copies of its banks (15 and 13s), with the same start,
+steps and draws, so X63 beside X62 is the test: the Trunk's stars, Sh2 230's
+corner, and Coma's galaxies.
 
 ## Runtime
 
@@ -3012,6 +3043,17 @@ across come out whole, at 96 to 111% of their light. So, where `g` is under 1
   layer longer than three times the reach, and the pieces as near it as it
   is wide, stay in the starless image. The same rule leaves there what the
   layer wrongly takes of a nebula or an image's edge.
+- **No hole is dug under the sky.** The layer may hold more light than the
+  starless image, most often at a star that the network takes in part as a
+  star and whole as a galaxy; moved out, it left a black hole, up to 510
+  times the noise deep about Sh2 230. Where moving the layer would leave a
+  pixel over 4 times the noise under the sky (the median, over 7 cells each
+  way, of the cells' medians), that pixel and those within 3 px that are
+  over 1.5 times under are left at the sky with noise as strong as the
+  image's. A place the starless image already shows as dark is not filled.
+  X44's holes over 8 times the noise deep went from 109 to none on Coma,
+  from 18 to 8 about Sh2 230, the worst 20 and within bright nebula, and
+  from 7 to 1 on the other four stacks.
 
 The outputs still add back to the image, and nothing is worked out until a
 caller first keeps less than all of the galaxies.

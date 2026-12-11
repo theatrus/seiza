@@ -11,6 +11,11 @@
 //! far longer than the reach, which no outline explains, stays there too,
 //! with the pieces near it.
 //!
+//! The layer may hold more light than the starless image does, most often
+//! where it takes a star that the network also takes as one. Moving it all
+//! would dig a hole under the sky, so what is moved stops at the sky
+//! ([`leave_sky`]).
+//!
 //! Nothing here runs when every galaxy is kept.
 
 use crate::starless_fit::GalaxyEllipse;
@@ -50,6 +55,12 @@ const HELD: f32 = 0.5;
 /// A piece of the layer longer than this many times the network's reach is
 /// not a galaxy it saw whole.
 const LONGEST: usize = 3;
+/// Moving a galaxy digs a hole where it leaves less than the sky by more
+/// than this many times the noise, and the hole reaches this many pixels on
+/// about it, where it leaves less by [`DUG_ABOUT`] times.
+const DUG: f32 = 4.0;
+const DUG_REACH: usize = 3;
+const DUG_ABOUT: f32 = 1.5;
 /// A median of absolute deviations as a standard deviation.
 const DEVIATION: f32 = 1.4826;
 
@@ -93,6 +104,7 @@ pub(crate) fn moved_galaxies(image: &Galaxies<'_>, outlines: &[GalaxyEllipse]) -
     for group in grouped(&large) {
         take_whole(image, &group, &others, &mut out);
     }
+    leave_sky(image, &mut out);
     out
 }
 
@@ -293,24 +305,7 @@ fn sky_under(
     if seen < SKY_CELLS || (seen as f64) < SKY_SEEN * ring as f64 {
         return None;
     }
-    // A star's remains or a faint galaxy in one cell is not the sky's.
-    let known: Vec<Option<f32>> = (0..read.len())
-        .into_par_iter()
-        .map(|index| {
-            read[index]?;
-            let (column, row) = (index % columns.len(), index / columns.len());
-            let mut about: Vec<f32> = (row.saturating_sub(SKY_SMOOTH)
-                ..(row + SKY_SMOOTH + 1).min(rows.len()))
-                .flat_map(|y| {
-                    (column.saturating_sub(SKY_SMOOTH)
-                        ..(column + SKY_SMOOTH + 1).min(columns.len()))
-                        .map(move |x| (x, y))
-                })
-                .filter_map(|(x, y)| read[y * columns.len() + x])
-                .collect();
-            median_f32(&mut about)
-        })
-        .collect();
+    let known = middled(&read, columns.len(), rows.len());
     let values = stretched(&known, columns.len(), rows.len(), 1e-3 * noise);
     Some(CellSky {
         column: columns.start,
@@ -319,6 +314,27 @@ fn sky_under(
         rows: rows.len(),
         values,
     })
+}
+
+/// `read` cells, `columns` × `rows`, each the median of those about it: a
+/// star's remains or a faint galaxy in one cell is not the sky's.
+fn middled(read: &[Option<f32>], columns: usize, rows: usize) -> Vec<Option<f32>> {
+    (0..read.len())
+        .into_par_iter()
+        .map(|index| {
+            read[index]?;
+            let (column, row) = (index % columns, index / columns);
+            let mut about: Vec<f32> = (row.saturating_sub(SKY_SMOOTH)
+                ..(row + SKY_SMOOTH + 1).min(rows))
+                .flat_map(|y| {
+                    (column.saturating_sub(SKY_SMOOTH)..(column + SKY_SMOOTH + 1).min(columns))
+                        .map(move |x| (x, y))
+                })
+                .filter_map(|(x, y)| read[y * columns + x])
+                .collect();
+            median_f32(&mut about)
+        })
+        .collect()
 }
 
 /// `known` cells, `columns` × `rows`, with the rest each the mean of those
@@ -743,6 +759,71 @@ fn leave_pieces(image: &Galaxies<'_>, large: &[GalaxyEllipse], out: &mut [f32]) 
     });
 }
 
+/// Hold `out`, the galaxies' light to move, to what leaves the sky: where
+/// moving it would dig a hole in the starless image, it is cut back to leave
+/// the sky there, with noise as strong as the image's. A place where the
+/// starless image is as dark before anything is moved is not a hole.
+fn leave_sky(image: &Galaxies<'_>, out: &mut [f32]) {
+    let &Galaxies {
+        starless,
+        width,
+        height,
+        noise,
+        channel,
+        ..
+    } = image;
+    let left: Vec<f32> = starless
+        .par_iter()
+        .zip(out.par_iter())
+        .map(|(value, moved)| value - moved)
+        .collect();
+    let (columns, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
+    let read: Vec<Option<f32>> = (0..columns * rows)
+        .into_par_iter()
+        .map(|index| {
+            let (column, row) = (index % columns, index / columns);
+            median_f32(&mut cell_pixels(&left, width, height, column, row)?)
+        })
+        .collect();
+    let sky = CellSky {
+        column: 0,
+        row: 0,
+        columns,
+        rows,
+        // A pixel by cells that show no sky is compared with none.
+        values: middled(&read, columns, rows)
+            .into_iter()
+            .map(|value| value.unwrap_or(f32::NAN))
+            .collect(),
+    };
+    let dug: Vec<f32> = (0..left.len())
+        .into_par_iter()
+        .map(|index| {
+            // Most of an image holds no galaxy.
+            if !(out[index] > 0.0 && left[index].is_finite()) {
+                return 0.0;
+            }
+            let floor = sky.at(index % width, index / width) - DUG * noise;
+            f32::from(u8::from(left[index] < floor && starless[index] >= floor))
+        })
+        .collect();
+    if dug.par_iter().all(|&value| value == 0.0) {
+        return;
+    }
+    // Over 0 in reach of a hole's pixel, and far over a sum's rounding.
+    let about = box_mean(&dug, width, height, DUG_REACH);
+    out.par_iter_mut().enumerate().for_each(|(index, moved)| {
+        if !(about[index] > 1e-3 && *moved > 0.0) {
+            return;
+        }
+        let sky = sky.at(index % width, index / width);
+        if left[index] < sky - DUG_ABOUT * noise {
+            let kept = sky + noise * normal(index as u64, channel as u64);
+            *moved = (starless[index] - kept).clamp(0.0, *moved);
+        }
+    });
+}
+
 /// The cells beside `index`, corners too.
 fn beside(index: usize, columns: usize, rows: usize) -> impl Iterator<Item = usize> {
     let (column, row) = (index % columns, index / columns);
@@ -993,6 +1074,55 @@ mod tests {
             |x, y| (inside(x, y) && light(x, y) > 5.0) || knot(x, y) || strip(x, y),
         );
         assert!(taken < 0.05 * NOISE, "{taken}");
+        for index in 0..moved.len() {
+            if about_small(index % WIDTH, index / WIDTH) {
+                assert_eq!(moved[index], layer[index]);
+            }
+        }
+    }
+
+    #[test]
+    fn galaxies_moved_dig_no_hole_under_the_sky() {
+        // A layer with more of the small galaxy's light than the image
+        // holds, and a dark spot of the image's own which it claims too.
+        let (starless, layer) = scene();
+        let dark = |x: usize, y: usize| x.abs_diff(60) < 4 && y.abs_diff(700) < 4;
+        let with = |plane: Vec<f32>, value: f32, more: f32| -> Vec<f32> {
+            plane
+                .into_iter()
+                .enumerate()
+                .map(|(index, pixel)| {
+                    let (x, y) = (index % WIDTH, index / WIDTH);
+                    let spot = if dark(x, y) { value } else { 0.0 };
+                    pixel + spot + more * small(x, y)
+                })
+                .collect()
+        };
+        let starless = with(starless, -20.0, 0.0);
+        let dug = with(layer.clone(), 1.0, 0.8);
+        let moved = moved_galaxies(&image(&starless, &dug), &[LARGE]);
+        let left =
+            |index: usize| starless[index] - moved[index] - sky(index % WIDTH, index / WIDTH);
+        let deepest = (0..moved.len())
+            .filter(|index| about_small(index % WIDTH, index / WIDTH))
+            .map(left)
+            .fold(f32::INFINITY, f32::min);
+        assert!(deepest > -(DUG + 1.0) * NOISE, "{deepest}");
+        let under = rms(left, |x, y| small(x, y) > 5.0);
+        assert!((0.6..1.4).contains(&under), "{under}");
+        for index in 0..moved.len() {
+            let (x, y) = (index % WIDTH, index / WIDTH);
+            // No more is moved than the layer holds, nor less than none.
+            if about_small(x, y) {
+                assert!((0.0..=dug[index].max(0.0)).contains(&moved[index]));
+            }
+            // The image's own dark spot is not filled.
+            if dark(x, y) {
+                assert_eq!(moved[index], dug[index]);
+            }
+        }
+        // A layer that takes no more than the image holds is as it was.
+        let moved = moved_galaxies(&image(&starless, &layer), &[LARGE]);
         for index in 0..moved.len() {
             if about_small(index % WIDTH, index / WIDTH) {
                 assert_eq!(moved[index], layer[index]);
