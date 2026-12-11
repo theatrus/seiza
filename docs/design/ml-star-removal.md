@@ -2729,6 +2729,81 @@ is not all of it; X52's 31 is far outside what those two runs span. **X44
 stays the run for galaxies and comets.** X59 is to be judged by both
 counts and the comet.
 
+#### Thirty-first run: X59, bank 17 (2026-12-10)
+
+X59 is X52's recipe with bank 17's plain half for bank 16's, so that a
+galaxy in the object catalogue keeps its light. Its seed 0 leg stood at
+0.289 in training loss from 25,000 to 30,000 steps, in the lower group, and
+went on. Medians on version 16's 128 validation windows, then counts and
+what real stacks keep:
+
+| | X44 | X52 | X60 | X59 |
+|---|---|---|---|---|
+| `stars_rms` | 0.447 | 0.446 | 0.459 | 0.452 |
+| `sky_rms` | 0.083 | 0.073 | 0.071 | 0.083 |
+| `cores_mean` | 0.033 | 0.027 | 0.043 | 0.046 |
+| `structure_rms` | 0.320 | 0.201 | 0.238 | 0.291 |
+| `galaxies_kept` | 0.980 | 0.976 | 0.969 | 0.970 |
+| `halos_rms` | 0.878 | 0.886 | 1.073 | 0.841 |
+| `spikes_rms` | 0.861 | 0.827 | 0.911 | 0.849 |
+| loss on banks 15 and 13s | 0.145 | 0.142 | 0.144 | 0.152 |
+| loss on banks 17 and 13s | 0.147 | 0.145 | | 0.147 |
+| Coma's galaxies that keep under 70% | 2 | 31 | 7 | 8 |
+| and under 90% | 8 | 39 | 12 | 13 |
+| all their light lost | 2.6% | 7.1% | 3.6% | 6.9% |
+| bright stars left about Sh2 230, of 2,808 | 8 | 2 | 3 | 2 |
+| the same, sharpened, at the two settings | 3, 4 | 5, 9 | 6, 5 | 10, 7 |
+| the comet's light kept within 60 px | 99% | 99.9% | 92% | 94% |
+
+**Bank 17 does what it was made for.** The galaxies X52 takes are back (NGC
+4876, 4875, 4898 and 4867, IC 4041 and 4026, at 98 to 101%), with the stars
+about Sh2 230 still taken. Most of the light X59 does lose is NGC 4789's,
+the brightest of the 312, which keeps 65%.
+
+**X59 is not a better run than X44.** Every full image was looked at whole,
+raw and sharpened, all five outputs:
+
+- **It leaves a bright star.** On the sharpened Coma stack at the first
+  setting the brightest star keeps 13,300 times the noise at its peak in
+  the starless image, a plain star (X44 43, X52 57), and another by the
+  middle shows too. On the raw stack and at the stronger setting neither
+  is left so.
+- **It bites M51's core when sharpened.** The stars' layer takes dozens of
+  the core's knots and leaves a ring of marks: 35,000 and 66,000
+  noise-pixels within 95 px of the nucleus (X44 11,000 and 18,000, X52
+  about none; X60 30,000 and 28,000). On the raw stack it takes 3,700, as
+  X44 does.
+- **The comet dims**, as X60's does, and its nucleus stays.
+- **Dark pits** stand at some stars of the sharpened Coma stack, 23 and 29
+  over 8 times the noise deep (X44 18 and 18, X52 31 and 50, X60 6 and 9).
+X60 and X59 share two of these faults, the comet's and M51's core, on
+different banks. So one run against one is a poor test still, though both
+came from legs in the lower group. **The next two runs start from X44's
+weights**, which are in a good place already, for 60,000 steps at a third
+of the learning rate: X61 on bank 17, and X62 on X44's own bank 15 as the
+control, with the same draws. What X61 has over X62 is bank 17's.
+
+**The stars runs leave are ones the galaxies' layer claims.** On the
+Elephant's Trunk every run leaves some stars, not the same ones in each.
+The list has nearly all of them and the fit takes them almost whole, but
+the network puts them in the galaxies' layer, which stays in the starless
+image by default. Peaks over the noise:
+
+| star | input | the fit takes | X44 leaves | its galaxies' layer holds |
+|---|---|---|---|---|
+| Elephant's Trunk (280, 2935) | 44 | 46 | 45 | 34 |
+| Elephant's Trunk (4689, 3837) | 64 | 69 | 69 | 57 |
+| M51's left edge (45, 3986) | 167 | 180 | 131 | 121 |
+| about Sh2 230 (5741, 4285) | 762 | 711 | 673 | 565 |
+| about Sh2 230 (9237, 5747) | 923 | 796 | 418 | 726 |
+| about Sh2 230 (9196, 6320) | 247 | 221 | 206 | 194 |
+
+Most of those about Sh2 230 are in the frame's lower right corner. The
+Trunk's stars are broad. Where the fit takes a star well and the object
+catalogue has no galaxy, the runtime could take the star out whatever the
+layer says. The other stars left are cut by the frame's edge (x or y of 0)
+and no list has them.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
@@ -2951,9 +3026,14 @@ stars' and spikes' are the same bit for bit. Two stars cut by the left edge
 of M51's frame, which the run leaves in the starless image, leave with the
 galaxies instead: the network takes them for some.
 
-What this does not mend: on the nebulas about Sh2 230, where no galaxy
-shows, the layer still holds some small patches of nebula, too short for the
-rule above, and they leave with the galaxies.
+What this does not mend: on nebulas, where no galaxy shows, the layer still
+holds patches of nebula too short for the rule above, and they leave with
+the galaxies. About Sh2 230 they are few and small. On the Elephant's Trunk
+they are many: the bright rims at the top right, scraps along the trunk and
+the glow inside the globule's head. On NGC 6820 there are a few faint ones
+in Hα and a handful of dots in R. The layer is the network's, in X44 and X59
+alike, so the cure is in training; until then, keep the galaxies on a nebula
+(the default).
 
 ### Tiling
 
