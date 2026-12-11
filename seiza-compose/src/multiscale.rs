@@ -307,7 +307,7 @@ impl Multiscale {
             scale: 64.0,
             detail: 0.5,
             into_headroom: 0.5,
-            protect_below: 0.1,
+            protect_below: 0.15,
             peak: 1.0,
         }
     }

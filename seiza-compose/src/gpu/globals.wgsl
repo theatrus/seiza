@@ -116,7 +116,8 @@ struct FinishStep {
     // the picture beneath the step: low, high and feather, -1 for none.
     range: vec4f,
     // For tone and color, x: the layer in the local passes' textures of
-    // Clarity's window, counted from 1: `local.z` when it is the same.
+    // Clarity's window, counted from 1: `local.z` when it is the same; y:
+    // how far Texture keeps off stars.
     // For a heal, what it adds beside `shift`, which varies over its
     // stroke. xy: where the surface's axis starts, in picture pixels.
     // zw: the axis's direction.
@@ -421,7 +422,8 @@ fn tone(
         + wide_variance / (wide_variance + LOCAL_EDGE) * (measured - around_clarity.x);
     let fine_variance = max(detail.y - detail.x * detail.x, 0.0);
     let detailed = fine_variance / (fine_variance + step.local.w);
-    var fine = detail.x;
+    let star = fine_variance / (fine_variance + LOCAL_EDGE);
+    var fine = detail.x + step.matched.y * star * (measured - detail.x);
 
     var color = start;
     var own = dot(color, globals.luma.xyz);

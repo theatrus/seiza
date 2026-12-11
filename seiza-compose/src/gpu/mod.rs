@@ -1892,6 +1892,7 @@ impl GpuScene {
                 slot[12] = held.vibrance;
                 slot[13] = held.saturation;
                 slot[15] = tone.detail_edge();
+                slot[21] = tone.texture_off_stars();
                 slot[16] = tone.peak();
                 // Up to MAX_LOCAL_TONES steps a draw reads
                 // neighborhoods for, each with its own layer, counted

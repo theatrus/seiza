@@ -125,8 +125,7 @@ pub const LOCAL_RADIUS: usize = 48;
 /// The half-width, in pixels, of the window Texture reads unless its scale
 /// is changed.
 pub const DETAIL_RADIUS: usize = 3;
-/// The widest half-width of Texture's window, in pixels. Around a star the
-/// window's mean is bright, so a wider window would draw a dark ring there.
+/// The widest half-width of Texture's window, in pixels.
 pub const MAX_TEXTURE_SCALE: f32 = 12.0;
 /// The least half-width of Clarity's window, in pixels.
 pub const MIN_CLARITY_SCALE: f32 = 8.0;
@@ -408,6 +407,16 @@ impl Tone {
         DETAIL_EDGE.max(reach * reach)
     }
 
+    /// How far Texture keeps off stars, from 0 to 1. Around a star the mean
+    /// of a wide window is bright, and Texture, which raises the detail
+    /// around that mean, would draw a dark square there. At
+    /// [`DETAIL_RADIUS`] the window is no wider than the star and Texture
+    /// draws as it always has; from twice that it keeps off fully.
+    pub(crate) fn texture_off_stars(&self) -> f32 {
+        let usual = DETAIL_RADIUS as f32;
+        ((self.held().texture_scale - usual) / usual).clamp(0.0, 1.0)
+    }
+
     /// Whether the step reads each pixel's neighborhood: whether a control
     /// that does is set.
     pub fn is_local(&self) -> bool {
@@ -496,8 +505,10 @@ impl Tone {
         let fine_variance = (fine_squared - fine_mean * fine_mean).max(0.0);
         let detailed = fine_variance / (fine_variance + tone.detail_edge());
         // Texture raises the detail around the fine window's mean, as far as
-        // the window holds more than noise.
-        let mut fine = fine_mean;
+        // the window holds more than noise. A wide window's is drawn toward
+        // the pixel where the window holds a star.
+        let star = fine_variance / (fine_variance + LOCAL_EDGE);
+        let mut fine = fine_mean + tone.texture_off_stars() * star * (luminance - fine_mean);
 
         let mut color = color;
         let mut own = space.luma(color);
@@ -1050,6 +1061,32 @@ mod tests {
             ..Tone::default()
         };
         assert!(wave_gain(&texture(8.0), 24.0, 0.06) > wave_gain(&texture(3.0), 24.0, 0.06) + 0.1);
+    }
+
+    /// Texture over a wide window draws no dark square around a star.
+    #[test]
+    fn a_wide_texture_keeps_off_stars() {
+        let (width, height) = (81, 81);
+        let (rgb, _) = gray(width, height, |x, y| {
+            let from = (x as f32 - 40.0).powi(2) + (y as f32 - 40.0).powi(2);
+            0.15 + 0.7 * (-from / 18.0).exp()
+        });
+        let darkest = |tone: &Tone| {
+            let around = neighborhoods(&rgb, width, height, tone.windows(), SRGB);
+            (0..width * height)
+                .map(|index| at(tone, &rgb, &around, index)[0])
+                .fold(f32::MAX, f32::min)
+        };
+        for texture_scale in [6.0, 9.0, 12.0] {
+            let tone = Tone {
+                texture: 1.0,
+                texture_scale,
+                ..Tone::default()
+            };
+            let darkest = darkest(&tone);
+            assert!(darkest > 0.135, "{texture_scale}: {darkest}");
+        }
+        assert_eq!(Tone::default().texture_off_stars(), 0.0);
     }
 
     /// A step that does not set the scales, as one saved before they were
