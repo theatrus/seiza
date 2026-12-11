@@ -176,7 +176,10 @@ class Settings:
     quadratic up to `galaxy_quadratic` and `galaxy_weight` times as heavy
     (as the spikes'), whether it reads where stars are marked (`MARKS`),
     whether it reads the starlight about each pixel from beyond its own
-    reach (`REACH`, a run reading the fit), and whether it reads the noise
+    reach (`REACH`, a run reading the fit), the dilations of the
+    convolutions at the network's coarsest level that widen its own reach
+    (`unet.Context`; none, about 100 px at five levels, and (2, 4) twice
+    that), and whether it reads the noise
     map through asinh, as its other planes
     are compressed: a bright star raises the noise map about it, up to tens
     of thousands of times its median on a few windows, and read as it is,
@@ -200,6 +203,7 @@ class Settings:
     compressed_noise: bool = False
     structure_weight: float = 1.0
     reach: bool = False
+    context: tuple[int, ...] = ()
 
     @property
     def outputs(self) -> int:
@@ -218,7 +222,16 @@ class Settings:
         """The planes the network reads, in order."""
         return READS[self.way] + ((MARKS,) if self.marks else ()) + ((REACH,) if self.reach else ())
 
+    def network(self) -> ResidualUNet:
+        """The run's network, untrained."""
+        return ResidualUNet(inputs=len(self.reads), outputs=self.outputs, width=self.width, levels=self.levels,
+                            context=self.context)
+
     def __post_init__(self) -> None:
+        # A configuration read back from JSON gives a list.
+        object.__setattr__(self, "context", tuple(self.context))
+        if any(dilation < 1 for dilation in self.context):
+            raise ValueError(f"dilations of {self.context} are not all pixels apart")
         if self.way not in READS:
             raise ValueError(f"a starless run reads one of {sorted(READS)}, not {self.way}")
         if self.tile % 2 ** (self.levels - 1):
@@ -613,12 +626,16 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
         if share and not len(windows):
             raise ValueError(f"{bank} has no windows {kind} to draw a share from")
     held = Bank(validation_bank) if validation_bank else None
-    model = ResidualUNet(inputs=len(settings.reads), outputs=settings.outputs, width=settings.width,
-                         levels=settings.levels).to(where)
+    model = settings.network().to(where)
     directory = run_directory(store, name)
     directory.mkdir(parents=True, exist_ok=True)
     if init_from:
-        model.load_state_dict(torch.load(run_directory(store, init_from) / "weights.pt", map_location=where))
+        found = model.load_state_dict(torch.load(run_directory(store, init_from) / "weights.pt", map_location=where),
+                                      strict=False)
+        # A run with context goes on from one without, which it starts as.
+        absent = [key for key in found.missing_keys if not key.startswith("context.")]
+        if absent or found.unexpected_keys:
+            raise ValueError(f"{init_from} is another network: it lacks {absent} and has {found.unexpected_keys}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=learning_rate, total_steps=steps,
                                                    pct_start=0.05)
@@ -820,8 +837,7 @@ def load_run(store: Store, name: str, where: torch.device | None = None) -> tupl
     directory = run_directory(store, name)
     config = json.loads((directory / "config.json").read_text())
     settings = Settings(**config["settings"])
-    model = ResidualUNet(inputs=len(settings.reads), outputs=settings.outputs, width=settings.width,
-                         levels=settings.levels)
+    model = settings.network()
     model.load_state_dict(torch.load(directory / "weights.pt", map_location="cpu"))
     return model.to(where or device()).eval(), settings
 
