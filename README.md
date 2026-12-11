@@ -22,9 +22,9 @@ and C ABI.
 - <a id="gpu-acceleration"></a>**Stacking:** calibrated batch and live stacking, GPU acceleration, rejection,
   drizzle, mosaics, and resumable sessions. Frames register through a quadratic
   warp, which follows lens distortion and atmospheric refraction.
-- **Learned noise reduction (experimental):** `seiza model denoise` takes the
-  noise out of a stacked linear image from any stacker, with a trained model run
-  through ONNX Runtime on the CPU, CUDA, TensorRT, WebGPU or Core ML.
+- **Learned noise reduction (experimental):** `seiza model denoise` reduces
+  noise in a stacked linear image from any stacker, running a trained model
+  through ONNX Runtime on the CPU, CUDA, TensorRT, WebGPU, or Core ML.
 - **Image processing:** stretching, background correction, RGB/LRGB and narrowband
   composition, photometric color calibration, and experimental deconvolution.
 - **Catalogs and overlays:** star and deep-sky lookup, constellations, sky maps,
@@ -86,10 +86,10 @@ Built into [PSF Guard](https://github.com/theatrus/psf-guard),
 
 ## Data sources
 
-Seiza's catalogs and colour curves are built from the work of others. Each
-catalog file also records its own source and licence. A catalog you build or
+Seiza's catalogs and color curves are built from the work of others. Each
+catalog file also records its own source and license. A catalog you build or
 redistribute keeps its sources' terms, which can differ from Seiza's
-Apache-2.0 code licence.
+Apache-2.0 code license.
 
 **Stars**
 
@@ -101,8 +101,8 @@ Apache-2.0 code licence.
   database's copy), photometry
   (`stars-gaia-photometry.bin`, from ESA's Gaia archive or GAVO), XP sampled
   spectra (`stars-gaia-spectra.bin`, from the
-  [GAVO data centre](https://dc.g-vo.org/)'s `gdr3spec` and `gaia.dr3lite`
-  tables) and the stars in `star-distances.bin`.
+  [GAVO data center](https://dc.g-vo.org/)'s `gdr3spec` and `gaia.dr3lite`
+  tables), and the stars in `star-distances.bin`.
 - **Tycho-2** (Høg et al. 2000, CDS I/259): `stars-lite-tycho2.bin` and its
   identifiers; free for scientific use.
 - **Star distances:** Bailer-Jones et al. 2021, AJ 161, 147 (VizieR I/352),
@@ -148,16 +148,16 @@ H II catalog
 - Satellite elements: [CelesTrak](https://celestrak.org/) and the IAU CPS
   [SatChecker](https://satchecker.cps.iau.org/).
 
-**Colour calibration curves** (`seiza-compose`'s spectral data)
+**Color calibration curves** (`seiza-compose`'s spectral data)
 
 - Chroma Technology's measured filter transmission, from its
   [Spectra Viewer](https://www.chroma.com/spectra-viewer).
-- Antlia, Astronomik and Baader filter curves digitized from the makers'
-  published charts; their narrowband filters are modelled from the stated
-  centre and width.
-- Colour sensor curves (IMX571, IMX455, IMX585, IMX533, IMX294) digitized
+- Antlia, Astronomik, and Baader filter curves digitized from the makers'
+  published charts; their narrowband filters are modeled from the stated
+  center and width.
+- Color sensor curves (IMX571, IMX455, IMX585, IMX533, IMX294) digitized
   from Player One Astronomy's QE charts for its Poseidon-C Pro, Zeus 455C
-  Pro, Uranus-C, Saturn-C SQR and Artemis-C Pro cameras; the mono IMX585
+  Pro, Uranus-C, Saturn-C SQR, and Artemis-C Pro cameras; the mono IMX585
   from ToupTek's ATR585M chart. The mono IMX571/IMX455 model uses values
   from QHYCCD and Alarcon et al. 2023 (PASP 135, 055001).
 - The Gaia black-body star model is derived from the Gaia EDR3 passbands and

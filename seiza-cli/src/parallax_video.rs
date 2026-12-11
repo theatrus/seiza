@@ -39,16 +39,16 @@ pub(crate) struct ParallaxVideoArgs {
     )]
     output: Option<PathBuf>,
     /// Point to fly toward, as image pixels `x,y` (default: the image
-    /// centre)
+    /// center)
     #[arg(long, value_parser = parse_point)]
     focus: Option<(f64, f64)>,
     /// Distance to the nebula or galaxy behind the stars, in parsecs
-    /// (default: the distance of the catalogued object at the focus point,
-    /// else the median Gaia distance of the stars near it)
+    /// (default: the distance of the cataloged object at the focus point,
+    /// otherwise the median Gaia distance of nearby stars)
     #[arg(long)]
     distance: Option<f64>,
-    /// The image point, `x,y` in pixels, whose catalogued object or nearby
-    /// stars give the nebula's distance (default: --focus, a tour's first
+    /// Image point, `x,y` in pixels, whose cataloged object or nearby
+    /// stars set the nebula's distance (default: --focus, a tour's first
     /// stop flown in toward, or an automatic tour's best target). It sets
     /// the scene's depth; the camera's destination does not
     #[arg(long, value_parser = parse_point)]
@@ -79,29 +79,29 @@ pub(crate) struct ParallaxVideoArgs {
     #[arg(long, default_value_t = 1.0)]
     zoom_end: f64,
     /// How much of its way to the focus point the camera turns rather than
-    /// moves, 0 to 1 (reduced if the far stars would slide off the image).
+    /// moves, 0 to 1 (reduced if far stars would slide off the image).
     /// Turning sweeps the distant star field along with the nebula: a little
-    /// keeps the target nearer the centre early on, much of it looks like the
+    /// keeps the target nearer the center early on; a lot looks like the
     /// sky spinning
     #[arg(long, default_value_t = 0.0)]
     pan: f64,
-    /// Direction of the sideways travel, degrees anticlockwise from the
+    /// Direction of the sideways travel, degrees counterclockwise from the
     /// image's rightward axis
     #[arg(long, default_value_t = 0.0)]
     truck_angle: f64,
-    /// The first frame's turn about its centre, degrees anticlockwise. The
-    /// frame turns from this to --rotate-end as the camera moves, turning
-    /// every depth alike; a turned frame needs more of the image, so the
-    /// first frame zooms in as far as it must
+    /// The first frame's rotation about its center, degrees counterclockwise.
+    /// The frame rotates from this to --rotate-end as the camera moves,
+    /// rotating every depth together; a rotated frame needs more of the
+    /// image, so the first frame zooms in as needed
     #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
     rotate: f64,
-    /// The last frame's turn about its centre, degrees anticlockwise
+    /// The last frame's rotation about its center, degrees counterclockwise
     /// (default: --rotate, a steady tilt)
     #[arg(long, allow_hyphen_values = true)]
     rotate_end: Option<f64>,
-    /// What the first frame shows: `focus`, the widest view centred on the
-    /// focus point, or `whole`, the widest view of the whole image, the aim
-    /// then moving to the focus point as the camera flies in
+    /// What the first frame shows: `focus`, the widest view centered on the
+    /// focus point, or `whole`, the widest view of the whole image, with
+    /// the aim moving to the focus point as the camera flies in
     #[arg(long, value_enum, default_value_t = StartArg::Focus)]
     start: StartArg,
     /// How the widest view meets an image of another shape than the frame:
@@ -122,26 +122,24 @@ pub(crate) struct ParallaxVideoArgs {
     #[arg(long, default_value_t = 8.0)]
     seconds: f64,
     /// A stop on a tour, given in order, two or more: `X,Y` or `whole`
-    /// (the image's centre), then any of `dolly=`, `zoom=`, `rotate=`
+    /// (the image's center), then any of `dolly=`, `zoom=`, `rotate=`
     /// (degrees), `pan=`, `travel=` and `hold=` (seconds), `spin=`
-    /// (degrees turned while holding), `push=` (the share of the remaining
-    /// way flown in while holding), `depth=` (parsecs: the depth plane the
-    /// place is centred on, by default the one the image shows there),
-    /// `title="..."` and `card=FILE` (an image shown as the title would
-    /// be, in its place, with or without --tour-titles; in a tour file, a
-    /// path from the file's folder), e.g. `--stop
+    /// (degrees rotated while holding), `push=` (the fraction of the
+    /// remaining distance flown in while holding), `depth=` (parsecs: the
+    /// depth plane the stop is centered on, defaulting to the plane shown
+    /// there), `title="..."`, and `card=FILE` (an image displayed in place
+    /// of the title, with or without --tour-titles; in a tour file, a path
+    /// relative to the file's folder), e.g. `--stop
     /// "2700,3400 dolly=0.85 rotate=-20 pan=0.25 travel=6 hold=1.5"`. The
-    /// camera glides on slowly through the stops it holds at; the first
-    /// is the opening view. A stop that would show much of the smooth fill
-    /// left behind a depth plane flies less far and zooms in to keep its
-    /// target's size. A tour sets the video's length and replaces --focus's
-    /// single move
+    /// camera glides slowly through held stops; the first stop sets the
+    /// opening view. A stop that would expose too much of the smooth fill
+    /// behind a depth plane flies less far and zooms in to preserve its
+    /// target's size. A tour sets the video's length and replaces --focus
     #[arg(long = "stop", value_parser = seiza_parallax::parse_stop, allow_hyphen_values = true)]
     stops: Vec<seiza_parallax::TourStop>,
-    /// Tour the catalogued objects in the field: every one worth a visit
-    /// (up to twelve), or the N most worth it, visited in a short round
-    /// from the whole image and back, each framed to its size with a
-    /// gentle turn and pan
+    /// Tour the cataloged objects in the field: prominent objects (up to
+    /// twelve), or the top N, visited in a short round trip from the whole
+    /// image and back, each framed to its size with gentle rotation and pan
     #[arg(
         long,
         num_args = 0..=1,
@@ -311,47 +309,46 @@ pub(crate) struct ParallaxVideoArgs {
     /// file's folder: as --export-planes writes them
     #[arg(long, conflicts_with = "auto_planes")]
     plane_file: Option<PathBuf>,
-    /// Lift the catalogued nebulae in the field that lie at distances of
-    /// their own onto planes: those with a measured distance, or one
-    /// borrowed from an object around them, at least 15% nearer or farther
-    /// than the nebula, each in its catalogued outline or its ellipse sized
-    /// by the image's light. A dark nebula moves with the cloud of dust it
-    /// lies in: a cloud that holds the nebula stays with it, and one at
-    /// least 15% in front of it, placed by its dark nebulae's distances or
-    /// where the Gaia stars seen through it run short, moves as one
-    /// plane. A nebula or cloud that would cover more than a third of the
-    /// image stays with the nebula unless given a distance, and the
-    /// nebulae inside a nebula that stays, taking its distance, stay too
+    /// Lift cataloged nebulae in the field that lie at distinct distances
+    /// onto separate planes: those with a measured distance, or one
+    /// borrowed from an enclosing object, at least 15% nearer or farther
+    /// than the nebula, each using its cataloged outline or its ellipse
+    /// sized by the image's light. A dark nebula moves with its dust
+    /// cloud: a cloud enclosing the nebula stays with it, and one at least
+    /// 15% in front of it, placed by its dark nebulae's distances or where
+    /// Gaia stars seen through it drop off, moves as one plane. A nebula or
+    /// cloud covering more than a third of the image stays with the nebula
+    /// unless given an explicit distance, and nebulae inside it that share
+    /// its distance stay too
     #[arg(long)]
     auto_planes: bool,
-    /// A distance for a catalogued object in place of the catalogue's,
-    /// `NAME=PARSECS`, for the nebula's distance and the automatic planes;
-    /// a nebula catalogued at the distance of one around it takes it too.
-    /// Repeat for more
+    /// Override a cataloged object's distance, `NAME=PARSECS`, for the
+    /// nebula's distance and automatic planes; a nebula cataloged at the
+    /// distance of an enclosing object inherits it too. Repeat for more
     #[arg(long = "object-distance", value_parser = parse_object_distance)]
     object_distances: Vec<seiza_parallax::DistanceOverride>,
     /// Write the depth planes the video uses to this folder, each as a mask
     /// the size of the image (a 16-bit PNG), with planes.txt listing them
-    /// with their distances, to edit and give back with --plane-file.
+    /// with their distances, to edit and pass back with --plane-file.
     /// Without -o, write them and stop
     #[arg(long)]
     export_planes: Option<PathBuf>,
-    /// Label the catalogued objects in the field as Seiza's image overlays
-    /// do. Each label moves with the layer that shows its object and fades
-    /// as it leaves the view; once the camera is inside an object, its name
-    /// goes to a "Field within" caption
+    /// Label cataloged objects in the field as Seiza's image overlays do.
+    /// Each label moves with the layer showing its object and fades as it
+    /// leaves the view; once the camera is inside an object, its name moves
+    /// to a "Field within" caption
     #[arg(long)]
     overlay: bool,
-    /// The share of the objects in view that --overlay labels, most
-    /// prominent first, 0 to 1
+    /// Share of objects in view that --overlay labels, most prominent
+    /// first, 0 to 1
     #[arg(long, default_value_t = seiza_parallax::overlay::DEFAULT_DENSITY)]
     overlay_density: f64,
-    /// A label of your own, `X,Y:TEXT` in image pixels on the nebula's
-    /// plane, or `X,Y,RADIUS:TEXT` to circle that many pixels about the
+    /// Add a custom label, `X,Y:TEXT` in image pixels on the nebula's
+    /// plane, or `X,Y,RADIUS:TEXT` to circle that many pixels around the
     /// point. Repeat for more
     #[arg(long = "label", value_parser = seiza_parallax::parse_label)]
     labels: Vec<CustomLabel>,
-    /// Colour of your labels, `#RRGGBB`
+    /// Color of custom labels, `#RRGGBB`
     #[arg(long, default_value = "#f0f4f8", value_parser = seiza_parallax::parse_color)]
     label_color: Rgb<u8>,
     /// Write a line of text in the bottom-right corner of every frame
@@ -378,9 +375,9 @@ pub(crate) struct ParallaxVideoArgs {
     /// The watermark's opacity, 0 to 1, text and image
     #[arg(long, default_value_t = 0.8)]
     watermark_opacity: f64,
-    /// A card laid over the start of the video: an image, its transparency
-    /// kept (a PNG or TIFF), fitted inside the frame and centred, shown
-    /// whole from the first frame and then fading out. Make it the frame's
+    /// A card overlaid on the start of the video: a PNG or TIFF with
+    /// transparency preserved, fitted inside the frame and centered, shown
+    /// whole from the first frame and then fading out. Match the frame's
     /// size for sharp lettering. With --loop it fades in over the end
     /// instead, so the video still loops
     #[arg(long)]

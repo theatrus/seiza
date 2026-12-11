@@ -51,9 +51,9 @@ catalogs (Asterion 0.1.8 with gaia-500 and tycho2):
 
 | Image | seiza, linear | seiza, SIP order 3 | Asterion |
 |---|---:|---:|---:|
-| M45, 26 MP colour raw | 0.06–0.08 s | 0.06–0.08 s | 0.07–0.16 s |
+| M45, 26 MP color raw | 0.06–0.08 s | 0.06–0.08 s | 0.07–0.16 s |
 | IC 5070, 61 MP mono | 0.09–0.11 s | 0.08–0.11 s | 0.10–0.17 s |
-| M31, 8 MP colour raw | 0.03–0.05 s | 0.03–0.05 s | 0.06–0.09 s |
+| M31, 8 MP color raw | 0.03–0.05 s | 0.03–0.05 s | 0.06–0.09 s |
 | NGC 253, 2 MP mono | 0.03 s | 0.03–0.04 s | 0.07–0.22 s |
 | `elephant`, 22 MP AstroBin JPEG | 0.30–0.32 s | 0.30–0.32 s | 0.31–0.35 s |
 
@@ -106,8 +106,8 @@ time:
 | Pleiades mono, 200 × 61 MP | Threadripper PRO 9975WX, RTX 5090 (Vulkan, Windows), 16 threads | 103 s, 1571 CPU-s | 27.1 s, 208 CPU-s |
 | Bode's Galaxy L, 12 × 26 MP mono | i7-12700H, Iris Xe (Vulkan, Windows) | 8.09 s, 111 CPU-s | 4.79 s, 16 CPU-s |
 | Bode's Galaxy L, 12 × 26 MP mono | i7-12700H, Arc A770M (Vulkan, Windows) | 8.09 s, 111 CPU-s | 3.83 s, 14 CPU-s |
-| M45 colour, 40 × 26 MP | M4 Max (Metal) | 17–18 s | 5.1–5.3 s, 30–31 CPU-s |
-| M45 colour, 40 × 26 MP | i5-1340P, Iris Xe (Vulkan, Linux) | 62 s, 811 CPU-s | 38.8–38.9 s, 158 CPU-s |
+| M45 color, 40 × 26 MP | M4 Max (Metal) | 17–18 s | 5.1–5.3 s, 30–31 CPU-s |
+| M45 color, 40 × 26 MP | i5-1340P, Iris Xe (Vulkan, Linux) | 62 s, 811 CPU-s | 38.8–38.9 s, 158 CPU-s |
 
 For the M4 Max Pleiades stack, GPU acceleration reduced total CPU time to about
 a tenth of the CPU-only run. Peak memory fell from 9.6–9.8 GiB to 6.8–7.0 GiB.

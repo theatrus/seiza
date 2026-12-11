@@ -4,9 +4,9 @@ Color composition for astrophotography: registered mono stacks combined into
 a color picture, Gaia color calibration, narrowband balance, and star layers.
 The channels are `seiza_stacking::LinearImage`s, as stacking makes them.
 
-These routines were in `seiza-stacking` up to its 0.65 release; their behavior did not
-change when they moved. `OUTPUT_VERSION` names the release of this crate
-whose output a build reproduces, so a host that caches compositions keys
+These routines lived in `seiza-stacking` up to its 0.65 release; their behavior
+did not change when they moved. `OUTPUT_VERSION` identifies the release of this
+crate whose output a build reproduces, so a host caching compositions can key
 them on it.
 
 ## The compositor
@@ -66,12 +66,12 @@ records the palette and transfer semantics alongside preserved reference WCS
 cards. See the [color-composition design](../docs/design/color-composition.md).
 
 `calibrate_color` sets the gains of a linear RGB image from Gaia DR3 star
-colours. `calibrate_color_image` places the Gaia stars itself, from the
-offline photometry catalog or sources the caller has, and applies the gains;
+colors. `calibrate_color_image` places the Gaia stars itself, from the
+offline photometry catalog or caller-supplied sources, and applies the gains;
 `calibrate_and_stretch` then display-stretches the result. Neither fails when
-calibration cannot run: the outcome gives a typed reason and the image stays
+calibration cannot run: the outcome returns a typed reason and the image stays
 uncalibrated. `transform_wcs` carries a reference frame's solution through
-registration, a turn and a crop to a composed image. See the [colour
+registration, rotation, and crop to a composed image. See the [color
 calibration design](../docs/design/color-calibration.md).
 The composition functions themselves require aligned inputs. File-oriented
 callers can use `seiza-stacking`'s `Registrar` and `resample_to_reference`; the CLI does this
@@ -140,7 +140,7 @@ operations; see the [color composition design](../docs/design/color-composition.
 same display screen recombination with optional star minimization. An amount
 in [0,1] blends the isolated star layer's maximum-channel intensity toward a
 one-pixel cross erosion. A shared per-pixel RGB gain preserves layer color
-ratios. The starless nebula is untouched. Invalid neighbours/outer edges retain
+ratios. The starless nebula is untouched. Invalid neighbors and outer edges retain
 the unreduced layer; central coverage is unchanged. High values also remove
 faint stars. Zero uses the original screen arithmetic bit for bit.
 
@@ -149,10 +149,11 @@ linear artifacts. C exports `seiza_color_screen_rgb_stars_reduced`; Python
 returns a copy with the same name; CLI `seiza color screen-stars --reduction
 0.4` applies it after a consistently stretched original/starless RGB pair.
 
-### Catalogue colours for a monochrome star layer
+<a id="catalogue-colours-for-a-monochrome-star-layer"></a>
+### Catalog colors for a monochrome star layer
 
-A star layer from one channel, such as the stars taken out of an H-alpha
-stack, has no colour. `StarTints` gives each star the colour Gaia measured:
+A star layer from one channel, such as stars extracted from an H-alpha
+stack, has no color. `StarTints` assigns each star the color Gaia measured:
 
 ```rust
 let patches = StarPatches::find_linear(&stars, width, height);
@@ -164,37 +165,36 @@ let rgb = tints.color(&patches, &stars, 1.0, TintChange::Hue(WorkingSpace::Rec20
 ```
 
 `StarPatches::find_linear` finds the stars of a linear plane in any unit.
-Each Gaia star within 2 pixels of a patch gives it the colour a calibrated
-camera records of a star of that BP − RP (`SpectralModel::star_rgb`), beside
-the white reference. Where one patch holds several Gaia stars, each sample
-takes the colour of the star whose light most likely reaches it, its G flux
-beside its distance, so a faint star in a bright star's halo leaves the halo
-the bright star's colour. `TintChange::Hue` scales each tint so its luma in
-the layer's working space is 1: a star changes hue and keeps its brightness,
-and its brightest channel rises above its value.
-`TintChange::HueAndBrightness` leaves each tint's brightest channel at 1, so
-a red or blue star loses some light and is darker than a white one. A star
-the catalogue does not list stays as
-it is, or with `color_unlisted` takes the typical colour of the listed
-stars. `StarTints::planes` returns the tints as three planes to multiply a
-layer by, for a host that composites the layer itself; the amount (0 to 4,
-1 as measured) is the power each tint is raised to. Both `planes` and
-`color` return an error for patches other than the ones the tints were made
-from.
+Each Gaia star within 2 pixels of a patch assigns the color a calibrated
+camera records for a star of that BP − RP (`SpectralModel::star_rgb`), relative
+to the white reference. Where one patch contains several Gaia stars, each sample
+takes the color of the star whose light most likely reaches it (combining G
+flux and distance), so a faint star inside a bright star's halo leaves the halo
+the bright star's color. `TintChange::Hue` scales each tint so its luma in the
+layer's working space is 1: a star changes hue while keeping its brightness,
+and its brightest channel rises above its input value.
+`TintChange::HueAndBrightness` caps each tint's brightest channel at 1, so a
+red or blue star loses some light and appears darker than a white star. A star
+missing from the catalog stays unchanged, or with `color_unlisted` takes the
+typical color of the listed stars. `StarTints::planes` returns the tints as
+three planes to multiply a layer by, for a host that composites the layer
+itself; the amount (0 to 4, 1 as measured) is the power each tint is raised to.
+Both `planes` and `color` return an error for patches other than the ones the
+tints were made from.
 
 ### A comet over its star field
 
-`compose_comet(&comet, &comet_starless, &star_layer, &layers)` joins a stack
-made on a comet with the stars of a stack made on the stars: linear images,
-mono or RGB, on one grid. The result is the starless comet plus the star
-layer, still linear. `star_layer` is the star stack less its starless image,
-which StarXTerminator writes as its stars image for a linear input.
-`CometLayers` says where the comet is. Within `head_radius` of `nucleus` the
-comet stack's own pixels are kept, since a star removal tool takes parts of a
-coma for stars. Within `path_radius` of `path`, the line the nucleus drew
-across the star stack, the star layer is left out, since it holds pieces of
-the smeared comet there. `CometLayers::new` sets the radii to 4% and 3% of the
-picture's longer side.
+`compose_comet(&comet, &comet_starless, &star_layer, &layers)` combines a stack
+aligned on a comet with the stars from a stack aligned on the stars: linear
+images, mono or RGB, on one grid. The result is the starless comet plus the
+star layer, still linear. `star_layer` is the star stack minus its starless
+image, which StarXTerminator writes as its stars image for a linear input.
+`CometLayers` specifies the comet's position. Within `head_radius` of
+`nucleus`, the comet stack's original pixels are kept because star removal can
+mistake parts of a coma for stars. Within `path_radius` of `path` (the line the
+nucleus traced across the star stack), the star layer is omitted because it
+contains pieces of the smeared comet there. `CometLayers::new` sets the radii
+to 4% and 3% of the picture's longer side.
 
 ### Stretch linear RGB stars independently
 

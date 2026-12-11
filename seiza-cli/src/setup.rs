@@ -19,8 +19,8 @@ pub(crate) struct SetupArgs {
     /// `seiza color-calibrate` uses offline
     #[arg(long)]
     gaia_photometry: bool,
-    /// Also install the Gaia DR3 XP spectra catalog (~720 MB) that spectral
-    /// colour calibration predicts stars to G 13 from
+    /// Also install the Gaia DR3 XP spectra catalog (~720 MB) used by
+    /// spectral color calibration to predict stars down to G 13
     #[arg(long)]
     gaia_spectra: bool,
     /// Also install distances to deep-sky objects (object-distances.bin)
@@ -144,7 +144,7 @@ impl SetupPreset {
                 "Faintest deep solving (large, ~9 GB): objects + Solar System + transients + G≤20 Gaia catalog + blind index"
             }
             Self::All => {
-                "Development and offline use: every published catalog, including the large G≤20 deep catalog (slower, ~9 GB extra), Gaia photometry and XP spectra for colour calibration, object distances, and star distances for parallax videos (~1 GB)"
+                "Development and offline use: every published catalog, including the large G≤20 deep catalog (slower, ~9 GB extra), Gaia photometry and XP spectra for color calibration, object distances, and star distances for parallax videos (~1 GB)"
             }
         }
     }
@@ -224,10 +224,10 @@ fn run_setup(args: SetupArgs) -> Result<()> {
 
         println!("Selection : {}", preset.description());
         if args.gaia_photometry && preset != SetupPreset::All {
-            println!("          + Gaia photometry for colour calibration");
+            println!("          + Gaia photometry for color calibration");
         }
         if args.gaia_spectra && preset != SetupPreset::All {
-            println!("          + Gaia XP spectra for spectral colour calibration");
+            println!("          + Gaia XP spectra for spectral color calibration");
         }
         if args.object_distances && preset != SetupPreset::All {
             println!("          + distances to deep-sky objects");
@@ -257,7 +257,7 @@ fn run_setup(args: SetupArgs) -> Result<()> {
             let mut input = io::stdin().lock();
             let mut output_stream = io::stdout().lock();
             if !prompt_confirm(&mut input, &mut output_stream)? {
-                println!("Setup cancelled; Seiza remains installed.");
+                println!("Setup canceled; Seiza remains installed.");
                 return Ok(());
             }
         }

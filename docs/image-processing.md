@@ -18,12 +18,12 @@ The defaults use quadratic registration, local background matching, inverse-nois
 weighting, and Lanczos-3 resampling. Seiza aligns cropped frames and frames
 rotated by a meridian flip to the reference grid.
 
-Add `--select` to pass every light and let Seiza choose. It turns away the
-lights that are outliers against the rest of the batch: too little starlight
-(cloud, haze), too few stars, stars too elongated (wind, a guiding error) or
-too spread out (lost focus, a burst of poor seeing). It stacks the rest against
-the best of them, weighting each by its noise and its stars' spread together,
-the weight that gives faint stars the most signal to noise.
+Add `--select` to pass every light and let Seiza choose which frames to keep.
+It rejects outliers relative to the rest of the batch: too little starlight
+(cloud or haze), too few stars, elongated stars (wind or guiding errors), or
+bloated stars (lost focus or poor seeing). Seiza stacks the remaining frames
+against the best frame, weighting each by its noise and star width together to
+maximize faint-star signal-to-noise.
 
 Three-plane inputs produce linear RGB stacks. Seiza calibrates raw Bayer frames
 before VNG demosaicing; MHC, bilinear, and Bayer drizzle are also available.
@@ -47,20 +47,21 @@ rejection history intact. Rust hosts can use `SkyOrientationPlan` to reproject
 a solved stack onto a north-up, east-left grid and obtain the updated FITS WCS.
 
 `seiza stack --comet NAME` stacks on a comet: each frame is registered on the
-stars, then moved by the comet's motion since the reference frame, worked out
-from its orbit, the plate solution and each frame's time.
+stars, then shifted by the comet's motion since the reference frame, computed
+from its orbit, the plate solution, and each frame's capture time.
 
 | Stacked on the stars | Stacked on the comet | Comet over the star field |
 | --- | --- | --- |
-| ![Comet Lemmon smeared and split by colour](images/stacking/comet-lemmon-on-stars.jpg) | ![Comet Lemmon sharp, with star trails](images/stacking/comet-lemmon-on-comet.jpg) | ![Comet Lemmon over round stars](images/stacking/comet-lemmon-composite.jpg) |
+| ![Comet Lemmon smeared and split by color](images/stacking/comet-lemmon-on-stars.jpg) | ![Comet Lemmon sharp, with star trails](images/stacking/comet-lemmon-on-comet.jpg) | ![Comet Lemmon over round stars](images/stacking/comet-lemmon-composite.jpg) |
 
-*C/2025 A6 (Lemmon), 110 raw 30-second red, green and blue frames over an
-hour, in which the comet moved 180 pixels. On the stars the comet smears and
-its colours part, since the filters were taken in turn. On the comet its tail
-streamers show, and what is left of the stars is a row of dashes. The third
-is `seiza color comet`: the second with its dashes removed, plus the stars of
-the first, joined while linear, then colour-calibrated against 414 Gaia
-stars. StarXTerminator splits the stars from both.*
+*C/2025 A6 (Lemmon), 110 raw 30-second red, green, and blue frames over an
+hour, during which the comet moved 180 pixels. Stacked on the stars, the comet
+smears and its colors separate because the filters were captured sequentially.
+Stacked on the comet, tail streamers appear while the stars turn into rows of
+dashes. The third image uses `seiza color comet`: the comet stack with its star
+trails removed, combined with the stars from the first stack while linear, then
+color-calibrated against 414 Gaia stars. StarXTerminator separates the stars
+from both.*
 
 ```sh
 seiza stack R/*.fits -o comet-R.fits --reintegrate --comet "C/2025 A6"
@@ -216,11 +217,10 @@ seiza stack lights/*.fits --output stack.fits --cpu-pass debayer,detection
 `accumulator`, and `integration`. `seiza color` accepts the same GPU flags for
 the star detection and resampling that align its channels; `--no-gpu` keeps
 both on the CPU and never opens the GPU. `--gpu-concurrency` bounds concurrent
-frame calls (default 3). `--gpu-memory-mib` caps the device memory the GPU's
-work is planned in, by default what the device has: the live accumulator stays
-on the CPU when it and the frames on the GPU for it would need more than three
-quarters of it. `--gpu-trace` prints per-call timings and the device memory
-held. Python uses `GpuOptions` through `StackOptions`; the C ABI uses the
+frame calls (default 3). `--gpu-memory-mib` caps the device memory budget used for GPU planning (by
+default, the device's available memory). The live accumulator stays on the CPU
+when it and the frames queued on the GPU would exceed three-quarters of that
+budget. `--gpu-trace` prints per-call timings and allocated device memory. Python uses `GpuOptions` through `StackOptions`; the C ABI uses the
 `gpu` options object; Rust uses `GpuOptions`. CPU-only builds can disable
 `seiza-stacking`'s default features. Saved contexts retain their GPU options.
 
@@ -245,7 +245,7 @@ See the [stretch API](../seiza-stretch/README.md),
 Calibrate a solved linear RGB stack against Gaia DR3 stellar colors:
 
 ```sh
-seiza color-calibrate stack-bg.fits --output stack-cc.fits --report colour.json \
+seiza color-calibrate stack-bg.fits --output stack-cc.fits --report color.json \
   --display stack-cc.png
 ```
 
@@ -257,19 +257,20 @@ a supplied CSV, or a cached ESA/GAVO field query.
 
 ### Spectrophotometric calibration
 
-With the channels' filter and sensor curves, the calibration predicts each
-star's colours instead of fitting a line through them. Each star's spectrum
-is a black body at the temperature its BP−RP gives on the dwarf sequence
-(Pecaut & Mamajek 2013, Mamajek 2022), summed through each channel's filter
-transmission times the sensor's quantum efficiency. The stars then fix only
-each channel's scale, so a field of similar stars still calibrates, and a
-lopsided spread of colours does not tilt the result.
+With filter and sensor curves for each channel, calibration predicts each
+star's colors instead of fitting a line through them. Each star's spectrum is
+modeled as a black body at the temperature corresponding to its BP−RP on the
+dwarf sequence (Pecaut & Mamajek 2013, Mamajek 2022), integrated through each
+channel's filter transmission and the sensor's quantum efficiency. The stars
+then determine only each channel's scale factor, so a field of similar stars
+still calibrates and a skewed distribution of star colors does not tilt the
+result.
 
 Seiza ships these curves (`seiza_compose::spectral::CURVE_NAMES`):
 
 | Name | Curve |
 |---|---|
-| `sony-imx571`, `sony-imx455` | Relative QE of Sony's back-illuminated APS-C and full-frame sensors, modelled from published values |
+| `sony-imx571`, `sony-imx455` | Relative QE of Sony's back-illuminated APS-C and full-frame sensors, modeled from published values |
 | `sony-imx585` | Relative response of Sony's IMX585, digitized from ToupTek's ATR585M chart |
 | `chroma-27040-lum`, `chroma-27041-red`, `chroma-27042-green`, `chroma-27043-blue` | Chroma LRGB, measured transmission |
 | `chroma-27001-ha-3nm`, `chroma-27006-oiii-3nm`, `chroma-27009-sii-3nm` | Chroma 3 nm narrowband, measured transmission |
@@ -280,26 +281,26 @@ Seiza ships these curves (`seiza_compose::spectral::CURVE_NAMES`):
 | `antlia-lrgb-v-pro-lum`, `-red`, `-green`, `-blue` | Antlia LRGB-V Pro, digitized from Antlia's chart |
 | `astronomik-deep-sky-red`, `-green`, `-blue` | Astronomik Deep-Sky RGB, digitized from Astronomik's chart |
 | `baader-lrgb-cmos-red`, `-green`, `-blue` | Baader LRGB CMOS-optimized, digitized from Baader's chart |
-| `antlia-3nm-pro-*`, `antlia-4.5nm-edge-*`, `baader-ultra-3.5nm-*`, `baader-cmos-6.5nm-*`, `astronomik-maxfr-6nm-*`, `astronomik-maxfr-12nm-*` (`ha`, `oiii`, `sii`) | Narrowband, modelled as a flat top at the stated centre and width (Baader's Ultra-Narrowband OIII is 4 nm wide, its H-alpha and SII 3.5 nm) |
+| `antlia-3nm-pro-*`, `antlia-4.5nm-edge-*`, `baader-ultra-3.5nm-*`, `baader-cmos-6.5nm-*`, `astronomik-maxfr-6nm-*`, `astronomik-maxfr-12nm-*` (`ha`, `oiii`, `sii`) | Narrowband, modeled as a flat top at the stated center and width (Baader's Ultra-Narrowband OIII is 4 nm wide; its H-alpha and SII are 3.5 nm) |
 
 Digitized curves were checked against Siril's SPCC database: Antlia's and the
-IMX585's agree within about 1 % in the gains they give. Astronomik's and
-Baader's current charts differ from the older curves Siril holds by 4 to 6 nm
-at some edges, which moves the gains by 7 to 12 %; the charts match the
-makers' stated passbands.
+IMX585's agree within about 1% in the resulting gains. Astronomik's and
+Baader's current charts differ from the older curves in Siril by 4 to 6 nm at
+some edges, which shifts gains by 7 to 12%; the charts match the makers' stated
+passbands.
 
-A host can also give its own curves as `[nanometres, value]` points.
+A host can also supply custom curves as `[nanometers, value]` points.
 
-For narrowband channels, set the white reference to equal line flux and give
-each passband its line's wavelength (656.28 nm for H-alpha, 500.7 nm for
-OIII, 671.6 nm for SII). The gains then make lines of equal flux record
-equally, accounting for each filter's width and the sensor's efficiency at
-each line, so line ratios are physical. Stars are faint through 3 nm filters,
-so this needs a field with many bright stars.
+For narrowband channels, set the white reference to equal line flux and assign
+each passband its emission line wavelength (656.28 nm for H-alpha, 500.7 nm for
+OIII, 671.6 nm for SII). The gains then scale lines of equal flux equally,
+accounting for each filter's width and the sensor's efficiency at each line, so
+line ratios remain physical. Stars are faint through 3 nm filters, so this mode
+needs a field with many bright stars.
 
 `--display` adds a stretched image; inspect diagnostics because this mode can
 write uncalibrated outputs when calibration cannot run. See the
-[CLI reference](../seiza-cli/README.md#photometric-colour-calibration) and
+[CLI reference](../seiza-cli/README.md#photometric-color-calibration) and
 [color-calibration design](design/color-calibration.md).
 
 ## Other operations

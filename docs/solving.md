@@ -32,7 +32,7 @@ star catalog; the index is also discovered there. After `seiza setup`, explicit
 `--data` and `--index` are optional. See [catalog discovery](catalogs.md#locations).
 
 Use `--sip-order 2` through `5` to request distortion fitting and `--time-limit`
-to bound solving. When Seiza cannot fit any distortion, the output says why.
+to bound solving. When Seiza cannot fit distortion, the output explains why.
 Full position, scale, and output options are in the
 [CLI reference](../seiza-cli/README.md#solving).
 

@@ -279,7 +279,7 @@ enum StretchModelArgs {
         /// Saturation lift, from 0 through 1
         #[arg(long, default_value_t = 0.0)]
         saturation_amount: f64,
-        /// How much the lift favours weakly coloured pixels, from 0 through 1
+        /// How much the lift favors weakly colored pixels, from 0 through 1
         #[arg(long, default_value_t = 0.5)]
         saturation_boost: f64,
         /// Lift saturation evenly instead of scaling it by each pixel's value

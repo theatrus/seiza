@@ -43,7 +43,7 @@ pub(crate) struct CometArgs {
     /// the installed catalogs]
     #[arg(long, value_name = "DIR", requires = "comet")]
     comet_catalogs: Option<PathBuf>,
-    /// Place the comet as seen from Earth's centre, ignoring the site in
+    /// Place the comet as seen from Earth's center, ignoring the site in
     /// the reference's headers
     #[arg(long, requires = "comet")]
     comet_geocentric: bool,
@@ -132,7 +132,7 @@ impl CometArgs {
                     "{:.3}, {:.3}",
                     site.latitude_degrees, site.longitude_degrees
                 ),
-                None => "Earth's centre".into(),
+                None => "Earth's center".into(),
             }
         );
         let track = match marked {

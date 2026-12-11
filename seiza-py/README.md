@@ -1,5 +1,21 @@
 # seiza (Python)
 
+Python bindings for [seiza](https://github.com/theatrus/seiza): star detection,
+WCS fitting, hinted and blind plate solving, satellite prediction, calibration,
+deconvolution, and batch/live image stacking for astrophotography, implemented
+in Rust.
+
+```
+pip install seiza
+```
+
+Binary wheels cover Linux (`x86_64`, `aarch64`), macOS (`universal2`), and
+Windows (`x64`); each is a single `abi3` wheel for every CPython from 3.11 up.
+Type stubs are included, and computational image operations release the GIL.
+Some operations read input arrays in place while the GIL is released; others,
+including continuum fitting/subtraction and color composition, copy their
+inputs first. Do not mutate an array from another thread until the call returns.
+
 ## Installing ONNX Runtime
 
 `seiza.install_onnxruntime(directory, progress=None, cancel=None)` installs a
@@ -12,7 +28,7 @@ the same dictionary, or `None` if missing or damaged, without network access.
 
 `progress` receives download-event dictionaries, as `download_model` does.
 `cancel` returns `True` to stop; callback exceptions are propagated. A failed
-or cancelled install preserves the previous runtime. Windows x64 includes
+or canceled install preserves the previous runtime. Windows x64 includes
 app-local VC++ dependencies; Linux x64 and Apple Silicon are also supported.
 An unsupported platform raises an error and can use its own installed runtime.
 
@@ -70,28 +86,12 @@ and lie in `[0, 1]`; original and starless RGB must share the same display
 transfer. Missing coverage masks whole pixels. Negative extraction noise is
 suppressed for display. The function does not run a star-separation tool.
 
-Python bindings for [seiza](https://github.com/theatrus/seiza): star detection,
-WCS fitting, hinted/blind plate solving, satellite prediction, calibration,
-deconvolution, and batch/live image stacking for astrophotography, implemented
-in Rust.
-
-```
-pip install seiza
-```
-
-Binary wheels cover Linux (x86_64, aarch64), macOS (universal2), and
-Windows (x64); each is a single abi3 wheel for every CPython from 3.11 up.
-Type stubs are included, and computational image operations release the GIL.
-Some operations read input arrays in place while the GIL is released; others,
-including continuum fitting/subtraction and color composition, copy their
-inputs first. Do not mutate an array from another thread until the call returns.
-
 ## Solve an image
 
-The simplest way is to give `solve_image` the file. It reads the image,
-finds its stars, uses what the file says about itself (a WCS, the mount's
-pointing, the pixel scale, the capture time) and solves, blind when it must,
-as C hosts do with `seiza_solve_image_json`:
+The simplest way is to pass the file path to `solve_image`. It reads the image,
+detects stars, uses metadata from the file (WCS, mount pointing, pixel scale,
+and capture time), and solves—falling back to a blind solve when needed—just
+like the C ABI's `seiza_solve_image_json`:
 
 ```python
 import seiza
@@ -174,13 +174,13 @@ you detect on is stretched, or the sky has a gradient, measure the stars
 again on the image's linear samples before solving. `refine_centroids` fits
 each star's background as a plane over an annulus around it and iterates a
 Gaussian-weighted centroid, which is how the CLI and the C ABI place the stars
-of a FITS or XISF image. For a raw colour mosaic, pass it summed in 2 × 2
-blocks, so every sample holds one red, one blue and two green pixels:
+of a FITS or XISF image. For a raw color mosaic, pass it summed in 2 × 2
+blocks, so every sample holds one red, one blue, and two green pixels:
 
 ```python
 stars = seiza.detect(stretched_u8)
 stars = seiza.refine_centroids(stars, raw_samples.astype(np.float32))
-# A raw colour mosaic (height and width even), binned 2 x 2:
+# A raw color mosaic (height and width even), binned 2 x 2:
 binned = raw.reshape(h // 2, 2, w // 2, 2).sum(axis=(1, 3), dtype=np.float32)
 stars = seiza.refine_centroids(stars, binned, binning=2)
 ```
@@ -311,10 +311,10 @@ if not (t.flags or c.flags) and t.magnitude is not None and c.magnitude is not N
 target against a comparison ensemble across a series.
 
 - **Input.** `image` is a float32 `(height, width)` array, linear, and a view
-  such as `rgb[..., 1]` is taken as it is. A colour array is refused: no
+  such as `rgb[..., 1]` is accepted as is. A color array is refused: no
   channel is picked or averaged for you. `positions` are `(x, y)` pairs or an
-  `(n, 2)` array, zero-based with pixel centres on whole numbers (a FITS or
-  DS9 position less 1).
+  `(n, 2)` array, zero-based with pixel centers on whole numbers (a FITS or
+  DS9 position minus 1).
 - **Sampling.** Only aperture and annulus pixels are copied, including for
   strided green-channel views and quality/noise maps. Sampling holds the GIL;
   fitting runs without it on owned samples. Large position lists are processed
@@ -323,23 +323,23 @@ target against a comparison ensemble across a series.
   the circle, so the sum follows a star smoothly across subpixel shifts. The
   three radii are required; there is no default geometry.
 - **Background.** A plane fitted to the annulus, clipped at 3.5 robust sigma
-  so a neighbour does not raise it, and taken off under each aperture pixel:
+  so a neighbor does not bias it, and subtracted under each aperture pixel:
   a gradient across the star is removed. `background` is its value at the
-  position and `background_noise` the annulus's robust per-pixel scatter.
+  position and `background_noise` is the annulus's robust per-pixel scatter.
 - **One result per position**, in order. `flux` is signed: a faint source in
-  noise can measure below zero and is reported so, with `magnitude` `None`.
-  `flags` is falsy when nothing is wrong, and otherwise says what is:
+  noise can measure below zero and is reported as such, with `magnitude` `None`.
+  `flags` is empty when no issues are detected; otherwise it lists them:
   `saturated` (a pixel at or above `saturation`, or set in
   `saturation_mask`; the flux is a lower bound), `missing_coverage` (part of
-  the aperture is off the image, masked by `mask` or not finite; the flux
+  the aperture is off the image, masked by `mask`, or not finite; the flux
   sums the `aperture_area` pixels that remain), and `unusable` (no aperture
-  pixel, or under half the annulus or twenty pixels of it left for a
+  pixel, or under half the annulus or twenty pixels left for a
   background; `flux` is `None`).
-- **Flux error.** With `w` a pixel's weight, `area` their sum, `sky_noise`
+- **Flux error.** With `w` a pixel's weight, `area` their sum, and `sky_noise`
   the annulus's scatter: `variance = sum(w²)·sky_noise² + sky_variance`,
   where `sky_variance` propagates the fitted plane coefficient covariance
   through the weighted aperture. This includes slope uncertainty for an
-  asymmetric annulus or aperture; for centred symmetric coverage it reduces
+  asymmetric annulus or aperture; for centered symmetric coverage it reduces
   to `area²·sky_noise²/n_sky`. Add the source's
   photons, `flux / gain`, when you give `gain` in electrons per sample unit
   (the mean of `n` subs has `n` times one sub's gain). `uncertainty`, a
@@ -406,8 +406,8 @@ command on the Pi to measure that host.
 
 `PsfField.measure` measures an empirical PSF that varies across a linear
 `float32` image, mono `(H, W)` or RGB `(H, W, 3)`, from its isolated stars.
-Each star's stamp, 33 px or seven FWHM when that is wider, is centred to a
-fraction of a pixel and normalised to unit flux. Unsaturated stars give the
+Each star's stamp, 33 px or seven FWHM when wider, is centered to a
+fraction of a pixel and normalized to unit flux. Unsaturated stars give the
 core: a mean stamp plus a few principal components whose coefficients vary
 as polynomials in `x` and `y`, of the degree from 1 to 3 that best predicts
 stars held out of the fit. Saturated stars add the wings,
@@ -431,10 +431,9 @@ gave wings.
 
 With fewer than `minimum_stars` (30) usable stars, `measure` raises
 `seiza.TooFewStarsError`; pass `sparse="global"` to accept one PSF for the
-whole image instead, which `is_global` and `warnings` then report. Pass
-`catalogue=[(x, y, magnitude), ...]` with catalogue stars at their image
-positions to keep only stars that match one. Neighbours within
-`isolation_magnitudes` (5) of a star, detected or catalogued, are masked out
+whole image instead, which `is_global` and `warnings` then report. Pass `catalogue=[(x, y, magnitude), ...]` with catalog stars at their image
+positions to keep only stars that match one. Neighbors within
+`isolation_magnitudes` (5) of a star, detected or cataloged, are masked out
 of its stamp, and disqualify it when they lie within 1.5 FWHM of its flux
 aperture. `saturation`
 sets the level from which a star counts as saturated; by default it is found
@@ -444,9 +443,10 @@ default each channel takes the degree that best predicts stars held out of
 the fit, which is a cubic for a tilted sensor whose best focus crosses the
 frame. `channel_fits` reports the degree chosen. The call releases the GIL.
 
-### Fit, remove and render catalogue stars
+<a id="fit-remove-and-render-catalogue-stars"></a>
+### Fit, remove, and render catalog stars
 
-`StarFit.fit` fits each catalogue star's flux, at its image position, with
+`StarFit.fit` fits each catalog star's flux at its image position using
 the local PSF of a `PsfField`: stars whose fit windows overlap are fitted
 jointly, each group with its own background plane. Pass the stars as
 `(x, y, magnitude)`, for instance from `StarCatalog.cone_search` and
@@ -459,12 +459,12 @@ truth = fit.render(2.0)                # the same stars at a 2 px Gaussian
 sharpened = fit.sharpen(stack, 2.0)    # removed and rendered again
 ```
 
-Each of `fit.stars` has its fitted `flux`, `flux_error` and `background`
-per channel, `reduced_chi_squared` and whether its window held `saturated`
-samples, which are left out so the wings give its flux. Positions are held
-as given; `positions="refined"` lets each star move up to `max_shift` (1 px)
-when the solution is not accurate to a small fraction of a pixel. Stars the
-catalogue lacks stay in the image.
+Each entry in `fit.stars` has its fitted `flux`, `flux_error`, and `background`
+per channel, `reduced_chi_squared`, and whether its window contained `saturated`
+samples, which are excluded so the wings determine its flux. Positions stay
+fixed as given; `positions="refined"` lets each star shift up to `max_shift`
+(1 px) when the plate solution is not accurate to a small fraction of a pixel.
+Stars absent from the catalog remain in the image.
 
 ## Blind solve
 
@@ -479,13 +479,13 @@ solution = seiza.solve_blind(stars, catalog, index, width, height,
                              min_scale_arcsec_px=0.5, max_scale_arcsec_px=15.0)
 ```
 
-An image that already knows where it points can say so.
-`read_solve_prior(path)` reads a FITS or XISF file's own WCS (including a
-PixInsight solution), its RA/DEC or OBJCTRA/OBJCTDEC, and its pixel scale
-from PIXSCALE or pixel size over focal length, without decoding the pixels.
-`solve_with_prior` then checks that WCS, else searches around the position,
-else solves blind (given an `index`), and when nothing solves returns the
-file's own WCS with `source == "header-unchecked"`:
+If an image already contains pointing metadata, you can reuse it.
+`read_solve_prior(path)` reads a FITS or XISF file's WCS (including a
+PixInsight solution), its `RA`/`DEC` or `OBJCTRA`/`OBJCTDEC`, and its pixel
+scale from `PIXSCALE` or pixel size over focal length, without decoding the
+pixels. `solve_with_prior` tries these stages in order: verify the header WCS,
+run a hinted search around the position, solve blind (when given an `index`),
+and if none succeed, return the file's WCS with `source == "header-unchecked"`:
 
 ```python
 prior = seiza.read_solve_prior("processed.xisf")
@@ -509,10 +509,10 @@ match as well, counting every candidate the search tried. A true field scores
 far below one in a billion; a blind solve above that is refused, and a hinted
 one above one in a thousand.
 
-A solve asked for SIP distortion gives a linear solution when it cannot fit any.
-`solution.sip_rejected` then says why, such as `"too-few-stars"` or
-`"not-invertible"`. `"no-better-than-linear"` and `"no-more-stars"` are normal for
-a field with little distortion.
+A solve requested with SIP distortion returns a linear solution when distortion
+cannot be fitted; `solution.sip_rejected` explains why, such as `"too-few-stars"`
+or `"not-invertible"`. `"no-better-than-linear"` and `"no-more-stars"` are
+normal for a field with little distortion.
 
 For faint fields, the optional `stars-deep-gaia20.bin` catalog reaches Gaia
 G≤20 (about 9 GB). It is intentionally not included in `fetch_catalogs("all")`,
@@ -618,12 +618,12 @@ picture, so a large reduction aliases. It runs on the CPU.
 
 ## Objects in a solved field
 
-`field_objects` lists the catalogued objects in a solved image: deep-sky
-objects and named stars, transients, and comets and asteroids, placed in its
-pixels with the outlines the catalog holds for them. It reads the catalogs
-`fetch_catalogs` installs (`objects.bin`, `transients.bin`,
-`minor-bodies.bin`); one that is missing gives no objects and an error that
-says why. `read_capture_time` reads when a FITS or XISF image (or a photo)
+`field_objects` lists cataloged objects in a solved image: deep-sky objects and
+named stars, transients, and comets and asteroids, projected into pixel
+coordinates with their catalog outlines. It reads the catalogs installed by
+`fetch_catalogs` (`objects.bin`, `transients.bin`, `minor-bodies.bin`); a
+missing catalog returns no objects for that layer along with an error
+explaining why. `read_capture_time` reads when a FITS or XISF image (or a photo)
 was taken, which comets and asteroids need:
 
 ```python
@@ -776,8 +776,8 @@ image. A rectangle that reaches outside the fitted image raises
 the divisor is unusable at a pixel inside it, where `correct` refuses the
 whole image.
 
-Fitted one channel at a time, the channels of a colour image can each pick
-a different automatic surface, and the mismatch shows as a colour cast toward
+Fitted one channel at a time, the channels of a color image can each pick
+a different automatic surface, and the mismatch shows as a color cast toward
 the edges. `select_shared_model` chooses one surface from the held-out errors
 of every fit, and returns the `fit_background` keyword arguments to fit each
 channel again with, or `None` when the fits share no choice:
@@ -949,12 +949,13 @@ channel reports the reduced χ² of the residual, near 1 when it is the
 input's noise, its power in eight radial frequency bands, and their
 `spectral_flatness`, 1 for a flat spectrum.
 
-## Photometric colour calibration
+<a id="photometric-colour-calibration"></a>
+## Photometric color calibration
 
 `calibrate_color` fits per-channel gains for a linear RGB image from Gaia DR3
-star colours: each star's instrumental colour is fitted against Gaia BP−RP,
-and the gains render a star of the white reference's colour (the Sun's by
-default) neutral, with the sky neutralized too.
+star colors: each star's instrumental color is fitted against Gaia BP−RP,
+and the gains render a star of the white reference's color (the Sun's by
+default) neutral, while neutralizing the sky background.
 
 ```python
 import seiza
@@ -971,19 +972,19 @@ print(calibration.gains, calibration.red_fit, calibration.blue_fit)
 calibrated = calibration.apply(rgb)
 ```
 
-`fit_bp_rp_range` (default `(0.0, 1.8)`) sets the colour range of the stars
-the fits use, `rejection_sigma` (default 3) their outlier rejection,
-`minimum_stars` (default 20) the fewest stars a fit accepts, and
-`calibrator_max_g` the faintest Gaia G a calibrator may have (by default two
-magnitudes brighter than the faintest row given). `calibration.measurements`
-lists every star measured, with its position, `g`, `bp_rp`, R, G, B `flux`,
-and `used`, whether the red and the blue fit kept it.
+`fit_bp_rp_range` (default `(0.0, 1.8)`) sets the color range of the stars
+used in the fits, `rejection_sigma` (default 3) sets outlier rejection,
+`minimum_stars` (default 20) sets the minimum stars required, and
+`calibrator_max_g` sets the faintest Gaia G magnitude allowed for a calibrator
+(defaulting to two magnitudes brighter than the faintest input row).
+`calibration.measurements` lists every measured star with its position, `g`,
+`bp_rp`, R/G/B `flux`, and `used` (whether the red and blue fits kept it).
 
-`spectral=` makes the calibration spectrophotometric: each star's colours are
-predicted through the channels' filter and sensor curves, and the fits find
-only each channel's scale (`calibration.model` is then `"spectral"`, and each
-fit's slope is 0). Name a curve from `seiza.SPECTRAL_CURVE_NAMES` or give
-`[nanometres, value]` points:
+`spectral=` switches to spectrophotometric calibration: each star's colors are
+predicted through the channels' filter and sensor curves, and the fits solve
+only for each channel's scale (`calibration.model` is then `"spectral"`, and
+each fit's slope is 0). Specify a curve from `seiza.SPECTRAL_CURVE_NAMES` or
+supply `[nanometers, value]` points:
 
 ```python
 spectral = {"passbands": [
@@ -995,35 +996,36 @@ calibration = seiza.calibrate_color(rgb, wcs, gaia, spectral=spectral)
 ```
 
 For narrowband channels, give each passband a `line_nm` and set
-`"white": "equal_line_flux"`, so lines of equal flux record equally.
-A star is modelled as the black body of its Gaia colour:
-`seiza.gaia_black_body_temperature(bp_rp)` gives its temperature, and
-`seiza.spectral_star_temperature(bp_rp)` the main-sequence temperature used
-when `"stars": "dwarf_sequence"`. With the optional `stars-gaia-spectra.bin`
-installed, `seiza.gaia_spectra_catalog(path, wcs, width, height)` reads the
-Gaia XP spectra of an image's stars; pass them as `"xp_spectra"` and those
-stars are predicted from their own spectra.
+`"white": "equal_line_flux"` so lines of equal flux scale equally.
+A star is modeled as a black body at the temperature for its Gaia color:
+`seiza.gaia_black_body_temperature(bp_rp)` returns its temperature, and
+`seiza.spectral_star_temperature(bp_rp)` returns the main-sequence temperature
+used when `"stars": "dwarf_sequence"`. With the optional
+`stars-gaia-spectra.bin` installed,
+`seiza.gaia_spectra_catalog(path, wcs, width, height)` reads the Gaia XP
+spectra of stars in the image; pass them as `"xp_spectra"` to predict those
+stars from their own spectra.
 
-Without a `"space"`, a calibrated image stays in the camera's red, green and
-blue, which are not any display's primaries. Set `"space"` to `"srgb"`,
-`"display_p3"` or `"rec2020"` and `calibration.apply` also carries the image
-into that space, through a matrix fitted from the passbands' curves to the
-CIE 1931 colour-matching functions. The white reference stays white and
-keeps its brightness. A colour outside the space loses saturation toward the
-gray of its luminance. `calibration.space` and `calibration.matrix` report
-the space and the matrix, by rows. `"space"` needs `"white": "star"`: a
-narrowband palette is false colour.
+Without a `"space"`, a calibrated image stays in the camera's red, green, and
+blue channels, which do not match standard display primaries. Set `"space"` to
+`"srgb"`, `"display_p3"`, or `"rec2020"` and `calibration.apply` also converts
+the image into that space using a matrix fitted from the passband curves to the
+CIE 1931 color-matching functions. The white reference stays white and keeps
+its brightness. A color outside the target space is desaturated toward gray at
+the same luminance. `calibration.space` and `calibration.matrix` report the
+space and matrix by rows. `"space"` requires `"white": "star"` because
+narrowband palettes use false color.
 
-`calibrate_color_image` and `calibrate_and_stretch` place the Gaia stars
-themselves, from rows or the offline catalog, and never fail because
-calibration cannot run: the outcome says why (`no_solution`, `no_catalog`,
-`no_stars`, `too_few_stars`, `not_rgb`, `invalid_options`, `fit_failed`) and
-the image is left uncalibrated. `calibrate_and_stretch` then display-stretches
-the image. Once calibration has run, an unlinked stage is linked instead, so
-the balance survives, and `result.linked_stages` lists those stages. For an
-image made from a solved frame, `Wcs.transformed` carries the frame's
-solution through the pixel mapping, counted from 0 with pixel centres on
-whole numbers; here a half turn on a 1300 × 1100 grid and a crop at (40, 60):
+`calibrate_color_image` and `calibrate_and_stretch` look up the Gaia stars
+directly from rows or the offline catalog and do not raise when calibration
+cannot run: the outcome explains why (`no_solution`, `no_catalog`, `no_stars`,
+`too_few_stars`, `not_rgb`, `invalid_options`, `fit_failed`) and leaves the
+image uncalibrated. `calibrate_and_stretch` then display-stretches the image.
+Once calibration runs, any unlinked stage is switched to linked so the color
+balance survives, and `result.linked_stages` lists those stages. For an image
+made from a solved frame, `Wcs.transformed` carries the frame's solution
+through the pixel mapping (zero-based, with pixel centers on whole numbers);
+here is a half turn on a 1300 × 1100 grid and a crop at `(40, 60)`:
 
 ```python
 wcs = frame_wcs.transformed(((-1.0, 0.0), (0.0, -1.0)), 1299.0 - 40.0, 1099.0 - 60.0)
@@ -1038,9 +1040,9 @@ print(result.calibration.status, result.calibration.reason)
 display = result.image  # (h, w, 3) float32 in [0, 1]
 ```
 
-A sensor clips each channel at its full scale, and a stack, scaling each
-frame's channels apart, leaves a clipped star core at a different level in
-each channel, which the colour gains then tint, often blue. A live stack
+A sensor clips each channel at full scale, and a stack scaling each frame's
+channels separately can leave a clipped star core at different levels across
+channels, which color gains then tint (often blue). A live stack
 records where its frames' raw pixels clipped: `stacker.clipped_fraction()`
 returns each pixel's clipped share of its observations, from 0 to 1, as a
 `(h, w)` array, or `None` when no frame clipped or the saturation level is
@@ -2390,9 +2392,7 @@ maturin develop && python -m pytest tests/ -q
 - `seiza.StarCatalog.from_stars([...])` builds a small in-memory catalog for
   tests and synthetic fields.
 
-## License
-
-Apache-2.0
+## Advanced workflows
 
 ### Subtract stellar continuum before color composition
 
@@ -3014,6 +3014,10 @@ are snake_case records including `snapshot`, `flat_work`, `missing`,
 Callback exceptions and Ctrl-C are preserved; work releases the GIL.
 
 The coordinator is optional. Database-backed applications can keep using the
-individual native calibration, quality, session and evidence classes with
+individual native calibration, quality, session, and evidence classes with
 their own caches and pixels. See [file calibration](../docs/calibration-files.md)
-for native Rust/C examples, cache identities, cancellation and source rules.
+for native Rust/C examples, cache identities, cancellation, and source rules.
+
+## License
+
+Apache-2.0
