@@ -309,6 +309,35 @@ impl WorkingSpace {
         )
         .map(extended_srgb_encode)
     }
+
+    /// `color`, encoded in this space, for a display whose primaries are
+    /// `target`'s, as a file written with `proof` would show there: brought
+    /// inside the file's space as [`WorkingSpace::map_to_with`] does, then
+    /// inside the display's gamut as [`WorkingSpace::map_to_display`] does.
+    pub fn proof_on_display(self, color: [f32; 3], proof: Proof, target: WorkingSpace) -> [f32; 3] {
+        let source = color.map(|value| extended_srgb_decode(value.max(0.0)));
+        let light = apply(multiply(proof.space.from_xyz(), self.to_xyz()), source);
+        let written = bring_inside(
+            light,
+            proof.space.luma_weights(),
+            proof.intent,
+            source,
+            self.luma_weights(),
+        );
+        let display = OutputSpace::from(target);
+        let light = apply(multiply(display.from_xyz(), proof.space.to_xyz()), written);
+        within_gamut(light, target.luma_weights()).map(extended_srgb_encode)
+    }
+}
+
+/// The file a picture is soft proofed as: the space it will be written in,
+/// and how its colors are brought inside that space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Proof {
+    /// The space the file will be written in.
+    pub space: OutputSpace,
+    /// How a color outside the space is brought inside it.
+    pub intent: Intent,
 }
 
 /// How a color outside a space's gamut is brought inside it. Both intents
@@ -750,6 +779,51 @@ mod tests {
             last = to;
         }
         assert!((last - 1.0).abs() < 1e-4, "{last}");
+    }
+
+    #[test]
+    fn a_proof_shows_what_the_file_will_hold() {
+        let working = WorkingSpace::Rec2020;
+        let mut differs = 0;
+        for step in 0..343 {
+            let color = [step % 7, step / 7 % 7, step / 49].map(|value| value as f32 / 5.0);
+            for intent in Intent::ALL {
+                // On a display with the file's own primaries, the proof is
+                // the file's numbers.
+                let space = OutputSpace::DisplayP3;
+                let proof = Proof { space, intent };
+                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
+                let file = working.map_to_with(color, space, intent);
+                assert!(
+                    close(shown, file, 2e-3),
+                    "{color:?} {intent}: {shown:?}, {file:?}"
+                );
+                // A file that holds every working color changes nothing.
+                let proof = Proof {
+                    space: OutputSpace::Rec2020,
+                    intent,
+                };
+                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
+                let plain = working.map_to_display(color, WorkingSpace::DisplayP3);
+                assert!(
+                    close(shown, plain, 2e-3),
+                    "{color:?} {intent}: {shown:?}, {plain:?}"
+                );
+                // A narrower file takes saturation away on a wider display.
+                let proof = Proof {
+                    space: OutputSpace::Srgb,
+                    intent,
+                };
+                let shown = working.proof_on_display(color, proof, WorkingSpace::DisplayP3);
+                let in_srgb = WorkingSpace::DisplayP3.convert(shown, WorkingSpace::Srgb);
+                assert!(
+                    in_srgb.iter().all(|value| *value > -0.03),
+                    "{color:?} {intent}: {in_srgb:?} in sRGB"
+                );
+                differs += usize::from(!close(shown, plain, 0.01));
+            }
+        }
+        assert!(differs > 100, "{differs} colors changed");
     }
 
     #[test]
