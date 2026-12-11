@@ -2958,6 +2958,54 @@ with Coma's galaxies moved out, its middle keeps faint dots.
 
 X64 runs X63's banks for 60,000 steps more.
 
+#### Thirty-third run: X64, on from X63 (2026-12-11)
+
+| | X44 | X63 | X64 |
+|---|---|---|---|
+| loss on banks 15 and 13s | 0.145 | 0.144 | 0.142 |
+| `stars_rms` | 0.447 | 0.437 | 0.436 |
+| `structure_rms` | 0.320 | 0.276 | 0.290 |
+| `galaxies_kept`, on the relabelled bank | | 0.994 | 0.994 |
+| `halos_rms` | 0.878 | 0.830 | 0.796 |
+| `spikes_rms` | 0.861 | 0.877 | 0.844 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 15, 8, 2 | 10, 3, 2 | 15, 10, 3 |
+| all their light lost | 2.6% | 0.7% | 0.8% |
+| the Trunk's stars the galaxies' layer claims | 27 | 3 | 2 |
+| Sh2 230's | 25 | 14 | 17 |
+| bright stars left about Sh2 230, of 2,808 | 8 | 2 | 2 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 4, 11, 18 | 4, 9, 15 | 4, 12, 17 |
+| dark pits over 8 times the noise, raw Coma | 108 | 74 | 70 |
+| and sharpened | 14, 20 | 7, 13 | 4, 11 |
+| left within 8 px of Coma's two bright stars, in noise | 2.1, 1.3 | 0.7, 0.4 | 1.9, 1.4 |
+| the comet's light kept within 60 px | 99.3% | 96.3% | 97.3% |
+
+**X63 stays the best run.** X64's loss is lower, on 144 of 200 batches, but
+the images do not follow it. Every full image was looked at whole again, all
+five outputs of the six stacks, raw and sharpened, beside X63's. Most cannot
+be told apart. Where they differ, X64 is usually the worse:
+
+- **Sharpened M51 keeps a star again.** X63 takes the one by the right edge
+  at the first setting; X64's galaxies' layer claims it, as X44's did. At
+  the stronger setting X64 also leaves one by the lower left, of which X63
+  leaves a part.
+- **Some of Coma's galaxies dim.** PGC 44636 keeps 64% of its light where
+  X63 keeps 99%, the rest going to the stars, and NGC 4858 82%.
+- **Coma's left star keeps a crescent** of its halo. X64's galaxies' layer
+  claims that halo from about 100 px out, with straight edges: the square of
+  the network's reach again (see the fifteenth run). X44 and X63 show it
+  more faintly.
+- **It claims more nebula as galaxy** than X63 on all four nebula stacks,
+  by 4% to 21%.
+- **For it:** fewer pits, the comet a little brighter, a smoother rim on
+  the Elephant's Trunk.
+
+So more steps on these banks do not help. X63 took the gain the relabelled
+galaxies had to give, and X64 gives part of it back. The next gain has to
+come from the banks or from the network's reach.
+
+One fault is the same in all three runs: along the thinly covered bottom
+edge of NGC 6820's Hα stack, the stars' layer takes noise.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
