@@ -397,7 +397,7 @@ fn truth(holds: bool) -> f32 {
 /// 0 up to 360: red at 0, yellow at 60, green at 120, cyan at 180, blue at
 /// 240 and magenta at 300. A gray has no hue and gives 0, as a value that
 /// is not a number does.
-pub fn hue(r: f32, g: f32, b: f32) -> f32 {
+fn hue(r: f32, g: f32, b: f32) -> f32 {
     if r.is_nan() || g.is_nan() || b.is_nan() {
         return 0.0;
     }
@@ -426,7 +426,7 @@ pub fn hue(r: f32, g: f32, b: f32) -> f32 {
 /// How far the color `r`, `g`, `b` is from gray, from 0 to 1: the spread
 /// between its greatest and least primaries over the greatest. Black, and
 /// a value that is not a number, give 0.
-pub fn saturation(r: f32, g: f32, b: f32) -> f32 {
+fn saturation(r: f32, g: f32, b: f32) -> f32 {
     if r.is_nan() || g.is_nan() || b.is_nan() {
         return 0.0;
     }
@@ -446,7 +446,7 @@ const SHARPEST: f32 = 1.0e-6;
 /// How much of `x` lies between `low` and `high`, from 0 to 1: 1 between
 /// them, falling to 0 over `feather` beyond each, linearly. `low` above
 /// `high` selects nothing, and a value that is not a number gives 0.
-pub fn within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
+fn within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
     let feather = feather.max(SHARPEST);
     let rise = (1.0 + (x - low) / feather).clamp(0.0, 1.0);
     let fall = (1.0 + (high - x) / feather).clamp(0.0, 1.0);
@@ -458,7 +458,7 @@ pub fn within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
 /// `center`, measured the short way around the color wheel: 1 inside,
 /// falling to 0 over `feather` degrees beyond. A value that is not a
 /// number gives 0.
-pub fn near_hue(hue: f32, center: f32, width: f32, feather: f32) -> f32 {
+fn near_hue(hue: f32, center: f32, width: f32, feather: f32) -> f32 {
     // The distance around the wheel, from 0 to 180.
     let turned = hue - center + 180.0;
     let apart = (turned - 360.0 * (turned / 360.0).floor() - 180.0).abs();
