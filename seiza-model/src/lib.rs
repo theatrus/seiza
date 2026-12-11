@@ -52,6 +52,7 @@ mod sharpen_parity;
 mod sky;
 mod starless;
 mod starless_fit;
+mod starless_galaxies;
 #[cfg(test)]
 mod starless_parity;
 mod stats;

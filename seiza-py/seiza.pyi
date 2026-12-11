@@ -2069,7 +2069,10 @@ class Starless:
     report: StarlessReport
     def kept(
         self, halos: float | None = None, galaxies: float | None = None
-    ) -> StarlessLayers: ...
+    ) -> StarlessLayers:
+        """The outputs with these shares of the halos and galaxies kept in
+        the starless image. A galaxy larger than the model sees is moved as
+        one piece, or stays whole."""
 
 class StarlessModel:
     """A star-removal model, open on a backend. It reads the image, and the

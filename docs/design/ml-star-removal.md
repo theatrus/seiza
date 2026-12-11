@@ -2895,12 +2895,65 @@ other tile does:
   spikes)`; the galaxies lie within the starless image.
 - `kept` with shares `h` and `g`: starless `starless + h · halos − (1 − g) ·
   galaxies`, stars `stars + (1 − h) · halos`, spikes as they are, galaxies
-  `(1 − g) · galaxies`.
+  `(1 − g) · galaxies`, with the large galaxies as below where `g` is under
+  1.
 - Every output is NaN where the image is not finite.
 
 The stars' places mark each star at the pixel its place rounds to, half to
 even as Python rounds, with `10^(−0.4 (m − m₀))` for `m₀` the brightest
 listed, the larger where two meet (`starless_bank.points_plane`).
+
+### Galaxies larger than the network sees
+
+Moving the galaxies to an output of their own is optional, and off by
+default (`kept.galaxies` is 1 on every card). Asked for, the network's layer
+alone would tear a large galaxy apart: the network sees about 100 px about a
+pixel, and the loss never told it about real galaxies' light, which the
+banks do not know apart from the sky's. Of M51 on C925's stack, 2,500 px
+across, the layer holds 23 to 38% in all eight runs measured (X38 to X60):
+the nucleus, NGC 5195, some knots and slivers of the arms. Galaxies to 120 px
+across come out whole, at 96 to 111% of their light. So, where `g` is under 1
+(`starless_galaxies.rs`):
+
+- **A galaxy whose outline's semi-major axis is over `reach_px`** is not
+  taken from the layer. The sky in a ring 1.4 to 1.75 times its outline is
+  read as medians of 16 px cells, other galaxies' left out, and carried
+  under it as a stretched skin lies (each unknown cell the mean of those
+  beside it, the image's edges free). Everything over that is moved, out to
+  1.1 times the outline and by less and less to 1.4. An outline's short axis
+  counts as a third of its long one at least. Outlines whose rings meet are
+  moved as one.
+- **The sky keeps its noise there.** Where the galaxy was, the starless
+  image is left with the image's own fine noise if that is the sky's, or
+  noise made as strong and as alike from pixel to pixel if the galaxy's
+  detail or light hides it. Coarse noise (past about 10 px) cannot be told
+  from the galaxy's light and leaves with it, so that is made everywhere, as
+  strong as the ring's. Without it the sky stayed half as rough as it should
+  at 16 px in a band about M51, plain to see once binned. All of it is drawn
+  from each pixel's place, so a run repeats exactly.
+- **It stays whole** in the starless image, none of it moved, where less
+  than half of that ring is on the image.
+- **With no outline** (no solution, no object catalogue), a piece of the
+  layer longer than three times the reach, and the pieces as near it as it
+  is wide, stay in the starless image. The same rule leaves there what the
+  layer wrongly takes of a nebula or an image's edge.
+
+The outputs still add back to the image, and nothing is worked out until a
+caller first keeps less than all of the galaxies.
+
+X44 on real stacks with no galaxies kept, each image looked at whole: M51 and
+NGC 5195 come out as one piece, bridge and outer arms too, and the sky left
+shows no outline or ghost of them on a hard stretch, its noise 0.93 to 0.95
+of the sky's at 1 px and 0.76 to 0.90 at 16. The 60 brightest spots of the
+network's layer of Coma all leave, and its false strip at the frame's left
+edge stays. With every galaxy kept, the galaxies' output is zero, and the
+stars' and spikes' are the same bit for bit. Two stars cut by the left edge
+of M51's frame, which the run leaves in the starless image, leave with the
+galaxies instead: the network takes them for some.
+
+What this does not mend: on the nebulas about Sh2 230, where no galaxy
+shows, the layer still holds some small patches of nebula, too short for the
+rule above, and they leave with the galaxies.
 
 ### Tiling
 
@@ -2909,7 +2962,12 @@ further: measured on X35's and X36's exported graphs by the gradient of one
 output pixel, 109 px (five levels). So a tile's output past that from its
 inner edges is exactly what a whole-image pass gives, and the card's
 `starless.reach_px` must not exceed its tiling's `margin`, or the card is
-refused. Tiles start on multiples of 16 (2⁴ for five levels). The bundle
+refused. (The bundle writer measured it on the trained network until
+2026-12-10, where SiLU's slope underflows to 0 in channels far below zero and
+hides every path through them: X44's card said 13 px, X45's 4. It now reads
+it off the network's shape. X44's tiles, with a margin of 16 px rather than
+112, had moved 99.9% of M51's and Coma's pixels by under 0.005 of the noise,
+so what those bundles were checked for stands.) Tiles start on multiples of 16 (2⁴ for five levels). The bundle
 writer gives a 512 px tile, the reach rounded up to 8 as the margin (112)
 and the rest of a 256 px overlap as the ramp (32). Past the margin the
 blend's weights only mix outputs that agree, so it neither shows nor

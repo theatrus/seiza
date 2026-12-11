@@ -545,7 +545,8 @@ pub struct KeptShares {
     /// halo leaves with its star) to 1 (none does).
     pub halos: f32,
     /// The share of the galaxies kept in the starless image, from 0 (all are
-    /// moved to the galaxies output) to 1 (none is).
+    /// moved to the galaxies output) to 1 (none is). A galaxy larger than
+    /// the model sees is moved as one piece, or stays whole.
     pub galaxies: f32,
 }
 

@@ -902,10 +902,13 @@ assert np.allclose(layers.starless + layers.stars + layers.spikes + layers.galax
 `halos` is the share of the stars' halos kept in the starless image (the rest
 goes with the stars), and `galaxies` the share of the galaxies kept (the rest
 goes to `layers.galaxies`), each 0 to 1 and the model's own, which
-`installed_models()` lists under `starless`, when left out. A caller that made
-the fit itself passes it as `fit_starless` and `fit_model`, each shaped as the
-image, with `stars` the stars it took out, which are then marked as given. No
-star-removal model is published yet.
+`installed_models()` lists under `starless`, when left out. The model sees about
+100 pixels about each one, so of the `galaxies` given, one larger than that is
+moved as one piece, all that stands over the sky about it; it stays in the
+starless image whole when no sky shows about it or it was not given. A caller
+that made the fit itself passes it as `fit_starless` and `fit_model`, each
+shaped as the image, with `stars` the stars it took out, which are then marked
+as given. No star-removal model is published yet.
 
 A comet stack, whose frames were moved to hold the comet still, trails its
 stars: no PSF can be measured on it, and none is. Pass its `track`,

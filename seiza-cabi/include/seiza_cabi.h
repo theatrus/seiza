@@ -6238,7 +6238,9 @@ size_t seiza_starless_model_tile(const SeizaStarlessModel *model);
  detector's alone where no catalogue star falls on the image), less the
  sources of `galaxies` that are their own, and a model that heals a
  catalogue fit reads one the run makes of them (no halo taken about a star
- within one of `galaxies`). The whole image is read
+ within one of `galaxies`). Where [`seiza_starless_kept`] moves the galaxies
+ out, one larger than the model sees is moved as one piece by its outline
+ among `galaxies`. The whole image is read
  about one level and scale, its median and its noise map's, so tiles do
  not show where they meet. An image with too few stars to measure a PSF is
  refused.
@@ -6289,7 +6291,10 @@ SeizaStarless *seiza_starless_model_remove_stars(SeizaStarlessModel *model,
  `stars_out` the stars' cores and wings and the share of the halos not kept,
  `spikes_out` the diffraction spikes, and `galaxies_out` the share of the
  galaxies not kept; the four add back to the image. Any may be null, and is
- then not written. It costs no inference.
+ then not written. It costs no inference. A galaxy larger than the model
+ sees is moved as one piece, where its outline was given to
+ [`seiza_starless_model_remove_stars`] and the sky about it shows, or stays
+ in the starless image whole; keeping every galaxy costs nothing.
 
  # Safety
  `starless` must be a live [`SeizaStarless`]; `options_json` null or a

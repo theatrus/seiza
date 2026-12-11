@@ -529,6 +529,12 @@ galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
 stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
 model's own. No star-removal model is published yet.
 
+Moving the galaxies out is optional: with all of them kept they are left alone.
+The model sees about 100 pixels about each one, so a galaxy larger than that is
+moved by its outline in the object catalogue instead, as one piece: everything
+that stands over the sky about it. It stays in the starless image whole when it
+fills the image, so that no sky shows, or when no outline is known.
+
 A comet stack made by `seiza stack --comet` holds the comet still and trails
 its stars, so it gives no PSF to measure. The run reads the stack's `CMTNUCX`,
 `CMTNUCY` and `CMTPTH` cards (or `--nucleus` and `--comet-path`), marks each
