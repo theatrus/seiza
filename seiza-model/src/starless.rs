@@ -22,7 +22,9 @@
 //! What it gives adds back to the image ([`Starless::kept`]): the starless
 //! image, the stars (their cores and wings, with their photon noise, and the
 //! halos' share that leaves with them), the diffraction spikes, and the
-//! galaxies moved out of the starless image.
+//! galaxies moved out of the starless image, where a caller moves them: the
+//! network's layer, but a galaxy larger than the network sees is moved as one
+//! piece or left whole (`starless_galaxies`).
 //!
 //! Stars only add light, so the starless image is never brighter than the
 //! image by more than `ADDED_NOISE` (4) times the noise map at a pixel: what a
@@ -40,10 +42,12 @@ use crate::model::{ImageView, Progress, compile_cache};
 use crate::noise::{image_map, noise_input};
 use crate::session::{OrtGraph, TensorShape};
 use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
+use crate::starless_galaxies::{Galaxies, moved_galaxies};
 use crate::stats::median_f32;
 use crate::tiles::{RunAt, TilePlanes, Tiling, infer_planes};
 use rayon::prelude::*;
 use seiza_stars::CatalogueStar;
+use std::sync::OnceLock;
 
 /// A catalogue fit of one channel's stars: the image with the fitted stars
 /// taken out, and the stars' model. Each plane is the channel's `width` ×
@@ -89,7 +93,9 @@ pub struct StarlessOptions<'a> {
     /// within one that is the galaxy's own source, poorly fitted as a star or
     /// near its middle, is left in the starless image with it, and so is a
     /// detected star within one. The run's own fit takes no halo about a
-    /// star within one.
+    /// star within one. Where [`Starless::kept`] moves the galaxies out of
+    /// the starless image, one whose semi-major axis is over the card's
+    /// `reach_px` is moved as one piece.
     pub galaxies: &'a [GalaxyEllipse],
     /// The catalogue fit of each channel, in order, made by the caller: the
     /// stars given are then the ones it took out, and are marked as they are
@@ -676,7 +682,8 @@ pub struct StarlessLayers {
     /// The stars' diffraction spikes; zero from a model that gives none.
     pub spikes: Vec<f32>,
     /// The share of the galaxies not kept; zero from a model that gives
-    /// none.
+    /// none. A galaxy larger than the model sees is here whole, where its
+    /// outline was given and the sky about it shows, or not at all.
     pub galaxies: Vec<f32>,
 }
 
@@ -689,11 +696,43 @@ pub struct Starless {
     width: usize,
     height: usize,
     shares: KeptShares,
+    /// The galaxies' outlines, and how far the model sees.
+    outlines: Vec<GalaxyEllipse>,
+    reach_px: usize,
+    /// Each channel's galaxies to move, worked out when first asked for.
+    moved: OnceLock<Vec<Vec<f32>>>,
     /// What ran.
     pub report: StarlessReport,
 }
 
 impl Starless {
+    /// Each channel's galaxies' light, to move out of the starless image;
+    /// empty from a model that gives none.
+    fn galaxies(&self) -> &[Vec<f32>] {
+        self.moved.get_or_init(|| {
+            self.channels
+                .iter()
+                .zip(&self.report.channels)
+                .enumerate()
+                .map(|(channel, (layers, read))| {
+                    let Some(layer) = layers.layer(StarlessLayer::Galaxies) else {
+                        return Vec::new();
+                    };
+                    let image = Galaxies {
+                        starless: layers.starless(),
+                        layer,
+                        width: self.width,
+                        height: self.height,
+                        noise: read.scale,
+                        reach: self.reach_px,
+                        channel,
+                    };
+                    moved_galaxies(&image, &self.outlines)
+                })
+                .collect()
+        })
+    }
+
     /// The image's width in pixels.
     pub fn width(&self) -> usize {
         self.width
@@ -715,7 +754,9 @@ impl Starless {
     }
 
     /// The outputs with `shares` of the halos and the galaxies kept in the
-    /// starless image. It costs no inference.
+    /// starless image. It costs no inference. The first call to keep less
+    /// than all of the galaxies works out which light is theirs; one that
+    /// keeps them all does not.
     pub fn kept(&self, shares: &KeptShares) -> Result<StarlessLayers, ModelError> {
         shares.validate()?;
         let (halos_kept, galaxies_moved) =
@@ -734,7 +775,13 @@ impl Starless {
             let (starless, stars) = (layers.starless(), layers.stars());
             let halos = layers.layer(StarlessLayer::Halos);
             let spikes = layers.layer(StarlessLayer::Spikes);
-            let galaxies = layers.layer(StarlessLayer::Galaxies);
+            let galaxies = layers.layer(StarlessLayer::Galaxies).map(|layer| {
+                if galaxies_moved > 0.0 {
+                    self.galaxies().get(channel).map_or(layer, Vec::as_slice)
+                } else {
+                    layer
+                }
+            });
             // A layer the model does not give is zero, and NaN where the
             // image is.
             let value = |plane: Option<&[f32]>, index: usize| {
@@ -959,6 +1006,9 @@ impl StarlessModel {
             width: image.width,
             height: image.height,
             shares: self.starless.kept,
+            outlines: options.galaxies.to_vec(),
+            reach_px: self.starless.reach_px,
+            moved: OnceLock::new(),
             report: StarlessReport {
                 model: self.card.name.clone(),
                 sha256: self.sha256.clone(),
@@ -1681,7 +1731,13 @@ mod tests {
         );
     }
 
-    fn starless_of(layers: Layers, width: usize, height: usize) -> Starless {
+    fn starless_of(
+        layers: Layers,
+        read: StarlessChannel,
+        outlines: &[GalaxyEllipse],
+        width: usize,
+        height: usize,
+    ) -> Starless {
         Starless {
             channels: vec![layers],
             width,
@@ -1690,6 +1746,9 @@ mod tests {
                 halos: 0.0,
                 galaxies: 1.0,
             },
+            outlines: outlines.to_vec(),
+            reach_px: 16,
+            moved: OnceLock::new(),
             report: StarlessReport {
                 model: "starless-test".to_string(),
                 sha256: String::new(),
@@ -1699,7 +1758,7 @@ mod tests {
                 tile: 64,
                 layers: LAYERS.to_vec(),
                 reads_fit: false,
-                channels: vec![],
+                channels: vec![read],
             },
         }
     }
@@ -1711,7 +1770,7 @@ mod tests {
         let card = card(&IMAGE_WAY, InputPlane::Image, &LAYERS);
         let side = 64 * 64;
         let fit = nothing_fitted(&plane);
-        let (layers, _) = run_with(
+        let (layers, read) = run_with(
             &card,
             &plane,
             width,
@@ -1731,7 +1790,17 @@ mod tests {
             },
         )
         .unwrap();
-        let result = starless_of(layers, width, height);
+        // A galaxy larger than the model sees, over the bright patch, with
+        // too little sky about it here to be moved.
+        let outline = GalaxyEllipse {
+            x: 50.0,
+            y: 40.0,
+            semi_major: 20.0,
+            semi_minor: 15.0,
+            angle_deg: 0.0,
+        };
+        let bare = starless_of(layers.clone(), read, &[], width, height);
+        let result = starless_of(layers, read, &[outline], width, height);
         for shares in [
             result.default_shares(),
             KeptShares {
@@ -1759,6 +1828,34 @@ mod tests {
                 }
             }
         }
+        // Galaxies are moved only when asked: with all of them kept, the
+        // outlines change nothing and no work is done for them.
+        let kept = |starless: &Starless| starless.kept(&starless.default_shares()).unwrap();
+        let fresh = starless_of(result.channels[0].clone(), read, &[outline], width, height);
+        let (with, without) = (kept(&fresh), kept(&bare));
+        for (with, without) in [
+            (&with.starless, &without.starless),
+            (&with.stars, &without.stars),
+            (&with.spikes, &without.spikes),
+            (&with.galaxies, &without.galaxies),
+        ] {
+            assert!(
+                with.iter()
+                    .zip(without)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        assert!(fresh.moved.get().is_none());
+        // Asked, the outline's galaxy stays whole, where the network alone
+        // would take part of it.
+        let shares = KeptShares {
+            halos: 0.0,
+            galaxies: 0.0,
+        };
+        let (whole, network) = (result.kept(&shares).unwrap(), bare.kept(&shares).unwrap());
+        let middle = 40 * width + 50;
+        assert_eq!(whole.galaxies[middle], 0.0);
+        assert!(network.galaxies[middle] > 0.0);
         // The shares move the halos and galaxies, and nothing else.
         let none = result
             .kept(&KeptShares {

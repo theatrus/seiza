@@ -73,7 +73,7 @@ pub struct GalaxyEllipse {
 impl GalaxyEllipse {
     /// How far out `(x, y)` lies in it: 0 at its middle, 1 on its edge, with
     /// each semi-axis taken as `least` pixels at least.
-    fn radius(&self, x: f64, y: f64, least: f64) -> f64 {
+    pub(crate) fn radius(&self, x: f64, y: f64, least: f64) -> f64 {
         let theta = self.angle_deg.to_radians();
         let (a, b) = (self.semi_major.max(least), self.semi_minor.max(least));
         let u = (x - self.x) * theta.cos() + (y - self.y) * theta.sin();

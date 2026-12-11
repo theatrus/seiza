@@ -180,7 +180,9 @@ struct StarlessArgs {
     #[arg(long, value_name = "SHARE")]
     halos_kept: Option<f32>,
     /// The share of the galaxies kept in the starless image, 0 to 1; the
-    /// rest goes to --galaxies-output (default: the model's)
+    /// rest goes to --galaxies-output (default: the model's). A galaxy far
+    /// larger than the model sees is moved as one piece when the object
+    /// catalogue outlines it and the sky about it shows, or stays whole
     #[arg(long, value_name = "SHARE")]
     galaxies_kept: Option<f32>,
     /// A star catalogue's stars over the image, as CSV rows of x, y and
@@ -212,8 +214,8 @@ struct StarlessArgs {
     )]
     comet_path: Option<Vec<f64>>,
     /// The object catalogue whose galaxies keep their own sources in the
-    /// starless image (default: the installed one, over the image's
-    /// solution)
+    /// starless image, and outlines the large ones --galaxies-kept moves
+    /// (default: the installed one, over the image's solution)
     #[arg(long, value_name = "PATH")]
     objects: Option<PathBuf>,
     /// An installed model's name, or a bundle's directory (default: the one

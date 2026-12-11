@@ -1285,17 +1285,22 @@ impl PyStarless {
     /// The outputs with `halos` and `galaxies`, shares from 0 to 1 (the
     /// model's own when `None`), kept in the starless image: the rest of the
     /// halos goes with the stars, and the rest of the galaxies to an output of
-    /// their own.
+    /// their own. A galaxy larger than the model sees is moved as one piece,
+    /// by its outline among the `galaxies` the run was given, or stays whole.
     #[pyo3(signature = (halos=None, galaxies=None))]
-    fn kept(&self, halos: Option<f32>, galaxies: Option<f32>) -> PyResult<PyStarlessLayers> {
+    fn kept(
+        &self,
+        py: Python<'_>,
+        halos: Option<f32>,
+        galaxies: Option<f32>,
+    ) -> PyResult<PyStarlessLayers> {
         let own = self.result.default_shares();
         let shares = KeptShares {
             halos: halos.unwrap_or(own.halos),
             galaxies: galaxies.unwrap_or(own.galaxies),
         };
-        let layers = self
-            .result
-            .kept(&shares)
+        let layers = py
+            .detach(|| self.result.kept(&shares))
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(PyStarlessLayers {
             layers,
@@ -1451,7 +1456,9 @@ impl PyStarlessModel {
     /// the image), less the own sources of `galaxies`, the object catalogue's
     /// galaxies as (x, y, semi_major, semi_minor, angle_deg) in pixels, and a
     /// model that heals a catalogue fit reads one the run makes, taking no
-    /// halo about a star within one of `galaxies`. The whole
+    /// halo about a star within one of `galaxies`; where `kept` moves the
+    /// galaxies out, one larger than the model sees is moved as one piece by
+    /// its outline there. The whole
     /// image is read about one level and scale. An image with too few stars
     /// for a PSF raises `TooFewStarsError`.
     ///
