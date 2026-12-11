@@ -529,14 +529,15 @@ fn core_constants(stage: &crate::picture::CoreStage) -> [f32; LAYERED_CONSTANTS]
 }
 
 /// The constants of a curve of a luminance, as `LayeredStep` holds them:
-/// the luminance's noise, the curve's black, the stage's peak, the guide,
-/// and the flag that has the shader read the curve from a row of the
+/// the sky's median luminance and its noise, the curve's black, the stage's
+/// peak, the guides, and the flag that has the shader read the curve from a row of the
 /// stretch table. The caller adds that row and the range it covers.
 fn luminance_curve_constants(
     stage: &LuminanceCurveStage,
     inputs: &[GpuInput],
 ) -> [f32; LAYERED_CONSTANTS] {
     let mut constants = [0.0_f32; LAYERED_CONSTANTS];
+    constants[3] = stage.median;
     constants[4] = stage.noise;
     constants[19] = stage.peak();
     // Without the luminance input the sample is mapped by the curve itself.
@@ -547,7 +548,16 @@ fn luminance_curve_constants(
     constants[26] = -1.0;
     constants[30] = stage.black();
     constants[34] = 2.0;
-    constants[36] = -1.0;
+    // The mean of red, green and blue the channel follows in the sky, as a
+    // layered stretch's.
+    let average = stage
+        .average
+        .filter(|_| constants[24] >= 0.0)
+        .and_then(|input| inputs.get(input));
+    constants[36] = average.map_or(-1.0, |place| place.layer as f32);
+    constants[37] = average.map_or(0.0, |place| place.scale * stage.scale);
+    constants[38] = seiza_stretch::SKY_GUIDE_FROM as f32;
+    constants[39] = seiza_stretch::SKY_GUIDE_TO as f32;
     constants
 }
 

@@ -404,6 +404,15 @@ bright specks. A channel that would pass the stage's peak is held there:
 the brightest channel of a bright colored star's core can reach white
 while its luminance is below it.
 
+In the sky a channel follows the plain mean of red, green and blue instead
+of their luminance when the stage has an `average` input, by the rule a
+layered stretch has (`seiza_stretch::sky_guide`): the mean up to one sigma
+above the stage's `median`, the luminance from four sigmas up, and a blend
+between. Luminance weighs green most, so green's noise moves with it while
+red's and blue's do not, and a neutral sky comes out with less green than
+red and blue: by about 2% under a masked stretch. Following the mean, it
+stays neutral.
+
 The stage's `scale` brings the luminance input onto the curve's range when
 the stages before bring the sample there, such as a `Scale` in front. The
 GPU draws the stage past the row of the stages before it, in a place among

@@ -30,7 +30,7 @@ pub use hdr_tail::{
 pub use layered::{
     CORE_FLOOR, CORE_KNEE_WIDTH, DRC_KNEE, LayeredHdr, LayeredHdrParams, LayeredHighlights,
     LayeredMaps, LayeredParams, MAP_REDUCTION, MAX_DETAIL_GAIN, MapSample, ResolvedLayered,
-    SKY_GUIDE_FROM, SKY_GUIDE_TO, STAR_CORE_END_SLOPE, fine_luminance, reduce_luminance,
+    SKY_GUIDE_FROM, SKY_GUIDE_TO, STAR_CORE_END_SLOPE, fine_luminance, reduce_luminance, sky_guide,
 };
 pub use masked::{MASKED_MAX_ITERATIONS, MaskedParams, ResolvedMasked};
 

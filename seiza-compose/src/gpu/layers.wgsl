@@ -158,7 +158,7 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     // A star's core stands above the fine blur of the luminance itself.
     let own = luminance;
     // In the sky a channel reads the mean of red, green and blue, so noise
-    // there stays neutral, as `ResolvedLayered::channel_guide` gives it.
+    // there stays neutral, as `seiza_stretch::sky_guide` gives it.
     if step.average.x >= 0.0 {
         let average = layered_guide(uv, step.average.x, step.average.y);
         if average == average && luminance == luminance {

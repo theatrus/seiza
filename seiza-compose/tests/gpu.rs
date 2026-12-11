@@ -858,8 +858,13 @@ fn a_layered_stretch_with_guides_matches_the_cpu() {
 }
 
 /// Red, green and blue, each following a masked curve of the luminance they
-/// share, which a fourth input holds.
-fn channels_following_a_luminance(headroom: f32, scale: f32) -> (Picture, [LinearImage; 4]) {
+/// share, which a fourth input holds, and in the sky the input `average`
+/// when it is given: the fifth holds the mean of the three.
+fn channels_following_a_luminance(
+    headroom: f32,
+    scale: f32,
+    average: Option<usize>,
+) -> (Picture, [LinearImage; 5]) {
     use seiza_compose::picture::{
         Blend, InputRead, Layer, LayerKind, LuminanceCurveStage, Transfer, TransferStage,
     };
@@ -885,6 +890,12 @@ fn channels_following_a_luminance(headroom: f32, scale: f32) -> (Picture, [Linea
     // The curve works on the luminance times `scale`.
     let read: Vec<f32> = luminance.iter().map(|value| value * scale).collect();
     let curve = config.resolve_for(&read, 1).unwrap().curves()[0];
+    let mut sorted = read.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let mean: Vec<f32> = (0..red.data.len())
+        .map(|at| (red.data[at] + green.data[at] + blue.data[at]) / 3.0)
+        .collect();
     let tail = (headroom > 0.0)
         .then(|| {
             HdrTail::resolve(
@@ -901,7 +912,8 @@ fn channels_following_a_luminance(headroom: f32, scale: f32) -> (Picture, [Linea
     assert_eq!(tail.is_some(), headroom > 0.0);
     let stage = LuminanceCurveStage::new(curve, 3)
         .with_tail(tail)
-        .reading(scale, 0.003 * scale);
+        .reading(scale, 0.003 * scale)
+        .with_average(average, median);
     let layer = |input: usize, color: [f32; 3]| {
         let mut layer = Layer::new(LayerKind::Input {
             read: InputRead::new(
@@ -930,15 +942,16 @@ fn channels_following_a_luminance(headroom: f32, scale: f32) -> (Picture, [Linea
         headroom,
         ..Picture::default()
     };
-    let luminance = LinearImage::new(red.width, red.height, 1, luminance).unwrap();
-    (picture, [red, green, blue, luminance])
+    let of = |data: Vec<f32>| LinearImage::new(red.width, red.height, 1, data).unwrap();
+    let (luminance, mean) = (of(luminance), of(mean));
+    (picture, [red, green, blue, luminance, mean])
 }
 
 /// Channels that follow a plain curve of a luminance in another input draw
 /// on the GPU as the CPU renders them.
 #[test]
 fn a_curve_of_a_luminance_matches_the_cpu() {
-    let (picture, all) = channels_following_a_luminance(0.0, 1.0);
+    let (picture, all) = channels_following_a_luminance(0.0, 1.0, None);
     assert_eq!(picture.inputs(), vec![0, 1, 2, 3]);
     let images: Vec<&LinearImage> = all.iter().collect();
     let Some((cpu, gpu)) = both(&picture, &images) else {
@@ -965,7 +978,7 @@ fn a_curve_of_a_luminance_matches_the_cpu() {
 /// range, and the curve continued into an HDR picture's headroom.
 #[test]
 fn a_scaled_curve_of_a_luminance_with_a_tail_matches_the_cpu() {
-    let (picture, all) = channels_following_a_luminance(2.0, 0.8);
+    let (picture, all) = channels_following_a_luminance(2.0, 0.8, None);
     let images: Vec<&LinearImage> = all.iter().collect();
     let Some((cpu, gpu)) = both(&picture, &images) else {
         eprintln!("no GPU: the GPU compositor was not checked");
@@ -984,6 +997,34 @@ fn a_scaled_curve_of_a_luminance_with_a_tail_matches_the_cpu() {
         mean < 2e-3 && p99 < 1e-2,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
     );
+}
+
+/// The same with each channel following the mean of the three in the sky,
+/// on the curve's range and scaled onto it.
+#[test]
+fn a_curve_of_a_luminance_with_a_neutral_sky_matches_the_cpu() {
+    for (headroom, scale) in [(0.0, 1.0), (2.0, 0.8)] {
+        let (plain, _) = channels_following_a_luminance(headroom, scale, None);
+        let (picture, all) = channels_following_a_luminance(headroom, scale, Some(4));
+        assert_eq!(picture.inputs(), vec![0, 1, 2, 3, 4]);
+        let images: Vec<&LinearImage> = all.iter().collect();
+        let (Some((cpu, gpu)), Some((unguided, _))) =
+            (both(&picture, &images), both(&plain, &images))
+        else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        // The mean changes the picture.
+        let (changed, _, _) = gap(&cpu, &unguided);
+        assert!(changed > 1e-3, "changed {changed:e}");
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("neutral sky, scale {scale}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(largest < 0.1, "max {largest:e}");
+        assert!(
+            mean < 2e-3 && p99 < 1e-2,
+            "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
 }
 
 /// A screened layer over a picture brighter than SDR white keeps what is

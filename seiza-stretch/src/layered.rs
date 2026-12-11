@@ -723,27 +723,10 @@ impl ResolvedLayered {
 
     /// What a channel of red, green and blue stretched together reads as
     /// its pixel's luminance, from the pixel's `luminance` and `average`,
-    /// the plain mean of its three channels: the average up to
-    /// [`SKY_GUIDE_FROM`] noise sigmas above the background median, the
-    /// luminance from [`SKY_GUIDE_TO`] sigmas up, and a smooth blend
-    /// between.
-    ///
-    /// In the sky, noise outweighs color. Luminance weighs green most, so
-    /// green's noise moves with it and keeps its ratio near 1 while red's
-    /// and blue's swing and are clipped at black: a neutral sky turns
-    /// green. With every channel weighed the same, it stays neutral. The
-    /// blend follows the average, which weighs every channel the same too.
-    /// A pixel with no finite average reads its luminance.
+    /// the plain mean of its three channels: [`sky_guide`] with this
+    /// stretch's background median and noise.
     pub fn channel_guide(&self, luminance: f32, average: f32) -> f32 {
-        if !average.is_finite() || !luminance.is_finite() {
-            return luminance;
-        }
-        let noise = self.noise.max(1.0e-12);
-        let sigmas = (f64::from(average) - self.median) / noise;
-        let share = smoothstep(
-            ((sigmas - SKY_GUIDE_FROM) / (SKY_GUIDE_TO - SKY_GUIDE_FROM)).clamp(0.0, 1.0),
-        );
-        (f64::from(average) + share * (f64::from(luminance) - f64::from(average))) as f32
+        sky_guide(luminance, average, self.median, self.noise)
     }
 
     /// One colour channel of a pixel whose luminance is `luminance` and
@@ -939,9 +922,31 @@ fn luminance(data: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
+/// What a channel of red, green and blue stretched together reads as its
+/// pixel's luminance, from the pixel's `luminance` and `average`, the plain
+/// mean of its three channels: the average up to [`SKY_GUIDE_FROM`] `noise`
+/// sigmas above the background `median`, the luminance from
+/// [`SKY_GUIDE_TO`] sigmas up, and a smooth blend between.
+///
+/// In the sky, noise outweighs color. Luminance weighs green most, so
+/// green's noise moves with it and keeps its ratio near 1 while red's and
+/// blue's swing and are clipped at black: a neutral sky turns green. With
+/// every channel weighed the same, it stays neutral. The blend follows the
+/// average, which weighs every channel the same too. A pixel with no finite
+/// average reads its luminance.
+pub fn sky_guide(luminance: f32, average: f32, median: f64, noise: f64) -> f32 {
+    if !average.is_finite() || !luminance.is_finite() {
+        return luminance;
+    }
+    let sigmas = (f64::from(average) - median) / noise.max(1.0e-12);
+    let share =
+        smoothstep(((sigmas - SKY_GUIDE_FROM) / (SKY_GUIDE_TO - SKY_GUIDE_FROM)).clamp(0.0, 1.0));
+    (f64::from(average) + share * (f64::from(luminance) - f64::from(average))) as f32
+}
+
 /// The noise sigmas above the background median below which a channel of red,
 /// green and blue stretched together reads the plain mean of the three as
-/// its luminance ([`ResolvedLayered::channel_guide`]).
+/// its luminance ([`sky_guide`]).
 pub const SKY_GUIDE_FROM: f64 = 1.0;
 
 /// The noise sigmas above the background median from which such a channel reads
