@@ -22,6 +22,7 @@ use seiza_stats::NORMAL_MAD_SCALE;
 mod core_compression;
 mod hdr_tail;
 mod layered;
+mod masked;
 pub use core_compression::{CoreCompression, ResolvedCore};
 pub use hdr_tail::{
     HdrTail, HdrTailParams, ROLL_OFF_RELAX, extended_srgb_decode, extended_srgb_encode,
@@ -29,8 +30,10 @@ pub use hdr_tail::{
 pub use layered::{
     CORE_FLOOR, CORE_KNEE_WIDTH, DRC_KNEE, LayeredHdr, LayeredHdrParams, LayeredHighlights,
     LayeredMaps, LayeredParams, MAP_REDUCTION, MAX_DETAIL_GAIN, MapSample, ResolvedLayered,
-    SKY_GUIDE_FROM, SKY_GUIDE_TO, STAR_CORE_END_SLOPE, fine_luminance, reduce_luminance,
+    SKY_GUIDE_FROM, SKY_GUIDE_TO, STAR_CORE_END_SLOPE, fine_luminance, reduce_luminance, sky_guide,
+    sky_level,
 };
+pub use masked::{MASKED_MAX_ITERATIONS, MaskedParams, ResolvedMasked};
 
 /// The luminance the stretches read from red, green and blue, as Rec.709
 /// weights them. NaN when any channel is not finite.
@@ -491,6 +494,11 @@ pub enum StretchModel {
     /// Place the median exactly on a target with a closed-form curve, from
     /// a robust black point; see [`MedianAnchorParams`].
     MedianAnchor(MedianAnchorParams),
+    /// Brighten in many small midtones passes, each held back by the
+    /// sample's own brightness: the background reaches the target while
+    /// bright structure and star cores stay under white. See
+    /// [`MaskedParams`].
+    Masked(MaskedParams),
     /// Stretch luminance with the median anchor curve while treating large
     /// and fine structure apart; see [`LayeredParams`]. It needs the image's
     /// width and height, so it runs only through the `*_image` methods.
@@ -799,15 +807,17 @@ fn apply_stack_f32(
             state,
         };
         progress(event(StretchStageState::Resolving));
-        let plan = config
-            .resolve_for(&current, channel_count)
-            .map_err(|error| {
-                StretchError::Invalid(format!(
-                    "failed to resolve stretch stage {}/{}: {error}",
-                    stage_index + 1,
-                    stages.len()
-                ))
-            })?;
+        let plan = match shape {
+            Some(shape) => config.resolve_for_image(&current, shape),
+            None => config.resolve_for(&current, channel_count),
+        }
+        .map_err(|error| {
+            StretchError::Invalid(format!(
+                "failed to resolve stretch stage {}/{}: {error}",
+                stage_index + 1,
+                stages.len()
+            ))
+        })?;
         progress(event(StretchStageState::Applying));
         let applied = match shape {
             Some(shape) => plan.apply_f32_image(&current, shape),
@@ -868,6 +878,34 @@ impl StretchConfig {
         } else {
             self.resolve_explicit(channel_count)
         }
+    }
+
+    /// [`Self::resolve_for`] for an image of a known shape, which also
+    /// measures the image's sky for a layered stretch that reads it
+    /// ([`LayeredParams::faint_light`]).
+    pub fn resolve_for_image(&self, data: &[f32], shape: ImageShape) -> Result<StretchPlan> {
+        let reads_sky = match self.model {
+            StretchModel::Layered(params) => params.faint_light > 0.0,
+            StretchModel::LayeredHdr(params) => params.layered.faint_light > 0.0,
+            _ => false,
+        };
+        if !reads_sky {
+            return self.resolve_for(data, shape.channels);
+        }
+        shape.validate(data)?;
+        let analysis = self.analyze(data, shape.channels)?;
+        let luminance: std::borrow::Cow<'_, [f32]> = if shape.channels == 3 {
+            data.par_chunks_exact(3)
+                .map(|pixel| rgb_luminance(pixel[0], pixel[1], pixel[2]))
+                .collect::<Vec<_>>()
+                .into()
+        } else {
+            data.into()
+        };
+        let sky = (luminance.len() == shape.width * shape.height)
+            .then(|| reduce_luminance(&luminance, shape.width, shape.height))
+            .and_then(|(blocks, width, _)| sky_level(&blocks, width));
+        self.resolve(&analysis.with_sky(sky))
     }
 
     /// Resolve this request against reusable image analysis.
@@ -942,9 +980,13 @@ impl StretchConfig {
                 ));
             }
         };
+        let (median, noise) = distribution.background(analysis.sky, params.faint_light);
         let curve = ResolvedCurve::Layered(ResolvedLayered::new(
-            distribution.statistics,
-            distribution.lower_half_noise(),
+            RobustStatistics {
+                median,
+                ..distribution.statistics
+            },
+            noise,
             params,
             hdr,
         )?);
@@ -1032,9 +1074,38 @@ impl Distribution {
     /// bright structure cannot inflate. For Gaussian noise that median
     /// distance is the same 0.6745 sigma as a two-sided MAD.
     fn lower_half_noise(&self) -> f64 {
-        let lower = &self.sorted[..=self.sorted.len() / 2];
-        let median = lower[lower.len() - 1];
-        f64::from(median - lower[lower.len() / 2]) * NORMAL_MAD_SCALE
+        self.noise_below(self.sorted.len() / 2)
+    }
+
+    /// [`Self::lower_half_noise`] of the samples up to the one at `index`,
+    /// about that one's value.
+    fn noise_below(&self, index: usize) -> f64 {
+        let lower = &self.sorted[..=index];
+        f64::from(lower[index] - lower[lower.len() / 2]) * NORMAL_MAD_SCALE
+    }
+
+    /// The background's level and noise, read `share` of the way from the
+    /// median and the noise below it to the `sky` and the noise below
+    /// that. The noise moves by ratio, since nebulosity makes it several
+    /// times too large. A sky at or above the median, and one with too few
+    /// samples below it to read a noise from, leaves both as they are.
+    fn background(&self, sky: Option<f64>, share: f64) -> (f64, f64) {
+        let (median, noise) = (self.statistics.median, self.lower_half_noise());
+        let Some(sky) = sky.filter(|sky| *sky < median && share > 0.0) else {
+            return (median, noise);
+        };
+        let below = self.sorted.partition_point(|v| f64::from(*v) <= sky);
+        if below < SKY_SAMPLES {
+            return (median, noise);
+        }
+        let sky_noise = self.noise_below(below - 1);
+        let read = if noise > 0.0 && sky_noise > 0.0 {
+            // Never noisier than the whole image reads.
+            noise * (sky_noise / noise).min(1.0).powf(share)
+        } else {
+            noise
+        };
+        (median + share * (sky - median), read)
     }
 
     fn percentile(&self, percentile: f64) -> f32 {
@@ -1044,6 +1115,9 @@ impl Distribution {
     }
 }
 
+/// The fewest samples at or below a sky level that its noise is read from.
+const SKY_SAMPLES: usize = 64;
+
 /// Bounded analysis that can be reused while interactive parameters change.
 #[derive(Clone, Debug)]
 pub struct StretchAnalysis {
@@ -1051,6 +1125,7 @@ pub struct StretchAnalysis {
     linked: Distribution,
     channels: Vec<Option<Distribution>>,
     luminance: Option<Distribution>,
+    sky: Option<f64>,
 }
 
 impl StretchAnalysis {
@@ -1118,7 +1193,19 @@ impl StretchAnalysis {
                     (!values.is_empty()).then(|| Distribution::new(values, "luminance"))
                 })
                 .transpose()?,
+            sky: None,
         })
+    }
+
+    /// The analysis with the level of the image's sky, as [`sky_level`]
+    /// measures it from the image on the samples' range, or from its
+    /// luminance for RGB. The samples alone cannot tell sky from faint
+    /// nebulosity. [`LayeredParams::faint_light`] reads it.
+    pub fn with_sky(self, level: Option<f64>) -> Self {
+        Self {
+            sky: level.filter(|level| level.is_finite()),
+            ..self
+        }
     }
 
     pub fn channel_count(&self) -> usize {
@@ -1174,6 +1261,9 @@ pub enum ResolvedCurve {
     },
     Ghs(ResolvedGhs),
     MedianAnchor(ResolvedMedianAnchor),
+    /// A masked stretch: a black point, then its passes; see
+    /// [`StretchModel::Masked`].
+    Masked(ResolvedMasked),
     /// A layered stretch. As a per-sample curve it maps only through its
     /// global curve; the full stretch needs the image, through
     /// [`StretchPlan::apply_f32_image`] and its twins.
@@ -1551,6 +1641,29 @@ impl ResolvedCurve {
         CurveMapper::new(self).map(value)
     }
 
+    /// The curve's black: the largest input from 0 to 1 that it maps to 0.
+    /// A caller that scales a colour channel as the curve scaled the
+    /// pixel's luminance measures both from here.
+    pub fn black(self) -> f64 {
+        hdr_tail::bisect(0.0, 1.0, |input| self.map(input as f32) > 0.0)
+    }
+
+    /// The curve made ready to map about `samples` samples, for a caller
+    /// that maps them itself: a tile of a picture, or the row of a lookup
+    /// texture. See [`PreparedCurve`].
+    pub fn prepared(self, samples: usize) -> PreparedCurve {
+        let masked = match self {
+            Self::Masked(masked) => {
+                Some(masked.prepared(samples >= masked::MASKED_TILE_MIN_LOOKUPS))
+            }
+            _ => None,
+        };
+        PreparedCurve {
+            curve: self,
+            masked,
+        }
+    }
+
     /// Whether this could be a resolved curve. It is looser than the models'
     /// own checks, which a curve resolved from an image of one value fails.
     fn is_valid(self) -> bool {
@@ -1575,8 +1688,38 @@ impl ResolvedCurve {
                 highlights,
             } => range(shadows, highlights) && (0.0..1.0).contains(&midtone),
             Self::MedianAnchor(curve) => curve.is_valid(),
+            Self::Masked(curve) => curve.is_valid(),
             Self::Layered(layered) => layered.is_valid(),
         }
+    }
+}
+
+/// A resolved curve with what mapping many samples needs worked out once.
+///
+/// [`ResolvedCurve::map`] works a masked stretch's passes out for every
+/// sample it maps. This holds them, so a sample only runs them. Made for a
+/// tile's worth of samples or more, it reads the curve from a table, which
+/// is kept and read by the other tiles of the picture: its values are
+/// within 0.0000002 of the passes'. Every other kind of curve maps to the
+/// same bits as [`ResolvedCurve::map`].
+#[derive(Clone, Debug)]
+pub struct PreparedCurve {
+    curve: ResolvedCurve,
+    masked: Option<masked::MaskedPrepared>,
+}
+
+impl PreparedCurve {
+    /// The curve this was made from.
+    pub fn curve(&self) -> ResolvedCurve {
+        self.curve
+    }
+
+    /// The curve at `value`, as [`ResolvedCurve::map`] gives it.
+    #[inline]
+    pub fn map(&self, value: f32) -> f32 {
+        CurveMapper::new(self.curve)
+            .with_masked(self.masked.as_ref())
+            .map(value)
     }
 }
 
@@ -1592,6 +1735,9 @@ struct CurveMapper<'a> {
     /// The output at every level of an HT curve, when one was built; without
     /// it each sample's level is worked out, to the same bits.
     ht_table: Option<&'a [f32]>,
+    /// A masked stretch made ready for many samples; without it each
+    /// sample works out the passes it runs.
+    masked: Option<&'a masked::MaskedPrepared>,
 }
 
 /// Levels in the HT curve's 24-bit midtones table.
@@ -1632,7 +1778,12 @@ impl<'a> CurveMapper<'a> {
             curve,
             asinh_strength,
             ht_table: None,
+            masked: None,
         }
+    }
+
+    fn with_masked(self, masked: Option<&'a masked::MaskedPrepared>) -> Self {
+        Self { masked, ..self }
     }
 
     fn with_ht_table(self, table: Option<&'a [f32]>) -> Self {
@@ -1679,6 +1830,10 @@ impl<'a> CurveMapper<'a> {
             }
             ResolvedCurve::Ghs(ghs) => ghs.map(f64::from(value)),
             ResolvedCurve::MedianAnchor(anchor) => anchor.map(f64::from(value)),
+            ResolvedCurve::Masked(masked) => match self.masked {
+                Some(prepared) => masked.map_prepared(prepared, f64::from(value)),
+                None => masked.map(f64::from(value)),
+            },
             ResolvedCurve::Layered(layered) => layered.curve.map(f64::from(value)),
         };
         mapped.clamp(0.0, 1.0) as f32
@@ -1706,6 +1861,7 @@ impl<'a> CurveMapper<'a> {
             ResolvedCurve::Ht { .. } => run(input, output, |value| convert(self.map(value))),
             ResolvedCurve::Ghs(_) => run(input, output, |value| convert(self.map(value))),
             ResolvedCurve::MedianAnchor(_) => run(input, output, |value| convert(self.map(value))),
+            ResolvedCurve::Masked(_) => run(input, output, |value| convert(self.map(value))),
             ResolvedCurve::Layered(_) => run(input, output, |value| convert(self.map(value))),
         }
     }
@@ -1839,8 +1995,10 @@ impl StretchPlan {
         if matches!(self.curves[0], ResolvedCurve::Layered(_)) {
             return Err(StretchError::Invalid(LAYERED_NEEDS_SHAPE.into()));
         }
-        let tables = self.ht_tables(data.len() / channel_count);
-        Ok(self.map_with_tables(data, channel_count, &tables, convert))
+        let pixels = data.len() / channel_count;
+        let tables = self.ht_tables(pixels);
+        let masked = self.masked_prepared(pixels);
+        Ok(self.map_with_tables(data, channel_count, &tables, &masked, convert))
     }
 
     fn map_with_tables<T, F>(
@@ -1848,6 +2006,7 @@ impl StretchPlan {
         data: &[f32],
         channel_count: usize,
         tables: &[(f64, Vec<f32>)],
+        masked: &[Option<masked::MaskedPrepared>],
         convert: F,
     ) -> Vec<T>
     where
@@ -1857,11 +2016,14 @@ impl StretchPlan {
         let mappers = self
             .curves
             .iter()
-            .map(|&curve| {
+            .enumerate()
+            .map(|(index, &curve)| {
                 let table = tables.iter().find(|(midtone, _)| {
                     matches!(curve, ResolvedCurve::Ht { midtone: own, .. } if own == *midtone)
                 });
-                CurveMapper::new(curve).with_ht_table(table.map(|(_, table)| table.as_slice()))
+                CurveMapper::new(curve)
+                    .with_ht_table(table.map(|(_, table)| table.as_slice()))
+                    .with_masked(masked.get(index).and_then(Option::as_ref))
             })
             .collect::<Vec<_>>();
         let mut output = vec![T::default(); data.len()];
@@ -1905,6 +2067,25 @@ impl StretchPlan {
         self.ht_table_midtones(pixels)
             .into_iter()
             .map(|midtone| (midtone, ht_table(midtone)))
+            .collect()
+    }
+
+    /// Each of this plan's masked curves made ready for `pixels` pixels, in
+    /// the order of the curves, with none for a curve of another kind.
+    fn masked_prepared(&self, pixels: usize) -> Vec<Option<masked::MaskedPrepared>> {
+        // As for an HT table: a linked curve maps every channel of a pixel.
+        let lookups = match self.color_strategy {
+            ColorStrategy::Linked => pixels * self.channels,
+            ColorStrategy::Unlinked | ColorStrategy::LuminancePreserving => pixels,
+        };
+        self.curves
+            .iter()
+            .map(|curve| match curve {
+                ResolvedCurve::Masked(masked) => {
+                    Some(masked.prepared(lookups >= masked::MASKED_TABLE_MIN_LOOKUPS))
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -1981,6 +2162,7 @@ impl StretchModel {
             Self::PercentileAsinh { .. }
                 | Self::AutoMtf(_)
                 | Self::MedianAnchor(_)
+                | Self::Masked(_)
                 | Self::Layered(_)
                 | Self::LayeredHdr(_)
         )
@@ -2011,6 +2193,9 @@ impl StretchModel {
                 distribution.lower_half_noise(),
                 params,
             )?),
+            Self::Masked(params) => {
+                ResolvedCurve::Masked(ResolvedMasked::new(&distribution.sorted, params)?)
+            }
             _ => self.resolve_explicit()?,
         };
         Ok(curve)
@@ -2076,6 +2261,7 @@ impl StretchModel {
             Self::PercentileAsinh { .. }
             | Self::AutoMtf(_)
             | Self::MedianAnchor(_)
+            | Self::Masked(_)
             | Self::Layered(_)
             | Self::LayeredHdr(_) => {
                 return Err(StretchError::Invalid(
@@ -2537,6 +2723,25 @@ pub fn auto_stretch_f32_to_u8(data: &[f32], params: &StretchParams) -> Option<Ve
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_curves_black_is_the_largest_input_it_maps_to_zero() {
+        let curve = ResolvedCurve::Mtf {
+            shadows: 0.02,
+            midtone: 0.25,
+            highlights: 1.0,
+        };
+        let black = curve.black();
+        assert!((black - 0.02).abs() < 1e-6, "black {black}");
+        assert_eq!(curve.map(black as f32 - 1e-4), 0.0);
+        assert!(curve.map(black as f32 + 1e-4) > 0.0);
+        // A curve that rises from 0 has its black there.
+        let from_zero = ResolvedCurve::Linear {
+            black: 0.0,
+            white: 1.0,
+        };
+        assert!(from_zero.black() < 1e-12);
+    }
+
     /// Independent transcription of N.I.N.A.'s AutoStretch (as ported and
     /// validated in PSF Guard): operation order, no shadow clamp, and
     /// DenormalizeUShort rounding.
@@ -2831,7 +3036,9 @@ mod tests {
                 let input = 1.0 - f64::from(highlights) + f64::from(value - shadows);
                 midtones_transfer_function(midtone, input)
             }
-            ResolvedCurve::Ht { .. } => unreachable!("newer than this map"),
+            ResolvedCurve::Ht { .. } | ResolvedCurve::Masked(_) => {
+                unreachable!("newer than this map")
+            }
             ResolvedCurve::Ghs(ghs) => ghs.map(f64::from(value)),
             ResolvedCurve::MedianAnchor(anchor) => anchor.map(f64::from(value)),
             ResolvedCurve::Layered(layered) => layered.curve.map(f64::from(value)),
@@ -3368,8 +3575,8 @@ mod tests {
             (ColorStrategy::LuminancePreserving, vec![ht(0.1, 0.01)]),
         ] {
             let plan = StretchPlan::from_resolved(3, strategy, curves).unwrap();
-            let read = plan.map_with_tables(&data, 3, &tables, f32::to_bits);
-            let worked_out = plan.map_with_tables(&data, 3, &[], f32::to_bits);
+            let read = plan.map_with_tables(&data, 3, &tables, &[], f32::to_bits);
+            let worked_out = plan.map_with_tables(&data, 3, &[], &[], f32::to_bits);
             assert_eq!(read, worked_out, "{strategy:?}");
             let between = read
                 .iter()
@@ -3384,8 +3591,8 @@ mod tests {
                 .unwrap();
         let wrong = [(0.01, ht_table(0.9))];
         assert_ne!(
-            plan.map_with_tables(&data, 3, &wrong, f32::to_bits),
-            plan.map_with_tables(&data, 3, &[], f32::to_bits)
+            plan.map_with_tables(&data, 3, &wrong, &[], f32::to_bits),
+            plan.map_with_tables(&data, 3, &[], &[], f32::to_bits)
         );
     }
 
@@ -4289,6 +4496,146 @@ mod tests {
         output[(y * 160 + x) * 3 + 1]
     }
 
+    /// The sky of an image is the level of its darkest part: that of plain
+    /// noise is its median, and that of an image nebulosity covers but for
+    /// a tenth is the tenth's. Blocks with no sample do not count. A whole
+    /// image's stretch measures it.
+    #[test]
+    fn a_sky_is_the_level_of_the_darkest_part() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut noise = || {
+            let mut sum = 0.0;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                sum += (state >> 11) as f64 / (1u64 << 53) as f64;
+            }
+            0.004 * (sum - 6.0)
+        };
+        let (width, height) = (640, 400);
+        let image = |nebula: &dyn Fn(usize) -> f64, noise: &mut dyn FnMut() -> f64| {
+            (0..width * height)
+                .map(|at| (0.05 + nebula(at % width) + noise()) as f32)
+                .collect::<Vec<f32>>()
+        };
+        let sky_of = |data: &[f32]| {
+            let (blocks, width, _) = reduce_luminance(data, width, height);
+            sky_level(&blocks, width).unwrap()
+        };
+        let plain = image(&|_| 0.0, &mut noise);
+        assert!((sky_of(&plain) - 0.05).abs() < 0.0005, "{}", sky_of(&plain));
+        let covered = image(&|x| if x < 64 { 0.0 } else { 0.02 }, &mut noise);
+        let sky = sky_of(&covered);
+        // A little above it: 2% of the blocks are a fifth of the tenth.
+        assert!((sky - 0.05).abs() < 0.0015, "{sky}");
+        // Edges no frame reached, at 0 or with no sample.
+        for edge in [0.0, f32::NAN] {
+            let mut edged = covered.clone();
+            for row in edged.chunks_mut(width) {
+                row[600..].fill(edge);
+            }
+            assert!((sky_of(&edged) - sky).abs() < 0.001, "{}", sky_of(&edged));
+        }
+        assert!(sky_level(&[0.05; 63], 9).is_none());
+        assert!(sky_level(&[0.05; 64], 0).is_none());
+
+        let config = layered(LayeredParams {
+            faint_light: 1.0,
+            ..LayeredParams::default()
+        });
+        let shape = ImageShape::new(width, height, 1);
+        let given = StretchAnalysis::analyze(&covered, 1, config.max_analysis_samples)
+            .unwrap()
+            .with_sky(Some(sky));
+        assert_eq!(
+            config.resolve_for_image(&covered, shape).unwrap(),
+            config.resolve(&given).unwrap()
+        );
+        let whole = StretchStack::single(config.clone())
+            .apply_f32_image(&covered, shape)
+            .unwrap();
+        assert_eq!(whole.plans[0], config.resolve(&given).unwrap());
+        // Gray read as color has the same sky.
+        let color: Vec<f32> = covered.iter().flat_map(|value| [*value; 3]).collect();
+        let color = config
+            .resolve_for_image(&color, ImageShape::new(width, height, 3))
+            .unwrap();
+        let (ResolvedCurve::Layered(color), ResolvedCurve::Layered(mono)) =
+            (color.curves()[0], whole.plans[0].curves()[0])
+        else {
+            panic!("not layered");
+        };
+        assert!((color.median - mono.median).abs() < 1e-4);
+        assert!((color.noise / mono.noise - 1.0).abs() < 0.05);
+    }
+
+    /// A frame that nebulosity covers but for an eighth of it is read
+    /// nearer its sky: the background's level falls toward the sky and its
+    /// noise toward the sky's own, and faint light above the sky is drawn
+    /// brighter. A frame that is all sky, and a host that gives no sky,
+    /// change nothing.
+    #[test]
+    fn faint_light_reads_the_background_from_the_sky() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut noise = || {
+            let mut sum = 0.0;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                sum += (state >> 11) as f64 / (1u64 << 53) as f64;
+            }
+            0.001 * (sum - 6.0)
+        };
+        let count = 80_000;
+        let frame: Vec<f32> = (0..count)
+            .map(|at| {
+                let nebula = (at as f64 / count as f64 - 0.125).max(0.0) * 0.05;
+                (0.05 + nebula + noise()) as f32
+            })
+            .collect();
+        let resolve = |data: &[f32], share: f64, sky: Option<f64>| {
+            let analysis = StretchAnalysis::analyze(data, 1, usize::MAX)
+                .unwrap()
+                .with_sky(sky);
+            let plan = layered(LayeredParams {
+                faint_light: share,
+                ..LayeredParams::default()
+            })
+            .resolve(&analysis)
+            .unwrap();
+            match plan.curves()[0] {
+                ResolvedCurve::Layered(layered) => layered,
+                other => panic!("{other:?}"),
+            }
+        };
+        let now = resolve(&frame, 0.0, Some(0.05));
+        assert_eq!(now, resolve(&frame, 0.0, None));
+        let unread = resolve(&frame, 0.5, None);
+        assert_eq!((unread.median, unread.noise), (now.median, now.noise));
+        let (half, whole) = (
+            resolve(&frame, 0.5, Some(0.05)),
+            resolve(&frame, 1.0, Some(0.05)),
+        );
+        assert!((whole.median - 0.05).abs() < 1e-9, "{whole:?}");
+        // A third of the way up the noise's bell the estimate is rough.
+        assert!((0.0007..0.0015).contains(&whole.noise), "{whole:?}");
+        assert!(now.noise > 4.0 * whole.noise, "{now:?} {whole:?}");
+        assert!((half.median - (now.median + whole.median) / 2.0).abs() < 1e-9);
+        assert!((half.noise - (now.noise * whole.noise).sqrt()).abs() < 1e-9);
+        let faint = |resolved: &ResolvedLayered| resolved.curve.map(0.06);
+        assert!(faint(&now) < faint(&half) && faint(&half) < faint(&whole));
+
+        let sky: Vec<f32> = (0..count).map(|_| (0.05 + noise()) as f32).collect();
+        let (plain, read) = (resolve(&sky, 0.0, None), resolve(&sky, 1.0, Some(0.05)));
+        assert!((plain.median - read.median).abs() < 1e-4);
+        assert!((plain.noise / read.noise - 1.0).abs() < 0.05);
+        // A sky above the median is not one.
+        let above = resolve(&frame, 1.0, Some(0.09));
+        assert_eq!((above.median, above.noise), (now.median, now.noise));
+    }
+
     #[test]
     fn the_hdr_layered_stretch_keeps_the_core_and_leaves_the_sky() {
         let (data, shape) = nebula();
@@ -4868,6 +5215,260 @@ mod tests {
             r#"{"channels":1,"color_strategy":"luminance-preserving","curves":[{"type":"identity"}]}"#,
         ] {
             assert!(serde_json::from_str::<StretchPlan>(plan).is_err(), "{plan}");
+        }
+    }
+
+    /// A dark sky with noise, a bright patch and one near-white sample, in
+    /// `channels` interleaved channels that differ a little.
+    fn masked_field(pixels: usize, channels: usize) -> Vec<f32> {
+        let mut state = 0x9e37_79b9_u32;
+        let mut data = Vec::with_capacity(pixels * channels);
+        for pixel in 0..pixels {
+            for channel in 0..channels {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (state >> 8) as f32 / (1 << 24) as f32;
+                let sky = 0.010 + 0.002 * channel as f32 + 0.002 * noise;
+                data.push(match pixel % 50 {
+                    0 => 0.9,
+                    1..=4 => sky + 0.2,
+                    _ => sky,
+                });
+            }
+        }
+        data
+    }
+
+    fn masked_config(params: MaskedParams, color_strategy: ColorStrategy) -> StretchConfig {
+        StretchConfig {
+            model: StretchModel::Masked(params),
+            color_strategy,
+            max_analysis_samples: DEFAULT_SAMPLE_ANALYSIS_SAMPLES,
+        }
+    }
+
+    #[test]
+    fn masked_lifts_the_background_and_keeps_bright_samples_under_white() {
+        let data = masked_field(20_000, 1);
+        let config = masked_config(MaskedParams::default(), ColorStrategy::Linked);
+        assert!(config.model.requires_analysis());
+        assert!(config.resolve_explicit(1).is_err());
+        let plan = config.resolve_for(&data, 1).unwrap();
+        let ResolvedCurve::Masked(masked) = plan.curves()[0] else {
+            panic!("a masked curve");
+        };
+        // The black point is in the sky, and the background is what is
+        // left of the sky above it.
+        assert!((0.010..0.011).contains(&masked.black), "{}", masked.black);
+        assert!(
+            (0.0005..0.0015).contains(&masked.background),
+            "{}",
+            masked.background
+        );
+        let output = plan.apply_f32(&data, 1).unwrap();
+        // The sky's median, which is the background the stretch measured,
+        // is at the target.
+        let mut sky = data
+            .iter()
+            .zip(&output)
+            .filter(|(input, _)| **input < 0.02)
+            .map(|(_, &output)| output)
+            .collect::<Vec<_>>();
+        sky.sort_unstable_by(f32::total_cmp);
+        let median = sky[sky.len() / 2];
+        assert!((median - 0.125).abs() < 0.002, "{median}");
+        // One midtones curve to the same background takes the patch and
+        // the bright sample nearly to white; the masked stretch holds both
+        // further back.
+        let automatic = StretchConfig::auto_mtf(
+            StretchParams {
+                target_median: 0.125,
+                shadows_clip: -2.8,
+            },
+            DEFAULT_SAMPLE_ANALYSIS_SAMPLES,
+        )
+        .resolve_for(&data, 1)
+        .unwrap()
+        .apply_f32(&data, 1)
+        .unwrap();
+        let (star, patch) = (output[0], output[1]);
+        assert!(
+            automatic[1] > 0.93 && automatic[0] > 0.995,
+            "{:?}",
+            &automatic[..2]
+        );
+        assert!(patch > 0.5 && patch < 0.85, "{patch}");
+        assert!(star > patch && star < 0.97, "{star}");
+        // A plan applies sample by sample as its curve maps.
+        for (&input, &mapped) in data.iter().zip(&output).take(200) {
+            assert_eq!(plan.curves()[0].map(input), mapped);
+        }
+    }
+
+    #[test]
+    fn masked_resolves_on_every_color_strategy() {
+        let data = masked_field(20_000, 3);
+        for (strategy, curves) in [
+            (ColorStrategy::Linked, 1),
+            (ColorStrategy::Unlinked, 3),
+            (ColorStrategy::LuminancePreserving, 1),
+        ] {
+            let plan = masked_config(MaskedParams::default(), strategy)
+                .resolve_for(&data, 3)
+                .unwrap();
+            assert_eq!(plan.curves().len(), curves, "{strategy:?}");
+            assert!(
+                plan.curves()
+                    .iter()
+                    .all(|curve| matches!(curve, ResolvedCurve::Masked(_))),
+                "{strategy:?}"
+            );
+            let output = plan.apply_f32(&data, 3).unwrap();
+            assert!(
+                output.iter().all(|value| (0.0..=1.0).contains(value)),
+                "{strategy:?}"
+            );
+            // The sky of each channel is near the target.
+            let sky = &output[3 * 7..3 * 8];
+            assert!(
+                sky.iter().all(|value| (0.03..0.3).contains(value)),
+                "{strategy:?}: {sky:?}"
+            );
+            // Written as JSON and read back, the plan gives the same bits.
+            let stored = serde_json::to_string(&plan).unwrap();
+            let read: StretchPlan = serde_json::from_str(&stored).unwrap();
+            assert_eq!(read.apply_f32(&data, 3).unwrap(), output, "{strategy:?}");
+        }
+        // Each channel takes its own black point and background when the
+        // channels are not linked.
+        let plan = masked_config(MaskedParams::default(), ColorStrategy::Unlinked)
+            .resolve_for(&data, 3)
+            .unwrap();
+        let blacks = plan
+            .curves()
+            .iter()
+            .map(|curve| match curve {
+                ResolvedCurve::Masked(masked) => masked.black,
+                _ => unreachable!(),
+            })
+            .collect::<Vec<_>>();
+        assert!(blacks[0] < blacks[1] && blacks[1] < blacks[2], "{blacks:?}");
+    }
+
+    #[test]
+    fn masked_settings_are_stored_by_name_and_default_when_left_out() {
+        let config: StretchConfig = serde_json::from_value(serde_json::json!({
+            "model": { "type": "masked" },
+            "color_strategy": "linked",
+            "max_analysis_samples": 1000,
+        }))
+        .unwrap();
+        assert_eq!(config.model, StretchModel::Masked(MaskedParams::default()));
+        let stored = serde_json::to_value(StretchModel::Masked(MaskedParams {
+            target_background: 0.2,
+            iterations: 50,
+            clipping_fraction: 0.001,
+            background_low: 0.0,
+            background_high: 0.1,
+        }))
+        .unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "type": "masked",
+                "target_background": 0.2,
+                "iterations": 50,
+                "clipping_fraction": 0.001,
+                "background_low": 0.0,
+                "background_high": 0.1,
+            })
+        );
+        let data = masked_field(2_000, 1);
+        let plan = config.resolve_for(&data, 1).unwrap();
+        let json = serde_json::to_value(&plan).unwrap();
+        assert_eq!(json["curves"][0]["type"], "masked");
+        assert_eq!(json["curves"][0]["target"], 0.125);
+        assert_eq!(json["curves"][0]["iterations"], 100);
+        // A stored curve that could not have been resolved is refused.
+        let mut wrong = json.clone();
+        wrong["curves"][0]["iterations"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<StretchPlan>(wrong).is_err());
+    }
+
+    #[test]
+    fn a_large_image_reads_a_masked_curve_from_a_table() {
+        let plan = masked_config(MaskedParams::default(), ColorStrategy::Linked)
+            .resolve_for(&masked_field(20_000, 3), 3)
+            .unwrap();
+        let least = masked::MASKED_TABLE_MIN_LOOKUPS;
+        // A linked curve maps every channel of a pixel; luminance maps one
+        // value of it.
+        let prepared = |strategy, pixels| {
+            let plan = StretchPlan::from_resolved(3, strategy, plan.curves().to_vec()).unwrap();
+            matches!(
+                plan.masked_prepared(pixels)[0],
+                Some(masked::MaskedPrepared::Table(_))
+            )
+        };
+        assert!(!prepared(ColorStrategy::Linked, least / 3));
+        assert!(prepared(ColorStrategy::Linked, least / 3 + 1));
+        assert!(!prepared(ColorStrategy::LuminancePreserving, least - 1));
+        assert!(prepared(ColorStrategy::LuminancePreserving, least));
+
+        // The table gives what the passes give, to its tolerance.
+        let data = masked_field(30_000, 3);
+        let tabled = plan.masked_prepared(least);
+        let read = plan.map_with_tables(&data, 3, &[], &tabled, |value| value);
+        let worked_out = plan.map_with_tables(&data, 3, &[], &[], |value| value);
+        let worst = read
+            .iter()
+            .zip(&worked_out)
+            .map(|(read, worked_out)| (read - worked_out).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(f64::from(worst) < masked::MASKED_TABLE_TOLERANCE, "{worst}");
+        assert!(read.iter().any(|value| (0.05..0.2).contains(value)));
+    }
+
+    /// A caller that maps samples itself, tile by tile, prepares the curve
+    /// for each tile. A masked curve then reads its table, and a short run
+    /// of samples runs the passes, which give the bits `map` gives. Every
+    /// other kind of curve is mapped as `map` maps it.
+    #[test]
+    fn a_prepared_curve_maps_as_the_curve_does() {
+        let plan = masked_config(MaskedParams::default(), ColorStrategy::Linked)
+            .resolve_for(&masked_field(20_000, 1), 1)
+            .unwrap();
+        let curve = plan.curves()[0];
+        let values = masked_field(5_000, 1);
+        let tile = curve.prepared(masked::MASKED_TILE_MIN_LOOKUPS);
+        let row = curve.prepared(masked::MASKED_TILE_MIN_LOOKUPS - 1);
+        assert!(matches!(
+            tile.masked,
+            Some(masked::MaskedPrepared::Table(_))
+        ));
+        assert!(matches!(
+            row.masked,
+            Some(masked::MaskedPrepared::Passes(_))
+        ));
+        assert_eq!(tile.curve(), curve);
+        for value in values
+            .iter()
+            .copied()
+            .chain([0.0, 1.0, -0.5, 1.5, f32::NAN])
+        {
+            let mapped = curve.map(value);
+            assert_eq!(row.map(value).to_bits(), mapped.to_bits(), "{value}");
+            let read = f64::from((tile.map(value) - mapped).abs());
+            assert!(read < masked::MASKED_TABLE_TOLERANCE, "{value}: {read}");
+        }
+        let anchor = ResolvedCurve::Mtf {
+            shadows: 0.01,
+            midtone: 0.2,
+            highlights: 0.9,
+        };
+        let prepared = anchor.prepared(1 << 20);
+        assert!(prepared.masked.is_none());
+        for value in values {
+            assert_eq!(prepared.map(value).to_bits(), anchor.map(value).to_bits());
         }
     }
 }

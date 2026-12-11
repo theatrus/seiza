@@ -59,6 +59,16 @@ pub struct LayeredParams {
     /// (default 0, none). Sky a background model could not flatten, such
     /// as faint blobs left in narrowband, goes to black with it.
     pub sky_floor: f64,
+    /// How far the background is read from the image's sky instead of its
+    /// median, in `[0, 1]` (default 0). Where nebulosity fills an image,
+    /// the median lies in the nebulosity and the samples below it spread
+    /// with the nebulosity's structure, so the stretch takes structure for
+    /// noise and draws faint light dark. An image that is mostly sky
+    /// changes little. A stretch of a whole image measures the sky
+    /// ([`sky_level`]); a host that resolves one from samples gives it with
+    /// [`crate::StretchAnalysis::with_sky`], and without it this does
+    /// nothing.
+    pub faint_light: f64,
     /// Saturation lift, in `[0, 1]` (default 0).
     pub saturation_amount: f64,
     /// How much the lift favours weakly coloured pixels, in `[0, 1]`
@@ -78,6 +88,7 @@ impl Default for LayeredParams {
             scale_separation: 256,
             contrast_recovery: 0.0,
             sky_floor: 0.0,
+            faint_light: 0.0,
             saturation_amount: 0.0,
             saturation_boost: 0.5,
             lightness_mask: true,
@@ -189,9 +200,11 @@ pub struct ResolvedLayered {
     pub params: LayeredParams,
     /// The global curve `S`.
     pub curve: ResolvedMedianAnchor,
-    /// Luminance median `m`.
+    /// Luminance median `m`, or the background read nearer the sky; see
+    /// [`LayeredParams::faint_light`].
     pub median: f64,
-    /// Robust luminance noise, from the lower half of the samples.
+    /// Robust luminance noise, from the lower half of the samples, or
+    /// nearer that of the samples at or below the sky.
     pub noise: f64,
     /// What the HDR layered stretch adds, or none for the layered stretch.
     #[serde(default)]
@@ -294,6 +307,7 @@ fn validate(params: LayeredParams) -> Result<()> {
         ),
         (params.contrast_recovery, "contrast recovery"),
         (params.sky_floor * 2.0, "twice the sky floor"),
+        (params.faint_light, "faint light"),
         (params.saturation_amount, "saturation amount"),
         (params.saturation_boost, "saturation boost"),
     ] {
@@ -389,6 +403,11 @@ impl PartialEq for LayeredMaps {
     }
 }
 
+/// Maps always equal themselves, so two `Arc`s of the same maps are equal
+/// without a look at the samples, which for a large image are tens of
+/// megabytes.
+impl Eq for LayeredMaps {}
+
 /// A layered stretch's maps at one image pixel: the core compression's base
 /// and the large-scale layer, each `None` where the stretch has no such map.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -445,6 +464,57 @@ pub fn reduce_luminance(
         })
         .collect();
     (reduced, reduced_width, reduced_height)
+}
+
+/// The share of an image's blocks, the darkest, whose level is read as its
+/// sky ([`sky_level`]).
+const SKY_SHARE: f64 = 0.02;
+
+/// How far under a level the darkest [`SKY_SHARE`] of noisy samples of that
+/// level begins, in standard deviations of the noise: where the normal
+/// distribution has 2% of its samples beneath it.
+const SKY_SHARE_SIGMAS: f64 = 2.054;
+
+/// The fewest blocks a sky is read from.
+const SKY_BLOCKS: usize = 64;
+
+/// The level of an image's sky: that of its darkest blocks. `blocks` holds
+/// the mean of each block of the image's pixels, `width` to a row, as
+/// [`reduce_luminance`] gives. A block that is not a number, or exactly 0,
+/// as the edges of a registered image may be, does not count. `None` when
+/// fewer than 64 blocks do.
+///
+/// The level that 2% of the blocks are under is below the sky by the
+/// blocks' noise, so the noise is measured, from the differences of
+/// neighbours in a row, and added back. An image of noise alone therefore
+/// has its median as its sky, and an image that nebulosity covers but for a
+/// part has the level of that part. An image with no empty sky has the
+/// level of its faintest light. Where stars crowd a field, the differences
+/// hold the stars' light too and the level can be above the median, which
+/// [`LayeredParams::faint_light`] then keeps.
+pub fn sky_level(blocks: &[f32], width: usize) -> Option<f64> {
+    let counts = |value: &f32| value.is_finite() && *value != 0.0;
+    let mut levels: Vec<f32> = blocks.iter().copied().filter(counts).collect();
+    if width == 0 || levels.len() < SKY_BLOCKS {
+        return None;
+    }
+    let at = ((levels.len() - 1) as f64 * SKY_SHARE) as usize;
+    let low = f64::from(*levels.select_nth_unstable_by(at, f32::total_cmp).1);
+    let mut steps: Vec<f32> = blocks
+        .chunks(width)
+        .flat_map(|row| row.windows(2))
+        .filter(|pair| pair.iter().all(counts))
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .collect();
+    if steps.is_empty() {
+        return Some(low);
+    }
+    let middle = steps.len() / 2;
+    let step = f64::from(*steps.select_nth_unstable_by(middle, f32::total_cmp).1);
+    // A median of absolute differences to a standard deviation, for the
+    // difference of two blocks.
+    let noise = step * crate::NORMAL_MAD_SCALE / std::f64::consts::SQRT_2;
+    Some(low + SKY_SHARE_SIGMAS * noise)
 }
 
 /// `plane`, `width` by `height` map pixels, at image pixel `(x, y)`: each
@@ -718,27 +788,10 @@ impl ResolvedLayered {
 
     /// What a channel of red, green and blue stretched together reads as
     /// its pixel's luminance, from the pixel's `luminance` and `average`,
-    /// the plain mean of its three channels: the average up to
-    /// [`SKY_GUIDE_FROM`] noise sigmas above the background median, the
-    /// luminance from [`SKY_GUIDE_TO`] sigmas up, and a smooth blend
-    /// between.
-    ///
-    /// In the sky, noise outweighs color. Luminance weighs green most, so
-    /// green's noise moves with it and keeps its ratio near 1 while red's
-    /// and blue's swing and are clipped at black: a neutral sky turns
-    /// green. With every channel weighed the same, it stays neutral. The
-    /// blend follows the average, which weighs every channel the same too.
-    /// A pixel with no finite average reads its luminance.
+    /// the plain mean of its three channels: [`sky_guide`] with this
+    /// stretch's background median and noise.
     pub fn channel_guide(&self, luminance: f32, average: f32) -> f32 {
-        if !average.is_finite() || !luminance.is_finite() {
-            return luminance;
-        }
-        let noise = self.noise.max(1.0e-12);
-        let sigmas = (f64::from(average) - self.median) / noise;
-        let share = smoothstep(
-            ((sigmas - SKY_GUIDE_FROM) / (SKY_GUIDE_TO - SKY_GUIDE_FROM)).clamp(0.0, 1.0),
-        );
-        (f64::from(average) + share * (f64::from(luminance) - f64::from(average))) as f32
+        sky_guide(luminance, average, self.median, self.noise)
     }
 
     /// One colour channel of a pixel whose luminance is `luminance` and
@@ -934,9 +987,31 @@ fn luminance(data: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
+/// What a channel of red, green and blue stretched together reads as its
+/// pixel's luminance, from the pixel's `luminance` and `average`, the plain
+/// mean of its three channels: the average up to [`SKY_GUIDE_FROM`] `noise`
+/// sigmas above the background `median`, the luminance from
+/// [`SKY_GUIDE_TO`] sigmas up, and a smooth blend between.
+///
+/// In the sky, noise outweighs color. Luminance weighs green most, so
+/// green's noise moves with it and keeps its ratio near 1 while red's and
+/// blue's swing and are clipped at black: a neutral sky turns green. With
+/// every channel weighed the same, it stays neutral. The blend follows the
+/// average, which weighs every channel the same too. A pixel with no finite
+/// average reads its luminance.
+pub fn sky_guide(luminance: f32, average: f32, median: f64, noise: f64) -> f32 {
+    if !average.is_finite() || !luminance.is_finite() {
+        return luminance;
+    }
+    let sigmas = (f64::from(average) - median) / noise.max(1.0e-12);
+    let share =
+        smoothstep(((sigmas - SKY_GUIDE_FROM) / (SKY_GUIDE_TO - SKY_GUIDE_FROM)).clamp(0.0, 1.0));
+    (f64::from(average) + share * (f64::from(luminance) - f64::from(average))) as f32
+}
+
 /// The noise sigmas above the background median below which a channel of red,
 /// green and blue stretched together reads the plain mean of the three as
-/// its luminance ([`ResolvedLayered::channel_guide`]).
+/// its luminance ([`sky_guide`]).
 pub const SKY_GUIDE_FROM: f64 = 1.0;
 
 /// The noise sigmas above the background median from which such a channel reads

@@ -21,11 +21,17 @@
 //!   [`grade::ColorGrading`] are finishing steps modeled on Camera Raw's
 //!   and Lightroom's panels.
 //! - [`multiscale::Multiscale`] is a finishing step that moves a picture's
-//!   large-scale brightness and keeps its detail: Multiscale HDR, and HDR
-//!   to SDR.
+//!   large-scale brightness and keeps its detail: Multiscale HDR, of bright
+//!   areas or of dark structure, and HDR to SDR.
 //! - [`white_balance::WhiteBalance`] and [`sharpen::UnsharpMask`] are
 //!   finishing steps too: Temperature and Tint, and a sharpening of the
 //!   luminance.
+//! - [`glow::Glow`] is a finishing step that blurs the picture's bright
+//!   parts and adds them back as light.
+//! - [`color_noise::ColorNoise`] is a finishing step that smooths a
+//!   picture's colored speckle and keeps its grain, and
+//!   [`equalize::LocalEqualization`] is one that raises contrast within a
+//!   window, up to a limit.
 //! - [`roll_off::RollOff`] is a finishing step that brings values above a
 //!   knee under the picture's peak with each pixel's color kept, where a
 //!   host would clip them.
@@ -42,13 +48,17 @@
 
 mod color;
 mod color_calibration;
+pub mod color_noise;
 mod comet;
 mod crop;
 pub mod curve;
+pub mod equalize;
 mod fits;
+pub mod glow;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod grade;
+pub mod grow;
 pub mod heal;
 pub mod multiscale;
 mod narrowband_balance;

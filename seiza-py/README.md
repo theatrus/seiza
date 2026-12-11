@@ -1796,13 +1796,15 @@ preview = seiza.stretch(linear, model="ht", shadows=0.02, midtone=0.1,
                         highlights=0.8)
 preview = seiza.stretch(linear, model="median-anchor", target_median=0.25,
                         black_point_sigma=2.7, hdr_amount=0.3)
+preview = seiza.stretch(linear, model="masked", target_background=0.125,
+                        iterations=100)
 preview = seiza.stretch(linear_rgb, model="layered", target_background=0.15,
                         contrast_recovery=0.6, dynamic_range_compression=0.5,
                         saturation_amount=0.4)
 ```
 
 Available models are `identity`, `linear`, `asinh`, `percentile-asinh`, `mtf`,
-`ht`, manual `ghs`, `auto-mtf`, `median-anchor`, and `layered`; color strategies are `linked`,
+`ht`, manual `ghs`, `auto-mtf`, `median-anchor`, `masked`, and `layered`; color strategies are `linked`,
 `unlinked`, and `luminance-preserving`. `ghs` also takes `headroom_start`
 (`None` by default) and `headroom_strength` (1 by default), its HDR settings:
 the input between black and white where the curve leaves its SDR shape for
@@ -1818,7 +1820,16 @@ HistogramTransformation does, the MTF of
 median exactly on `target_median` (default 0.25; `auto-mtf` defaults to 0.2),
 with the black point `black_point_sigma` robust sigmas below the median
 (`None` uses the image minimum), then optional `curves_boost`, `hdr_amount`
-and `hdr_knee` highlight compression, and `normalize`. `layered` stretches
+and `hdr_knee` highlight compression, and `normalize`. `masked` brightens in
+`iterations` small midtones passes (1 to 1,000, default 100), each held back
+by the sample's own brightness: the background reaches `target_background` (default 0.125) while bright structure
+and star cores stay under white. It runs more passes than asked when the
+background is so dark that the curve would otherwise fall where it should
+rise; a resolved stretch's `iterations` is the number run. Its black point clips `clipping_fraction` of
+the samples (default 0.0005), counted past those at or below zero, and its
+background is the median of
+the samples between `background_low` and `background_high` (defaults 0 and
+0.05) once the black point is taken off. `layered` stretches
 luminance with the same curve, `target_background` (default 0.15) and a black
 point set by `aggressiveness` (0 to 1, default 0.5), and treats large and fine
 structure apart: `scale_separation` (8 to 1024 pixels, default 256) splits

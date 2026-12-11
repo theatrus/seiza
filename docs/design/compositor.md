@@ -35,20 +35,32 @@ A `Picture` lists:
   that is flattened, its members blending into the group around it. A layer
   can be limited by a painted mask, by the mask of the layer it is clipped
   to, and by a computed mask.
-- **Adjustments:** exposure, a contrast curve, saturation, and green
+- **Adjustments:** exposure, a contrast curve, saturation, green
   reduction (green toward the brighter of red and blue where it is above
-  both, as `seiza_stacking::reduce_green_excess`). A transfer can end with
+  both, as `seiza_stacking::reduce_green_excess`), and a raised black
+  point: a value at or beneath it becomes 0 and the values up to SDR white
+  spread over the whole range, so a layer with one of its own blends only
+  its bright parts. A transfer can end with
   a narrowband channel's balance (`TransferStage::Balance`), the curve
   `balance_narrowband` resolves for it, so a host can draw the balance
   live from a channel's statistics.
-- **Blends:** normal, screen, add, multiply, lighten, darken, luminance, and
-  two that LRGB needs: *luminance ratio*, which scales the colors beneath so
-  their Rec. 709 luminance becomes the layer's (opacity is LRGB's weight), and
-  *super luminance*, whose target is the layer plus `R + G + B`.
+- **Blends:** normal, screen, add, multiply, lighten, darken, luminance,
+  soft light and overlay. Soft light (the W3C compositing formula) and
+  overlay add contrast from the layer: a mid-gray layer changes nothing, a
+  brighter one brightens and a darker one darkens. Both shape the values up
+  to SDR white and keep what is above it, as both formulas keep 1. There
+  are also two blends that LRGB needs: *luminance ratio*, which scales the
+  colors beneath so their Rec. 709 luminance becomes the layer's (opacity
+  is LRGB's weight), and *super luminance*, whose target is the layer plus
+  `R + G + B`.
 - **Computed masks:** the product of one or two transferred inputs, shaped
-  `p^(1−p)` and raised to a reach, optionally smoothed by Seiza's
-  coverage-weighted Gaussian blur, with painted strokes added or removed.
-  Foraxx's blend factors are such masks.
+  `p^(1−p)` and raised to a reach, or a pixel math expression of up to
+  eight inputs; optionally grown or shrunk by a number of pixels
+  (`ComputedMask::grow`), then smoothed by Seiza's coverage-weighted
+  Gaussian blur, with painted strokes added or removed. Foraxx's blend
+  factors are such masks. Pixel math has functions for a mask by color:
+  `hue` and `saturation` of three inputs, and `near_hue` and `within` to
+  select a range of each with a soft edge.
 - **Painted masks and heals:** brush strokes in document pixels, and heals
   of an input, a layer or the whole picture. A stroke's segment moves the
   mask toward its value by its coverage (`SegmentBlend::Toward`), or
@@ -73,7 +85,9 @@ A `Picture` lists:
 - **Finish steps** on the combined picture: output stretches (Seiza stretch
   plans), Tone and color, curves and saturation, a tone curve, a color
   mixer and a color grading, the multiscale steps (Multiscale HDR and HDR
-  to SDR), heals.
+  to SDR), a white balance, an unsharp mask, a glow, a color noise
+  reduction, a local histogram equalization, a roll-off, pixel math,
+  heals.
 - **Steps in the stack** (`LayerKind::Step`): any Finish step as a layer,
   which changes what is beneath it: inside a group, the group's members
   beneath it; at the top, every layer beneath it. Its opacity, masks and
@@ -98,14 +112,15 @@ rather than every pixel of one brightness alike:
 | Control | What it does |
 |---|---|
 | Highlights, Shadows | Move the tones of the local base, a pixel's surroundings, and keep the detail above it. A star in a lifted field stays as far above the field. |
-| Clarity | Raises or lowers the detail around the local base, most in the midtones. |
-| Texture | Raises or lowers the detail around the mean of a few pixels, as far as the window holds more than noise. A host measures the picture's noise with `tone::luminance_noise` and gives it to the step; unmeasured, a fixed level stands in. |
+| Clarity, Clarity scale | Clarity raises or lowers the detail around its own local base, most in the midtones. Clarity scale, 8 to 256 pixels, is the half-width of that base's window: how large the structure is that Clarity changes. |
+| Texture, Texture scale | Texture raises or lowers the detail around the mean of a few pixels, as far as the window holds more than noise. A host measures the picture's noise with `tone::luminance_noise` and gives it to the step; unmeasured, a fixed level stands in. Texture scale, 1 to 12 pixels, is the half-width of the window. A star's light raises the mean of a wide window around it, which would draw a dark square there, so above 3 pixels the mean is drawn toward the pixel where the window holds a star. |
 | Dehaze | Takes away a veil estimated from the darkest channel nearby, so a gray sky glow goes and a colored nebula stays. Negative adds a veil. |
 | HDR, headroom | With HDR on, the brightest areas rise above SDR white, 1, instead of clipping at it: values pass as they are through the first 80 % of the headroom, then a shoulder that starts with slope 1 flattens toward the peak, so a core an HDR stretch already placed in the headroom keeps its contrast. Values above 1 continue on the extended sRGB curve that macOS's extended color spaces use, so the peak is the encoded value of 2 to the headroom (up to four stops) times SDR white's light: about 1.82 for two stops. Exposure and Whites push areas there; Vibrance and Saturation never push a channel past the peak. Below SDR white nothing changes. |
 
 A neighborhood is the means of the luminance, its square, the darkest
 channel and their product over a square window: 97 pixels across for the
-local base, 7 for the fine one. A base is the window's mean drawn toward
+local base, and unless their scales are changed, 97 for Clarity's base and
+7 for Texture's. A base is the window's mean drawn toward
 the pixel where the window's variance is large, as a guided filter does, so
 an edge, such as a star's, is its own base and gets no halo. The veil is the
 darkest channel's base, guided by the luminance. A pixel's neighborhood is
@@ -155,18 +170,42 @@ go to the change the curve makes and not to values up to 1, and a curve
 that changes nothing is exact. The step's uniforms hold the value at white
 and the slope above it.
 
+## Color noise reduction
+
+`seiza_compose::color_noise::ColorNoise` draws each pixel's color toward
+the blurred color of its surroundings and keeps the pixel's luminance, so
+colored speckle goes and the grain stays. **Amount** is how much of the
+color changes, **Radius** is the Gaussian's standard deviation in picture
+pixels, and areas brighter than **Protect above** keep their color. A pixel
+far brighter or darker than its surroundings keeps its color too, so a star
+keeps its color and gives the sky beside it none.
+
+## Local histogram equalization
+
+`seiza_compose::equalize::LocalEqualization` raises contrast in a square
+window around each pixel, to at most **Contrast limit** times what it was.
+The window's histogram has eight bins, counted from the luminances of its
+pixels. Cut at the limit, its running sum is the curve that gives the pixel
+its new luminance. The curve is then shifted to keep the window's mean, so
+a dark window stays dark. A pixel's color channels scale alike, and a
+luminance above SDR white does not change.
+
+The GPU counts the bins as four channels in each of two layers of its local
+textures, so this step uses two of the four windows one draw measures.
+
 ## Multiscale HDR and HDR to SDR
 
-`seiza_compose::multiscale::Multiscale` is one operator that makes two
-steps. Each splits a pixel's luminance into a large-scale base and the
-detail over it, maps the base with a curve, puts the detail back, and
-scales red, green and blue alike so the pixel keeps its color. Each is a
+`seiza_compose::multiscale::Multiscale` is one operator that makes three
+steps. The first two split a pixel's luminance into a large-scale base and the
+detail over it, map the base with a curve, put the detail back, and scale
+red, green and blue alike so the pixel keeps its color. Each is a
 `FinishKind`: a step on the picture or an adjustment layer in the stack.
 
 | Step | What it does |
 |---|---|
 | Multiscale HDR (`MultiscaleMode::Hdr`) | Where the base is above **Starts at**, it moves by **Amount**. **Into headroom** divides the move: at 0 the base is compressed beneath SDR white, as PixInsight's HDRMultiscaleTransform compresses a bright core (a base at white comes a quarter of the way down to the threshold at full Amount); at 1 the base rises into the picture's headroom (a base at white goes to the peak). A picture with no headroom is compressed whatever the setting. |
 | HDR to SDR (`MultiscaleMode::ToSdr`) | The base's range from the knee, **Starts at**, to the picture's peak is brought onto the range from the knee to SDR white, with slope 1 at the knee and still rising at the peak. A pixel's detail rolls off toward white from its mapped base, and no channel is left above 1. |
+| Multiscale HDR on dark structure (`MultiscaleMode::Dark`) | What is darker than its surroundings is made darker, so a dark nebula stands out from what it lies in front of. Nothing is made brighter. |
 
 **Scale**, 4 to 256 picture pixels, is the half-width of the window whose
 mean is the base. **Detail**, 0 to 1, adds up to twice the detail again
@@ -193,6 +232,17 @@ local textures. On the CPU a row's running sum is of whole numbers, each
 sample in steps of 2 to the -32, so a window of any width costs the same
 and a mean is the same to the bit wherever a tile starts. A tile's margin
 grows by the wide window.
+
+On dark structure the fine base is compared with the surroundings, the
+wide window's mean. A pixel is multiplied by the share of the surroundings
+its fine base is, to a power of two and a half at full **Amount**. The
+surroundings are drawn toward the fine base only at edges far sharper than
+a dark cloud's, so the sky beside a bright star is not taken for dark.
+**Protect below**, 0 to 0.5, is the brightness of the surroundings beneath
+which the picture stays as it is, and the darkening comes in over a tenth
+above it: in the darkest sky, what is darker than its surroundings is
+noise. Inverting the picture and compressing it there was tried and left
+out: it lifts every dark area toward gray, the sky with it.
 
 A picture with headroom gives the step its peak when it renders it, as it
 makes a Tone step an HDR one. `Picture::peak` is 1 after an HDR to SDR
@@ -236,6 +286,42 @@ space's matrices to and from OKLab's cone responses in the globals.
 
 A pixel any layer's input does not cover is not covered in the output: it
 is `NaN`, as `combine_*` return today.
+
+### Cover layer by layer
+
+That rule suits a recipe, whose inputs are the channels of one picture. It
+does not suit a picture that adds light from a frame of another size: a
+star layer, a narrowband line added to a broadband picture, a panel placed
+on a mosaic. There the missing light should add nothing, and the rest of
+the picture should stay.
+
+`Picture::cover` chooses. `Cover::EveryInput` is the rule above, and the
+default. With `Cover::EachLayer`:
+
+- A layer that shows an input, and a luminance layer that reads one, is
+  left out where its input has no sample.
+- The inputs in one `together` list are drawn together: a layer of one of
+  them is left out wherever any input in the list has no sample. A host
+  lists the channels of one color, so red and green are not drawn alone
+  where blue ends. An input may be in several lists. An input in a list
+  counts whether or not a layer shows it, so a picture drawn in batches has
+  the same cover in each batch.
+- Whatever else reads an input (a computed mask, pixel math, a guide) reads
+  a missing sample as 0.
+- Every pixel is covered. Where no layer is drawn, the pixel is what the
+  layers that need no sample leave: black with none. The CPU and the GPU
+  then agree everywhere, and a host gets no `NaN` to deal with.
+
+`Picture::layer_needs` gives the inputs a layer needs a sample of, and
+`Picture::inputs` includes them.
+
+On the GPU a host writes `NO_SAMPLE`, a texel below 0, where an input has
+no sample. Every read takes a texel below 0 as 0. A layer's row holds the
+bands it needs, up to `MAX_LAYER_NEEDS`, and the layer's cover is 0 where
+one of them is below 0. Input tiles are read with a linear filter, so
+between a texel with a sample and one without, the layer ends within the
+texel that has one. A host that has no such places writes 0, as before,
+and its pictures draw as before.
 
 ## Working space
 
@@ -311,7 +397,7 @@ to the stage's peak, read at the end of the shader's layered stretch.
 shapes the range up to SDR white and values above it pass as they are. The plain
 layered stage can also read guide inputs at the same pixel: `luminance`, a
 plane of the luminance of red, green and blue stretched together, which
-the channel then follows as the whole-image stretch's colour does, and
+the channel then follows as the whole-image stretch's color does, and
 `fine`, that luminance blurred by `fine_luminance`, for the plain layered
 stretch's star-core compression. A host computes such planes once from
 the whole image, at full resolution. A channel that follows a luminance
@@ -321,6 +407,44 @@ stretched luminance. One channel alone is held at the peak, where the
 whole-image stretch brings a pixel back by its brightest channel. When the core compression leaves the white below
 the knee, the knee comes down to 80 % of the white's curve value, so the
 brightest structure still reaches the top of the headroom.
+
+## A plain curve on color channels
+
+Red, green and blue that are stretched together by a plain curve, one that
+maps each sample by itself, come out nearer each other the brighter the
+pixel is: a curve flattens toward white, so the brightest channel gains
+least. A bright orange star is then drawn nearly white. `TransferStage::
+LuminanceCurve` keeps the pixel's color: its `LuminanceCurveStage` holds
+the curve, with an HDR tail if the picture has headroom, and the input
+that holds the channels' luminance. The curve maps that luminance, and the
+channel's sample is multiplied by what the luminance was multiplied by,
+both measured from the curve's black (`ResolvedCurve::black`). The
+pixel's luminance is then the curve's of its luminance, and the ratios
+between its channels above the black are as they were.
+
+Two limits are the layered stretch's own (`ResolvedLayered::
+colour_channel`). A pixel whose luminance is within one sigma of its noise
+above the black divides by that sigma, so the darkest sky does not turn to
+bright specks. A channel that would pass the stage's peak is held there:
+the brightest channel of a bright colored star's core can reach white
+while its luminance is below it.
+
+In the sky a channel follows the plain mean of red, green and blue instead
+of their luminance when the stage has an `average` input, by the rule a
+layered stretch has (`seiza_stretch::sky_guide`): the mean up to one sigma
+above the stage's `median`, the luminance from four sigmas up, and a blend
+between. Luminance weighs green most, so green's noise moves with it while
+red's and blue's do not, and a neutral sky comes out with less green than
+red and blue: by about 2% under a masked stretch. Following the mean, it
+stays neutral.
+
+The stage's `scale` brings the luminance input onto the curve's range when
+the stages before bring the sample there, such as a `Scale` in front. The
+GPU draws the stage past the row of the stages before it, in a place among
+the layered stretches: it reads the curve from a stretch-table row over
+the luminance input's range and scales the sample in the shader. Without
+the luminance input, each sample is mapped by the curve itself on the CPU
+and the GPU.
 
 ## The recipes as pictures
 
@@ -366,7 +490,8 @@ feature) draws a `Picture` with wgpu:
   stretch table indexed by the square root of a sample, each finishing
   stretch its curves. Tone and color is computed in the shader.
 - `GpuCompositor::draw` runs the passes (painted masks, healed layers,
-  computed masks and their blur, layers, a Tone step's neighborhoods,
+  computed masks, their growing and their blur, layers, a Tone step's
+  neighborhoods,
   finishing steps) into targets the
   size of the area drawn, from input tiles the host binds, and leaves the
   finished picture in the working space. A canvas applies its display
@@ -385,7 +510,8 @@ past about five times, a window is capped at 256 drawn pixels either side.
 Up to four steps per draw read windows, Tone steps that read neighborhoods
 and multiscale steps together, each measured into its own layer of the
 local textures after the steps before it, with its own half-widths; a
-picture with more is drawn in batches.
+picture with more is drawn in batches. A Tone step takes two layers when
+Clarity's window is not the one its Highlights, Shadows or Dehaze read.
 A step in the stack that maps each pixel alone is drawn by the layers
 pass itself, from its entry after the Finish steps in their table. One
 that reads neighbors, a heal, a Tone step with local controls or a
@@ -449,3 +575,14 @@ PSF Guard's color previews render through the same crate.
   steps. The recorded cases pass unchanged.
 - A pixel any input of the picture does not cover is `NaN`, and has no
   weight in a computed mask's smoothing.
+- A mask grown by a radius takes, at each pixel, the greatest value within
+  an octagon of that radius, and one shrunk by it the least. The octagon
+  is four passes along lines (across, down and the two diagonals), which
+  the CPU and the GPU make the same way (`grow.rs`, `grown` in
+  `layers.wgsl`); its edges are 4% inside the circle and its corners 4%
+  outside. A pass reads whole pixels and one value between two pixels at
+  each end, so a mask grows smoothly with its radius. A pixel no input
+  covers does not count. The most is 32 pixels either way. The GPU grows a
+  mask in drawn pixels, with at most sixteen steps to a side of a pass:
+  zoomed in past where the reach is sixteen drawn pixels, its steps are
+  spaced further apart than a pixel.

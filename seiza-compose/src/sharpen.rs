@@ -218,12 +218,35 @@ fn rows_blurred(plane: &[f32], width: usize, kernel: &[f64]) -> Vec<f32> {
 
 /// `plane` blurred by a Gaussian of `sigma` pixels, with the kernel
 /// `seiza_imgproc` gives: across, then down.
-fn gaussian_mean(plane: &[f32], width: usize, height: usize, sigma: f64) -> Vec<f32> {
+pub(crate) fn gaussian_mean(plane: &[f32], width: usize, height: usize, sigma: f64) -> Vec<f32> {
     use crate::multiscale::transposed;
     let kernel = seiza_imgproc::blur::gaussian_kernel(2 * kernel_radius(sigma) + 1, sigma);
     let across = rows_blurred(plane, width, &kernel);
     let down = rows_blurred(&transposed(&across, width, height), height, &kernel);
     transposed(&down, height, width)
+}
+
+/// The Gaussian of `sigma` pixels around each pixel of a picture of `width`
+/// by `height` pixels whose colors are `rgb`, of what `source` makes of
+/// each color.
+pub(crate) fn gaussian_colors(
+    rgb: &[f32],
+    width: usize,
+    height: usize,
+    sigma: f64,
+    source: impl Fn([f32; 3]) -> [f32; 3],
+) -> Vec<[f32; 3]> {
+    if rgb.is_empty() || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let pixels = rgb.as_chunks::<3>().0;
+    let blurred: [Vec<f32>; 3] = std::array::from_fn(|channel| {
+        let plane: Vec<f32> = pixels.iter().map(|pixel| source(*pixel)[channel]).collect();
+        gaussian_mean(&plane, width, height, sigma)
+    });
+    (0..pixels.len())
+        .map(|at| [blurred[0][at], blurred[1][at], blurred[2][at]])
+        .collect()
 }
 
 /// The least or the greatest of `plane` over the square of `2 × radius +

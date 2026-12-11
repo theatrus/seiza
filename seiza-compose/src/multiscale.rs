@@ -1,7 +1,7 @@
 //! Multiscale tone: a curve of a picture's large-scale brightness, with the
 //! fine detail over it kept.
 //!
-//! One operator, [`Multiscale`], makes two steps:
+//! One operator, [`Multiscale`], makes three steps:
 //!
 //! - [`MultiscaleMode::Hdr`], Multiscale HDR. Where the large-scale
 //!   brightness is above [`Multiscale::starts_at`], it moves: down, beneath
@@ -14,6 +14,10 @@
 //!   a knee is brought under SDR white, and the detail goes back over it, so
 //!   highlights keep the contrast a clip at white would flatten. Its result
 //!   has nothing above 1.
+//! - [`MultiscaleMode::Dark`], Multiscale HDR on dark structure. What is
+//!   darker than its surroundings is made darker, the darker the more, so
+//!   a dark nebula stands out from what it lies in front of. See
+//!   [`ResolvedMultiscale::darkening`].
 //!
 //! # The base
 //!
@@ -58,7 +62,7 @@
 use crate::space::WorkingSpace;
 use serde::{Deserialize, Serialize};
 
-/// Which of the two steps a [`Multiscale`] is.
+/// Which of the three steps a [`Multiscale`] is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MultiscaleMode {
@@ -68,6 +72,9 @@ pub enum MultiscaleMode {
     Hdr,
     /// HDR to SDR: the base above the knee brought under SDR white.
     ToSdr,
+    /// Multiscale HDR on dark structure: what is darker than its
+    /// surroundings made darker.
+    Dark,
 }
 
 /// The settings of a multiscale step. A setting left out of its serialized
@@ -76,8 +83,9 @@ pub enum MultiscaleMode {
 #[serde(default)]
 pub struct Multiscale {
     pub mode: MultiscaleMode,
-    /// How far the base moves, from 0, not at all, to 1. HDR to SDR always
-    /// brings the whole range under white and does not read it.
+    /// How far the base moves, from 0, not at all, to 1; on dark structure,
+    /// how much it is darkened. HDR to SDR always brings the whole range
+    /// under white and does not read it.
     pub amount: f32,
     /// The base brightness where the step begins, from 0 to
     /// [`MAX_START`], on the picture's own scale, where 1 is SDR white.
@@ -96,6 +104,11 @@ pub struct Multiscale {
     /// a lift into the headroom. A picture with no headroom is compressed
     /// whatever this is.
     pub into_headroom: f32,
+    /// On dark structure, the brightness of the surroundings beneath which
+    /// the picture stays as it is, on the picture's own scale: the darkest
+    /// sky, where what is darker than its surroundings is noise. Over
+    /// [`DARK_RAMP`] above it the step comes in.
+    pub protect_below: f32,
     /// The brightest value of the picture the step works on: 1 for an SDR
     /// picture. Not a control; a picture sets it when it renders the step,
     /// to the peak the steps before leave, which is above 1 in a picture
@@ -124,13 +137,26 @@ pub const COMPRESSION: f32 = 3.0;
 /// How much detail a `detail` of 1 adds where the base is brightest.
 pub const DETAIL_GAIN: f32 = 2.0;
 
+/// How much dark structure is darkened at full amount: a pixel is
+/// multiplied by its brightness as a share of its surroundings', to this
+/// power.
+pub const DARK_POWER: f32 = 2.5;
+/// [`EDGE`] for the surroundings of dark structure. A dark nebula is itself
+/// an edge in its window, and the surroundings stay the window's mean
+/// except at far sharper ones, such as a bright star's.
+pub const DARK_EDGE: f32 = 0.35;
+/// The range of brightness above [`Multiscale::protect_below`] over which
+/// the darkening of dark structure comes in.
+pub const DARK_RAMP: f32 = 0.1;
+
 /// Each control: its field name, its label, and its range.
-pub const CONTROLS: [(&str, &str, f32, f32); 5] = [
+pub const CONTROLS: [(&str, &str, f32, f32); 6] = [
     ("amount", "Amount", 0.0, 1.0),
     ("starts_at", "Starts at", 0.0, MAX_START),
     ("scale", "Scale", MIN_SCALE, MAX_SCALE),
     ("detail", "Detail", 0.0, 1.0),
     ("into_headroom", "Into headroom", 0.0, 1.0),
+    ("protect_below", "Protect below", 0.0, 0.5),
 ];
 
 impl Default for Multiscale {
@@ -263,6 +289,14 @@ pub(crate) fn box_mean(plane: &[f32], width: usize, height: usize, radius: usize
     transposed(&down, height, width)
 }
 
+/// A window's mean, drawn toward `value` where the window's standard
+/// deviation is large beside `edge` of the mean.
+fn toward([mean, squared]: [f32; 2], value: f32, edge: f32) -> f32 {
+    let variance = (squared - mean * mean).max(0.0);
+    let edge = edge * mean;
+    mean + variance / (variance + edge * edge + EDGE_FLOOR) * (value - mean)
+}
+
 impl Multiscale {
     /// Multiscale HDR at its defaults.
     pub fn hdr() -> Self {
@@ -273,7 +307,16 @@ impl Multiscale {
             scale: 64.0,
             detail: 0.5,
             into_headroom: 0.5,
+            protect_below: 0.15,
             peak: 1.0,
+        }
+    }
+
+    /// Multiscale HDR on dark structure at its defaults.
+    pub fn dark() -> Self {
+        Self {
+            mode: MultiscaleMode::Dark,
+            ..Self::hdr()
         }
     }
 
@@ -308,6 +351,7 @@ impl Multiscale {
             scale: hold(self.scale, 2, defaults.scale),
             detail: hold(self.detail, 3, defaults.detail),
             into_headroom: hold(self.into_headroom, 4, defaults.into_headroom),
+            protect_below: hold(self.protect_below, 5, defaults.protect_below),
             peak: if self.peak.is_finite() {
                 self.peak.max(1.0)
             } else {
@@ -321,7 +365,7 @@ impl Multiscale {
     pub fn is_local(&self) -> bool {
         match self.mode {
             MultiscaleMode::ToSdr => true,
-            MultiscaleMode::Hdr => self.held().amount > 0.0,
+            MultiscaleMode::Hdr | MultiscaleMode::Dark => self.held().amount > 0.0,
         }
     }
 
@@ -338,14 +382,19 @@ impl Multiscale {
     pub fn resolved(&self) -> ResolvedMultiscale {
         let held = self.held();
         let to_sdr = held.mode == MultiscaleMode::ToSdr;
+        let dark = held.mode == MultiscaleMode::Dark;
         let amount = if to_sdr { 1.0 } else { held.amount };
         ResolvedMultiscale {
-            to_sdr,
+            mode: held.mode,
             amount,
-            start: held.starts_at,
+            start: if dark {
+                held.protect_below
+            } else {
+                held.starts_at
+            },
             detail: DETAIL_GAIN * held.detail * amount,
             // With no headroom there is nowhere to lift to.
-            into_headroom: if to_sdr || held.peak <= 1.0 {
+            into_headroom: if to_sdr || dark || held.peak <= 1.0 {
                 0.0
             } else {
                 held.into_headroom
@@ -359,11 +408,12 @@ impl Multiscale {
 /// CPU render applies and what the GPU's shader reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedMultiscale {
-    /// Whether the step is HDR to SDR.
-    pub to_sdr: bool,
+    /// Which of the three steps it is.
+    pub mode: MultiscaleMode,
     /// How far the base moves, from 0 to 1.
     pub amount: f32,
-    /// The base brightness where the step begins.
+    /// The base brightness where the step begins; on dark structure, the
+    /// surroundings' brightness.
     pub start: f32,
     /// How much detail is added where the base is brightest.
     pub detail: f32,
@@ -375,14 +425,35 @@ pub struct ResolvedMultiscale {
 }
 
 impl ResolvedMultiscale {
+    fn is_to_sdr(&self) -> bool {
+        self.mode == MultiscaleMode::ToSdr
+    }
+
+    /// What a pixel of this `luminance` with these surroundings is
+    /// multiplied by, on dark structure: 1 where it is as bright as its
+    /// surroundings or brighter, and less the further beneath them it is.
+    ///
+    /// The fine base is compared with the surroundings, the wide window's
+    /// mean, so the noise of single pixels is not taken for structure. The
+    /// surroundings are drawn toward the fine base where the wide window
+    /// holds a sharp edge, as [`DARK_EDGE`] counts one, so the sky beside a
+    /// bright star is not taken for dark.
+    ///
+    /// Inverting the picture and compressing it there would lift every dark
+    /// area toward gray, the sky first. This takes the dark down and leaves
+    /// the sky.
+    pub fn darkening(&self, luminance: f32, around: &Surroundings) -> f32 {
+        let fine = toward(around.fine, luminance, EDGE);
+        let surroundings = toward(around.wide, fine, DARK_EDGE).max(0.0);
+        let left = (fine / surroundings.max(1.0e-4)).clamp(1.0e-3, 1.0);
+        let along = ((around.wide[0] - self.start) / DARK_RAMP).clamp(0.0, 1.0);
+        let applies = along * along * (3.0 - 2.0 * along);
+        left.powf(DARK_POWER * self.amount * applies)
+    }
+
     /// The base of a pixel of this `luminance` with these surroundings.
     pub fn base(&self, luminance: f32, around: &Surroundings) -> f32 {
-        let toward = |[mean, squared]: [f32; 2], value: f32| {
-            let variance = (squared - mean * mean).max(0.0);
-            let edge = EDGE * mean;
-            mean + variance / (variance + edge * edge + EDGE_FLOOR) * (value - mean)
-        };
-        toward(around.wide, toward(around.fine, luminance)).max(0.0)
+        toward(around.wide, toward(around.fine, luminance, EDGE), EDGE).max(0.0)
     }
 
     /// The curve of the base: where a base of `base` goes. Beneath
@@ -392,7 +463,7 @@ impl ResolvedMultiscale {
         if base <= start {
             return base;
         }
-        if self.to_sdr {
+        if self.is_to_sdr() {
             // The range from the knee to the peak onto the range from the
             // knee to white: slope 1 at the knee, and still rising at the
             // peak.
@@ -414,7 +485,11 @@ impl ResolvedMultiscale {
     /// How far above the threshold a base is, from 0 to 1: where detail is
     /// strengthened most.
     fn reach(&self, base: f32) -> f32 {
-        let top = if self.to_sdr { self.peak.max(1.0) } else { 1.0 };
+        let top = if self.is_to_sdr() {
+            self.peak.max(1.0)
+        } else {
+            1.0
+        };
         let along = ((base - self.start) / (top - self.start)).clamp(0.0, 1.0);
         along * (2.0 - along)
     }
@@ -422,7 +497,7 @@ impl ResolvedMultiscale {
     /// The brightest value the step gives a pixel it changes: SDR white for
     /// HDR to SDR, the picture's peak for Multiscale HDR.
     pub fn ceiling(&self) -> f32 {
-        if self.to_sdr { 1.0 } else { self.peak }
+        if self.is_to_sdr() { 1.0 } else { self.peak }
     }
 
     /// The new luminance of a pixel whose luminance is `own` and whose
@@ -435,7 +510,7 @@ impl ResolvedMultiscale {
         // What is above both the mapped base and the pixel as it was rolls
         // off toward the ceiling. HDR to SDR counts the pixel only up to
         // its knee, so a pixel above white comes under it.
-        let kept = if self.to_sdr {
+        let kept = if self.is_to_sdr() {
             own.min(self.start)
         } else {
             own
@@ -473,11 +548,15 @@ impl ResolvedMultiscale {
         if !color.iter().all(|channel| channel.is_finite()) {
             return color;
         }
+        if self.mode == MultiscaleMode::Dark {
+            let left = self.darkening(luminance, around);
+            return color.map(|channel| channel * left);
+        }
         let ceiling = self.ceiling();
         let brightest = color[0].max(color[1]).max(color[2]).max(0.0);
         // Multiscale HDR leaves a channel already above the peak where it
         // is; HDR to SDR brings every channel under white.
-        let limit = if self.to_sdr {
+        let limit = if self.is_to_sdr() {
             ceiling
         } else {
             ceiling.max(brightest)
@@ -495,14 +574,19 @@ impl ResolvedMultiscale {
     }
 
     /// The step's numbers as the GPU's shader reads them: amount, start,
-    /// detail, the share into the headroom, 1 for HDR to SDR, the peak.
+    /// detail, the share into the headroom, 1 for HDR to SDR and 2 for dark
+    /// structure, the peak.
     pub fn packed(&self) -> [f32; 6] {
         [
             self.amount,
             self.start,
             self.detail,
             self.into_headroom,
-            if self.to_sdr { 1.0 } else { 0.0 },
+            match self.mode {
+                MultiscaleMode::Hdr => 0.0,
+                MultiscaleMode::ToSdr => 1.0,
+                MultiscaleMode::Dark => 2.0,
+            },
             self.peak,
         ]
     }
@@ -637,6 +721,57 @@ mod tests {
             // Beneath the threshold the curve is the base itself.
             assert_eq!(resolved.curve(0.3), 0.3);
         }
+    }
+
+    #[test]
+    fn dark_structure_is_darkened_and_its_surroundings_are_kept() {
+        let (width, height) = (240, 240);
+        // A dark cloud 40 pixels across, half as bright as what it lies in
+        // front of, and a star beside it.
+        let from = |x: usize, y: usize, at: f32| {
+            ((x as f32 - at).powi(2) + (y as f32 - 120.0).powi(2)).sqrt()
+        };
+        let scene = |x: usize, y: usize| {
+            let cloud = 1.0 / (1.0 + (-(from(x, y, 90.0) - 20.0) / 2.0).exp());
+            let star = 0.7 * (-(from(x, y, 190.0) / 2.5).powi(2)).exp();
+            0.15 + 0.15 * cloud + star
+        };
+        let step = Multiscale {
+            amount: 1.0,
+            scale: 64.0,
+            ..Multiscale::dark()
+        };
+        let out = through(&step, width, height, scene);
+        let at = |x: usize, y: usize| out[y * width + x] / scene(x, y);
+        // The cloud is darker, and as dark at its middle as it is wide.
+        assert!(at(90, 120) < 0.5, "{}", at(90, 120));
+        // Open sky, the star and the sky beside it are as they were.
+        for (x, y) in [(20, 30), (190, 120), (198, 120), (190, 132)] {
+            assert!((at(x, y) - 1.0).abs() < 0.03, "{x},{y}: {}", at(x, y));
+        }
+        // Nothing is made brighter.
+        for y in 0..height {
+            for x in 0..width {
+                assert!(at(x, y) <= 1.0 + 1e-5, "{x},{y}");
+            }
+        }
+        // Where the surroundings are as dark as the protected sky, the
+        // picture stays as it is.
+        let protected = Multiscale {
+            protect_below: 0.4,
+            ..step
+        };
+        for (at, value) in through(&protected, width, height, scene).iter().enumerate() {
+            assert!((value - scene(at % width, at / width)).abs() < 1e-5);
+        }
+        // Nor does an amount of 0 change it.
+        let off = Multiscale {
+            amount: 0.0,
+            ..step
+        };
+        assert!(!off.is_local());
+        // A pixel alone has nothing to be darker than.
+        assert_eq!(step.resolved().apply([0.2; 3], SRGB), [0.2; 3]);
     }
 
     #[test]

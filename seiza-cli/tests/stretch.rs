@@ -177,7 +177,7 @@ fn stretch_cli_maps_physical_samples_for_data_driven_models() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("mosaic.fits");
     physical_mosaic(&input);
-    for model in ["auto-mtf", "median-anchor", "layered"] {
+    for model in ["auto-mtf", "median-anchor", "masked", "layered"] {
         let output = directory.path().join(format!("{model}.png"));
         let result = Command::new(env!("CARGO_BIN_EXE_seiza"))
             .args([

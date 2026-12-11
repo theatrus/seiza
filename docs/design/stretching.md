@@ -19,7 +19,7 @@ let display_f32 = plan.apply_f32(samples, channels)?;
 
 Explicit identity, linear, asinh, MTF, HT, and GHS requests can skip the first
 phase with `config.resolve_explicit(channels)`. Percentile-asinh, Auto-MTF,
-median anchor and layered require analysis. This keeps later informed auto modes separate from their
+median anchor, masked and layered require analysis. This keeps later informed auto modes separate from their
 deterministic application curves.
 
 One-shot consumers can use `config.resolve_for(samples, channels)`, which
@@ -132,8 +132,76 @@ layered stage rather than guess the image's size.
   at most 2.8 at 1, which stays monotonic), and a rescale so the brightest
   analysed sample reaches 1. With `LuminancePreserving` it stretches Rec.709
   luminance and scales each pixel's RGB by one factor.
+- `Masked` brightens in many small midtones passes, each held back by the
+  sample's own brightness. It is described below.
 - `Layered` applies the median anchor curve to luminance and treats large and
   fine structure apart. It is described below.
+
+## Masked
+
+The masked stretch lifts the background to a target while bright structure
+and star cores stay under white with their colour. The result has less
+contrast than an ordinary stretch and usually needs a contrast step after it.
+The curve is worked out in these steps:
+
+1. **Black point.** The level that clips `clipping_fraction` of the samples
+   (default 0.0005), counted past those at or below zero, and at least 0.
+   Samples at or below zero, such as a registered frame's empty border, are
+   black already.
+   The rest is rescaled so the black point maps to 0 and 1 stays at 1.
+2. **Background.** The median of the rescaled samples above
+   `background_low` and below `background_high` (defaults 0 and 0.05).
+3. **Passes.** With a background `b`, a target `T` (`target_background`,
+   default 0.125) and `n` passes (`iterations`, default 100, at most 1,000),
+   pass `i` aims the background at `a = b + (T - b) / (n - i)` with the
+   midtones balance `m` that takes `b` to `a`, and applies that midtones
+   curve through the sample as its own mask:
+   `x ← x·x + (1 - x)·MTF(m, x)`. The mask holds the background at
+   `b·b + (1 - b)·a`, a little short of `a`, and the next pass starts from
+   there. After the last pass the background is just under the target: within
+   0.0005 of it with 100 passes.
+
+With the sample as its own mask the whole stretch is one curve of the
+sample's value, `ResolvedCurve::Masked`, which holds the black point, the
+background, the target and the number of passes that run. A host draws it
+from `ResolvedCurve::map` like any other curve.
+
+`ResolvedCurve::map` works the passes out for every sample. Two faster
+readings give the same curve:
+
+- Applied to a whole image, the curve is read from a table from 2²¹ samples
+  up: 2²⁰ intervals evenly spaced in the square root of the sample, joined
+  by straight lines, within 2·10⁻⁷ of the passes.
+- A host that maps samples itself, such as the compositor drawing a picture
+  tile by tile, calls `ResolvedCurve::prepared` for each run of samples and
+  maps through the `PreparedCurve` it returns. For 2¹⁵ samples or more that
+  reads the same table. The newest four tables are kept, so the tiles of a
+  picture build theirs once. A shorter run, such as the row of a lookup
+  texture, runs the passes, which give the bits `map` gives.
+
+Colour, and images the passes do not suit:
+
+- **Colour.** The curve runs through a `ColorStrategy`: each channel masks
+  itself under `Linked` and `Unlinked`, and `LuminancePreserving` stretches
+  Rec.709 luminance and scales the pixel by one factor. `Linked` takes the black point and background from the
+  samples of every channel together.
+- **Nothing to lift.** With no sample between the background limits, or
+  with a background at or above the target, the curve runs no pass and only
+  clips at the black point.
+- **More passes for a very dark background.** A pass that lifts the
+  background too far at once falls where it should rise: the pass is
+  `x·x + (1 - x)·MTF(m, x)`, and a strong midtones curve is close to 1 over
+  most of its range, which leaves about `x·x + 1 - x`. A pass rises
+  everywhere when its balance `m` is at least `(11 - 6√3) / 13`, about
+  0.0467; below that its slope is under zero around a third of white, and
+  the mid-tones come out darker than the tones below them. The first pass
+  is the strongest. With 100 passes and the default target it is too strong
+  once the background is under about 0.000065 of white after the black
+  point. The stretch then runs more passes than `iterations`: the fewest
+  with which every pass rises, and at most 1,000, which are enough down to a background of about 0.000006. The resolved
+  curve's `iterations` is the number that runs. More passes change the
+  picture little: on a stack whose curve rises either way, 1,000 passes
+  drew the 99.9th percentile 0.004 lower than 100.
 
 ## Layered
 
@@ -142,7 +210,17 @@ and carry no weight in the statistics or the blurs.
 
 1. Luminance `L` is Rec.709 for RGB and the channel itself for mono.
 2. From the bounded analysis sample of `L`: median `m`, lower-half noise `σ`
-   (as for the median anchor) and minimum.
+   (as for the median anchor) and minimum. Where nebulosity fills an
+   image, `m` lies in the nebulosity and `σ` measures its structure, several
+   times the noise, so the stretch is weaker than the noise allows. With
+   `faint_light` `f` above 0, `m` moves `f` of the way to the image's sky
+   `s`, and `σ` becomes `σ^(1 − f)·τ^f`, where `τ` is the lower-half noise of
+   the samples at or below `s`. `s` is read from `L` averaged in squares of
+   4 pixels: the level 2% of the squares are under, plus 2.054 times the
+   noise of a square, measured from neighbours. A sky at or above `m` changes
+   nothing, so an image that is mostly sky keeps its stretch. A gradient
+   left in the image reads as structure above its darkest end and is drawn
+   brighter with the rest.
 3. The global curve `S` is the median anchor curve with target
    `target_background`, black point `max(min, m − k·σ)` with
    `k = 6 − 4.5·aggressiveness`, and no boost, compression or normalizing.
@@ -190,6 +268,7 @@ and carry no weight in the statistics or the blurs.
 | `dynamic_range_compression` | `[0, 1]` | 0 |
 | `scale_separation` | 8 to 1024 pixels | 256 |
 | `contrast_recovery` | `[0, 1]` | 0 |
+| `faint_light` | `[0, 1]` | 0 |
 | `saturation_amount` | `[0, 1]` | 0 |
 | `saturation_boost` | `[0, 1]` | 0.5 |
 | `lightness_mask` | on or off | on |
@@ -238,7 +317,7 @@ an explicit output-format decision, not an incidental refactor.
 - `seiza stretch` exposes every current model as an explicit subcommand,
   through the shape-aware methods. Its `--sample-domain` (default `auto`)
   maps a stack's ADU onto 0 to 1 before a model that takes its levels from
-  the data (percentile asinh, Auto-MTF, median anchor, layered): their
+  the data (percentile asinh, Auto-MTF, median anchor, masked, layered): their
   curves place highlights at 1, so ADU fed straight in come out black or
   white. Explicit levels (linear, asinh, MTF, HT, GHS) stay in the samples'
   own units unless `--sample-domain physical` asks otherwise.

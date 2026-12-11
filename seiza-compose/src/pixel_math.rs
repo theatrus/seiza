@@ -21,6 +21,16 @@
 //!   `x` between the two, `rescale(x, low, high)`, which maps that range to
 //!   0 to 1, and `mtf(m, x)`, the midtones transfer function with its
 //!   midtones at `m`.
+//! - Functions of a color: `hue(r, g, b)`, the color's place on the color
+//!   wheel in degrees (red at 0, green at 120, blue at 240), and
+//!   `saturation(r, g, b)`, from 0 for a gray to 1 for a color with none
+//!   of one primary. A gray has no hue and gives 0.
+//! - Functions that select, each from 0 to 1: `within(x, low, high,
+//!   feather)` is 1 where `x` is between `low` and `high` and falls to 0
+//!   over `feather` beyond each; `near_hue(h, center, width, feather)`
+//!   is 1 where the hue `h` is within half of `width` degrees of
+//!   `center`, the short way around the wheel, and falls to 0 over
+//!   `feather` degrees.
 //! - `name = expression;` before the result gives a value a name that the
 //!   lines after it read. The end of the line ends it as the semicolon
 //!   does, so an expression can be written on several lines, one named
@@ -111,6 +121,14 @@ pub enum Op {
     Rescale,
     /// `mtf(m, x)`.
     Midtones,
+    /// `hue(r, g, b)`.
+    Hue,
+    /// `saturation(r, g, b)`.
+    Saturation,
+    /// `within(x, low, high, feather)`.
+    Within,
+    /// `near_hue(h, center, width, feather)`.
+    NearHue,
 }
 
 /// An expression, read and ready to work out for each pixel.
@@ -211,11 +229,23 @@ impl Expression {
                     work.truncate(from);
                     work.push(value);
                 }
-                Op::Choose | Op::Hold | Op::Rescale => {
+                Op::Within | Op::NearHue => {
+                    let d = work.pop().unwrap_or(0.0);
                     let c = work.pop().unwrap_or(0.0);
                     let b = work.pop().unwrap_or(0.0);
                     let a = work.pop().unwrap_or(0.0);
                     work.push(match op {
+                        Op::Within => within(a, b, c, d),
+                        _ => near_hue(a, b, c, d),
+                    });
+                }
+                Op::Choose | Op::Hold | Op::Rescale | Op::Hue | Op::Saturation => {
+                    let c = work.pop().unwrap_or(0.0);
+                    let b = work.pop().unwrap_or(0.0);
+                    let a = work.pop().unwrap_or(0.0);
+                    work.push(match op {
+                        Op::Hue => hue(a, b, c),
+                        Op::Saturation => saturation(a, b, c),
                         Op::Choose => {
                             if a != 0.0 {
                                 b
@@ -329,6 +359,10 @@ impl Op {
             Op::Hold => plain(31),
             Op::Rescale => plain(32),
             Op::Midtones => plain(33),
+            Op::Hue => plain(34),
+            Op::Saturation => plain(35),
+            Op::Within => plain(36),
+            Op::NearHue => plain(37),
         }
     }
 
@@ -339,7 +373,8 @@ impl Op {
             Op::Number(_) | Op::Input(_) | Op::Load(_) => (0, 1),
             Op::Store(_) => (1, 0),
             Op::Min(count) | Op::Max(count) | Op::Sum(count) | Op::Mean(count) => (*count, 1),
-            Op::Choose | Op::Hold | Op::Rescale => (3, 1),
+            Op::Choose | Op::Hold | Op::Rescale | Op::Hue | Op::Saturation => (3, 1),
+            Op::Within | Op::NearHue => (4, 1),
             Op::Negate
             | Op::Invert
             | Op::Not
@@ -356,6 +391,79 @@ impl Op {
 
 fn truth(holds: bool) -> f32 {
     if holds { 1.0 } else { 0.0 }
+}
+
+/// The place of the color `r`, `g`, `b` on the color wheel, in degrees from
+/// 0 up to 360: red at 0, yellow at 60, green at 120, cyan at 180, blue at
+/// 240 and magenta at 300. A gray has no hue and gives 0, as a value that
+/// is not a number does.
+fn hue(r: f32, g: f32, b: f32) -> f32 {
+    if r.is_nan() || g.is_nan() || b.is_nan() {
+        return 0.0;
+    }
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let spread = most - least;
+    // Two infinite primaries have no spread that is a number.
+    if spread <= 0.0 || spread.is_nan() {
+        return 0.0;
+    }
+    let sixth = if most == r {
+        (g - b) / spread
+    } else if most == g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    // Reds with more blue than green come out below 0.
+    let degrees = 60.0 * sixth;
+    if degrees < 0.0 {
+        degrees + 360.0
+    } else {
+        degrees
+    }
+}
+
+/// How far the color `r`, `g`, `b` is from gray, from 0 to 1: the spread
+/// between its greatest and least primaries over the greatest. Black, and
+/// a value that is not a number, give 0.
+fn saturation(r: f32, g: f32, b: f32) -> f32 {
+    if r.is_nan() || g.is_nan() || b.is_nan() {
+        return 0.0;
+    }
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    if most <= 0.0 {
+        return 0.0;
+    }
+    let share = (most - least) / most;
+    // Also 0 for a share that is not a number.
+    if share >= 0.0 { share.min(1.0) } else { 0.0 }
+}
+
+/// The softest edge [`within`] and [`near_hue`] keep, so a hard edge is
+/// still a ramp and the CPU and GPU agree on it.
+const SHARPEST: f32 = 1.0e-6;
+
+/// How much of `x` lies between `low` and `high`, from 0 to 1: 1 between
+/// them, falling to 0 over `feather` beyond each, linearly. `low` above
+/// `high` selects nothing, and a value that is not a number gives 0.
+fn within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
+    let feather = feather.max(SHARPEST);
+    let rise = (1.0 + (x - low) / feather).clamp(0.0, 1.0);
+    let fall = (1.0 + (high - x) / feather).clamp(0.0, 1.0);
+    let weight = rise * fall;
+    if weight >= 0.0 { weight } else { 0.0 }
+}
+
+/// How much of the hue `hue` lies within half of `width` degrees of
+/// `center`, measured the short way around the color wheel: 1 inside,
+/// falling to 0 over `feather` degrees beyond. A value that is not a
+/// number gives 0.
+fn near_hue(hue: f32, center: f32, width: f32, feather: f32) -> f32 {
+    // The distance around the wheel, from 0 to 180.
+    let turned = hue - center + 180.0;
+    let apart = (turned - 360.0 * (turned / 360.0).floor() - 180.0).abs();
+    let weight = (1.0 + (0.5 * width - apart) / feather.max(SHARPEST)).clamp(0.0, 1.0);
+    if weight >= 0.0 { weight } else { 0.0 }
 }
 
 /// The midtones transfer function of `x` with its midtones at `m`: 0 stays
@@ -683,7 +791,7 @@ struct Parser<'a> {
 
 /// The functions that take a fixed number of values: the name, how many,
 /// and the step.
-const FUNCTIONS: [(&str, usize, Op); 11] = [
+const FUNCTIONS: [(&str, usize, Op); 15] = [
     ("abs", 1, Op::Abs),
     ("sqrt", 1, Op::Sqrt),
     ("exp", 1, Op::Exp),
@@ -695,6 +803,10 @@ const FUNCTIONS: [(&str, usize, Op); 11] = [
     ("range", 3, Op::Hold),
     ("rescale", 3, Op::Rescale),
     ("mtf", 2, Op::Midtones),
+    ("hue", 3, Op::Hue),
+    ("saturation", 3, Op::Saturation),
+    ("within", 4, Op::Within),
+    ("near_hue", 4, Op::NearHue),
 ];
 
 /// The functions that take one or more values.
@@ -961,7 +1073,7 @@ pub struct FunctionHelp {
 
 /// Every function of the language, in the order an editor lists them. A
 /// test holds this list to the functions the parser reads.
-pub const FUNCTION_HELP: [FunctionHelp; 16] = [
+pub const FUNCTION_HELP: [FunctionHelp; 20] = [
     help("min", "min(a, b, ...)", "The least of its values."),
     help("max", "max(a, b, ...)", "The greatest of its values."),
     help("mean", "mean(a, b, ...)", "The mean of its values."),
@@ -986,6 +1098,26 @@ pub const FUNCTION_HELP: [FunctionHelp; 16] = [
         "mtf",
         "mtf(midtones, x)",
         "The midtones transfer function of `x`: 0 and 1 stay, and `midtones` goes to a half.",
+    ),
+    help(
+        "hue",
+        "hue(r, g, b)",
+        "The color's place on the color wheel in degrees: red at 0, green at 120, blue at 240. A gray gives 0.",
+    ),
+    help(
+        "saturation",
+        "saturation(r, g, b)",
+        "How far the color is from gray: 0 for a gray, 1 for a color with none of one primary.",
+    ),
+    help(
+        "within",
+        "within(x, low, high, feather)",
+        "1 where `x` is between `low` and `high`, falling to 0 over `feather` beyond each.",
+    ),
+    help(
+        "near_hue",
+        "near_hue(h, center, width, feather)",
+        "1 where the hue `h` is within half of `width` degrees of `center`, falling to 0 over `feather` degrees beyond.",
     ),
     help(
         "pow",
@@ -1248,6 +1380,86 @@ mod tests {
         step.fit = Some([f32::NAN, 2.0]);
         assert_eq!(step.rescale(), [0.0, 1.0]);
         assert_eq!(step.unscaled().fit, None);
+    }
+
+    /// A mask by color: the hue is the color wheel's, a gray has none,
+    /// and the two selecting functions give 1 inside their range and fall
+    /// to 0 over the feather beyond it. The hue's range wraps at red.
+    #[test]
+    fn a_color_is_selected_by_its_hue_and_saturation() {
+        let value = |source: &str, samples: &[f32]| {
+            Expression::parse(source)
+                .unwrap_or_else(|error| panic!("{source}: {error}"))
+                .value(samples, &mut Vec::new())
+        };
+        let hue_of = |color: [f32; 3]| value("hue(r, g, b)", &color);
+        for (color, degrees) in [
+            ([1.0, 0.0, 0.0], 0.0),
+            ([1.0, 1.0, 0.0], 60.0),
+            ([0.0, 1.0, 0.0], 120.0),
+            ([0.0, 1.0, 1.0], 180.0),
+            ([0.0, 0.0, 1.0], 240.0),
+            ([1.0, 0.0, 1.0], 300.0),
+            // A red with more blue than green is just short of a turn.
+            ([1.0, 0.0, 0.25], 345.0),
+            // A faint color has the hue of the same color at full strength.
+            ([0.2, 0.1, 0.1], 0.0),
+            ([0.1, 0.1, 0.2], 240.0),
+        ] {
+            assert!((hue_of(color) - degrees).abs() < 1e-3, "{color:?}");
+        }
+        // A gray, black, and a color that is not a number have no hue.
+        assert_eq!(hue_of([0.5, 0.5, 0.5]), 0.0);
+        assert_eq!(hue_of([0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(hue_of([f32::NAN, 0.2, 0.1]), 0.0);
+
+        let saturation_of = |color: [f32; 3]| value("saturation(r, g, b)", &color);
+        assert_eq!(saturation_of([0.5, 0.5, 0.5]), 0.0);
+        assert_eq!(saturation_of([0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(saturation_of([0.0, 0.0, 0.7]), 1.0);
+        assert!((saturation_of([0.8, 0.4, 0.6]) - 0.5).abs() < 1e-6);
+        assert_eq!(saturation_of([f32::NAN, 0.2, 0.1]), 0.0);
+
+        // Inside, on the edge, half way down the feather, and past it.
+        let inside = |x: f32| value("within(x, 0.2, 0.6, 0.1)", &[x]);
+        assert_eq!(inside(0.4), 1.0);
+        assert_eq!(inside(0.2), 1.0);
+        assert!((inside(0.15) - 0.5).abs() < 1e-5);
+        assert!((inside(0.65) - 0.5).abs() < 1e-5);
+        assert_eq!(inside(0.05), 0.0);
+        assert_eq!(inside(0.8), 0.0);
+        assert_eq!(inside(f32::NAN), 0.0);
+        // No feather is a hard edge, and a low above the high is nothing.
+        assert_eq!(value("within(x, 0.2, 0.6, 0)", &[0.19]), 0.0);
+        assert_eq!(value("within(x, 0.6, 0.2, 0)", &[0.4]), 0.0);
+
+        // Blue, 60 degrees wide, with 20 degrees of feather.
+        let blue = |hue: f32| value("near_hue(h, 240, 60, 20)", &[hue]);
+        assert_eq!(blue(240.0), 1.0);
+        assert_eq!(blue(270.0), 1.0);
+        assert!((blue(280.0) - 0.5).abs() < 1e-4);
+        assert_eq!(blue(300.0), 0.0);
+        assert_eq!(blue(120.0), 0.0);
+        // Red's range reaches across 0: 350 and 10 are both 10 from it.
+        let red = |hue: f32| value("near_hue(h, 0, 30, 10)", &[hue]);
+        assert_eq!(red(350.0), 1.0);
+        assert_eq!(red(10.0), 1.0);
+        assert!((red(340.0) - 0.5).abs() < 1e-4);
+        assert_eq!(red(180.0), 0.0);
+        // A width of a whole turn is every hue.
+        assert_eq!(value("near_hue(h, 90, 360, 0)", &[271.0]), 1.0);
+        assert_eq!(blue(f32::NAN), 0.0);
+
+        // The two together, as a mask by color is written.
+        let mask = "near_hue(hue(r, g, b), 240, 60, 20) * within(saturation(r, g, b), 0.3, 1, 0.1)";
+        assert_eq!(value(mask, &[0.1, 0.2, 0.9]), 1.0);
+        assert_eq!(value(mask, &[0.9, 0.2, 0.1]), 0.0);
+        // A blue too near gray is left out.
+        assert_eq!(value(mask, &[0.50, 0.50, 0.55]), 0.0);
+        assert_eq!(
+            Expression::parse("within(x, 0, 1)").unwrap_err().problem,
+            "`within` takes 4 values, and 3 are given."
+        );
     }
 
     /// Every function the parser reads has help, and help is of no other.

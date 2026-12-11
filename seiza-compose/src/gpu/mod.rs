@@ -6,8 +6,12 @@
 //! speed over the last bits: its inputs and stretch tables are half floats,
 //! a computed mask's smoothing is a 33-tap Gaussian clamped at the drawn
 //! area's edge, at half the drawn size when a host asks for that
-//! ([`GpuCompositor::draw_coarsely`]), and an uncovered pixel draws
-//! as black rather than `NaN`.
+//! ([`GpuCompositor::draw_coarsely`]), a mask is grown in drawn pixels
+//! with at most sixteen steps to each side of a pass
+//! ([`crate::grow`]), and an uncovered pixel draws
+//! as black rather than `NaN`. A host says where an input has no sample
+//! with a texel below 0 ([`NO_SAMPLE`]), which a picture drawn layer by
+//! layer ([`crate::picture::Cover::EachLayer`]) leaves its layers out by.
 //! `tests/gpu.rs` holds the two renders together.
 //!
 //! A host owns the device, the input textures and where the picture goes:
@@ -26,12 +30,13 @@ pub use headless::{GpuContext, render_gpu};
 
 use crate::picture::{
     Adjustment, Blend, FinishKind, GradientEasing, InputRead, Layer, LayerKind, LayeredStage,
-    LuminanceTarget, MaskPart, Picture, Segment, SegmentBlend, Transfer, TransferStage,
+    LuminanceCurveStage, LuminanceTarget, MaskPart, Picture, Segment, SegmentBlend, Transfer,
+    TransferStage,
 };
 use bytemuck::{Pod, Zeroable};
 use seiza_stretch::LayeredMaps;
 use seiza_stretch::{ColorStrategy, ResolvedCurve};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The most layers one draw combines.
 pub const MAX_LAYERS: usize = 24;
@@ -95,7 +100,9 @@ const LOCAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 pub const MAX_LAYERED: usize = 12;
 /// The most steps one draw measures windows for, Tone steps that read
 /// neighborhoods and multiscale steps together; another is drawn with each
-/// pixel alone and named in `left_out`.
+/// pixel alone and named in `left_out`. A Tone step whose Clarity reads a
+/// window other than the one its other controls read counts as two, and so
+/// does a local histogram equalization.
 pub const MAX_LOCAL_TONES: usize = 4;
 /// The widest a local window is drawn, in drawn pixels either side, however
 /// far the view is zoomed in.
@@ -112,9 +119,18 @@ fn shader_source(body: &str) -> String {
     format!("{GLOBALS_SHADER}\n{body}")
 }
 
+/// What a host writes in an input texture where the input has no sample:
+/// see [`GpuInput`].
+pub const NO_SAMPLE: f32 = -1.0;
+
 /// Where one of a picture's inputs is on the GPU: its layer in the input
 /// textures, and the value a texel of 1 stands for. Input textures hold each
 /// input's samples divided by its scale and kept within 0 to 1.
+///
+/// A texel below 0 is a place the input has no sample. Everything reads it
+/// as 0, and a picture whose cover is [`crate::picture::Cover::EachLayer`]
+/// leaves out there each layer that needs the input. A host that has no
+/// such places, or draws them as black, writes 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuInput {
     pub layer: usize,
@@ -220,7 +236,9 @@ fn blend_runs(segments: &[GpuSegment], first: u32) -> Vec<(usize, u32, u32)> {
 }
 
 /// The floats of one layer as the shaders read it: six vec4s.
-const LAYER_FLOATS: usize = 24;
+const LAYER_FLOATS: usize = 32;
+/// The most inputs the GPU checks for a sample before it draws a layer.
+pub const MAX_LAYER_NEEDS: usize = 8;
 
 /// A range mask as the shaders read it: low, high and feather, then 1; no
 /// mask has a feather of -1.
@@ -231,12 +249,32 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
     }
 }
 
+/// One computed mask as the shaders read it, with the two settings a draw
+/// turns into drawn pixels.
+#[derive(Clone, Copy, Debug)]
+struct PackedMask {
+    floats: [f32; COMPUTED_FLOATS],
+    /// The blur's standard deviation in the picture's pixels: 0 for none.
+    smoothing: f32,
+    /// How far the mask is grown, or shrunk when below 0, in the picture's
+    /// pixels: 0 for neither.
+    grow: f32,
+}
+
+impl PackedMask {
+    /// Whether the mask is worked out into a texture before the layers
+    /// read it, as a mask that reads its neighbors is.
+    fn is_drawn_first(&self) -> bool {
+        self.smoothing > 0.0 || self.grow != 0.0
+    }
+}
+
 /// A picture packed for the GPU: its entries as the shaders read them, the
 /// rows of its stretch table, and its masks' segments.
 #[derive(Clone, Debug, Default)]
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
-    computed: Vec<([f32; COMPUTED_FLOATS], f32)>,
+    computed: Vec<PackedMask>,
     /// The steps of the pixel math programs the computed masks and the
     /// pixel math steps run, one after another.
     programs: Vec<[f32; 2]>,
@@ -248,7 +286,8 @@ pub struct GpuScene {
     /// the stack follow them.
     finish_count: usize,
     /// The Finish steps whose neighborhoods the local passes measure, in
-    /// order: each one's layer in the local textures is its place here.
+    /// order: each one's layer in the local textures is its place here. A
+    /// Tone step whose Clarity has a window of its own may be here twice.
     local: Vec<usize>,
     /// Each such step's two windows.
     local_windows: Vec<LocalWindows>,
@@ -294,28 +333,45 @@ pub struct GpuScene {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum LocalWindows {
     /// The half-widths of two square windows whose means are taken: Tone's
-    /// local and detail windows, or a multiscale step's wide and fine ones.
+    /// local and detail windows, its Clarity and detail windows, or a
+    /// multiscale step's wide and fine ones.
     Boxes([usize; 2]),
     /// An unsharp mask's: a Gaussian of `sigma`, and a square window of
     /// half-width `window` whose means and range are taken.
     Unsharp { sigma: f32, window: usize },
+    /// A glow's or a color noise reduction's: a Gaussian of `sigma`, of
+    /// the light each pixel gives it. It has no second window.
+    Gaussian { sigma: f32 },
+    /// A local histogram equalization's: a square window of half-width
+    /// `radius`, of one half of its eight bins, the first or the second.
+    Histogram { radius: usize, second: bool },
 }
 
 /// A step in the stack that reads neighbors: a heal, a Tone step that
-/// reads neighborhoods, a multiscale step or an unsharp mask. The layers beneath it are drawn first, then the
-/// step on them, and the layers above it start from what it made.
+/// reads neighborhoods, a multiscale step, an unsharp mask, a glow, a color
+/// noise reduction or a local histogram equalization. The
+/// layers beneath it are drawn first, then the step on them, and the
+/// layers above it start from what it made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StackStage {
     /// The step's layer.
     layer: usize,
     /// Its place in the Finish steps' table.
     step: usize,
-    /// Its layer in the local textures, for a Tone step.
-    local: Option<usize>,
     /// How many groups the step is inside, and how many past the deepest
     /// kept are open there: where the next stage starts.
     depth: usize,
     flattened: usize,
+}
+
+/// How many drawn pixels one pixel of a window's means covers, each way,
+/// when draws work coarsely: more for a window of more drawn pixels.
+fn coarse_window(drawn: f32) -> u32 {
+    match drawn as u32 {
+        32.. => 4,
+        12.. => 2,
+        _ => 1,
+    }
 }
 
 /// A transfer as a stretch-table row: entry `i` is the transfer of the
@@ -369,18 +425,23 @@ fn after_layered_row(read: &InputRead, peak: f32) -> Option<Vec<f32>> {
     Some(samples)
 }
 
-/// Whether a stage reads maps of the whole picture, which the shader draws
-/// itself: a layered stretch, or core compression.
+/// Whether the shader draws a stage itself, past the row of the stages
+/// before it: a layered stretch or core compression, which read maps of the
+/// whole picture, or a curve of a luminance that another input holds.
 fn reads_maps(stage: &TransferStage) -> bool {
-    matches!(stage, TransferStage::Layered(_) | TransferStage::Core(_))
+    matches!(
+        stage,
+        TransferStage::Layered(_) | TransferStage::Core(_) | TransferStage::LuminanceCurve(_)
+    )
 }
 
-/// A transfer's stage that reads maps, which the shader draws past the row
-/// of the stages before it.
+/// A transfer's stage that the shader draws past the row of the stages
+/// before it.
 #[derive(Clone, Copy)]
 enum Mapped<'a> {
     Layered(&'a LayeredStage),
     Core(&'a crate::picture::CoreStage),
+    LuminanceCurve(&'a LuminanceCurveStage),
 }
 
 impl Mapped<'_> {
@@ -388,6 +449,16 @@ impl Mapped<'_> {
         match self {
             Mapped::Layered(stage) => stage.maps.clone(),
             Mapped::Core(stage) => stage.maps.clone(),
+            // A curve of a luminance reads no maps.
+            Mapped::LuminanceCurve(_) => Arc::default(),
+        }
+    }
+
+    /// What the stage is, in the words of `left_out`.
+    fn named(&self) -> &'static str {
+        match self {
+            Mapped::Layered(_) | Mapped::Core(_) => "layered stretch",
+            Mapped::LuminanceCurve(_) => "curve of a luminance",
         }
     }
 
@@ -397,14 +468,42 @@ impl Mapped<'_> {
             Mapped::Layered(stage) => stage.peak(),
             // Compression lowers values, so the range it was given remains.
             Mapped::Core(_) => 1.0,
+            Mapped::LuminanceCurve(stage) => stage.peak(),
         }
     }
 
-    fn constants(&self, map_layer: usize, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
+    /// The stage's constants, but for the layer of the maps texture its
+    /// maps are in ([`MAP_LAYER`]), which each draw sets.
+    fn constants(&self, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
         match self {
-            Mapped::Layered(stage) => layered_constants(stage, map_layer, inputs),
-            Mapped::Core(stage) => core_constants(stage, map_layer),
+            Mapped::Layered(stage) => layered_constants(stage, inputs),
+            Mapped::Core(stage) => core_constants(stage),
+            Mapped::LuminanceCurve(stage) => luminance_curve_constants(stage, inputs),
         }
+    }
+}
+
+impl LuminanceCurveStage {
+    /// The top of the range the luminance input's texels cover on the
+    /// curve's range: a texel of 1 there. `None` when the picture's inputs
+    /// do not hold the luminance.
+    fn guide_top(&self, inputs: &[GpuInput]) -> Option<f32> {
+        inputs
+            .get(self.luminance)
+            .map(|place| (place.scale * self.scale).max(f32::MIN_POSITIVE))
+    }
+
+    /// The stage's curve, with its tail, as a stretch-table row over 0 to
+    /// `top`: entry `i` is the curve of `(i / (width - 1))² × top`, so the
+    /// shader reads it by the square root of a texel, as a layer's row.
+    fn curve_row(&self, top: f32) -> Vec<f32> {
+        let last = (STRETCH_TABLE_WIDTH - 1) as f32;
+        let curve = self.curve.prepared(STRETCH_TABLE_WIDTH);
+        let peak = self.peak();
+        (0..STRETCH_TABLE_WIDTH)
+            .map(|index| (index as f32 / last).powi(2) * top)
+            .map(|value| self.stretch(&curve, value).clamp(0.0, peak))
+            .collect()
     }
 }
 
@@ -413,6 +512,7 @@ fn layered_stage(read: &InputRead) -> Option<Mapped<'_>> {
     read.transfer.stages.iter().find_map(|stage| match stage {
         TransferStage::Layered(stage) => Some(Mapped::Layered(stage)),
         TransferStage::Core(stage) => Some(Mapped::Core(stage)),
+        TransferStage::LuminanceCurve(stage) => Some(Mapped::LuminanceCurve(stage)),
         _ => None,
     })
 }
@@ -421,7 +521,7 @@ fn layered_stage(read: &InputRead) -> Option<Mapped<'_>> {
 /// background median and noise, the compression's threshold, amount and
 /// knee, its map, and the flag that has the shader compress alone, leaving
 /// the stretch to the row after it.
-fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; LAYERED_CONSTANTS] {
+fn core_constants(stage: &crate::picture::CoreStage) -> [f32; LAYERED_CONSTANTS] {
     let core = &stage.core;
     let maps = &stage.maps;
     let mut constants = [0.0_f32; LAYERED_CONSTANTS];
@@ -433,7 +533,6 @@ fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; 
     constants[10] = seiza_stretch::CORE_FLOOR as f32;
     constants[11] = seiza_stretch::CORE_KNEE_WIDTH as f32;
     constants[19] = 1.0;
-    constants[20] = map_layer as f32;
     constants[22] = maps.width as f32;
     constants[23] = maps.height as f32;
     // No guides: the sample is compressed by its own value.
@@ -444,13 +543,42 @@ fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; 
     constants
 }
 
-/// A layered stage's constants as the shader reads them; see `LayeredStep`
-/// in `globals.wgsl`.
-fn layered_constants(
-    stage: &LayeredStage,
-    map_layer: usize,
+/// The constants of a curve of a luminance, as `LayeredStep` holds them:
+/// the sky's median luminance and its noise, the curve's black, the stage's
+/// peak, the guides, and the flag that has the shader read the curve from a row of the
+/// stretch table. The caller adds that row and the range it covers.
+fn luminance_curve_constants(
+    stage: &LuminanceCurveStage,
     inputs: &[GpuInput],
 ) -> [f32; LAYERED_CONSTANTS] {
+    let mut constants = [0.0_f32; LAYERED_CONSTANTS];
+    constants[3] = stage.median;
+    constants[4] = stage.noise;
+    constants[19] = stage.peak();
+    // Without the luminance input the sample is mapped by the curve itself.
+    constants[24] = inputs
+        .get(stage.luminance)
+        .map_or(-1.0, |place| place.layer as f32);
+    constants[25] = 1.0;
+    constants[26] = -1.0;
+    constants[30] = stage.black();
+    constants[34] = 2.0;
+    // The mean of red, green and blue the channel follows in the sky, as a
+    // layered stretch's.
+    let average = stage
+        .average
+        .filter(|_| constants[24] >= 0.0)
+        .and_then(|input| inputs.get(input));
+    constants[36] = average.map_or(-1.0, |place| place.layer as f32);
+    constants[37] = average.map_or(0.0, |place| place.scale * stage.scale);
+    constants[38] = seiza_stretch::SKY_GUIDE_FROM as f32;
+    constants[39] = seiza_stretch::SKY_GUIDE_TO as f32;
+    constants
+}
+
+/// A layered stage's constants as the shader reads them; see `LayeredStep`
+/// in `globals.wgsl`.
+fn layered_constants(stage: &LayeredStage, inputs: &[GpuInput]) -> [f32; LAYERED_CONSTANTS] {
     let layered = &stage.layered;
     let curve = layered.curve;
     let maps = &stage.maps;
@@ -478,7 +606,6 @@ fn layered_constants(
         constants[18] = tail.relax as f32;
     }
     constants[19] = stage.peak();
-    constants[20] = map_layer as f32;
     constants[21] = if maps.large.is_empty() { 0.0 } else { 1.0 };
     constants[22] = maps.width as f32;
     constants[23] = maps.height as f32;
@@ -516,6 +643,75 @@ fn layered_constants(
 /// The constants of one layered stretch, as `LayeredStep` in
 /// `globals.wgsl` holds them: ten vectors of four.
 const LAYERED_CONSTANTS: usize = 40;
+
+/// Where a layered stretch's constants hold the layer of the maps texture
+/// its maps are in.
+const MAP_LAYER: usize = 20;
+
+/// What one layer of the maps texture holds.
+struct MapSlot {
+    /// The maps copied into the layer. Held weakly, so maps no picture
+    /// reads any more are freed. While this is held their address is not
+    /// used again, so maps at the same address are the same maps.
+    maps: Weak<LayeredMaps>,
+    /// The number of the last placing that wanted the maps.
+    used: u64,
+}
+
+/// Finds a layer of the maps texture for each of the `wanted` maps, at most
+/// [`MAX_LAYERED`] of them, and records it in `slots`. `now` is a number
+/// higher than at any placing before. Returns the layer of each, and the
+/// places in `wanted` of the maps that are not in their layer yet and have
+/// to be copied there. Maps with no pixels are in no layer and get 0.
+fn place_maps(
+    slots: &mut Vec<MapSlot>,
+    wanted: &[&Arc<LayeredMaps>],
+    now: u64,
+) -> (Vec<usize>, Vec<usize>) {
+    let find = |slots: &[MapSlot], maps: &Arc<LayeredMaps>| {
+        slots
+            .iter()
+            .position(|slot| std::ptr::eq(slot.maps.as_ptr(), Arc::as_ptr(maps)))
+    };
+    // The layers in use are marked first, so none of them is replaced.
+    for maps in wanted {
+        if let Some(at) = find(slots, maps) {
+            slots[at].used = now;
+        }
+    }
+    let mut new = Vec::new();
+    let layers = wanted
+        .iter()
+        .enumerate()
+        .map(|(place, maps)| {
+            if maps.width == 0 || maps.height == 0 {
+                return 0;
+            }
+            if let Some(at) = find(slots, maps) {
+                return at;
+            }
+            let slot = MapSlot {
+                maps: Arc::downgrade(maps),
+                used: now,
+            };
+            new.push(place);
+            if let Some(gone) = slots.iter().position(|slot| slot.maps.strong_count() == 0) {
+                slots[gone] = slot;
+                return gone;
+            }
+            if slots.len() < MAX_LAYERED {
+                slots.push(slot);
+                return slots.len() - 1;
+            }
+            let oldest = (0..slots.len())
+                .min_by_key(|at| slots[*at].used)
+                .unwrap_or(0);
+            slots[oldest] = slot;
+            oldest
+        })
+        .collect();
+    (layers, new)
+}
 
 /// A texture of `width` by `height` texels with a layer for each layered
 /// stretch's maps.
@@ -852,6 +1048,9 @@ impl GpuScene {
             FinishKind::Tone(tone) => tone.is_local(),
             FinishKind::Multiscale(step) => step.is_local(),
             FinishKind::Unsharp(step) => step.is_local(),
+            FinishKind::Glow(step) => step.is_local(),
+            FinishKind::ColorNoise(step) => step.is_local(),
+            FinishKind::LocalEqualization(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -930,11 +1129,11 @@ impl GpuScene {
                 if scene.rows.len() == LAYER_ROWS {
                     return None;
                 }
-                if !before_layered && layered_stage(read).is_some() {
-                    scene.left_out.push(
-                    "a layered stretch a mask or luminance layer reads, drawn with its curve alone"
-                        .to_string(),
-                );
+                if let (false, Some(stage)) = (before_layered, layered_stage(read)) {
+                    scene.left_out.push(format!(
+                        "a {} a mask or luminance layer reads, drawn with its curve alone",
+                        stage.named()
+                    ));
                 }
                 scene
                     .rows
@@ -958,7 +1157,22 @@ impl GpuScene {
                 return None;
             }
             let place = scene.layered.len();
-            let mut constants = stage.constants(place, inputs);
+            let mut constants = stage.constants(inputs);
+            // A curve of a luminance is read from a row of its own, over
+            // the range the luminance input covers; without that input,
+            // over what the stages before give the sample.
+            if let Mapped::LuminanceCurve(stage) = stage {
+                if scene.rows.len() >= LAYER_ROWS {
+                    return None;
+                }
+                let top = stage.guide_top(inputs).or_else(|| {
+                    let before = transfer_row(read, input(read)?.scale, true);
+                    Some(before.into_iter().fold(f32::MIN_POSITIVE, f32::max))
+                })?;
+                scene.rows.push(stage.curve_row(top));
+                constants[25] = top;
+                constants[35] = (scene.rows.len() - 1) as f32;
+            }
             // What follows the layered stretch, from a row of its own.
             constants[33] = -1.0;
             if let Some(after) = after_layered_row(read, stage.peak())
@@ -1018,6 +1232,21 @@ impl GpuScene {
             }
             slot[16] = computed;
             slot[17] = -1.0;
+            // The bands the layer needs a sample of to be drawn.
+            slot[24..32].fill(-1.0);
+            let needs: Vec<f32> = picture
+                .layer_needs(index)
+                .iter()
+                .filter_map(|input| Some(inputs.get(*input)?.layer as f32))
+                .collect();
+            if needs.len() > MAX_LAYER_NEEDS {
+                scene.left_out.push(format!(
+                    "{named}'s cover past {MAX_LAYER_NEEDS} inputs, drawn where the first                      {MAX_LAYER_NEEDS} have samples"
+                ));
+            }
+            for (place, band) in slot[24..32].iter_mut().zip(&needs) {
+                *place = *band;
+            }
             // The range mask: low, high and feather; a feather of -1 is none.
             slot[20..24].copy_from_slice(&range_slots(layer.range));
             match &layer.kind {
@@ -1041,9 +1270,10 @@ impl GpuScene {
                     // One place among the layered stretches serves every
                     // layer, mask and step that reads the input the same way.
                     let layered = layered_of(&mut scene, read);
-                    if layered_stage(read).is_some() && layered.is_none() {
+                    if let (Some(stage), None) = (layered_stage(read), layered) {
                         scene.left_out.push(format!(
-                            "{named}'s layered stretch past the GPU's {MAX_LAYERED}, drawn with its curve alone"
+                            "{named}'s {} past the GPU's {MAX_LAYERED}, drawn with its curve alone",
+                            stage.named()
                         ));
                         scene.overflow = true;
                     }
@@ -1081,6 +1311,9 @@ impl GpuScene {
                         Adjustment::Curves(amount) => (2.0, *amount),
                         Adjustment::Saturation(amount) => (3.0, *amount),
                         Adjustment::GreenReduction(amount) => (4.0, amount.clamp(0.0, 1.0)),
+                        Adjustment::BlackPoint(black) => {
+                            (5.0, black.clamp(0.0, crate::render::MOST_BLACK_POINT))
+                        }
                     };
                     slot[12] = kind;
                     slot[13] = amount;
@@ -1178,7 +1411,16 @@ impl GpuScene {
                         .extend(steps.iter().map(|step| step.packed()));
                 }
             }
-            scene.computed.push((slot, mask.smoothing.max(0.0)));
+            scene.computed.push(PackedMask {
+                floats: slot,
+                smoothing: mask.smoothing.max(0.0),
+                grow: if mask.grow.is_finite() {
+                    mask.grow
+                        .clamp(-crate::grow::MOST_GROW, crate::grow::MOST_GROW)
+                } else {
+                    0.0
+                },
+            });
         }
         let mut healed_layers: Vec<usize> = Vec::new();
         for heal in &picture.heals {
@@ -1303,15 +1545,16 @@ impl GpuScene {
                 FinishKind::Tone(tone) => tone.is_local(),
                 FinishKind::Multiscale(step) => step.is_local(),
                 FinishKind::Unsharp(step) => step.is_local(),
+                FinishKind::Glow(step) => step.is_local(),
+                FinishKind::ColorNoise(step) => step.is_local(),
+                FinishKind::LocalEqualization(step) => step.is_local(),
                 _ => false,
             };
             if heal || local {
                 let packed = scene.pack_step(&kind, -2.0, 1.0, layer.range, true, at);
-                let local = (packed.0[14] > 0.5).then(|| packed.0[14] as usize - 1);
                 scene.stages.push(StackStage {
                     layer: at,
                     step: scene.finish.len(),
-                    local,
                     depth,
                     flattened,
                 });
@@ -1363,7 +1606,11 @@ impl GpuScene {
                 slot[4 * MAX_COMPUTED_READS + 4] = -1.0;
                 slot[4 * MAX_COMPUTED_READS + 5] = -1.0;
                 scene.math_reads = scene.computed.len() as f32;
-                scene.computed.push((slot, 0.0));
+                scene.computed.push(PackedMask {
+                    floats: slot,
+                    smoothing: 0.0,
+                    grow: 0.0,
+                });
             }
             let packed = scene.pack_step(&kind, -1.0, 1.0, layer.range, false, at);
             scene.layers[at][13] = scene.finish.len() as f32;
@@ -1633,6 +1880,76 @@ impl GpuScene {
                     }
                 }
             }
+            FinishKind::Glow(step) => {
+                slot[0] = 14.0;
+                let [amount, black_point] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = black_point;
+                // A layer of the local textures, as an unsharp mask
+                // takes; without one, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(LocalWindows::Gaussian {
+                            sigma: step.held().radius,
+                        });
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            FinishKind::ColorNoise(step) => {
+                slot[0] = 15.0;
+                let [amount, protect_above] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = protect_above;
+                // A layer of the local textures, as a glow takes; without
+                // one, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(LocalWindows::Gaussian {
+                            sigma: step.held().radius,
+                        });
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            FinishKind::LocalEqualization(step) => {
+                slot[0] = 16.0;
+                let [amount, limit] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = limit;
+                // Two layers of the local textures, one after the other:
+                // four bins of the window's histogram in each. Without
+                // them, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() + 2 <= MAX_LOCAL_TONES {
+                        slot[14] = (self.local.len() + 1) as f32;
+                        for second in [false, true] {
+                            self.local.push(self.finish.len());
+                            self.local_windows.push(LocalWindows::Histogram {
+                                radius: step.window(),
+                                second,
+                            });
+                        }
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
             FinishKind::Tone(tone) => {
                 let held = tone.held();
                 slot[0] = 5.0;
@@ -1652,6 +1969,7 @@ impl GpuScene {
                 slot[12] = held.vibrance;
                 slot[13] = held.saturation;
                 slot[15] = tone.detail_edge();
+                slot[21] = tone.texture_off_stars();
                 slot[16] = tone.peak();
                 // Up to MAX_LOCAL_TONES steps a draw reads
                 // neighborhoods for, each with its own layer, counted
@@ -1661,13 +1979,26 @@ impl GpuScene {
                     // veil is the pixel's own darkest channel.
                     slot[11] = 0.0;
                 } else if tone.is_local() {
-                    if self.local.len() < MAX_LOCAL_TONES {
+                    let windows = tone.windows();
+                    // Clarity's window takes the local one's place while
+                    // nothing else reads that, and otherwise a second layer.
+                    let wide = if tone.reads_local() {
+                        windows.local
+                    } else {
+                        windows.clarity
+                    };
+                    let layers = if wide == windows.clarity { 1 } else { 2 };
+                    if self.local.len() + layers <= MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
-                        self.local_windows.push(LocalWindows::Boxes([
-                            crate::tone::LOCAL_RADIUS,
-                            crate::tone::DETAIL_RADIUS,
-                        ]));
+                        self.local_windows
+                            .push(LocalWindows::Boxes([wide, windows.detail]));
                         slot[14] = self.local.len() as f32;
+                        if layers == 2 {
+                            self.local.push(self.finish.len());
+                            self.local_windows
+                                .push(LocalWindows::Boxes([windows.clarity, windows.detail]));
+                        }
+                        slot[20] = self.local.len() as f32;
                     } else {
                         // Drawn with each pixel alone, where a veil is the
                         // pixel's own darkest channel: Dehaze is left out.
@@ -1693,6 +2024,8 @@ fn blend_index(blend: Blend) -> f32 {
         Blend::Lighten => 4.0,
         Blend::Darken => 5.0,
         Blend::Luminance => 6.0,
+        Blend::SoftLight => 7.0,
+        Blend::Overlay => 8.0,
     }
 }
 
@@ -1879,6 +2212,11 @@ pub struct GpuCompositor {
     /// The layered stretches' maps, a layer each: the core compression's
     /// base in red and the large-scale layer in green.
     layered_maps: wgpu::Texture,
+    /// What each layer of `layered_maps` holds.
+    map_slots: Vec<MapSlot>,
+    /// How many times maps have been placed, so the layers used longest
+    /// ago are replaced first.
+    map_draws: u64,
     tile_layout: wgpu::BindGroupLayout,
     masks_layout: wgpu::BindGroupLayout,
     finish_layout: wgpu::BindGroupLayout,
@@ -1899,6 +2237,9 @@ pub struct GpuCompositor {
     tile_pipeline: wgpu::RenderPipeline,
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
+    /// The four passes that grow or shrink a mask, in the order of
+    /// [`crate::grow::PASSES`].
+    grow_pipelines: [wgpu::RenderPipeline; 4],
     blur_pipelines: [wgpu::RenderPipeline; 2],
     /// One for each [`crate::picture::SegmentBlend`], in its order.
     stroke_pipelines: [wgpu::RenderPipeline; 3],
@@ -2171,8 +2512,25 @@ impl GpuCompositor {
             Instanced::Tiles,
             &smoothed_targets,
         );
-        // A blur reads the masks through the tile binding: both are arrays of
-        // single-channel images.
+        // A pass that grows a mask, and a blur, read the masks through the
+        // tile binding: both are arrays of single-channel images.
+        let grow_pipelines = [
+            "grow_across_fragment",
+            "grow_down_fragment",
+            "grow_falling_fragment",
+            "grow_rising_fragment",
+        ]
+        .map(|fragment| {
+            pipeline(
+                "compose mask grow",
+                &layers_shader,
+                Some(&tile_layout),
+                None,
+                ("whole_vertex", fragment),
+                Instanced::No,
+                &smoothed_targets,
+            )
+        });
         let blur_pipelines = ["blur_across_fragment", "blur_down_fragment"].map(|fragment| {
             pipeline(
                 "compose mask blur",
@@ -2360,6 +2718,8 @@ impl GpuCompositor {
             stretch_view,
             stretch_table,
             layered_maps,
+            map_slots: Vec::new(),
+            map_draws: 0,
             tile_layout,
             masks_layout,
             finish_layout,
@@ -2372,6 +2732,7 @@ impl GpuCompositor {
             tile_pipeline,
             healed_pipeline,
             smoothed_pipeline,
+            grow_pipelines,
             blur_pipelines,
             stroke_pipelines,
             finish_pipeline,
@@ -2396,6 +2757,9 @@ impl GpuCompositor {
     ///   32 drawn pixels to each side, for an eighth or a sixty-fourth of
     ///   the window's work. An unsharp mask's windows stay at full size.
     ///
+    ///   A glow's Gaussian is worked out at a half or a quarter of the
+    ///   size when it is at least 8 or 16 drawn pixels wide.
+    ///
     /// The picture differs a little from one drawn at full size, which a
     /// render for a file keeps: this is off until asked for.
     pub fn draw_coarsely(&mut self, coarsely: bool) {
@@ -2405,15 +2769,34 @@ impl GpuCompositor {
     /// How many drawn pixels one pixel of a local step's means covers,
     /// each way, for each of its two `windows` at `zoom` drawn pixels per
     /// picture pixel: 1 unless the draws work coarsely and the window is
-    /// wide. An unsharp mask's windows are always at full size.
+    /// wide. An unsharp mask's windows are always at full size. A glow's
+    /// Gaussian is also worked out at a part of the size wherever it is
+    /// wider, in drawn pixels, than the widest window a pass reads.
     fn window_scales(&self, windows: LocalWindows, zoom: f64) -> [u32; 2] {
         match windows {
-            LocalWindows::Boxes(windows) if self.coarse => {
-                windows.map(|window| match drawn_window(window, zoom) as u32 {
-                    32.. => 4,
-                    12.. => 2,
+            LocalWindows::Gaussian { sigma } => {
+                let drawn = f64::from(sigma) * zoom;
+                let fits = |scale: u32| {
+                    crate::sharpen::kernel_radius(drawn / f64::from(scale)) as f64
+                        <= MAX_WINDOW_RADIUS
+                };
+                let needed = [1, 2, 4]
+                    .into_iter()
+                    .find(|scale| fits(*scale))
+                    .unwrap_or(8);
+                let coarse = match drawn {
+                    _ if !self.coarse => 1,
+                    drawn if drawn >= 16.0 => 4,
+                    drawn if drawn >= 8.0 => 2,
                     _ => 1,
-                })
+                };
+                [needed.max(coarse), 1]
+            }
+            LocalWindows::Boxes(windows) if self.coarse => {
+                windows.map(|window| coarse_window(drawn_window(window, zoom)))
+            }
+            LocalWindows::Histogram { radius, .. } if self.coarse => {
+                [coarse_window(drawn_window(radius, zoom)), 1]
             }
             _ => [1, 1],
         }
@@ -2423,11 +2806,13 @@ impl GpuCompositor {
     /// each way, at `zoom` drawn pixels per picture pixel: 2 when the masks
     /// are smoothed at half the drawn size, 1 otherwise.
     fn smoothed_scale(&self, scene: &GpuScene, zoom: f64) -> u32 {
+        // A mask that is grown and not smoothed counts with a blur of 0,
+        // so it is worked out at the drawn size.
         let mut smoothed = scene
             .computed
             .iter()
-            .map(|(_, smoothing)| f64::from(*smoothing) * zoom)
-            .filter(|sigma| *sigma > 0.0)
+            .filter(|mask| mask.is_drawn_first())
+            .map(|mask| f64::from(mask.smoothing) * zoom)
             .peekable();
         if self.coarse
             && smoothed.peek().is_some()
@@ -2720,7 +3105,8 @@ impl GpuCompositor {
         let single = batches.len() == 1;
         for (at, batch) in batches.iter().enumerate() {
             let last = at + 1 == batches.len();
-            self.write_globals(batch, targets, view, (rect, area), overlay_strength);
+            let maps = self.place_layered_maps(batch);
+            self.write_globals(batch, targets, view, (rect, area), overlay_strength, &maps);
             // One batch's tables stay for the next draw of the same version;
             // batches replace each other's.
             let kept = if single { version } else { None };
@@ -2790,6 +3176,7 @@ impl GpuCompositor {
         view: GpuView,
         (rect, area): ([u32; 4], [u32; 4]),
         overlay_strength: f32,
+        maps: &[usize],
     ) {
         let window = |radius: usize| drawn_window(radius, view.zoom);
         let (width, height) = (f64::from(rect[2]), f64::from(rect[3]));
@@ -2855,17 +3242,22 @@ impl GpuCompositor {
             slot[0] = first as f32;
             slot[1] = second as f32;
         }
-        for (slot, (constants, _)) in globals.layered.iter_mut().zip(&scene.layered) {
+        for ((slot, (constants, _)), layer) in
+            globals.layered.iter_mut().zip(&scene.layered).zip(maps)
+        {
             *slot = *constants;
+            slot[MAP_LAYER] = *layer as f32;
         }
         for (slot, layer) in globals.layers.iter_mut().zip(&scene.layers) {
             *slot = *layer;
         }
         let smoothed_scale = self.smoothed_scale(scene, view.zoom);
-        for (slot, (mask, smoothing)) in globals.computed.iter_mut().zip(&scene.computed) {
-            *slot = *mask;
-            // The blur's reach in drawn pixels.
-            slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(*smoothing) * view.zoom) as f32;
+        for (slot, mask) in globals.computed.iter_mut().zip(&scene.computed) {
+            *slot = mask.floats;
+            // How far the mask is grown, and the blur's reach, in drawn
+            // pixels.
+            slot[4 * MAX_COMPUTED_READS + 3] = (f64::from(mask.grow) * view.zoom) as f32;
+            slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(mask.smoothing) * view.zoom) as f32;
             slot[4 * MAX_COMPUTED_READS + 7] = smoothed_scale as f32;
         }
         for (slot, step) in globals.programs.iter_mut().zip(&scene.programs) {
@@ -2907,9 +3299,12 @@ impl GpuCompositor {
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
 
-    /// The layered stretches' maps, into a layer each of the maps texture,
-    /// which grows to the largest. A layer's unused texels are never read.
-    fn upload_layered_maps(&mut self, scene: &GpuScene) {
+    /// Makes sure every layered stretch's maps of `scene` are in a layer of
+    /// the maps texture, and returns the layer of each stretch's maps. Maps
+    /// an earlier draw put there stay: a large picture's are tens of
+    /// megabytes, so they go up once and not for every draw. The texture
+    /// grows to the largest maps. A layer's unused texels are never read.
+    fn place_layered_maps(&mut self, scene: &GpuScene) -> Vec<usize> {
         let width = scene
             .layered
             .iter()
@@ -2928,6 +3323,7 @@ impl GpuCompositor {
         if size.width < width || size.height < height {
             self.layered_maps =
                 layered_maps_texture(&self.device, width.max(size.width), height.max(size.height));
+            self.map_slots.clear();
             self.common = common_group(
                 &self.device,
                 &self.common_layout,
@@ -2937,10 +3333,11 @@ impl GpuCompositor {
                 &self.layered_maps,
             );
         }
-        for (layer, (_, maps)) in scene.layered.iter().enumerate() {
-            if maps.width == 0 || maps.height == 0 {
-                continue;
-            }
+        self.map_draws += 1;
+        let wanted: Vec<&Arc<LayeredMaps>> = scene.layered.iter().map(|(_, maps)| maps).collect();
+        let (places, new) = place_maps(&mut self.map_slots, &wanted, self.map_draws);
+        for at in new {
+            let maps = wanted[at];
             let pixels = maps.width * maps.height;
             let texels: Vec<[f32; 2]> = (0..pixels)
                 .map(|at| {
@@ -2957,7 +3354,7 @@ impl GpuCompositor {
                     origin: wgpu::Origin3d {
                         x: 0,
                         y: 0,
-                        z: layer as u32,
+                        z: places[at] as u32,
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
@@ -2974,10 +3371,10 @@ impl GpuCompositor {
                 },
             );
         }
+        places
     }
 
     fn upload_tables(&mut self, scene: &GpuScene) {
-        self.upload_layered_maps(scene);
         let mut bits = vec![0u16; STRETCH_TABLE_WIDTH * STRETCH_TABLE_ROWS];
         let finish_rows = scene
             .finish_rows
@@ -3091,6 +3488,24 @@ impl GpuCompositor {
                         sigma as f32,
                     ]
                 }
+                // A window, and which half of the bins it counts.
+                LocalWindows::Histogram { radius, second } => [
+                    step as f32,
+                    (drawn_window(radius, self.zoom) / scales[0] as f32).round(),
+                    f32::from(second),
+                    0.0,
+                ],
+                // The Gaussian in the pixels it is worked out in: drawn
+                // pixels, or those a part of that size.
+                LocalWindows::Gaussian { sigma } => {
+                    let sigma = f64::from(sigma) * self.zoom / f64::from(scales[0]);
+                    [
+                        step as f32,
+                        (crate::sharpen::kernel_radius(sigma) as f64).min(MAX_WINDOW_RADIUS) as f32,
+                        0.0,
+                        sigma as f32,
+                    ]
+                }
             }),
         );
         // A pass over the area drawn, or over it at one pixel to `scale`
@@ -3160,14 +3575,18 @@ impl GpuCompositor {
             range_down,
         ] = &self.window_pipelines;
         let pairs = match windows {
-            LocalWindows::Boxes(_) => [
+            LocalWindows::Boxes(_) => vec![
                 (local_across, local_down, &local.local_means),
                 (detail_across, detail_down, &local.detail_means),
             ],
-            LocalWindows::Unsharp { .. } => [
+            LocalWindows::Unsharp { .. } => vec![
                 (gauss_across, gauss_down, &local.local_means),
                 (range_across, range_down, &local.detail_means),
             ],
+            LocalWindows::Gaussian { .. } => vec![(gauss_across, gauss_down, &local.local_means)],
+            LocalWindows::Histogram { .. } => {
+                vec![(local_across, local_down, &local.local_means)]
+            }
         };
         for (pair, (across, down, array)) in pairs.into_iter().enumerate() {
             let scale = scales[pair];
@@ -3310,7 +3729,7 @@ impl GpuCompositor {
             pass.set_bind_group(0, &self.common, &[]);
             draw_tiles(&mut pass);
         }
-        if scene.computed.iter().any(|(_, smoothing)| *smoothing > 0.0) {
+        if scene.computed.iter().any(PackedMask::is_drawn_first) {
             {
                 let attachments: Vec<_> = targets.smoothed[0]
                     .iter()
@@ -3326,13 +3745,23 @@ impl GpuCompositor {
                 pass.set_bind_group(0, &self.common, &[]);
                 draw_tiles(&mut pass);
             }
-            for (blur, pipeline) in self.blur_pipelines.iter().enumerate() {
+            // Each pass reads the set the pass before it filled. Four
+            // passes that grow leave the masks in the first set, where the
+            // blur reads them and leaves them.
+            let grown = scene.computed.iter().any(|mask| mask.grow != 0.0);
+            let smoothed = scene.computed.iter().any(|mask| mask.smoothing > 0.0);
+            let passes = self
+                .grow_pipelines
+                .iter()
+                .filter(|_| grown)
+                .chain(self.blur_pipelines.iter().filter(|_| smoothed));
+            for (blur, pipeline) in passes.enumerate().map(|(at, pass)| (at % 2, pass)) {
                 let attachments: Vec<_> = targets.smoothed[1 - blur]
                     .iter()
                     .map(|view| Some(clear(view)))
                     .collect();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("compose mask blur"),
+                    label: Some("compose mask grow or blur"),
                     color_attachments: &attachments,
                     ..Default::default()
                 });
@@ -3483,15 +3912,19 @@ impl GpuCompositor {
                 std::mem::offset_of!(Globals, counts),
                 bytemuck::bytes_of(&counts(stage.step + 1, stage.step)),
             );
-            if let (Some(layer), Some(local)) = (stage.local, &local) {
-                self.measure_local(
-                    encoder,
-                    targets,
-                    local,
-                    (layer, stage.step),
-                    scene.local_windows[layer],
-                    (rect, scissor),
-                );
+            if let Some(local) = &local {
+                for (layer, step) in scene.local.iter().enumerate() {
+                    if *step == stage.step {
+                        self.measure_local(
+                            encoder,
+                            targets,
+                            local,
+                            (layer, *step),
+                            scene.local_windows[layer],
+                            (rect, scissor),
+                        );
+                    }
+                }
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3678,7 +4111,61 @@ fn within(rect: [u32; 4], size: (u32, u32)) -> [u32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{FINISH_SHADER, LAYERS_SHADER, shader_source};
+    use super::{FINISH_SHADER, LAYERS_SHADER, MAX_LAYERED, place_maps, shader_source};
+    use seiza_stretch::LayeredMaps;
+    use std::sync::Arc;
+
+    fn maps() -> Arc<LayeredMaps> {
+        Arc::new(LayeredMaps {
+            width: 1,
+            height: 1,
+            core: vec![0.5],
+            ..LayeredMaps::default()
+        })
+    }
+
+    /// Maps are copied to the GPU once, however many draws read them, and
+    /// two scenes drawn in turn do not displace each other's.
+    #[test]
+    fn maps_already_on_the_gpu_are_not_copied_again() {
+        let (a, b, c) = (maps(), maps(), maps());
+        let mut slots = Vec::new();
+        assert_eq!(
+            place_maps(&mut slots, &[&a, &b], 1),
+            (vec![0, 1], vec![0, 1])
+        );
+        assert_eq!(place_maps(&mut slots, &[&b, &c], 2), (vec![1, 2], vec![1]));
+        assert_eq!(place_maps(&mut slots, &[&a, &b], 3), (vec![0, 1], vec![]));
+        assert_eq!(place_maps(&mut slots, &[&b, &c], 4), (vec![1, 2], vec![]));
+        // Maps two stretches share are copied once, and maps with no
+        // pixels not at all.
+        let none = Arc::new(LayeredMaps::default());
+        let d = maps();
+        assert_eq!(
+            place_maps(&mut slots, &[&d, &none, &d], 5),
+            (vec![3, 0, 3], vec![0])
+        );
+    }
+
+    /// Maps no picture reads any more give up their layer first, then the
+    /// maps drawn longest ago. A layer the draw itself reads is kept.
+    #[test]
+    fn new_maps_take_the_layer_of_maps_out_of_use() {
+        let kept: Vec<_> = (0..MAX_LAYERED).map(|_| maps()).collect();
+        let mut slots = Vec::new();
+        place_maps(&mut slots, &kept.iter().collect::<Vec<_>>(), 1);
+        place_maps(&mut slots, &kept[2..].iter().collect::<Vec<_>>(), 2);
+        // Layers 0 and 1 were used longest ago, and the draw reads 0.
+        let new = maps();
+        assert_eq!(
+            place_maps(&mut slots, &[&new, &kept[0]], 3),
+            (vec![1, 0], vec![0])
+        );
+        let mut kept = kept;
+        drop(kept.remove(5));
+        let newer = maps();
+        assert_eq!(place_maps(&mut slots, &[&newer], 4), (vec![5], vec![0]));
+    }
 
     /// Every shader parses and validates, so a mistake in one is found by
     /// the tests rather than when a canvas starts.

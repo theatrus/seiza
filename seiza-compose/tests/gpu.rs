@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{everything, plane, whole};
+use common::{everything, plane, plane_without, whole};
 use seiza_compose::gpu::{GpuContext, render_gpu};
 use seiza_compose::picture::Picture;
 use seiza_compose::render::{ImageSink, ImageSource, RenderOptions, render_image};
@@ -82,6 +82,65 @@ fn layers_masks_heals_and_finishing_match_the_cpu() {
         mean < 1e-3 && p99 < 5e-3,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
     );
+}
+
+#[test]
+fn a_picture_drawn_layer_by_layer_matches_the_cpu() {
+    use seiza_compose::picture::{Cover, InputRead, Layer, LayerKind, LuminanceTarget, Transfer};
+    let (width, height) = (300, 200);
+    // Red and green are one color, blue is added light, and a luminance
+    // lights them. Each lacks samples somewhere, and none has one in the
+    // last columns.
+    let inputs = [
+        plane_without(width, height, 1, 0..40),
+        plane_without(width, height, 2, 250..300),
+        plane_without(width, height, 3, 100..120),
+        plane_without(width, height, 4, 180..200),
+    ];
+    let mut inputs = inputs;
+    for input in [0, 2, 3] {
+        for row in 0..height {
+            inputs[input].data[row * width..][290..300].fill(f32::NAN);
+        }
+    }
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| InputRead::new(input, Transfer::identity());
+    for together in [Vec::new(), vec![vec![0, 1]], vec![vec![0, 1], vec![1, 3]]] {
+        let picture = Picture {
+            layers: vec![
+                Layer::added(read(0), [1.0, 0.0, 0.0]),
+                Layer::added(read(1), [0.0, 1.0, 0.0]),
+                Layer::added(read(2), [0.0, 0.0, 1.0]),
+                Layer::new(LayerKind::Luminance {
+                    read: Some(read(3)),
+                    target: LuminanceTarget::Super,
+                }),
+            ],
+            cover: Cover::EachLayer {
+                together: together.clone(),
+            },
+            ..Picture::default()
+        };
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("together {together:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && largest < 5e-3,
+            "together {together:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // Where no input has a sample the pixel is black, on both.
+        let none = (50 * width + 295) * 3;
+        assert_eq!(cpu[none..none + 3], [0.0, 0.0, 0.0]);
+        assert_eq!(gpu[none..none + 3], [0.0, 0.0, 0.0]);
+        // Where red has none and green is drawn with it, neither is drawn.
+        if !together.is_empty() {
+            let at = (50 * width + 20) * 3;
+            assert_eq!(gpu[at..at + 2], [0.0, 0.0]);
+        }
+    }
 }
 
 #[test]
@@ -186,6 +245,84 @@ fn two_local_tone_steps_match_the_cpu() {
         mean < 1e-3 && p99 < 5e-3,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
     );
+}
+
+/// A Tone step whose Texture and Clarity have scales of their own, in the
+/// Finish stage and in the stack: the GPU measures Clarity's window in a
+/// layer of its own where another control reads the usual one, and in its
+/// place where none does, and matches the CPU either way.
+#[test]
+fn tone_steps_with_scales_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{FinishKind, FinishStep, Layer, LayerKind};
+    use seiza_compose::tone::Tone;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let place: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let alone = Tone {
+        clarity: 0.9,
+        clarity_scale: 110.0,
+        texture: 0.6,
+        texture_scale: 8.0,
+        ..Tone::default()
+    };
+    let beside = Tone {
+        shadows: 0.5,
+        dehaze: 0.3,
+        clarity: -0.7,
+        clarity_scale: 14.0,
+        ..Tone::default()
+    };
+    let picture = |kind: Tone, stacked: bool| {
+        let mut picture = everything();
+        picture.computed[0].smoothing = 0.0;
+        picture.finish.clear();
+        if stacked {
+            picture
+                .layers
+                .push(Layer::new(LayerKind::Step(FinishKind::Tone(kind))));
+        } else {
+            picture.finish.push(FinishStep {
+                kind: FinishKind::Tone(kind),
+                opacity: 0.9,
+                mask: None,
+                range: None,
+            });
+        }
+        picture
+    };
+    for (name, kind, stacked) in [
+        ("Clarity alone", alone, false),
+        ("Clarity beside Shadows", beside, false),
+        ("Clarity alone, in the stack", alone, true),
+        ("Clarity beside Shadows, in the stack", beside, true),
+    ] {
+        let with = picture(kind, stacked);
+        assert_eq!(
+            GpuScene::new(&with, &place).left_out,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        let Some((cpu, gpu)) = both(&with, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 1e-3 && p99 < 5e-3,
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // The scale is what the comparison is of: with Clarity's usual one
+        // the picture is another.
+        let usual = Tone {
+            clarity_scale: Tone::default().clarity_scale,
+            ..kind
+        };
+        let (without, _) = both(&picture(usual, stacked), &images).unwrap();
+        let (moved, _, _) = gap(&without, &cpu);
+        assert!(moved > 10.0 * mean, "{name}: the scale moved it {moved:e}");
+    }
 }
 
 /// A picture with headroom of its own makes its Tone steps HDR ones, on the
@@ -720,6 +857,176 @@ fn a_layered_stretch_with_guides_matches_the_cpu() {
     }
 }
 
+/// Red, green and blue, each following a masked curve of the luminance they
+/// share, which a fourth input holds, and in the sky the input `average`
+/// when it is given: the fifth holds the mean of the three.
+fn channels_following_a_luminance(
+    headroom: f32,
+    scale: f32,
+    average: Option<usize>,
+) -> (Picture, [LinearImage; 5]) {
+    use seiza_compose::picture::{
+        Blend, InputRead, Layer, LayerKind, LuminanceCurveStage, Transfer, TransferStage,
+    };
+    use seiza_stretch::{HdrTail, HdrTailParams, StretchConfig, StretchModel};
+    let [red, green, blue] = inputs();
+    // The pixel the red plane does not cover has the luminance of the
+    // other two.
+    let luminance: Vec<f32> = (0..red.data.len())
+        .map(|at| {
+            let red = if red.data[at].is_finite() {
+                red.data[at]
+            } else {
+                green.data[at]
+            };
+            0.2126 * red + 0.7152 * green.data[at] + 0.0722 * blue.data[at]
+        })
+        .collect();
+    let config = StretchConfig {
+        model: StretchModel::Masked(Default::default()),
+        color_strategy: Default::default(),
+        max_analysis_samples: 400_000,
+    };
+    // The curve works on the luminance times `scale`.
+    let read: Vec<f32> = luminance.iter().map(|value| value * scale).collect();
+    let curve = config.resolve_for(&read, 1).unwrap().curves()[0];
+    let mut sorted = read.clone();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let mean: Vec<f32> = (0..red.data.len())
+        .map(|at| (red.data[at] + green.data[at] + blue.data[at]) / 3.0)
+        .collect();
+    let tail = (headroom > 0.0)
+        .then(|| {
+            HdrTail::resolve(
+                curve,
+                HdrTailParams {
+                    headroom: f64::from(headroom),
+                    knee: 0.75,
+                    white: f64::from(scale),
+                    relax: HdrTailParams::default().relax,
+                },
+            )
+        })
+        .flatten();
+    assert_eq!(tail.is_some(), headroom > 0.0);
+    let stage = LuminanceCurveStage::new(curve, 3)
+        .with_tail(tail)
+        .reading(scale, 0.003 * scale)
+        .with_average(average, median);
+    let layer = |input: usize, color: [f32; 3]| {
+        let mut layer = Layer::new(LayerKind::Input {
+            read: InputRead::new(
+                input,
+                Transfer::of([
+                    TransferStage::Scale(scale),
+                    TransferStage::LuminanceCurve(stage.clone()),
+                    TransferStage::Clamp {
+                        low: 0.0,
+                        high: stage.peak(),
+                    },
+                ]),
+            ),
+            color,
+            curve: 0.0,
+        });
+        layer.blend = Blend::Add;
+        layer
+    };
+    let picture = Picture {
+        layers: vec![
+            layer(0, [1.0, 0.0, 0.0]),
+            layer(1, [0.0, 1.0, 0.0]),
+            layer(2, [0.0, 0.0, 1.0]),
+        ],
+        headroom,
+        ..Picture::default()
+    };
+    let of = |data: Vec<f32>| LinearImage::new(red.width, red.height, 1, data).unwrap();
+    let (luminance, mean) = (of(luminance), of(mean));
+    (picture, [red, green, blue, luminance, mean])
+}
+
+/// Channels that follow a plain curve of a luminance in another input draw
+/// on the GPU as the CPU renders them.
+#[test]
+fn a_curve_of_a_luminance_matches_the_cpu() {
+    let (picture, all) = channels_following_a_luminance(0.0, 1.0, None);
+    assert_eq!(picture.inputs(), vec![0, 1, 2, 3]);
+    let images: Vec<&LinearImage> = all.iter().collect();
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    // The channels differ, so the picture has color to keep.
+    let (pixels, _) = cpu.as_chunks::<3>();
+    let colored = pixels
+        .iter()
+        .filter(|pixel| (pixel[0] - pixel[2]).abs() > 0.05)
+        .count();
+    assert!(colored > pixels.len() / 10, "{colored} colored pixels");
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("curve of a luminance: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(largest < 0.1, "max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
+/// The same with the channels and the luminance scaled onto the curve's
+/// range, and the curve continued into an HDR picture's headroom.
+#[test]
+fn a_scaled_curve_of_a_luminance_with_a_tail_matches_the_cpu() {
+    let (picture, all) = channels_following_a_luminance(2.0, 0.8, None);
+    let images: Vec<&LinearImage> = all.iter().collect();
+    let Some((cpu, gpu)) = both(&picture, &images) else {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    };
+    let brightest = cpu
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0, f32::max);
+    assert!(brightest > 1.05, "brightest {brightest}");
+    let (mean, p99, largest) = gap(&cpu, &gpu);
+    eprintln!("scaled, tailed curve of a luminance: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+    assert!(largest < 0.1, "max {largest:e}");
+    assert!(
+        mean < 2e-3 && p99 < 1e-2,
+        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+    );
+}
+
+/// The same with each channel following the mean of the three in the sky,
+/// on the curve's range and scaled onto it.
+#[test]
+fn a_curve_of_a_luminance_with_a_neutral_sky_matches_the_cpu() {
+    for (headroom, scale) in [(0.0, 1.0), (2.0, 0.8)] {
+        let (plain, _) = channels_following_a_luminance(headroom, scale, None);
+        let (picture, all) = channels_following_a_luminance(headroom, scale, Some(4));
+        assert_eq!(picture.inputs(), vec![0, 1, 2, 3, 4]);
+        let images: Vec<&LinearImage> = all.iter().collect();
+        let (Some((cpu, gpu)), Some((unguided, _))) =
+            (both(&picture, &images), both(&plain, &images))
+        else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        // The mean changes the picture.
+        let (changed, _, _) = gap(&cpu, &unguided);
+        assert!(changed > 1e-3, "changed {changed:e}");
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("neutral sky, scale {scale}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(largest < 0.1, "max {largest:e}");
+        assert!(
+            mean < 2e-3 && p99 < 1e-2,
+            "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
+}
+
 /// A screened layer over a picture brighter than SDR white keeps what is
 /// beneath in order, up to the picture's peak, on the GPU as on the CPU:
 /// stars screened over an HDR core leave the core's detail.
@@ -789,6 +1096,81 @@ fn screen_keeps_values_above_sdr_white_in_order() {
         mean < 2e-3 && p99 < 1e-2,
         "mean {mean:e}, p99 {p99:e}, max {largest:e}"
     );
+}
+
+/// Soft light and Overlay, each over a picture that reaches above SDR
+/// white, and a layer with a raised black point of its own, are drawn by
+/// the GPU as by the CPU.
+#[test]
+fn soft_light_overlay_and_a_black_point_match_the_cpu() {
+    use seiza_compose::picture::{Adjustment, Blend, Layer, LayerKind};
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    for blend in [Blend::SoftLight, Blend::Overlay] {
+        let picture = Picture {
+            layers: vec![
+                Layer::added(read(0), [1.6, 1.1, 0.7]),
+                Layer {
+                    blend,
+                    opacity: 0.8,
+                    ..Layer::new(LayerKind::Input {
+                        read: read(1),
+                        color: [1.0, 0.8, 0.3],
+                        curve: 0.0,
+                    })
+                },
+                Layer {
+                    own: true,
+                    ..Layer::new(LayerKind::Adjustment(Adjustment::BlackPoint(0.25)))
+                },
+                Layer {
+                    blend: Blend::Screen,
+                    ..Layer::new(LayerKind::Input {
+                        read: read(2),
+                        color: [0.9, 0.7, 0.2],
+                        curve: 0.0,
+                    })
+                },
+                Layer {
+                    own: true,
+                    ..Layer::new(LayerKind::Adjustment(Adjustment::BlackPoint(0.4)))
+                },
+            ],
+            headroom: 1.0,
+            ..Picture::default()
+        };
+        let source = seiza_compose::render::ImageSource::new(images.clone()).unwrap();
+        let region = whole(images[0]);
+        let cpu_only = render_image(&picture, &source, region, &RenderOptions::default())
+            .unwrap()
+            .data;
+        // The blend changes the picture, and the picture has values on both
+        // sides of SDR white.
+        let plain = Picture {
+            layers: picture.layers[..1].to_vec(),
+            ..picture.clone()
+        };
+        let base = render_image(&plain, &source, region, &RenderOptions::default())
+            .unwrap()
+            .data;
+        let changed = base
+            .iter()
+            .zip(&cpu_only)
+            .filter(|(a, b)| a.is_finite() && (*a - *b).abs() > 1e-3)
+            .count();
+        assert!(changed > 1000, "{blend:?} changed {changed} samples");
+        assert!(base.iter().any(|value| *value > 1.05));
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{blend:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < 2e-3 && p99 < 1e-2 && largest < 5e-2,
+            "{blend:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
 }
 
 /// Steps in the stack that map each pixel alone are drawn by the layers
@@ -1043,6 +1425,17 @@ fn pixel_math_masks_match_the_cpu() {
             vec![read(0), read(1), read(2)],
             2.0,
         ),
+        // A mask by color: a range of hue, of colors far enough from gray.
+        (
+            "near_hue(hue(a, b, c), 240, 120, 30) * within(saturation(a, b, c), 0.15, 1, 0.1)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
+        (
+            "s = saturation(a, b, c); within(hue(a, b, c), 20, 200, 40) * s + 0.2 * near_hue(360 * a, 350, 40, 15)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
         // Eight reads, the most a mask has.
         (
             "p = a * b * c; q = max(d, e, f); iif(g > h, p ^ ~q, mean(a, d, g, h)) + 0.1 * (e - f)",
@@ -1087,6 +1480,112 @@ fn pixel_math_masks_match_the_cpu() {
             assert!(moved > 1e-3, "{source}: moved {moved:e}");
         }
     }
+}
+
+/// A computed mask grown or shrunk by a number of pixels, alone and before
+/// it is smoothed, of a product and of pixel math: the GPU makes the four
+/// passes the CPU makes. A mask grown covers more of the picture and one
+/// shrunk less.
+#[test]
+fn grown_masks_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{ComputedMask, InputRead, Layer, Transfer, TransferStage};
+    use seiza_compose::pixel_math::Expression;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let shown = |computed: ComputedMask| Picture {
+        layers: vec![
+            Layer::added(read(1), [0.1, 0.5, 0.2]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(read(0), [0.9, 0.3, 0.1])
+            },
+        ],
+        computed: vec![computed],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let product = |grow: f32, smoothing: f32| ComputedMask {
+        grow,
+        ..ComputedMask::foraxx(vec![read(0), read(2)], smoothing)
+    };
+    let math = |grow: f32, smoothing: f32| ComputedMask {
+        grow,
+        ..ComputedMask::of_expression(
+            Expression::parse("a > 0.6").unwrap(),
+            vec![read(0)],
+            smoothing,
+        )
+    };
+    if both(&shown(math(0.0, 0.0)), &images).is_none() {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    }
+    for (name, mask, close) in [
+        ("grown by 6", product(6.0, 0.0), [1e-3, 5e-3]),
+        ("grown by 2.5", product(2.5, 0.0), [1e-3, 5e-3]),
+        ("shrunk by 4", product(-4.0, 0.0), [1e-3, 5e-3]),
+        ("grown by the most", product(32.0, 0.0), [1e-3, 5e-3]),
+        ("a hard edge grown by 9.25", math(9.25, 0.0), [1e-3, 5e-3]),
+        ("a hard edge shrunk by 3.5", math(-3.5, 0.0), [1e-3, 5e-3]),
+        // Smoothing is the GPU's own approximation.
+        ("grown by 5, smoothed", product(5.0, 3.0), [5e-3, 3e-2]),
+        (
+            "a hard edge shrunk by 6, smoothed",
+            math(-6.0, 4.0),
+            [5e-3, 3e-2],
+        ),
+    ] {
+        let picture = shown(mask.clone());
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        let (cpu, gpu) = both(&picture, &images).unwrap();
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < f64::from(close[0]) && p99 < close[1],
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // The mask is not as it was before it was grown.
+        let before = ComputedMask { grow: 0.0, ..mask };
+        let (ungrown, _) = both(&shown(before), &images).unwrap();
+        let (moved, _, _) = gap(&cpu, &ungrown);
+        assert!(moved > 1e-3, "{name}: moved {moved:e}");
+    }
+    // The layer behind the mask is brighter in red than the one beneath:
+    // more of it shows through a mask that is grown, less through one
+    // that is shrunk.
+    let red = |mask: ComputedMask| -> f64 {
+        let (cpu, _) = both(&shown(mask), &images).unwrap();
+        cpu.iter()
+            .step_by(3)
+            .filter(|value| value.is_finite())
+            .map(|value| f64::from(*value))
+            .sum()
+    };
+    let (shrunk, as_made, grown) = (
+        red(math(-4.0, 0.0)),
+        red(math(0.0, 0.0)),
+        red(math(4.0, 0.0)),
+    );
+    assert!(
+        shrunk < as_made && as_made < grown,
+        "{shrunk} {as_made} {grown}"
+    );
 }
 
 /// Pixel math steps in the stack: of the picture beneath alone, and of
@@ -1324,6 +1823,12 @@ fn multiscale_steps_match_the_cpu() {
         detail: 0.4,
         ..Multiscale::to_sdr()
     };
+    let dark = Multiscale {
+        amount: 0.9,
+        scale: 24.0,
+        protect_below: 0.05,
+        ..Multiscale::dark()
+    };
     let layers = vec![
         Layer::added(read(0), [1.0, 0.5, 0.3]),
         Layer::added(read(1), [0.2, 0.6, 0.9]),
@@ -1344,6 +1849,15 @@ fn multiscale_steps_match_the_cpu() {
             Picture {
                 layers: layers.clone(),
                 finish: vec![finish(FinishKind::Multiscale(compress))],
+                ..Picture::default()
+            },
+        ),
+        (
+            "dark structure",
+            Picture {
+                layers: layers.clone(),
+                finish: vec![finish(FinishKind::Multiscale(dark))],
+                headroom: 2.0,
                 ..Picture::default()
             },
         ),
@@ -1390,7 +1904,7 @@ fn multiscale_steps_match_the_cpu() {
         let brightest = cpu.iter().copied().fold(0.0_f32, f32::max);
         match *name {
             "lifted" => assert!(brightest > 1.2, "{name}: {brightest}"),
-            "compressed, SDR" => {}
+            "compressed, SDR" | "dark structure" => {}
             _ => assert!(brightest <= 1.0, "{name}: {brightest}"),
         }
         let (mean, p99, largest) = gap(&cpu, &gpu);
@@ -3114,7 +3628,12 @@ fn check_placements(label: &str, kind: &seiza_compose::picture::FinishKind, chan
             .unwrap()
             .data;
             let (moved, _, _) = gap(&plain, &cpu);
-            if changes {
+            // One layer is one color, which a step of color alone leaves.
+            let one_color = name == "a step on one layer"
+                && matches!(kind, seiza_compose::picture::FinishKind::ColorNoise(_));
+            if changes && one_color {
+                assert!(moved < 2e-5, "{label}, {name}: the step moved {moved:e}");
+            } else if changes {
                 assert!(moved > 2e-5, "{label}, {name}: the step moved {moved:e}");
             } else {
                 // To the bit; an uncovered pixel is NaN in both.
@@ -3218,6 +3737,108 @@ fn an_unsharp_mask_matches_the_cpu() {
             radius: 3.0,
             masking: 0.5,
             ..UnsharpMask::default()
+        }),
+        false,
+    );
+}
+
+/// A glow in the same placements: the GPU measures the light each pixel
+/// gives the glow and its Gaussian in the step's layer of the local
+/// textures, and adds it as the CPU does.
+#[test]
+fn a_glow_matches_the_cpu() {
+    use seiza_compose::glow::Glow;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        Glow {
+            amount: 0.8,
+            radius: 3.0,
+            black_point: 0.1,
+        },
+        Glow {
+            amount: 1.0,
+            radius: 12.0,
+            black_point: 0.3,
+        },
+    ] {
+        check_placements(
+            &format!("glow, radius {}", step.radius),
+            &FinishKind::Glow(step),
+            true,
+        );
+    }
+    check_placements(
+        "glow at an amount of 0",
+        &FinishKind::Glow(Glow {
+            radius: 8.0,
+            ..Glow::default()
+        }),
+        false,
+    );
+}
+
+/// A color noise reduction in the same placements.
+#[test]
+fn a_color_noise_reduction_matches_the_cpu() {
+    use seiza_compose::color_noise::ColorNoise;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        ColorNoise {
+            amount: 1.0,
+            radius: 2.0,
+            protect_above: 1.0,
+        },
+        ColorNoise {
+            amount: 0.8,
+            radius: 9.0,
+            protect_above: 0.4,
+        },
+    ] {
+        check_placements(
+            &format!("color noise, radius {}", step.radius),
+            &FinishKind::ColorNoise(step),
+            true,
+        );
+    }
+    check_placements(
+        "color noise at an amount of 0",
+        &FinishKind::ColorNoise(ColorNoise {
+            amount: 0.0,
+            ..ColorNoise::default()
+        }),
+        false,
+    );
+}
+
+/// A local histogram equalization in the same placements: the GPU counts
+/// the window's eight bins in two layers of the local textures.
+#[test]
+fn a_local_equalization_matches_the_cpu() {
+    use seiza_compose::equalize::LocalEqualization;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        LocalEqualization {
+            amount: 1.0,
+            limit: 2.0,
+            radius: 10.0,
+        },
+        LocalEqualization {
+            amount: 0.6,
+            limit: 4.0,
+            radius: 40.0,
+        },
+    ] {
+        check_placements(
+            &format!("local equalization, radius {}", step.radius),
+            &FinishKind::LocalEqualization(step),
+            true,
+        );
+    }
+    check_placements(
+        "local equalization at a limit of 1",
+        &FinishKind::LocalEqualization(LocalEqualization {
+            limit: 1.0,
+            ..LocalEqualization::default()
         }),
         false,
     );

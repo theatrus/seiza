@@ -4,8 +4,8 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use seiza_stretch::{
-    ColorStrategy, GhsParams, ImageShape, LayeredParams, MedianAnchorParams, StretchConfig,
-    StretchModel, StretchParams, StretchPlan,
+    ColorStrategy, GhsParams, ImageShape, LayeredParams, MaskedParams, MedianAnchorParams,
+    StretchConfig, StretchModel, StretchParams, StretchPlan,
 };
 
 /// The stretch the keywords of [`stretch`] and [`resolve_stretch`] ask for.
@@ -36,7 +36,7 @@ fn stretch_config(
     hdr_amount: f64,
     hdr_knee: f64,
     normalize: bool,
-    target_background: f64,
+    target_background: Option<f64>,
     aggressiveness: f64,
     dynamic_range_compression: f64,
     scale_separation: u32,
@@ -44,6 +44,10 @@ fn stretch_config(
     saturation_amount: f64,
     saturation_boost: f64,
     lightness_mask: bool,
+    iterations: u32,
+    clipping_fraction: f64,
+    background_low: f64,
+    background_high: f64,
 ) -> PyResult<StretchConfig> {
     let model = match model.to_ascii_lowercase().as_str() {
         "identity" => StretchModel::Identity,
@@ -91,8 +95,17 @@ fn stretch_config(
             hdr_knee,
             normalize,
         }),
+        "masked" => StretchModel::Masked(MaskedParams {
+            target_background: target_background
+                .unwrap_or(MaskedParams::default().target_background),
+            iterations,
+            clipping_fraction,
+            background_low,
+            background_high,
+        }),
         "layered" => StretchModel::Layered(LayeredParams {
-            target_background,
+            target_background: target_background
+                .unwrap_or(LayeredParams::default().target_background),
             aggressiveness,
             dynamic_range_compression,
             scale_separation,
@@ -105,7 +118,7 @@ fn stretch_config(
         }),
         _ => {
             return Err(PyValueError::new_err(
-                "model must be identity, linear, asinh, percentile-asinh, mtf, ht, ghs, auto-mtf, median-anchor, or layered",
+                "model must be identity, linear, asinh, percentile-asinh, mtf, ht, ghs, auto-mtf, median-anchor, masked, or layered",
             ));
         }
     };
@@ -137,7 +150,7 @@ fn stretch_config(
 /// The input array is read in place while the GIL is released; do not mutate
 /// it from another thread until the call returns.
 #[pyfunction]
-#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
+#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=None, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true, iterations=100, clipping_fraction=0.0005, background_low=0.0, background_high=0.05))]
 #[allow(clippy::too_many_arguments)]
 fn stretch<'py>(
     py: Python<'py>,
@@ -167,7 +180,7 @@ fn stretch<'py>(
     hdr_amount: f64,
     hdr_knee: f64,
     normalize: bool,
-    target_background: f64,
+    target_background: Option<f64>,
     aggressiveness: f64,
     dynamic_range_compression: f64,
     scale_separation: u32,
@@ -175,6 +188,10 @@ fn stretch<'py>(
     saturation_amount: f64,
     saturation_boost: f64,
     lightness_mask: bool,
+    iterations: u32,
+    clipping_fraction: f64,
+    background_low: f64,
+    background_high: f64,
 ) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
     let config = stretch_config(
         model,
@@ -210,6 +227,10 @@ fn stretch<'py>(
         saturation_amount,
         saturation_boost,
         lightness_mask,
+        iterations,
+        clipping_fraction,
+        background_low,
+        background_high,
     )?;
     let image = float_image_view(&image)?;
     let data = py
@@ -284,7 +305,7 @@ impl PyResolvedStretch {
 /// otherwise take their curve from each image, which hides the differences
 /// between them. The keywords are :func:`stretch`'s.
 #[pyfunction]
-#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=0.15, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true))]
+#[pyo3(signature = (image, *, model="percentile-asinh", color_strategy="linked", max_analysis_samples=200_000, black=0.0, white=1.0, strength=10.0, black_percentile=0.01, white_percentile=0.995, shadows=0.0, midtone=0.5, highlights=1.0, stretch_factor=1.0, local_intensity=0.0, symmetry_point=0.0, protect_shadows=0.0, protect_highlights=1.0, headroom_start=None, headroom_strength=1.0, target_median=None, shadows_clip=-2.8, black_point_sigma=Some(2.7), curves_boost=0.0, hdr_amount=0.0, hdr_knee=0.75, normalize=false, target_background=None, aggressiveness=0.5, dynamic_range_compression=0.0, scale_separation=256, contrast_recovery=0.0, saturation_amount=0.0, saturation_boost=0.5, lightness_mask=true, iterations=100, clipping_fraction=0.0005, background_low=0.0, background_high=0.05))]
 #[allow(clippy::too_many_arguments)]
 fn resolve_stretch<'py>(
     py: Python<'py>,
@@ -314,7 +335,7 @@ fn resolve_stretch<'py>(
     hdr_amount: f64,
     hdr_knee: f64,
     normalize: bool,
-    target_background: f64,
+    target_background: Option<f64>,
     aggressiveness: f64,
     dynamic_range_compression: f64,
     scale_separation: u32,
@@ -322,6 +343,10 @@ fn resolve_stretch<'py>(
     saturation_amount: f64,
     saturation_boost: f64,
     lightness_mask: bool,
+    iterations: u32,
+    clipping_fraction: f64,
+    background_low: f64,
+    background_high: f64,
 ) -> PyResult<PyResolvedStretch> {
     let config = stretch_config(
         model,
@@ -357,6 +382,10 @@ fn resolve_stretch<'py>(
         saturation_amount,
         saturation_boost,
         lightness_mask,
+        iterations,
+        clipping_fraction,
+        background_low,
+        background_high,
     )?;
     let image = float_image_view(&image)?;
     let plan = py

@@ -12,10 +12,13 @@
 //!
 //! A pixel any layer's or computed mask's input does not cover (a
 //! non-finite sample) is not covered in the output, and is `NaN` there.
+//! A picture whose cover is [`Cover::EachLayer`] is drawn layer by layer
+//! instead: each layer where its own inputs have samples, and every pixel
+//! is covered.
 
 use crate::picture::{
-    Adjustment, Blend, ComputedMask, FinishKind, InputRead, LayerKind, LuminanceTarget, MaskPart,
-    Picture, RangeMask, Segment,
+    Adjustment, Blend, ComputedMask, Cover, FinishKind, InputRead, LayerKind, LuminanceTarget,
+    MaskPart, Picture, RangeMask, Segment,
 };
 use crate::space::WorkingSpace;
 use crate::{Error, LinearImage, ReferenceRegion, Result};
@@ -289,15 +292,25 @@ pub(crate) struct PaddedPlanes {
 pub(crate) struct Plan {
     pub(crate) inputs: Vec<usize>,
     pub(crate) margin: usize,
+    /// Whether the picture is drawn layer by layer
+    /// ([`Cover::EachLayer`]).
+    pub(crate) each_layer: bool,
 }
 
 impl Plan {
     pub(crate) fn new(picture: &Picture) -> Self {
+        // A mask is grown, then smoothed: the blur reads the grown mask.
         let blur = picture
             .computed
             .iter()
-            .filter(|mask| mask.smoothing > 0.0)
-            .map(|mask| seiza_imgproc::blur::auto_ksize_f32(f64::from(mask.smoothing)) / 2 + 1)
+            .map(|mask| {
+                let blur = if mask.smoothing > 0.0 {
+                    seiza_imgproc::blur::auto_ksize_f32(f64::from(mask.smoothing)) / 2 + 1
+                } else {
+                    0
+                };
+                blur + crate::grow::margin(mask.grow)
+            })
             .max()
             .unwrap_or(0);
         let reach = |offset: [i64; 2]| offset[0].unsigned_abs().max(offset[1].unsigned_abs());
@@ -350,12 +363,15 @@ impl Plan {
             + stacked_heals;
         // A Tone step that reads neighborhoods reads that far around, in
         // a picture an earlier such step already read around; a multiscale
-        // step reads its wide window, and an unsharp mask its Gaussian and
-        // its window.
+        // step reads its wide window, an unsharp mask its Gaussian and
+        // its window, a glow or a color noise reduction its Gaussian, and
+        // a local histogram equalization its window.
         let local = steps()
-            .filter(|kind| matches!(kind, FinishKind::Tone(tone) if tone.is_local()))
-            .count()
-            * crate::tone::LOCAL_RADIUS
+            .filter_map(|kind| match kind {
+                FinishKind::Tone(tone) if tone.is_local() => Some(tone.windows().reach()),
+                _ => None,
+            })
+            .sum::<usize>()
             + steps()
                 .filter_map(|kind| match kind {
                     FinishKind::Multiscale(step) if step.is_local() => Some(step.windows()[0]),
@@ -365,12 +381,16 @@ impl Plan {
             + steps()
                 .filter_map(|kind| match kind {
                     FinishKind::Unsharp(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::Glow(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::ColorNoise(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::LocalEqualization(step) if step.is_local() => Some(step.window()),
                     _ => None,
                 })
                 .sum::<usize>();
         Self {
             inputs: picture.inputs(),
             margin: blur + (layer_heals + finish_heals) as usize + local,
+            each_layer: matches!(picture.cover, Cover::EachLayer { .. }),
         }
     }
 
@@ -388,7 +408,29 @@ impl Plan {
             width: tile.width + 2 * self.margin,
             height: tile.height + 2 * self.margin,
         };
-        let planes = self.read_planes(source, region, &padded)?;
+        let mut planes = self.read_planes(source, region, &padded)?;
+        let each_layer = self.each_layer;
+        // Where each input has a sample, for a picture drawn layer by
+        // layer. Its planes then read a missing sample as 0.
+        let sampled: Vec<Vec<bool>> = if each_layer {
+            planes
+                .iter_mut()
+                .map(|plane| {
+                    plane
+                        .iter_mut()
+                        .map(|sample| {
+                            let has = sample.is_finite();
+                            if !has {
+                                *sample = 0.0;
+                            }
+                            has
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let plane = |input: usize| -> &[f32] {
             let at = self
                 .inputs
@@ -418,12 +460,17 @@ impl Plan {
             );
             samples
         };
-        // Where every input the picture reads is covered.
+        // Where the picture is covered: where every input it reads has a
+        // sample, or, drawn layer by layer, everywhere. A mask of a picture
+        // drawn layer by layer reads a missing sample as 0, with the weight
+        // of any other.
         let covered: Vec<bool> = (0..padded.pixels())
             .map(|at| {
-                self.inputs
-                    .iter()
-                    .all(|input| plane(*input)[at].is_finite())
+                each_layer
+                    || self
+                        .inputs
+                        .iter()
+                        .all(|input| plane(*input)[at].is_finite())
             })
             .collect();
         let computed: Vec<Vec<f32>> = picture
@@ -431,7 +478,29 @@ impl Plan {
             .iter()
             .map(|mask| computed_mask(mask, &padded, &masks, &covered, &read))
             .collect();
-        let layers = LayerPlanes::new(picture, &padded, &masks, plane);
+        let mut layers = LayerPlanes::new(picture, &padded, &masks, plane);
+        // Where each layer is drawn: where every input it needs has a
+        // sample.
+        layers.drawn = (0..picture.layers.len())
+            .map(|index| {
+                let needs: Vec<&Vec<bool>> = picture
+                    .layer_needs(index)
+                    .iter()
+                    .map(|input| {
+                        let at = self
+                            .inputs
+                            .binary_search(input)
+                            .expect("every input a layer needs is read");
+                        &sampled[at]
+                    })
+                    .collect();
+                (!needs.is_empty()).then(|| {
+                    (0..padded.pixels())
+                        .map(|at| needs.iter().all(|input| input[at]))
+                        .collect()
+                })
+            })
+            .collect();
         // The layers blend up to each step in the stack, which then works on
         // what they made over the whole padded area, and on from there.
         let mut state = vec![Blended::default(); padded.pixels()];
@@ -589,6 +658,19 @@ impl Plan {
 /// Each layer's values over the padded area, with its heals applied.
 struct LayerPlanes {
     values: Vec<Option<Vec<f32>>>,
+    /// Where each layer is drawn, for a layer that needs samples to be
+    /// ([`Picture::layer_needs`]); any other layer is drawn everywhere.
+    drawn: Vec<Option<Vec<bool>>>,
+}
+
+impl LayerPlanes {
+    /// Whether layer `index` is drawn at a pixel of the padded area.
+    fn is_drawn(&self, index: usize, at: usize) -> bool {
+        self.drawn
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_none_or(|drawn| drawn[at])
+    }
 }
 
 impl LayerPlanes {
@@ -654,7 +736,10 @@ impl LayerPlanes {
                 Some(healed)
             })
             .collect();
-        Self { values }
+        Self {
+            values,
+            drawn: Vec::new(),
+        }
     }
 }
 
@@ -711,6 +796,11 @@ fn computed_mask(
             }
         })
         .collect();
+    if mask.grow != 0.0 {
+        shape = crate::grow::grown(&shape, padded.width, padded.height, mask.grow, |at| {
+            weights[at] > 0.0
+        });
+    }
     if mask.smoothing > 0.0 {
         let sigma = f64::from(mask.smoothing);
         let blur = |plane: &[f32]| {
@@ -844,7 +934,11 @@ fn combine(
         .take(range.end)
         .skip(range.start)
     {
-        let cover = layer_cover(layer, masks, computed, at);
+        let cover = if layers.is_drawn(index, at) {
+            layer_cover(layer, masks, computed, at)
+        } else {
+            0.0
+        };
         if let LayerKind::Adjustment(adjustment) = layer.kind
             && layer.own
         {
@@ -963,7 +1057,8 @@ fn apply_step(
             }
         }
         FinishKind::Tone(tone) if tone.is_local() => {
-            let around = crate::tone::neighborhoods(rgb, padded.width, padded.height, space);
+            let around =
+                crate::tone::neighborhoods(rgb, padded.width, padded.height, tone.windows(), space);
             let measured: Vec<f32> = rgb
                 .as_chunks::<3>()
                 .0
@@ -1016,6 +1111,43 @@ fn apply_step(
                 .for_each(|(at, pixel)| {
                     let sharpened = step.apply_around(*pixel, measured[at], &around[at], space);
                     *pixel = cover_mix(*pixel, sharpened, cover[at]);
+                });
+        }
+        FinishKind::Glow(step) if step.is_local() => {
+            let around = crate::glow::surroundings(rgb, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let lit = step.apply_around(*pixel, around[at]);
+                    *pixel = cover_mix(*pixel, lit, cover[at]);
+                });
+        }
+        FinishKind::ColorNoise(step) if step.is_local() => {
+            let around = crate::color_noise::surroundings(rgb, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let smoothed = step.apply_around(*pixel, around[at], space);
+                    *pixel = cover_mix(*pixel, smoothed, cover[at]);
+                });
+        }
+        FinishKind::LocalEqualization(step) if step.is_local() => {
+            let measured = crate::multiscale::luminances(rgb, space);
+            let around = crate::equalize::histograms(&measured, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let equalized = step.apply_around(*pixel, &around[at], space);
+                    *pixel = cover_mix(*pixel, equalized, cover[at]);
                 });
         }
         kind => {
@@ -1125,8 +1257,13 @@ fn finish(
             FinishKind::Tone(tone) if tone.is_local() => {
                 // The neighborhoods are of the picture as the steps before
                 // left it, heals left out, as a heal's source is.
-                let around =
-                    crate::tone::neighborhoods(&plain, padded.width, padded.height, picture.space);
+                let around = crate::tone::neighborhoods(
+                    &plain,
+                    padded.width,
+                    padded.height,
+                    tone.windows(),
+                    picture.space,
+                );
                 let measured: Vec<f32> = plain
                     .as_chunks::<3>()
                     .0
@@ -1195,6 +1332,60 @@ fn finish(
                             let sharpened =
                                 step.apply_around(*pixel, measured[at], &around[at], picture.space);
                             *pixel = cover_mix(*pixel, sharpened, cover(at));
+                        });
+                }
+            }
+            FinishKind::Glow(step) if step.is_local() => {
+                // The glow is of the picture as the steps before left it,
+                // heals left out, as a local Tone step's surroundings are.
+                let around = crate::glow::surroundings(&plain, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let lit = step.apply_around(*pixel, around[at]);
+                            *pixel = cover_mix(*pixel, lit, cover(at));
+                        });
+                }
+            }
+            FinishKind::ColorNoise(step) if step.is_local() => {
+                // The surroundings are of the picture as the steps before
+                // left it, heals left out, as a glow's are.
+                let around =
+                    crate::color_noise::surroundings(&plain, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let smoothed = step.apply_around(*pixel, around[at], picture.space);
+                            *pixel = cover_mix(*pixel, smoothed, cover(at));
+                        });
+                }
+            }
+            FinishKind::LocalEqualization(step) if step.is_local() => {
+                // The windows are of the picture as the steps before left
+                // it, heals left out, as a glow's light is.
+                let measured = crate::multiscale::luminances(&plain, picture.space);
+                let around =
+                    crate::equalize::histograms(&measured, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let equalized = step.apply_around(*pixel, &around[at], picture.space);
+                            *pixel = cover_mix(*pixel, equalized, cover(at));
                         });
                 }
             }
@@ -1305,9 +1496,13 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| step.apply(*pixel))
             .collect(),
-        // An unsharp mask that changes the picture reads each pixel's
+        // One of these that changes the picture reads each pixel's
         // surroundings, and is applied where they are measured.
-        FinishKind::Unsharp(_) | FinishKind::Heal { .. } => rgb.to_vec(),
+        FinishKind::Unsharp(_)
+        | FinishKind::Glow(_)
+        | FinishKind::ColorNoise(_)
+        | FinishKind::LocalEqualization(_)
+        | FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }
 
@@ -1356,7 +1551,61 @@ fn blend(
             let shift = space.luma(layer) - space.luma(below);
             below.map(|channel| (channel + shift).max(0.0))
         }
+        Blend::SoftLight => [0, 1, 2].map(|channel| soft_light(below[channel], layer[channel])),
+        Blend::Overlay => [0, 1, 2].map(|channel| overlay(below[channel], layer[channel])),
     }
+}
+
+/// The most a black point is raised to. At 1 no value would be left
+/// between the black point and SDR white.
+pub(crate) const MOST_BLACK_POINT: f32 = 0.999;
+
+/// Soft light of `layer` over `below`, by the W3C compositing formula. A
+/// layer of 0.5 changes nothing. A value at or above SDR white is kept,
+/// as the formula keeps 1.
+pub(crate) fn soft_light(below: f32, layer: f32) -> f32 {
+    if below >= 1.0 {
+        return below;
+    }
+    let below = below.max(0.0);
+    let layer = layer.clamp(0.0, 1.0);
+    if layer <= 0.5 {
+        below - (1.0 - 2.0 * layer) * below * (1.0 - below)
+    } else {
+        let lifted = if below <= 0.25 {
+            ((16.0 * below - 12.0) * below + 4.0) * below
+        } else {
+            below.sqrt()
+        };
+        below + (2.0 * layer - 1.0) * (lifted - below)
+    }
+}
+
+/// Overlay of `layer` over `below`: multiply under mid gray and screen
+/// above it. A layer of 0.5 changes nothing. A value at or above SDR
+/// white is kept, as the formula keeps 1.
+pub(crate) fn overlay(below: f32, layer: f32) -> f32 {
+    if below >= 1.0 {
+        return below;
+    }
+    let below = below.max(0.0);
+    let layer = layer.clamp(0.0, 1.0);
+    if below <= 0.5 {
+        2.0 * below * layer
+    } else {
+        1.0 - 2.0 * (1.0 - below) * (1.0 - layer)
+    }
+}
+
+/// `value` with the black point raised to `black`: 0 at or beneath it, and
+/// the values up to SDR white spread over the whole range. A value above
+/// SDR white is kept.
+pub(crate) fn black_point(value: f32, black: f32) -> f32 {
+    if value >= 1.0 {
+        return value;
+    }
+    let black = black.clamp(0.0, MOST_BLACK_POINT);
+    ((value - black) / (1.0 - black)).max(0.0)
 }
 
 /// Screen over the range 0 to `peak`: `peak · (1 − (1 − a/peak)(1 − b/peak))`.
@@ -1379,6 +1628,7 @@ fn adjusted(color: [f32; 3], adjustment: Adjustment, space: WorkingSpace) -> [f3
             let excess = (green - red.max(blue)).max(0.0);
             [red, green - amount.clamp(0.0, 1.0) * excess, blue]
         }
+        Adjustment::BlackPoint(black) => color.map(|channel| black_point(channel, black)),
     }
 }
 
@@ -1461,7 +1711,57 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::screen;
+    use super::{black_point, overlay, screen, soft_light};
+
+    #[test]
+    fn a_mid_gray_layer_changes_nothing_under_soft_light_or_overlay() {
+        for below in [0.0, 0.1, 0.25, 0.4, 0.5, 0.8, 1.0, 2.5] {
+            assert!((soft_light(below, 0.5) - below).abs() < 1e-6, "{below}");
+            assert!((overlay(below, 0.5) - below).abs() < 1e-6, "{below}");
+        }
+    }
+
+    #[test]
+    fn soft_light_and_overlay_brighten_above_mid_gray_and_darken_beneath_it() {
+        for below in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            assert!(soft_light(below, 0.8) > below, "{below}");
+            assert!(soft_light(below, 0.2) < below, "{below}");
+            assert!(overlay(below, 0.8) > below, "{below}");
+            assert!(overlay(below, 0.2) < below, "{below}");
+        }
+    }
+
+    #[test]
+    fn soft_light_and_overlay_stay_in_range_and_rise_with_what_is_beneath() {
+        for layer in [0.0, 0.2, 0.5, 0.8, 1.0, 1.7] {
+            let mut last = (-1.0f32, -1.0f32);
+            for step in 0..=120 {
+                let below = step as f32 / 100.0;
+                let made = (soft_light(below, layer), overlay(below, layer));
+                assert!(made.0 >= last.0 - 1e-6 && made.1 >= last.1 - 1e-6);
+                assert!(made.0 >= 0.0 && made.1 >= 0.0);
+                if below <= 1.0 {
+                    assert!(made.0 <= 1.0 + 1e-6 && made.1 <= 1.0 + 1e-6);
+                } else {
+                    // What is above SDR white is kept.
+                    assert_eq!(made, (below, below));
+                }
+                last = made;
+            }
+        }
+    }
+
+    #[test]
+    fn a_raised_black_point_leaves_the_values_above_it_and_keeps_white() {
+        assert_eq!(black_point(0.1, 0.2), 0.0);
+        assert_eq!(black_point(0.2, 0.2), 0.0);
+        assert!((black_point(0.6, 0.2) - 0.5).abs() < 1e-6);
+        assert!((black_point(1.0, 0.2) - 1.0).abs() < 1e-6);
+        assert_eq!(black_point(1.8, 0.2), 1.8);
+        // At 0 nothing changes, and a value past the most is held to it.
+        assert_eq!(black_point(0.37, 0.0), 0.37);
+        assert!(black_point(0.5, 5.0).is_finite());
+    }
 
     #[test]
     fn a_stroke_at_part_strength_is_that_strength_along_its_whole_length() {

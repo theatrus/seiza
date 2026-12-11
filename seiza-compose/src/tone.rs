@@ -4,8 +4,8 @@
 //! Shadows move the tones of each pixel's neighborhood rather than of the
 //! pixel itself, so a bright star in a dark field keeps its contrast while
 //! the field is lifted. Texture and Clarity raise or lower the detail
-//! around a pixel at two scales, and Dehaze takes away a veil estimated
-//! from the darkest channel nearby. Contrast, then Vibrance and Saturation,
+//! around a pixel, each at a scale of its own, and Dehaze takes away a veil
+//! estimated from the darkest channel nearby. Contrast, then Vibrance and Saturation,
 //! follow. The luminance is changed with each pixel's color kept.
 //!
 //! A neighborhood is described by [`Neighborhood`]: means over a square
@@ -22,9 +22,11 @@ use crate::render::contrast_curve;
 use crate::space::WorkingSpace;
 use serde::{Deserialize, Serialize};
 
-/// The settings of a Tone and color step. Every control at 0 leaves the
-/// picture as it is; a control left out of its serialized form is 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The settings of a Tone and color step. The default leaves the picture as
+/// it is: every control is 0 but the two scales, which change nothing while
+/// Texture and Clarity are 0. A control left out of its serialized form has
+/// its default.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Tone {
     /// Stops, from -3 to 3.
@@ -35,10 +37,18 @@ pub struct Tone {
     pub shadows: f32,
     pub whites: f32,
     pub blacks: f32,
-    /// Fine detail, over [`DETAIL_RADIUS`].
+    /// Fine detail, over a window of [`Self::texture_scale`].
     pub texture: f32,
-    /// Local contrast in the midtones, over [`LOCAL_RADIUS`].
+    /// How large the detail is that Texture changes: the half-width of its
+    /// window, in picture pixels, from 1 to [`MAX_TEXTURE_SCALE`].
+    pub texture_scale: f32,
+    /// Local contrast in the midtones, over a window of
+    /// [`Self::clarity_scale`].
     pub clarity: f32,
+    /// How large the structure is that Clarity changes: the half-width of
+    /// its window, in picture pixels, from [`MIN_CLARITY_SCALE`] to
+    /// [`MAX_CLARITY_SCALE`].
+    pub clarity_scale: f32,
     /// Positive takes away a veil over the picture; negative adds one.
     pub dehaze: f32,
     pub vibrance: f32,
@@ -59,12 +69,35 @@ pub struct Tone {
     pub headroom: f32,
 }
 
+impl Default for Tone {
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+            texture: 0.0,
+            texture_scale: DETAIL_RADIUS as f32,
+            clarity: 0.0,
+            clarity_scale: LOCAL_RADIUS as f32,
+            dehaze: 0.0,
+            vibrance: 0.0,
+            saturation: 0.0,
+            noise: 0.0,
+            hdr: false,
+            headroom: 0.0,
+        }
+    }
+}
+
 /// The most stops of HDR headroom a picture may have: 16 times SDR white.
 pub const MAX_HEADROOM: f32 = 4.0;
 
 /// Each control: its field name, its label, and its range, in Camera Raw's
 /// order. [`Tone::held`] keeps a value within its range.
-pub const CONTROLS: [(&str, &str, f32, f32); 11] = [
+pub const CONTROLS: [(&str, &str, f32, f32); 13] = [
     ("exposure", "Exposure", -3.0, 3.0),
     ("contrast", "Contrast", -1.0, 1.0),
     ("highlights", "Highlights", -1.0, 1.0),
@@ -72,17 +105,33 @@ pub const CONTROLS: [(&str, &str, f32, f32); 11] = [
     ("whites", "Whites", -1.0, 1.0),
     ("blacks", "Blacks", -1.0, 1.0),
     ("texture", "Texture", -1.0, 1.0),
+    ("texture_scale", "Texture scale", 1.0, MAX_TEXTURE_SCALE),
     ("clarity", "Clarity", -1.0, 1.0),
+    (
+        "clarity_scale",
+        "Clarity scale",
+        MIN_CLARITY_SCALE,
+        MAX_CLARITY_SCALE,
+    ),
     ("dehaze", "Dehaze", -1.0, 1.0),
     ("vibrance", "Vibrance", -1.0, 1.0),
     ("saturation", "Saturation", -1.0, 1.0),
 ];
 
-/// The half-width, in pixels, of the window Highlights, Shadows, Clarity
-/// and Dehaze read: a square of `2 × LOCAL_RADIUS + 1` pixels.
+/// The half-width, in pixels, of the window Highlights, Shadows and Dehaze
+/// read: a square of `2 × LOCAL_RADIUS + 1` pixels. Clarity's window is as
+/// wide unless its scale is changed.
 pub const LOCAL_RADIUS: usize = 48;
-/// The half-width, in pixels, of the window Texture reads.
+/// The half-width, in pixels, of the window Texture reads unless its scale
+/// is changed.
 pub const DETAIL_RADIUS: usize = 3;
+/// The widest half-width of Texture's window, in pixels.
+pub const MAX_TEXTURE_SCALE: f32 = 12.0;
+/// The least half-width of Clarity's window, in pixels.
+pub const MIN_CLARITY_SCALE: f32 = 8.0;
+/// The greatest half-width of Clarity's window, in pixels: the widest
+/// window the GPU draws.
+pub const MAX_CLARITY_SCALE: f32 = 256.0;
 
 /// How far Highlights or Shadows at 1 moves the tone it changes most. Any
 /// larger and the two together could make the curve turn back.
@@ -116,12 +165,31 @@ const SHOULDER_START: f32 = 0.8;
 
 /// Means over the square windows around one pixel of a picture: over
 /// [`LOCAL_RADIUS`], of the luminance, its square, the darkest channel and
-/// the luminance times the darkest channel; over [`DETAIL_RADIUS`], of the
-/// luminance and its square.
+/// the luminance times the darkest channel; over Texture's window and over
+/// Clarity's, of the luminance and its square.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Neighborhood {
     pub local: [f32; 4],
     pub detail: [f32; 2],
+    pub clarity: [f32; 2],
+}
+
+/// The half-widths, in pixels, of the windows a Tone step reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Windows {
+    /// The window of Highlights, Shadows and Dehaze, [`LOCAL_RADIUS`].
+    pub local: usize,
+    /// Texture's.
+    pub detail: usize,
+    /// Clarity's.
+    pub clarity: usize,
+}
+
+impl Windows {
+    /// How far from a pixel the windows reach.
+    pub fn reach(&self) -> usize {
+        self.local.max(self.detail).max(self.clarity)
+    }
 }
 
 impl Neighborhood {
@@ -136,6 +204,7 @@ impl Neighborhood {
                 luminance * darkest,
             ],
             detail: [luminance, luminance * luminance],
+            clarity: [luminance, luminance * luminance],
         }
     }
 }
@@ -182,12 +251,13 @@ pub fn luminance_noise(rgb: &[f32], width: usize, height: usize, space: WorkingS
 }
 
 /// Each pixel's [`Neighborhood`] in a picture of `width` by `height`
-/// pixels, red, green and blue interleaved. A window near the picture's
-/// edge holds only the pixels inside it.
+/// pixels, red, green and blue interleaved, over `windows`. A window near
+/// the picture's edge holds only the pixels inside it.
 pub fn neighborhoods(
     rgb: &[f32],
     width: usize,
     height: usize,
+    windows: Windows,
     space: WorkingSpace,
 ) -> Vec<Neighborhood> {
     let samples: Vec<[f32; 2]> = rgb
@@ -202,19 +272,29 @@ pub fn neighborhoods(
     let luminance = plane(&|[l, _]| l);
     let squared = plane(&|[l, _]| l * l);
     let local = [
-        box_mean(&luminance, width, height, LOCAL_RADIUS),
-        box_mean(&squared, width, height, LOCAL_RADIUS),
-        box_mean(&plane(&|[_, d]| d), width, height, LOCAL_RADIUS),
-        box_mean(&plane(&|[l, d]| l * d), width, height, LOCAL_RADIUS),
+        box_mean(&luminance, width, height, windows.local),
+        box_mean(&squared, width, height, windows.local),
+        box_mean(&plane(&|[_, d]| d), width, height, windows.local),
+        box_mean(&plane(&|[l, d]| l * d), width, height, windows.local),
     ];
     let detail = [
-        box_mean(&luminance, width, height, DETAIL_RADIUS),
-        box_mean(&squared, width, height, DETAIL_RADIUS),
+        box_mean(&luminance, width, height, windows.detail),
+        box_mean(&squared, width, height, windows.detail),
     ];
+    // Clarity's window is usually the local one. One of its own may be far
+    // wider, so its means are worked out by running sums.
+    let clarity = (windows.clarity != windows.local).then(|| {
+        [&luminance, &squared]
+            .map(|plane| crate::multiscale::box_mean(plane, width, height, windows.clarity))
+    });
     (0..samples.len())
         .map(|at| Neighborhood {
             local: local.each_ref().map(|plane| plane[at]),
             detail: detail.each_ref().map(|plane| plane[at]),
+            clarity: match &clarity {
+                Some(own) => own.each_ref().map(|plane| plane[at]),
+                None => [local[0][at], local[1][at]],
+            },
         })
         .collect()
 }
@@ -269,6 +349,16 @@ impl Tone {
                 0.0
             }
         };
+        let scale = |value: f32, index: usize, default: usize| {
+            hold(
+                if value.is_finite() {
+                    value
+                } else {
+                    default as f32
+                },
+                index,
+            )
+        };
         Self {
             exposure: hold(self.exposure, 0),
             contrast: hold(self.contrast, 1),
@@ -277,10 +367,12 @@ impl Tone {
             whites: hold(self.whites, 4),
             blacks: hold(self.blacks, 5),
             texture: hold(self.texture, 6),
-            clarity: hold(self.clarity, 7),
-            dehaze: hold(self.dehaze, 8),
-            vibrance: hold(self.vibrance, 9),
-            saturation: hold(self.saturation, 10),
+            texture_scale: scale(self.texture_scale, 7, DETAIL_RADIUS),
+            clarity: hold(self.clarity, 8),
+            clarity_scale: scale(self.clarity_scale, 9, LOCAL_RADIUS),
+            dehaze: hold(self.dehaze, 10),
+            vibrance: hold(self.vibrance, 11),
+            saturation: hold(self.saturation, 12),
             noise: if self.noise.is_finite() {
                 self.noise.max(0.0)
             } else {
@@ -315,6 +407,16 @@ impl Tone {
         DETAIL_EDGE.max(reach * reach)
     }
 
+    /// How far Texture keeps off stars, from 0 to 1. Around a star the mean
+    /// of a wide window is bright, and Texture, which raises the detail
+    /// around that mean, would draw a dark square there. At
+    /// [`DETAIL_RADIUS`] the window is no wider than the star and Texture
+    /// draws as it always has; from twice that it keeps off fully.
+    pub(crate) fn texture_off_stars(&self) -> f32 {
+        let usual = DETAIL_RADIUS as f32;
+        ((self.held().texture_scale - usual) / usual).clamp(0.0, 1.0)
+    }
+
     /// Whether the step reads each pixel's neighborhood: whether a control
     /// that does is set.
     pub fn is_local(&self) -> bool {
@@ -328,6 +430,34 @@ impl Tone {
         ]
         .iter()
         .any(|value| *value != 0.0)
+    }
+
+    /// The windows the step reads. A window is at its usual width while
+    /// the control that reads it is 0, so a scale that changes nothing
+    /// costs nothing.
+    pub fn windows(&self) -> Windows {
+        let tone = self.held();
+        let width = |amount: f32, scale: f32, usual: usize| {
+            if amount == 0.0 {
+                usual
+            } else {
+                scale.round() as usize
+            }
+        };
+        Windows {
+            local: LOCAL_RADIUS,
+            detail: width(tone.texture, tone.texture_scale, DETAIL_RADIUS),
+            clarity: width(tone.clarity, tone.clarity_scale, LOCAL_RADIUS),
+        }
+    }
+
+    /// Whether a control that reads the local window is set: Highlights,
+    /// Shadows or Dehaze.
+    pub(crate) fn reads_local(&self) -> bool {
+        let tone = self.held();
+        [tone.highlights, tone.shadows, tone.dehaze]
+            .iter()
+            .any(|value| *value != 0.0)
     }
 
     /// The step applied to one pixel with a neighborhood of the pixel
@@ -366,12 +496,19 @@ impl Tone {
         let veil = (dark + guided * (luminance - mean))
             .min(dark)
             .clamp(0.0, 1.0);
+        // Clarity's base, over its own window.
+        let [wide_mean, wide_squared] = around.clarity;
+        let wide_variance = (wide_squared - wide_mean * wide_mean).max(0.0);
+        let mut wide =
+            wide_mean + wide_variance / (wide_variance + LOCAL_EDGE) * (luminance - wide_mean);
         let [fine_mean, fine_squared] = around.detail;
         let fine_variance = (fine_squared - fine_mean * fine_mean).max(0.0);
         let detailed = fine_variance / (fine_variance + tone.detail_edge());
         // Texture raises the detail around the fine window's mean, as far as
-        // the window holds more than noise.
-        let mut fine = fine_mean;
+        // the window holds more than noise. A wide window's is drawn toward
+        // the pixel where the window holds a star.
+        let star = fine_variance / (fine_variance + LOCAL_EDGE);
+        let mut fine = fine_mean + tone.texture_off_stars() * star * (luminance - fine_mean);
 
         let mut color = color;
         let mut own = space.luma(color);
@@ -392,6 +529,7 @@ impl Tone {
             color = color.map(|channel| map(channel).max(0.0));
             own = map(own);
             base = map(base);
+            wide = map(wide);
             fine = map(fine);
         }
 
@@ -410,10 +548,12 @@ impl Tone {
         let lifted = toned + SHIFT * tone.shadows * 6.75 * toned * (1.0 - toned) * (1.0 - toned);
         let moved = lifted + SHIFT * tone.highlights * 6.75 * lifted * lifted * (1.0 - lifted);
         let mut value = pixel + (moved - toned);
-        // Clarity scales the detail around the local base, most in the
-        // midtones; Texture the detail around the fine mean, where there is
-        // more of it than noise.
-        value += tone.clarity * CLARITY_GAIN * (pixel - local) * 4.0 * toned * (1.0 - toned);
+        // Clarity scales the detail around its base, most in the midtones;
+        // Texture the detail around the fine mean, where there is more of
+        // it than noise.
+        let wide = range(wide);
+        let midtone = wide.clamp(0.0, 1.0);
+        value += tone.clarity * CLARITY_GAIN * (pixel - wide) * 4.0 * midtone * (1.0 - midtone);
         value += tone.texture * TEXTURE_GAIN * detailed * (pixel - range(fine));
         let peak = tone.peak();
         let mapped = hdr_shoulder(
@@ -568,7 +708,7 @@ mod tests {
         let rgb: Vec<f32> = (0..width * height)
             .flat_map(|at| [value(at % width, at / width); 3])
             .collect();
-        let around = neighborhoods(&rgb, width, height, SRGB);
+        let around = neighborhoods(&rgb, width, height, Tone::default().windows(), SRGB);
         (rgb, around)
     }
 
@@ -881,6 +1021,113 @@ mod tests {
         );
     }
 
+    /// A Tone step over waves of `length` pixels, `swing` to each side of
+    /// their middle: how many times as high the step leaves them, along
+    /// the middle of a wide gray picture.
+    fn wave_gain(tone: &Tone, length: f32, swing: f32) -> f32 {
+        let (width, height) = (900, 5);
+        let wave = |x: usize| 0.4 + swing * (x as f32 * std::f32::consts::TAU / length).sin();
+        let rgb: Vec<f32> = (0..width * height)
+            .flat_map(|at| [wave(at % width); 3])
+            .collect();
+        let around = neighborhoods(&rgb, width, height, tone.windows(), SRGB);
+        let row: Vec<f32> = (300..600)
+            .map(|x| at(tone, &rgb, &around, 2 * width + x)[0])
+            .collect();
+        let (low, high) = row.iter().fold((f32::MAX, f32::MIN), |(low, high), value| {
+            (low.min(*value), high.max(*value))
+        });
+        (high - low) / (2.0 * swing)
+    }
+
+    #[test]
+    fn a_scale_chooses_how_large_the_detail_is() {
+        let clarity = |clarity_scale: f32| Tone {
+            clarity: 1.0,
+            clarity_scale,
+            ..Tone::default()
+        };
+        // Waves of 30 pixels are detail to every window but the smallest;
+        // waves of 300 are detail to the wide one alone.
+        assert!(wave_gain(&clarity(48.0), 30.0, 0.02) > 1.7);
+        assert!(wave_gain(&clarity(200.0), 30.0, 0.02) > 1.7);
+        assert!(wave_gain(&clarity(8.0), 30.0, 0.02) < 1.6);
+        assert!(
+            wave_gain(&clarity(200.0), 300.0, 0.02) > wave_gain(&clarity(48.0), 300.0, 0.02) + 0.5
+        );
+        let texture = |texture_scale: f32| Tone {
+            texture: 1.0,
+            texture_scale,
+            ..Tone::default()
+        };
+        assert!(wave_gain(&texture(8.0), 24.0, 0.06) > wave_gain(&texture(3.0), 24.0, 0.06) + 0.1);
+    }
+
+    /// Texture over a wide window draws no dark square around a star.
+    #[test]
+    fn a_wide_texture_keeps_off_stars() {
+        let (width, height) = (81, 81);
+        let (rgb, _) = gray(width, height, |x, y| {
+            let from = (x as f32 - 40.0).powi(2) + (y as f32 - 40.0).powi(2);
+            0.15 + 0.7 * (-from / 18.0).exp()
+        });
+        let darkest = |tone: &Tone| {
+            let around = neighborhoods(&rgb, width, height, tone.windows(), SRGB);
+            (0..width * height)
+                .map(|index| at(tone, &rgb, &around, index)[0])
+                .fold(f32::MAX, f32::min)
+        };
+        for texture_scale in [6.0, 9.0, 12.0] {
+            let tone = Tone {
+                texture: 1.0,
+                texture_scale,
+                ..Tone::default()
+            };
+            let darkest = darkest(&tone);
+            assert!(darkest > 0.135, "{texture_scale}: {darkest}");
+        }
+        assert_eq!(Tone::default().texture_off_stars(), 0.0);
+    }
+
+    /// A step that does not set the scales, as one saved before they were
+    /// made, reads the windows it always read. A scale whose control is 0
+    /// widens nothing.
+    #[test]
+    fn a_step_without_scales_reads_the_usual_windows() {
+        let usual = Windows {
+            local: LOCAL_RADIUS,
+            detail: DETAIL_RADIUS,
+            clarity: LOCAL_RADIUS,
+        };
+        let earlier: Tone =
+            serde_json::from_value(json!({ "clarity": 0.5, "texture": 0.5 })).unwrap();
+        assert_eq!(earlier.windows(), usual);
+        let unused: Tone = serde_json::from_value(
+            json!({ "dehaze": 0.5, "clarity_scale": 200.0, "texture_scale": 9.0 }),
+        )
+        .unwrap();
+        assert_eq!(unused.windows(), usual);
+        let set: Tone = serde_json::from_value(
+            json!({ "clarity": 0.5, "clarity_scale": 900.0, "texture": 0.5, "texture_scale": 0.0 }),
+        )
+        .unwrap();
+        assert_eq!(
+            set.windows(),
+            Windows {
+                local: LOCAL_RADIUS,
+                detail: 1,
+                clarity: 256
+            }
+        );
+        assert_eq!(set.windows().reach(), 256);
+        let not_a_number = Tone {
+            clarity_scale: f32::NAN,
+            texture_scale: f32::NAN,
+            ..Tone::default()
+        };
+        assert_eq!(not_a_number.held(), Tone::default());
+    }
+
     #[test]
     fn dehaze_takes_away_a_gray_veil_and_keeps_a_colored_glow() {
         // A gray veil of 0.2 with a red glow on its right half.
@@ -894,7 +1141,7 @@ mod tests {
                 }
             })
             .collect();
-        let around = neighborhoods(&rgb, width, height, SRGB);
+        let around = neighborhoods(&rgb, width, height, Tone::default().windows(), SRGB);
         let dehaze = Tone {
             dehaze: 1.0,
             ..Tone::default()

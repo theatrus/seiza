@@ -235,9 +235,19 @@ impl HdrTail {
 
     /// `curve` with this tail: the curve below the knee, the tail above it.
     pub fn map(&self, curve: ResolvedCurve, value: f32) -> f32 {
+        self.map_with(value, |value| curve.map(value))
+    }
+
+    /// [`Self::map`] for a curve made ready to map many samples.
+    pub fn map_prepared(&self, curve: &crate::PreparedCurve, value: f32) -> f32 {
+        self.map_with(value, |value| curve.map(value))
+    }
+
+    #[inline(always)]
+    fn map_with(&self, value: f32, curve: impl Fn(f32) -> f32) -> f32 {
         let above = f64::from(value) - self.black;
         if above.is_nan() || above <= self.knee_input {
-            return curve.map(value);
+            return curve(value);
         }
         let u = (above / self.knee_input).ln();
         let log_light = self.knee_light
@@ -249,7 +259,7 @@ impl HdrTail {
 
 /// The point between `low` and `high` where `reached` turns true, for a
 /// `reached` that is false at `low` and stays true once true.
-fn bisect(mut low: f64, mut high: f64, reached: impl Fn(f64) -> bool) -> f64 {
+pub(crate) fn bisect(mut low: f64, mut high: f64, reached: impl Fn(f64) -> bool) -> f64 {
     if reached(low) {
         return low;
     }

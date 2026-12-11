@@ -38,3 +38,9 @@ seiza-stretch.workspace = true
 naga = { version = "31", features = ["wgsl-in"] }
 serde_json.workspace = true
 tempfile = "3"
+
+# The GPU tests on Windows compile their shaders with the linked DXC, as
+# PSF Studio does. Direct3D's older compiler, FXC, takes minutes to compile
+# the layers shader and has compiled it wrongly.
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+wgpu = { workspace = true, features = ["static-dxc"] }

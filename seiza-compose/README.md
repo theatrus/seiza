@@ -16,10 +16,13 @@ input through its `Transfer` (Seiza stretch curves, a sample domain,
 normalization) in a color, solid colors, groups, adjustments, and LRGB's
 luminance layers, limited by painted and computed masks, with heals and
 finishing steps (Seiza stretch plans, Tone and color, curves, saturation, a
-tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR).
+tone curve, a color mixer, a color grading, Multiscale HDR, HDR to SDR, a
+white balance, an unsharp mask, a glow, color noise reduction, local
+histogram equalization, a roll-off).
 Tone and color is Camera Raw's Basic panel: Highlights, Shadows, Texture,
 Clarity and Dehaze read each pixel's neighborhood, through an
-edge-preserving base, so stars get no halos.
+edge-preserving base, so stars get no halos. Texture scale and Clarity
+scale set how large the detail is that the two change.
 `grade::ColorMixer` changes the hue, saturation and luminance of each of
 eight ranges of hue, and `grade::ColorGrading` tints the shadows, midtones
 and highlights, as Lightroom's color panels do. Both work in OKLCh, so a
@@ -33,7 +36,8 @@ picture keeps its highlights.
 the detail over it: Multiscale HDR compresses a bright core beneath white,
 as HDRMultiscaleTransform does, or lifts it into the HDR headroom, and HDR
 to SDR brings an HDR picture under SDR white. Its base is edge-aware over
-two window sizes, so stars get no halos.
+two window sizes, so stars get no halos. On dark structure, Multiscale HDR
+darkens what is darker than its surroundings.
 `render::render` renders one in tiles from a `Source` into a `Sink`, in
 32-bit floats, in the caller's Rayon pool; `render::render_image` keeps the
 result in memory. Each tile reads a margin for mask smoothing, heals and
@@ -42,6 +46,16 @@ the same pixels. `heal::fit_match` matches a heal's copy to the place it
 heals along the whole stroke, and `heal::find_source` chooses where a heal
 copies from. Every
 `combine_*` call below builds a picture and renders it here.
+
+A sample that is not a number is a place its input has no sample.
+`picture::Cover` chooses what a picture draws there. `EveryInput`, the
+default, draws a pixel only where every input the picture reads has a
+sample. `EachLayer` draws each layer where its own input has one, so light
+added from a smaller frame leaves the rest of the picture whole. Its
+`together` lists hold the inputs that make one color: none of them is drawn
+where any of them has no sample, so a color is never drawn from only some of
+its channels. Such a picture has no uncovered pixels: where no layer is
+drawn it is black.
 
 With the default `gpu` feature, `gpu::GpuCompositor` draws the same picture
 with wgpu for a canvas, and `gpu::render_gpu` renders one on the GPU from a

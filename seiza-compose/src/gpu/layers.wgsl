@@ -131,7 +131,7 @@ fn star_core_curve(value: f32, knee: f32, end_slope: f32) -> f32 {
 
 // A guide input's value at `uv`, from its layer of the input tiles.
 fn layered_guide(uv: vec2f, layer: f32, scale: f32) -> f32 {
-    return textureSampleLevel(tile, linear_sampler, uv, i32(layer), 0.0).r * scale;
+    return max(textureSampleLevel(tile, linear_sampler, uv, i32(layer), 0.0).r, 0.0) * scale;
 }
 
 // Layer `index`'s layered stretch of `value` at picture position `doc` and
@@ -158,7 +158,7 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     // A star's core stands above the fine blur of the luminance itself.
     let own = luminance;
     // In the sky a channel reads the mean of red, green and blue, so noise
-    // there stays neutral, as `ResolvedLayered::channel_guide` gives it.
+    // there stays neutral, as `seiza_stretch::sky_guide` gives it.
     if step.average.x >= 0.0 {
         let average = layered_guide(uv, step.average.x, step.average.y);
         if average == average && luminance == luminance {
@@ -182,10 +182,14 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
             read = step.curve.w + (luminance - step.curve.w) * gain;
         }
     }
-    // Core compression alone (floor.z) leaves the stretch to the row after
-    // it; a layered stretch goes on with its own curve.
+    // Core compression alone (floor.z of 1) leaves the stretch to the row
+    // after it. A plain curve of the luminance (2) is read from its row,
+    // which covers the luminance up to guides.y. A layered stretch goes on
+    // with its own curve.
     var out = read;
-    if step.floor.z < 0.5 {
+    if step.floor.z > 1.5 {
+        out = table_value(luminance / step.guides.y, step.floor.w);
+    } else if step.floor.z < 0.5 {
     out = layered_curve(read, step);
     // Contrast recovery: the detail around the large-scale layer keeps more
     // of the background's slope.
@@ -210,6 +214,7 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
     if step.floor.x > 0.0 && step.turn.w > step.floor.x {
         out = max(out - step.floor.x, 0.0) * step.turn.w / (step.turn.w - step.floor.x);
     }
+    }
     // A channel that follows a luminance: its own value less the black,
     // scaled as the luminance was.
     if step.guides.x >= 0.0 {
@@ -221,7 +226,6 @@ fn layered_at(value: f32, at: i32, doc: vec2f, uv: vec2f) -> f32 {
             let own = max((value - black) / (1.0 - black), 0.0);
             out = max(1.0 + (own - base) / max(base, floor), 0.0) * out;
         }
-    }
     }
     let peak = step.turn.w;
     out = clamp(out, 0.0, peak);
@@ -268,10 +272,56 @@ fn blend(mode: f32, below: vec3f, layer: vec3f) -> vec3f {
         return max(below, layer);
     } else if mode < 5.5 {
         return min(below, layer);
+    } else if mode < 6.5 {
+        // Luminance: the layer's brightness with the color beneath it.
+        let weights = globals.luma.xyz;
+        return max(below + dot(layer, weights) - dot(below, weights), vec3f(0.0));
+    } else if mode < 7.5 {
+        return soft_light(below, layer);
     }
-    // Luminance: the layer's brightness with the color beneath it.
-    let weights = globals.luma.xyz;
-    return max(below + dot(layer, weights) - dot(below, weights), vec3f(0.0));
+    return overlay(below, layer);
+}
+
+// Soft light by the W3C compositing formula, as the CPU's `soft_light`: a
+// layer of 0.5 changes nothing, and a value at or above SDR white is kept.
+//
+// This and the two functions after it work on the three channels at once
+// and choose with `select`, with no branch and no early return. Direct3D's
+// FXC compiler copies a function into every place that calls it; with a
+// branching copy for each channel of each call, it compiled a shader that
+// drew every picture wrongly.
+fn soft_light(below_in: vec3f, layer_in: vec3f) -> vec3f {
+    let below = max(below_in, vec3f(0.0));
+    let layer = clamp(layer_in, vec3f(0.0), vec3f(1.0));
+    let darker = below - (1.0 - 2.0 * layer) * below * (1.0 - below);
+    let lifted = select(
+        sqrt(below),
+        ((16.0 * below - 12.0) * below + 4.0) * below,
+        below <= vec3f(0.25),
+    );
+    let lighter = below + (2.0 * layer - 1.0) * (lifted - below);
+    let shaped = select(lighter, darker, layer <= vec3f(0.5));
+    return select(shaped, below_in, below_in >= vec3f(1.0));
+}
+
+// Overlay, as the CPU's `overlay`: multiply under mid gray and screen above
+// it. A value at or above SDR white is kept.
+fn overlay(below_in: vec3f, layer_in: vec3f) -> vec3f {
+    let below = max(below_in, vec3f(0.0));
+    let layer = clamp(layer_in, vec3f(0.0), vec3f(1.0));
+    let shaped = select(
+        1.0 - 2.0 * (1.0 - below) * (1.0 - layer),
+        2.0 * below * layer,
+        below <= vec3f(0.5),
+    );
+    return select(shaped, below_in, below_in >= vec3f(1.0));
+}
+
+// A color with the black point raised to `black`, as the CPU's
+// `black_point`. A value at or above SDR white is kept.
+fn black_point(color: vec3f, black: f32) -> vec3f {
+    let raised = max((color - black) / (1.0 - black), vec3f(0.0));
+    return select(raised, color, color >= vec3f(1.0));
 }
 
 // What an adjustment layer makes of the color beneath it.
@@ -289,19 +339,44 @@ fn adjusted(color: vec3f, adjust: vec4f) -> vec3f {
         let luminance = dot(color, globals.luma.xyz);
         return max(mix(vec3f(luminance), color, adjust.y), vec3f(0.0));
     }
-    // Green reduction: green toward the brighter of red and blue.
-    let excess = max(color.g - max(color.r, color.b), 0.0);
-    return vec3f(color.r, color.g - adjust.y * excess, color.b);
+    if adjust.x < 4.5 {
+        // Green reduction: green toward the brighter of red and blue.
+        let excess = max(color.g - max(color.r, color.b), 0.0);
+        return vec3f(color.r, color.g - adjust.y * excess, color.b);
+    }
+    return black_point(color, adjust.y);
 }
 
-// A band's sample in a tile, blended with its second band.
+// A band's sample in a tile, blended with its second band. A texel below 0
+// is a band with no sample, and reads as 0.
 fn band_sample(uv: vec2f, band: f32, second: f32, amount: f32) -> f32 {
-    var sample = textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r;
+    var sample = max(textureSampleLevel(tile, linear_sampler, uv, i32(band), 0.0).r, 0.0);
     if second >= 0.0 {
-        let other = textureSampleLevel(tile, linear_sampler, uv, i32(second), 0.0).r;
+        let other = max(textureSampleLevel(tile, linear_sampler, uv, i32(second), 0.0).r, 0.0);
         sample = mix(sample, other, amount);
     }
     return sample;
+}
+
+// Whether `band` has a sample at a place in a tile, as 1 or 0: a texel below
+// 0 is a place with no sample. A band of -1 is no band, and counts as
+// having one.
+//
+// This chooses with `select`, with no branch and no early return, and
+// `layer_cover` reads a layer's eight bands behind one test. Direct3D's FXC
+// compiler copies a function into every place that calls it; with a
+// branching copy for each band, it compiled a shader that drew every
+// picture wrongly.
+fn band_has(uv: vec2f, band: f32) -> f32 {
+    let texel = textureSampleLevel(tile, linear_sampler, uv, i32(max(band, 0.0)), 0.0).r;
+    return select(select(1.0, 0.0, texel < 0.0), 1.0, band < 0.0);
+}
+
+// Whether every one of four bands has a sample at a place in a tile, as 1
+// or 0.
+fn bands_have(uv: vec2f, bands: vec4f) -> f32 {
+    return band_has(uv, bands.x) * band_has(uv, bands.y)
+        * band_has(uv, bands.z) * band_has(uv, bands.w);
 }
 
 // `list` with `value` at `place`, for a place from 0 to 3; any other place
@@ -397,7 +472,7 @@ fn smoothed_high(scale: f32) -> vec2f {
 fn computed_mask(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let mask = globals.computed[index];
     var value = 0.0;
-    if mask.touch.z > 0.0 {
+    if mask.touch.z > 0.0 || mask.shape.w != 0.0 {
         let scale = mask.touch.w;
         if scale > 1.5 {
             // Smoothed at a part of the drawn size: read between the
@@ -447,7 +522,8 @@ fn every_mask(values: array<f32, 8>) -> EveryMask {
     return out;
 }
 
-// The computed masks that are smoothed, one per target, before the blurs.
+// The computed masks that are grown or smoothed, one per target, before
+// those passes.
 @fragment
 fn computed_fragment(in: TileVertex) -> EveryMask {
     // Each mask goes to its place with no write at a computed place: see
@@ -455,7 +531,7 @@ fn computed_fragment(in: TileVertex) -> EveryMask {
     var low = vec4f(0.0);
     var high = vec4f(0.0);
     for (var index = 0; index < 8; index++) {
-        if globals.computed[index].touch.z > 0.0 {
+        if globals.computed[index].touch.z > 0.0 || globals.computed[index].shape.w != 0.0 {
             let value = computed_shape(index, in.uv, in.doc);
             low = placed(low, index, value);
             high = placed(high, index - 4, value);
@@ -482,11 +558,13 @@ fn blurred(position: vec2f, direction: vec2f) -> EveryMask {
         let scale = max(globals.computed[index].touch.w, 1.0);
         // In the masks' own pixels.
         let sigma = globals.computed[index].touch.z / scale;
-        if sigma <= 0.0 {
-            continue;
-        }
         let low = smoothed_low(scale);
         let high = smoothed_high(scale);
+        if sigma <= 0.0 {
+            // A mask that is grown and not smoothed passes through.
+            values[index] = textureSampleLevel(tile, linear_sampler, clamp(position, low, high) / size, index, 0.0).r;
+            continue;
+        }
         let spacing = sigma * 3.0 / 16.0;
         var sum = 0.0;
         var weights = 0.0;
@@ -500,6 +578,87 @@ fn blurred(position: vec2f, direction: vec2f) -> EveryMask {
         values[index] = sum / weights;
     }
     return every_mask(values);
+}
+
+// One pass of growing or shrinking each mask that asks for it, as
+// `grow::grown` in Rust: along the line of `step`, a mask that grows takes
+// the greatest value within its reach and one that shrinks the least. The
+// reach is in the masks' own pixels. A pass reads whole steps and, at each
+// end, a value between two steps; past sixteen steps to a side the steps
+// are spaced further apart. A sample past the pixels the draw filled reads
+// the pixel at their edge. A mask that is not grown passes through.
+fn grown(position: vec2f, step: vec2f) -> EveryMask {
+    let size = vec2f(textureDimensions(tile).xy);
+    var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (var index = 0; index < 8; index++) {
+        let scale = max(globals.computed[index].touch.w, 1.0);
+        let radius = globals.computed[index].shape.w / scale;
+        let low = smoothed_low(scale);
+        let high = smoothed_high(scale);
+        var value = textureSampleLevel(tile, linear_sampler, clamp(position, low, high) / size, index, 0.0).r;
+        if radius != 0.0 {
+            // 1 for a mask that grows, -1 for one that shrinks: the least
+            // of two values is the greatest of them with their signs
+            // turned.
+            let way = sign(radius);
+            // `grow::PASS_SHARE`; a diagonal step is the square root of 2
+            // pixels long.
+            var reach = abs(radius) * 0.9604 / (1.0 + sqrt(2.0));
+            if step.x != 0.0 && step.y != 0.0 {
+                reach /= sqrt(2.0);
+            }
+            let spacing = max(1.0, reach / 16.0);
+            let steps = reach / spacing;
+            let whole = floor(steps);
+            let part = steps - whole;
+            value *= way;
+            for (var tap = 1; tap <= 16; tap++) {
+                if f32(tap) <= whole {
+                    let offset = step * f32(tap) * spacing;
+                    let ahead = clamp(position + offset, low, high) / size;
+                    let behind = clamp(position - offset, low, high) / size;
+                    value = max(value, way * textureSampleLevel(tile, linear_sampler, ahead, index, 0.0).r);
+                    value = max(value, way * textureSampleLevel(tile, linear_sampler, behind, index, 0.0).r);
+                }
+            }
+            if part > 0.0 {
+                for (var side = -1; side <= 1; side += 2) {
+                    let near = clamp(position + step * f32(side) * whole * spacing, low, high) / size;
+                    let far = clamp(position + step * f32(side) * (whole + 1.0) * spacing, low, high) / size;
+                    let between = mix(
+                        textureSampleLevel(tile, linear_sampler, near, index, 0.0).r,
+                        textureSampleLevel(tile, linear_sampler, far, index, 0.0).r,
+                        part,
+                    );
+                    value = max(value, way * between);
+                }
+            }
+            value *= way;
+        }
+        values[index] = value;
+    }
+    return every_mask(values);
+}
+
+// The four passes, in the order of `grow::PASSES`.
+@fragment
+fn grow_across_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, 0.0));
+}
+
+@fragment
+fn grow_down_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(0.0, 1.0));
+}
+
+@fragment
+fn grow_falling_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, 1.0));
+}
+
+@fragment
+fn grow_rising_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, -1.0));
 }
 
 @fragment
@@ -641,10 +800,16 @@ fn healed_value(index: i32, pixel: vec2i, doc: vec2f, uv: vec2f) -> f32 {
 }
 
 // How much of layer `index` applies at a pixel: its opacity, within its
-// mask, the mask of the layer it is clipped to, and its computed mask.
+// mask, the mask of the layer it is clipped to, and its computed mask. None
+// of it where a band the layer needs has no sample.
 fn layer_cover(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let layer = globals.layers[index];
     var cover = layer.color.a;
+    // The bands a layer needs fill these places from the first, so a layer
+    // whose first place is -1 needs none.
+    if layer.needs.x >= 0.0 {
+        cover *= bands_have(uv, layer.needs) * bands_have(uv, layer.needs_more);
+    }
     if layer.adjust.z >= 0.0 {
         cover *= textureLoad(layer_masks, pixel, i32(layer.adjust.z), 0).r;
     }
@@ -717,7 +882,7 @@ fn tile_fragment(in: TileVertex) -> @location(0) vec4f {
             // Pixel math that reads inputs takes them from the computed
             // slot that holds its reads.
             var reads = array<f32, 8>();
-            if step.kind.x > 12.5 && step.heal.x >= 0.0 {
+            if step.kind.x > 12.5 && step.kind.x < 13.5 && step.heal.x >= 0.0 {
                 let read = computed_reads(i32(step.heal.x), in.uv, in.doc);
                 reads = array<f32, 8>(
                     read.low.x, read.low.y, read.low.z, read.low.w,

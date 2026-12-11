@@ -1774,6 +1774,9 @@ seiza stretch stack.fits --output preview.png auto-mtf \
 seiza stretch stack.fits --output preview.png median-anchor \
   --target-median 0.25 --black-point-sigma 2.7 --hdr-amount 0.3
 
+seiza stretch stack.fits --output preview.png masked \
+  --target-background 0.125 --iterations 100
+
 seiza stretch color.fits --output preview.png layered \
   --target-background 0.15 --contrast-recovery 0.6 \
   --dynamic-range-compression 0.5 --saturation-amount 0.4
@@ -1794,7 +1797,16 @@ seiza stretch stack.fits --output preview.png ghs \
 with the black point `--black-point-sigma` robust sigmas below the median
 (`--no-black-clip` uses the image minimum), then optional `--curves-boost`,
 `--hdr-amount`/`--hdr-knee` highlight compression, and `--normalize`.
-`layered` stretches luminance with the same curve, the background on
+`masked` brightens in `--iterations` small midtones passes (1 to 1,000,
+default 100), each held back by the sample's own brightness: the
+background reaches `--target-background` (default 0.125) while bright structure and star cores stay under white. It runs more
+passes than asked when the background is so dark that the curve would
+otherwise fall where it should rise. The black
+point clips `--clipping-fraction` of the samples (default 0.0005), counted
+past those at or below zero,
+and the background is the median of the samples between `--background-low`
+and `--background-high` (defaults 0 and 0.05) once the black point is taken
+off. `layered` stretches luminance with the same curve, the background on
 `--target-background` (default 0.15) and the black point set by
 `--aggressiveness` (0 to 1, default 0.5). `--scale-separation` (8 to 1024
 pixels, default 256) splits large structure from detail;

@@ -121,6 +121,36 @@ def test_median_anchor_places_the_median_on_the_target() -> None:
         seiza.stretch(image, model="median-anchor", curves_boost=2.0)
 
 
+def test_masked_lifts_the_background_and_holds_bright_samples_back() -> None:
+    rng = np.random.default_rng(17)
+    image = (0.01 + 0.0005 * rng.standard_normal((96, 128))).astype(np.float32)
+    image[::11, ::13] = 0.3
+    stretched = seiza.stretch(image, model="masked")
+    assert stretched.dtype == np.float32
+    assert float(np.median(stretched)) == pytest.approx(0.125, abs=0.01)
+    # One midtones curve to the same background takes the bright samples
+    # nearly to white; the masked stretch holds them further back.
+    plain = seiza.stretch(image, model="auto-mtf", target_median=0.125)
+    assert float(plain.max()) > 0.95
+    assert 0.5 < float(stretched.max()) < float(plain.max()) - 0.05
+    brighter = seiza.stretch(
+        image, model="masked", target_background=0.25, iterations=300
+    )
+    assert float(np.median(brighter)) == pytest.approx(0.25, abs=0.02)
+
+    curve = seiza.resolve_stretch(image, model="masked").to_dict()["curves"][0]
+    assert curve["type"] == "masked"
+    assert curve["target"] == 0.125 and curve["iterations"] == 100
+    assert 0.0 < curve["black"] < 0.01
+    assert 0.0 < curve["background"] < 0.05
+    unclipped = seiza.resolve_stretch(image, model="masked", clipping_fraction=0.0)
+    assert unclipped.to_dict()["curves"][0]["black"] == 0.0
+    with pytest.raises(seiza.EngineError, match="iterations"):
+        seiza.stretch(image, model="masked", iterations=0)
+    with pytest.raises(seiza.EngineError, match="background limits"):
+        seiza.stretch(image, model="masked", background_low=0.2, background_high=0.1)
+
+
 def test_layered_places_the_background_and_keeps_rgb_in_range() -> None:
     rng = np.random.default_rng(11)
     mono = (0.05 + 0.005 * rng.standard_normal((96, 128))).astype(np.float32)
@@ -128,6 +158,9 @@ def test_layered_places_the_background_and_keeps_rgb_in_range() -> None:
     stretched = seiza.stretch(mono, model="layered", target_background=0.2)
     assert stretched.shape == mono.shape
     assert float(np.median(stretched)) == pytest.approx(0.2, abs=0.02)
+    # Left out, the target is the layered stretch's own: 0.15.
+    default = seiza.stretch(mono, model="layered")
+    assert float(np.median(default)) == pytest.approx(0.15, abs=0.02)
     # With no contrast recovery or compression it is the plain curve.
     anchor = seiza.stretch(
         mono, model="median-anchor", target_median=0.2, black_point_sigma=3.75
@@ -164,6 +197,7 @@ def test_a_stretch_resolved_on_a_reference_applies_to_other_images() -> None:
         {"model": "auto-mtf"},
         {"model": "percentile-asinh", "color_strategy": "unlinked"},
         {"model": "median-anchor", "curves_boost": 0.4, "hdr_amount": 0.5},
+        {"model": "masked", "iterations": 60, "color_strategy": "unlinked"},
         {"model": "layered", "contrast_recovery": 0.5, "scale_separation": 16},
         {"model": "ht", "shadows": 0.02, "midtone": 0.1, "highlights": 0.9},
         {"model": "ghs", "stretch_factor": 3.0},

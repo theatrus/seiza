@@ -18980,6 +18980,7 @@ mod tests {
         };
         for model in [
             r#"{"type":"auto-mtf","target_median":0.2,"shadows_clip":-2.8}"#,
+            r#"{"type":"masked","target_background":0.2,"iterations":40}"#,
             r#"{"type":"layered","contrast_recovery":0.5,"scale_separation":16}"#,
         ] {
             let stretch = format!(

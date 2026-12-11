@@ -25,6 +25,11 @@ struct Layer {
     more: vec4f,
     // The range mask by brightness: x low, y high, z feather, -1 for none.
     range: vec4f,
+    // The bands that must all have a sample for the layer to be drawn, -1
+    // for none: a texel below 0 is a band with no sample.
+    needs: vec4f,
+    // Four more.
+    needs_more: vec4f,
 }
 
 // A layered stretch, as `seiza_stretch::ResolvedLayered` with its maps and
@@ -59,7 +64,9 @@ struct LayeredStep {
     // x: the sky floor, the stretched level that becomes black. y: the
     // stretch-table row of what follows the layered stretch, over 0 to its
     // peak, or -1 for nothing. z: 1 for core compression alone, before any
-    // stretch: the sample compressed, and the stretch left to row y.
+    // stretch: the sample compressed, and the stretch left to row y; 2 for
+    // a plain curve of the luminance, read from the stretch-table row w
+    // over 0 to guides.y.
     floor: vec4f,
     // The mean of red, green and blue a channel reads in the sky: x its
     // layer of the input tiles (-1 for none), y the value a texel of 1
@@ -73,7 +80,8 @@ struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
     // 10 a white balance, 11 an unsharp mask, 12 a roll-off, 13 pixel
-    // math.
+    // math, 14 a glow, 15 a color noise reduction, 16 a local histogram
+    // equalization.
     // y: amount; for tone and color, exposure; for a tone curve or a white
     // balance, 1 when it changes nothing; for a roll-off, where it starts. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
@@ -85,9 +93,12 @@ struct FinishStep {
     // contrast, highlights, shadows, whites. For a tone curve, z: its row
     // of the stretch table, w: 1 when it maps luminance. For a multiscale
     // step: where it starts, its detail gain, the share of its change that
-    // is a lift into the headroom, and 1 for HDR to SDR. For an unsharp
+    // is a lift into the headroom, and 1 for HDR to SDR or 2 for dark
+    // structure. For an unsharp
     // mask, x: its threshold, y: the variance its masking gives half the
-    // step.
+    // step. For a glow, x: its black point. For a color noise reduction,
+    // x: the brightness it protects above. For a local histogram
+    // equalization, x: its contrast limit.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
     // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
@@ -97,8 +108,9 @@ struct FinishStep {
     // For a roll-off, x: the peak it approaches.
     shift: vec4f,
     // For tone and color, x: vibrance, y: saturation. z: for tone and color
-    // and for a multiscale step or an unsharp mask, the step's layer in
-    // the local passes' textures counted from 1, or 0 when it reads none,
+    // and for a multiscale step, an unsharp mask or a glow, the step's
+    // layer in the local passes' textures counted from 1, or 0 when it
+    // reads none,
     // w: the variance of
     // fine detail Texture treats as half noise.
     local: vec4f,
@@ -106,6 +118,9 @@ struct FinishStep {
     // of SDR white: 1 for SDR. y, z, w: the range mask by the luminance of
     // the picture beneath the step: low, high and feather, -1 for none.
     range: vec4f,
+    // For tone and color, x: the layer in the local passes' textures of
+    // Clarity's window, counted from 1: `local.z` when it is the same; y:
+    // how far Texture keeps off stars.
     // For a heal, what it adds beside `shift`, which varies over its
     // stroke. xy: where the surface's axis starts, in picture pixels.
     // zw: the axis's direction.
@@ -174,6 +189,8 @@ struct ComputedMask {
     reads: array<vec4f, 8>,
     // x: 1 to raise the product to the power of 1 minus itself. y: 1 for
     // 1 minus the result. z: the power the shaped product is raised to.
+    // w: how far the mask is grown before it is smoothed, in surface
+    // pixels; below 0 it is shrunk by that much, and 0 is neither.
     shape: vec4f,
     // x: the mask layer of strokes that set the mask to 1, or -1. y: the
     // mask layer of strokes that set it to 0, or -1. z: how far the mask is
@@ -207,8 +224,9 @@ struct Globals {
     computed: array<ComputedMask, 8>,
     // x: the Finish step whose neighborhoods the local passes are
     // measuring, or -1. y: the half-width of the local window, z: of the detail window,
-    // both in surface pixels. w: for an unsharp mask, the standard
-    // deviation of its Gaussian in surface pixels, whose half-width is y.
+    // both in surface pixels. w: for an unsharp mask or a glow, the
+    // standard deviation of its Gaussian, whose half-width is y, in the
+    // pixels the Gaussian is worked out in.
     local: vec4f,
     // How many surface pixels one pixel of a window's means covers, each
     // way, while the local passes measure them: x for the first window, y
@@ -376,9 +394,17 @@ fn colorfulness(color: vec3f, vibrance: f32, saturation: f32) -> vec3f {
 }
 
 // Tone and color with the means over a pixel's windows, as
-// `Tone::apply_around` applies it. `measured` is the luminance the means
-// were measured with at this pixel.
-fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishStep) -> vec3f {
+// `Tone::apply_around` applies it: `local` over the local window,
+// `around_clarity` over Clarity's and `detail` over Texture's. `measured` is the luminance
+// the means were measured with at this pixel.
+fn tone(
+    start: vec3f,
+    measured: f32,
+    local: vec4f,
+    around_clarity: vec2f,
+    detail: vec2f,
+    step: FinishStep,
+) -> vec3f {
     let exposure = step.kind.y;
     let contrast = step.heal.x;
     let highlights = step.heal.y;
@@ -394,9 +420,13 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
     var base = mean + edge * (measured - mean);
     let guided = (local.w - mean * local.z) / (variance + LOCAL_EDGE);
     let veil = clamp(min(local.z + guided * (measured - mean), local.z), 0.0, 1.0);
+    let wide_variance = max(around_clarity.y - around_clarity.x * around_clarity.x, 0.0);
+    var wide = around_clarity.x
+        + wide_variance / (wide_variance + LOCAL_EDGE) * (measured - around_clarity.x);
     let fine_variance = max(detail.y - detail.x * detail.x, 0.0);
     let detailed = fine_variance / (fine_variance + step.local.w);
-    var fine = detail.x;
+    let star = fine_variance / (fine_variance + LOCAL_EDGE);
+    var fine = detail.x + step.matched.y * star * (measured - detail.x);
 
     var color = start;
     var own = dot(color, globals.luma.xyz);
@@ -415,6 +445,7 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
         color = max(fma(vec3f(scale), color, vec3f(offset)), vec3f(0.0));
         own = fma(scale, own, offset);
         base = fma(scale, base, offset);
+        wide = fma(scale, wide, offset);
         fine = fma(scale, fine, offset);
     }
 
@@ -428,7 +459,9 @@ fn tone(start: vec3f, measured: f32, local: vec4f, detail: vec2f, step: FinishSt
     let lifted = toned + SHIFT * shadows * 6.75 * toned * (1.0 - toned) * (1.0 - toned);
     let moved = lifted + SHIFT * highlights * 6.75 * lifted * lifted * (1.0 - lifted);
     var value = pixel + (moved - toned);
-    value += clarity * CLARITY_GAIN * (pixel - around) * 4.0 * toned * (1.0 - toned);
+    let large = (max(wide, 0.0) * gain - black) / (white - black);
+    let midtone = clamp(large, 0.0, 1.0);
+    value += clarity * CLARITY_GAIN * (pixel - large) * 4.0 * midtone * (1.0 - midtone);
     value += texture * TEXTURE_GAIN * detailed * (pixel - small);
     let peak = step.range.x;
     var mapped = contrast_curve(clamp(value, 0.0, 1.0), contrast);
@@ -633,13 +666,28 @@ const MULTISCALE_EDGE: f32 = 0.1;
 const MULTISCALE_EDGE_FLOOR: f32 = 1.0e-4;
 const MULTISCALE_COMPRESSION: f32 = 3.0;
 
-// A window's mean, drawn toward `value` where the window's variance is
-// large against its mean.
-fn multiscale_toward(means: vec2f, value: f32) -> f32 {
+const MULTISCALE_DARK_POWER: f32 = 2.5;
+const MULTISCALE_DARK_EDGE: f32 = 0.35;
+const MULTISCALE_DARK_RAMP: f32 = 0.1;
+
+// A window's mean, drawn toward `value` where the window's standard
+// deviation is large beside `share` of the mean.
+fn multiscale_toward(means: vec2f, value: f32, share: f32) -> f32 {
     let variance = max(means.y - means.x * means.x, 0.0);
-    let edge = MULTISCALE_EDGE * means.x;
+    let edge = share * means.x;
     return means.x
         + variance / (variance + edge * edge + MULTISCALE_EDGE_FLOOR) * (value - means.x);
+}
+
+// What a pixel of dark structure is multiplied by, as
+// `ResolvedMultiscale::darkening` in Rust.
+fn multiscale_darkening(measured: f32, wide: vec2f, fine: vec2f, step: FinishStep) -> f32 {
+    let small = multiscale_toward(fine, measured, MULTISCALE_EDGE);
+    let surroundings = max(multiscale_toward(wide, small, MULTISCALE_DARK_EDGE), 0.0);
+    let left = clamp(small / max(surroundings, 1.0e-4), 1.0e-3, 1.0);
+    let along = clamp((wide.x - step.heal.x) / MULTISCALE_DARK_RAMP, 0.0, 1.0);
+    let applies = along * along * (3.0 - 2.0 * along);
+    return pow(left, MULTISCALE_DARK_POWER * step.kind.y * applies);
 }
 
 // The curve of the base, as `ResolvedMultiscale::curve` in Rust.
@@ -667,6 +715,9 @@ fn multiscale_curve(base: f32, step: FinishStep) -> f32 {
 // as `ResolvedMultiscale::apply_around` applies it. `measured` is the
 // luminance the means were measured with at this pixel.
 fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: FinishStep) -> vec3f {
+    if step.heal.w > 1.5 {
+        return color * multiscale_darkening(measured, wide, fine, step);
+    }
     let start = step.heal.x;
     let to_sdr = step.heal.w > 0.5;
     let peak = step.shift.x;
@@ -681,7 +732,8 @@ fn multiscale(color: vec3f, measured: f32, wide: vec2f, fine: vec2f, step: Finis
     if to_sdr {
         limit = ceiling;
     }
-    let base = max(multiscale_toward(wide, multiscale_toward(fine, measured)), 0.0);
+    let small = multiscale_toward(fine, measured, MULTISCALE_EDGE);
+    let base = max(multiscale_toward(wide, small, MULTISCALE_EDGE), 0.0);
     let own = dot(color, globals.luma.xyz);
     let mapped = multiscale_curve(base, step);
     let along = clamp((base - start) / (top - start), 0.0, 1.0);
@@ -762,6 +814,120 @@ fn unsharp(color: vec3f, measured: f32, blurred: f32, around: vec4f, step: Finis
     return color + vec3f(sharpened - own);
 }
 
+// The light a pixel gives a glow, as `ResolvedGlow::source` in Rust:
+// each channel above the black point, `heal.x`, scaled so white stays
+// white, and no more than white.
+fn glow_source(color: vec3f, step: FinishStep) -> vec3f {
+    let black = step.heal.x;
+    return clamp((color - vec3f(black)) / (1.0 - black), vec3f(0.0), vec3f(1.0));
+}
+
+// A glow with the blurred light around a pixel, `around`, as
+// `ResolvedGlow::apply_around` in Rust: a screen blend up to white, and
+// nothing added above it.
+fn glow(color: vec3f, around: vec3f, step: FinishStep) -> vec3f {
+    return color + step.kind.y * around * (vec3f(1.0) - clamp(color, vec3f(0.0), vec3f(1.0)));
+}
+
+// A color noise reduction with the blurred color around a pixel, `around`,
+// as `ResolvedColorNoise::apply_around` in Rust.
+fn color_noise(color: vec3f, around: vec3f, step: FinishStep) -> vec3f {
+    let own = dot(color, globals.luma.xyz);
+    let near = dot(around, globals.luma.xyz);
+    if own <= 1.0e-5 || near <= 1.0e-5 {
+        return color;
+    }
+    let past = clamp((near - step.heal.x) / 0.15, 0.0, 1.0);
+    let apart = (own - near) / (0.6 * (near + 0.02));
+    let share = step.kind.y * (1.0 - past * past * (3.0 - 2.0 * past)) * exp(-apart * apart);
+    let limit = max(max(color.r, color.g), max(color.b, 1.0));
+    let smoothed = min(around * (own / near), vec3f(limit));
+    return color + share * (smoothed - color);
+}
+
+// The share of a pixel of this luminance in each of four bins of a local
+// histogram equalization, the first four or the last, as `bins_of` in Rust.
+fn histogram_bins(luminance: f32, second: bool) -> vec4f {
+    let along = clamp(luminance, 0.0, 1.0) * 7.0;
+    var bins = vec4f(0.0, 1.0, 2.0, 3.0);
+    if second {
+        bins += vec4f(4.0);
+    }
+    return max(vec4f(1.0) - abs(vec4f(along) - bins), vec4f(0.0));
+}
+
+// How wide a bin of that histogram is: the first and the last are half as
+// wide as the others.
+fn histogram_width(bin: i32) -> f32 {
+    if bin == 0 || bin == 7 {
+        return 0.5 / 7.0;
+    }
+    return 1.0 / 7.0;
+}
+
+// The new luminance of a pixel in a window whose histogram is `low` then
+// `high`, as `ResolvedEqualization::luminance` in Rust.
+fn equalized_luminance(own: f32, low: vec4f, high: vec4f, step: FinishStep) -> f32 {
+    if own <= 0.0 || own >= 1.0 {
+        return own;
+    }
+    let width = 1.0 / 7.0;
+    let limit = step.heal.x;
+    let counts = array<f32, 8>(
+        low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w,
+    );
+    var cut = limit;
+    var spread = 0.0;
+    for (var pass_of = 0; pass_of < 8; pass_of++) {
+        var kept = 0.0;
+        for (var bin = 0; bin < 8; bin++) {
+            kept += min(counts[bin] / histogram_width(bin), cut) * histogram_width(bin);
+        }
+        spread = 1.0 - kept;
+        cut = max(limit - spread, 0.0);
+    }
+    var density = array<f32, 8>();
+    for (var bin = 0; bin < 8; bin++) {
+        density[bin] = min(counts[bin] / histogram_width(bin), cut) + spread;
+    }
+    var sums = array<f32, 8>();
+    var shift = 0.0;
+    for (var bin = 0; bin < 8; bin++) {
+        if bin > 0 {
+            sums[bin] = sums[bin - 1] + 0.5 * width * (density[bin - 1] + density[bin]);
+        }
+        shift += counts[bin] * (f32(bin) * width - sums[bin]);
+    }
+    let along = own * 7.0;
+    let first = min(i32(along), 6);
+    let part = along - f32(first);
+    let curved = sums[first]
+        + width * (density[first] * part
+            + 0.5 * (density[first + 1] - density[first]) * part * part);
+    let change = step.kind.y * (curved + shift - own);
+    if change < 0.0 {
+        return own * exp(change / own);
+    }
+    let room = 1.0 - own;
+    return own + room * (1.0 - exp(-change / room));
+}
+
+// A local histogram equalization, as `ResolvedEqualization::apply_around`
+// in Rust.
+fn equalized(color: vec3f, low: vec4f, high: vec4f, step: FinishStep) -> vec3f {
+    let own = dot(color, globals.luma.xyz);
+    if own <= 1.0e-6 {
+        return color;
+    }
+    let brightest = max(max(color.r, color.g), color.b);
+    let limit = max(brightest, 1.0);
+    var scale = equalized_luminance(own, low, high, step) / own;
+    if brightest * scale > limit {
+        scale = limit / brightest;
+    }
+    return color * scale;
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -788,6 +954,68 @@ fn program_midtones(m: f32, x: f32) -> f32 {
         return 1.0;
     }
     return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
+}
+
+// The place of a color on the color wheel in degrees, as
+// `pixel_math::hue` in Rust. A gray has no hue and gives 0.
+fn program_hue(r: f32, g: f32, b: f32) -> f32 {
+    let most = max(r, max(g, b));
+    let least = min(r, min(g, b));
+    let spread = most - least;
+    if !(spread > 0.0) {
+        return 0.0;
+    }
+    var sixth = 0.0;
+    if most == r {
+        sixth = (g - b) / spread;
+    } else if most == g {
+        sixth = (b - r) / spread + 2.0;
+    } else {
+        sixth = (r - g) / spread + 4.0;
+    }
+    let degrees = 60.0 * sixth;
+    if degrees < 0.0 {
+        return degrees + 360.0;
+    }
+    return degrees;
+}
+
+// How far a color is from gray, as `pixel_math::saturation` in Rust.
+fn program_saturation(r: f32, g: f32, b: f32) -> f32 {
+    let most = max(r, max(g, b));
+    let least = min(r, min(g, b));
+    if !(most > 0.0) {
+        return 0.0;
+    }
+    let share = (most - least) / most;
+    if share >= 0.0 {
+        return min(share, 1.0);
+    }
+    return 0.0;
+}
+
+// `within(x, low, high, feather)`, as `pixel_math::within` in Rust.
+fn program_within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
+    let soft = max(feather, 1.0e-6);
+    let rise = clamp(1.0 + (x - low) / soft, 0.0, 1.0);
+    let fall = clamp(1.0 + (high - x) / soft, 0.0, 1.0);
+    let weight = rise * fall;
+    if weight >= 0.0 {
+        return weight;
+    }
+    return 0.0;
+}
+
+// `near_hue(hue, center, width, feather)`, as `pixel_math::near_hue` in
+// Rust.
+fn program_near_hue(hue: f32, center: f32, width: f32, feather: f32) -> f32 {
+    let turned = hue - center + 180.0;
+    let apart = abs(turned - 360.0 * floor(turned / 360.0) - 180.0);
+    let weight = clamp(1.0 + (0.5 * width - apart) / max(feather, 1.0e-6), 0.0, 1.0);
+    if weight >= 0.0 {
+        return weight;
+    }
+    return 0.0;
 }
 
 // A pixel math program run on a pixel's inputs, as
@@ -844,11 +1072,27 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
             }
             place = first;
             next = first + 1;
-        } else if code >= 30 && code <= 32 {
+        } else if code == 36 || code == 37 {
+            let d = stack[top - 1];
+            let c = stack[top - 2];
+            let b = stack[top - 3];
+            let a = stack[top - 4];
+            if code == 36 {
+                value = program_within(a, b, c, d);
+            } else {
+                value = program_near_hue(a, b, c, d);
+            }
+            place = top - 4;
+            next = top - 3;
+        } else if (code >= 30 && code <= 32) || code == 34 || code == 35 {
             let c = stack[top - 1];
             let b = stack[top - 2];
             let a = stack[top - 3];
-            if code == 30 {
+            if code == 34 {
+                value = program_hue(a, b, c);
+            } else if code == 35 {
+                value = program_saturation(a, b, c);
+            } else if code == 30 {
                 if a != 0.0 {
                     value = b;
                 } else {
@@ -989,6 +1233,11 @@ fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
 // A step on a pixel alone, as `step_alone`, where pixel math also has the
 // inputs it reads in `reads`.
 fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
+    if step.kind.x > 13.5 {
+        // A glow, a color noise reduction or a local histogram
+        // equalization of a pixel alone changes nothing.
+        return color;
+    }
     if step.kind.x > 12.5 {
         return pixel_math(color, step, reads);
     }
@@ -1026,7 +1275,7 @@ fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     }
     if step.kind.x > 4.5 {
         let means = alone(color);
-        return tone(color, means[0].x, means[0], means[1].xy, step);
+        return tone(color, means[0].x, means[0], means[0].xy, means[1].xy, step);
     }
     if step.kind.x > 3.5 {
         return stretch_picture(color, step);

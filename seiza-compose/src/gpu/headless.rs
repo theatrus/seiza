@@ -16,6 +16,10 @@ pub struct GpuContext {
 impl GpuContext {
     /// A device on the system's GPU, or `None` when it has none wgpu can
     /// use.
+    ///
+    /// On Windows, build wgpu with its `static-dxc` feature, or have
+    /// `dxcompiler.dll` on the path. Without either, wgpu compiles the
+    /// shaders with FXC, which takes minutes and has compiled them wrongly.
     pub fn new() -> Option<Self> {
         pollster::block_on(async {
             let instance = wgpu::Instance::default();
@@ -204,11 +208,13 @@ fn draw_tile(
         width,
         height,
     } = plan.padded_planes(source, region, tile)?;
+    // A picture drawn layer by layer is covered everywhere; any other,
+    // where every input has a sample.
     let covered: Vec<bool> = (0..width * height)
-        .map(|at| planes.iter().all(|plane| plane[at].is_finite()))
+        .map(|at| plan.each_layer || planes.iter().all(|plane| plane[at].is_finite()))
         .collect();
     // The inputs as the GPU reads them: one layer each, divided by its
-    // scale, within 0 to 1.
+    // scale, within 0 to 1, and below 0 where the input has no sample.
     let layers = planes.len().max(1);
     let mut bits = Vec::with_capacity(width * height * layers);
     for (plane, scale) in planes.iter().zip(scales) {
@@ -216,7 +222,7 @@ fn draw_tile(
             let value = if sample.is_finite() {
                 (sample / scale).clamp(0.0, 1.0)
             } else {
-                0.0
+                super::NO_SAMPLE
             };
             half::f16::from_f32(value).to_bits()
         }));
@@ -461,6 +467,7 @@ mod tests {
             }],
             space: crate::space::WorkingSpace::default(),
             headroom: 0.0,
+            cover: Default::default(),
         };
         let source = ImageSource::new(vec![&image]).unwrap();
         let region = ReferenceRegion {
@@ -532,6 +539,7 @@ mod tests {
                 finish: Vec::new(),
                 space: crate::space::WorkingSpace::default(),
                 headroom: 0.0,
+                cover: Default::default(),
             }
         };
         let source = ImageSource::new(images.iter().collect()).unwrap();
@@ -592,8 +600,9 @@ mod tests {
 
     /// The means over a local step's wide window, worked out at a part of
     /// the drawn size, stay close to those at full size and to the CPU
-    /// render: a Tone step with Clarity and Dehaze, and a multiscale step,
-    /// with the viewport at an even place, at an odd one and across tiles.
+    /// render: a Tone step with Clarity and Dehaze, a multiscale step, and
+    /// a glow's Gaussian, with the viewport at an even place, at an odd one
+    /// and across tiles.
     #[test]
     fn wide_windows_measured_coarsely_stay_close_to_those_at_full_size() {
         use crate::multiscale::Multiscale;
@@ -627,6 +636,7 @@ mod tests {
             }],
             space: crate::space::WorkingSpace::default(),
             headroom: 0.0,
+            cover: Default::default(),
         };
         let source = ImageSource::new(vec![&image]).unwrap();
         let region = ReferenceRegion {
@@ -665,6 +675,57 @@ mod tests {
                     starts_at: 0.2,
                     detail: 0.5,
                     ..Multiscale::hdr()
+                }),
+            ),
+            (
+                "Multiscale on dark structure",
+                FinishKind::Multiscale(Multiscale {
+                    amount: 1.0,
+                    protect_below: 0.05,
+                    ..Multiscale::dark()
+                }),
+            ),
+            (
+                "Clarity over a window of its own",
+                FinishKind::Tone(Tone {
+                    clarity: 0.8,
+                    clarity_scale: 120.0,
+                    shadows: 0.3,
+                    ..Tone::default()
+                }),
+            ),
+            // A Gaussian of 20 pixels is worked out at a quarter of the
+            // size, one of 9 at a half.
+            (
+                "Glow",
+                FinishKind::Glow(crate::glow::Glow {
+                    amount: 1.0,
+                    radius: 20.0,
+                    black_point: 0.2,
+                }),
+            ),
+            (
+                "Color noise reduction",
+                FinishKind::ColorNoise(crate::color_noise::ColorNoise {
+                    amount: 1.0,
+                    radius: 12.0,
+                    protect_above: 1.0,
+                }),
+            ),
+            (
+                "Local histogram equalization",
+                FinishKind::LocalEqualization(crate::equalize::LocalEqualization {
+                    amount: 1.0,
+                    limit: 2.0,
+                    radius: 64.0,
+                }),
+            ),
+            (
+                "Glow, a narrower one",
+                FinishKind::Glow(crate::glow::Glow {
+                    amount: 1.0,
+                    radius: 9.0,
+                    black_point: 0.3,
                 }),
             ),
         ];

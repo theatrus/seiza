@@ -2303,7 +2303,7 @@ def stretch(
     hdr_amount: float = 0.0,
     hdr_knee: float = 0.75,
     normalize: bool = False,
-    target_background: float = 0.15,
+    target_background: float | None = None,
     aggressiveness: float = 0.5,
     dynamic_range_compression: float = 0.0,
     scale_separation: int = 256,
@@ -2311,6 +2311,10 @@ def stretch(
     saturation_amount: float = 0.0,
     saturation_boost: float = 0.5,
     lightness_mask: bool = True,
+    iterations: int = 100,
+    clipping_fraction: float = 0.0005,
+    background_low: float = 0.0,
+    background_high: float = 0.05,
 ) -> npt.NDArray[np.float32]: ...
 def resolve_stretch(
     image: npt.NDArray[np.float32],
@@ -2340,7 +2344,7 @@ def resolve_stretch(
     hdr_amount: float = 0.0,
     hdr_knee: float = 0.75,
     normalize: bool = False,
-    target_background: float = 0.15,
+    target_background: float | None = None,
     aggressiveness: float = 0.5,
     dynamic_range_compression: float = 0.0,
     scale_separation: int = 256,
@@ -2348,6 +2352,10 @@ def resolve_stretch(
     saturation_amount: float = 0.0,
     saturation_boost: float = 0.5,
     lightness_mask: bool = True,
+    iterations: int = 100,
+    clipping_fraction: float = 0.0005,
+    background_low: float = 0.0,
+    background_high: float = 0.05,
 ) -> ResolvedStretch: ...
 
 class ResolvedStretch:
