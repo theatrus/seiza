@@ -1276,16 +1276,10 @@ fn nonempty(value: &str) -> Option<String> {
 }
 
 fn tle_cospar_id(tle: &TLE) -> Option<String> {
-    nonempty(&tle.intl_desig)?;
-    let year = if tle.desig_year >= 57 {
-        1900 + tle.desig_year
-    } else {
-        2000 + tle.desig_year
-    };
-    Some(format!(
-        "{year:04}-{:03}{}",
-        tle.desig_launch, tle.desig_piece
-    ))
+    let year = tle.desig_year()?;
+    let launch = tle.desig_launch()?;
+    let year = if year >= 57 { 1900 + year } else { 2000 + year };
+    Some(format!("{year:04}-{launch:03}{}", tle.desig_piece()))
 }
 
 #[cfg(test)]
