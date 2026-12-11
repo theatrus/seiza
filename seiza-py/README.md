@@ -118,7 +118,7 @@ import numpy as np
 import seiza
 
 # One-time: download the verified solver catalogs into the shared cache.
-paths = seiza.fetch_catalogs()  # Tycho-2 solver + objects, Solar System, transients
+paths = seiza.fetch_catalogs("stars-lite-tycho2.bin")
 catalog = seiza.StarCatalog.open(paths["stars-lite-tycho2.bin"])
 
 # Detect stars in a 2D float32 (or uint8) luma array.
@@ -133,6 +133,21 @@ solution = seiza.solve(
 print(solution)                 # center, scale, matches, RMS
 print(solution.rotation_deg, solution.flipped)
 ra, dec = solution.wcs.pixel_to_world(100.0, 200.0)
+```
+
+`seiza.fetch_catalogs()` downloads the standard Gaia DR4 bundle through
+G = 13. Use `seiza.fetch_catalogs("all", gaia_release="dr3")` for the previous
+bundle. Requests for DR3-only filenames, such as `stars-gaia-spectra.bin`,
+also select DR3 unless a release is specified.
+
+To solve against the cached DR4 tiles with proper-motion correction, pass
+both verified file paths.
+
+```python
+paths = seiza.fetch_catalogs("stars-gaia.bin")
+catalog = seiza.StarCatalog.open(
+    paths["stars-gaia.bin"], proper_motions=paths["stars-gaia.pm.bin"]
+)
 ```
 
 `Wcs.rotation_deg` and `Solution.rotation_deg` report the linear CD rotation
@@ -362,6 +377,44 @@ target against a comparison ensemble across a series.
 
 `magnitude` is `-2.5 log10(flux)` with no zero point, and `magnitude_error`
 `2.5 / ln(10) · flux_error / flux`.
+
+### Catalog-calibrated aperture measurements
+
+Supply sky coordinates for vetted comparison stars, independent check stars,
+and targets at the exposure epoch. `place_dr4_apertures` matches and places
+them, flags ambiguous matches and known blends, and obtains DR4 colors. The
+installed catalog depth bounds neighbor screening. For a standard filter,
+supply a published magnitude and error in the same system, including a Gaia
+synthetic standard magnitude when available. For a Gaia band choose `band="g"`,
+`"bp"` or `"rp"` to read those magnitudes and errors from the local index.
+
+```python
+# standards contains dicts with ra, dec, role, magnitude and error.
+# Roles are comparison, check, target or excluded.
+rows = seiza.place_dr4_apertures(catalog, wcs, standards, match_arcsec=1.5,
+                                blend_arcsec=8, epoch=2026.9, band="standard")
+visible = [row for row in rows if row["position"] is not None]
+apertures = seiza.aperture_photometry(green, [r["position"] for r in visible],
+    aperture_radius=4, annulus_inner=8, annulus_outer=12, saturation=sensor_ceiling)
+fit = seiza.calibrate_apertures(apertures, [r["standard"] for r in visible],
+                               passband="Johnson V", exposure_seconds=30)
+```
+
+`fit["stars"]` holds the calibrated magnitudes, errors, and residuals for known
+standards. Check and target stars stay out of the fit. At least four clean
+comparisons with a spread of colors are required. Aperture errors propagate
+through the fit. `relative_throughput(fit["calibration"], reference["calibration"])`
+returns the count-rate ratio and its standard error at BP−RP = 1. Use the same
+passband, detector gain and sample units on both frames, including panels with
+different comparison stars. Review the check residuals alongside the ratio.
+
+For a differential light curve, measure the same ordered stars on two
+frames in the same filter, then call
+`seiza.differential_apertures(current, reference, roles)`. Its fitted
+offset removes the shared brightness change using at least three clean
+comparisons. Each target or independent check receives a magnitude change
+(positive means fainter) and uncertainty. This path uses instrumental flux
+ratios and requires no catalog magnitudes.
 
 ### Real-data performance and parity check
 
@@ -971,6 +1024,40 @@ calibration = seiza.calibrate_color(rgb, wcs, gaia)               # rgb: (h, w, 
 print(calibration.gains, calibration.red_fit, calibration.blue_fit)
 calibrated = calibration.apply(rgb)
 ```
+
+Use `fetch_catalogs("gaia-dr4-solver")` for only the solver and its annotations (2.63 GB download). Blind patterns reach G16 and the verification catalog reaches G17. The optional `gaia-dr4-solver-g20` selection uses the same index with the DR4 G20 verifier once published. Fetch a regional XP or science filename from the v6 manifest individually. Installed flat XP packs load beside the science catalog.
+
+Pass `gaia_release="dr4-g17"` to `fetch_catalogs()` for the v6 all-sky
+core. G17 science files read optional order-3 XP packs from the sibling
+`gaia-dr4.xp/` directory. Cone results include the sampled spectrum when
+a pack contains that source. The default release remains the G13 bundle.
+
+`gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
+[regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline. Pass
+`fetch_xp=True` to fill missing spectra from the published XP packs for the
+returned stars. The verified packs are cached for reuse. Sources outside XP
+coverage retain their astrometry and photometry.
+The result contains `coverage` (the bounding cone), `healpix_cell` (an order and
+NESTED pixel for a shard, otherwise `None`), `epoch`, `wavelengths_nm`, and `stars`. Each
+star includes G, BP, RP, flux-to-error ratios, proper motions, and the
+measured parallax and error in mas. When available, `gsp_phot_distance`
+contains `distance_pc`, `lower_pc`, and `upper_pc`, and `xp` contains
+`flux` and `flux_error` samples. A query beyond the regional coverage raises
+`ValueError`. Pass the same file as `catalog` to `calibrate_color_image`
+or `calibrate_and_stretch` to use its DR4 photometry and mean XP spectra.
+Pass the observation's Julian year as `epoch` to propagate DR4 positions
+from J2017.5. DR4 fits weight the retained comparisons by their catalog
+and aperture sky uncertainties. `calibration.prediction_counts` gives the
+fitted [XP, color-model] counts for R/G and B/G. The DR4 default fit limit
+is three magnitudes brighter than the file's depth.
+
+`rgb, xp, modeled = seiza.tint_dr4_stars(mono_star_layer, wcs, catalog,
+spectral=spectral, epoch=2026.9)` colors a linear monochrome star layer through
+the supplied filter/sensor curves. The default uses Chroma RGB on an IMX571.
+The counts refer to matched catalog sources. XP must cover the instrument
+response, with a conservative integrated S/N of at least five in each channel.
+Stars without a qualifying spectrum use BP−RP. Unmatched patches retain their
+monochrome intensity.
 
 `fit_bp_rp_range` (default `(0.0, 1.8)`) sets the color range of the stars
 used in the fits, `rejection_sigma` (default 3) sets outlier rejection,

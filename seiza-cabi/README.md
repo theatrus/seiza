@@ -236,6 +236,13 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   The options also set the colour range of the stars the fits use, their
   outlier rejection, the fewest stars a fit accepts and the faintest
   calibrator, and the result lists every star it measured.
+  `seiza_gaia_dr4_catalog_cone_json` reads a regional Gaia DR4 science
+  catalog with photometry, parallaxes, GSP-Phot distances, and mean XP
+  spectra. Pass `fetch_xp=true` to `seiza_gaia_dr4_catalog_cone_with_xp_json`
+  to fetch and cache just the published XP packs matching the returned stars.
+  The same file can supply Gaia data to
+  `seiza_color_calibrate_image_json` and
+  `seiza_color_calibrate_and_stretch_json`.
   `seiza_color_calibrate_image_json` places the Gaia stars itself, from rows
   or the local catalog, through the image's WCS JSON, and applies the gains
   in place; `seiza_color_calibrate_and_stretch_json` then display-stretches
@@ -542,7 +549,7 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   Labels use the Inter typeface, embedded; an app shipping this library must
   ship its licence, `seiza-draw/fonts/LICENSE-Inter.txt`.
 - **Catalog setup** — `seiza_catalog_status_json` and `seiza_catalog_setup`
-  (with a progress callback). Preset `3` installs only the Gaia photometry
+  (with a progress callback). Preset `7` selects DR4 solver files with G16 patterns and G17 verification. Preset `6` adds G17 science and distances. Preset `8` selects the DR4 G20 verifier when published. `seiza_catalog_setup_regional_file` installs an optional science or XP filename from the same manifest. Preset `3` installs only the Gaia photometry
   catalog that colour calibration reads. The install path delegates to
   `seiza-download`'s `materialize_with`; the shim carries no download logic.
 - **Satellite tracks** — predictions, from orbital elements, of the

@@ -28,6 +28,7 @@ mod common;
 mod continuum;
 mod deconvolution;
 mod emission;
+mod gaia_dr4;
 mod interrupt;
 mod master;
 mod model;
@@ -689,7 +690,7 @@ enum Command {
     Stretch(stretch_command::StretchArgs),
     /// Estimate and remove a smooth background gradient from linear FITS
     Background(background::BackgroundArgs),
-    /// Calibrate a linear RGB image's color against Gaia DR3 star colors
+    /// Calibrate a linear RGB image's color against Gaia star colors
     ColorCalibrate(color_calibrate::ColorCalibrateArgs),
     /// Fly toward a point of a stretched image, with its stars at their
     /// Gaia distances, and write the video
@@ -759,6 +760,16 @@ enum HeaderCommand {
 
 #[derive(Subcommand)]
 enum CatalogCommand {
+    /// Query a regional Gaia DR4 science catalog at epoch J2017.5
+    GaiaDr4 {
+        #[arg(long)]
+        data: PathBuf,
+        #[command(flatten)]
+        cone: gaia_dr4::ConeArgs,
+        /// Fetch and cache available regional XP spectra for stars in this cone.
+        #[arg(long)]
+        fetch_xp: bool,
+    },
     /// Resolve an object name, alias, or stable ID from objects.bin
     Object {
         #[command(flatten)]
@@ -933,6 +944,16 @@ enum GaiaArchiveArg {
     Gavo,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum GaiaReleaseArg {
+    /// Gaia DR4 all-sky G≤13 bundle.
+    Dr4,
+    /// Gaia DR4 all-sky compact G≤17 bundle.
+    Dr4G17,
+    /// Gaia DR3 bundle, including the legacy deeper solver and XP catalogs.
+    Dr3,
+}
+
 #[derive(Subcommand)]
 enum DownloadSource {
     /// Ready-to-use catalog bundle (recommended; SHA-256 verified)
@@ -945,6 +966,9 @@ enum DownloadSource {
         /// fetched only when named here.
         #[arg(long)]
         file: Vec<String>,
+        /// Gaia data release. The default is DR4, with DR3 for legacy-only file requests.
+        #[arg(long, value_enum)]
+        gaia_release: Option<GaiaReleaseArg>,
     },
     /// Historical satellite TLE snapshots from the Seiza mirror or IAU fallback
     SatelliteHistory {
@@ -1093,6 +1117,19 @@ enum DownloadSource {
 
 #[derive(Subcommand)]
 enum BuildDataSource {
+    /// Build a Gaia DR4 solver, calibration and parallax bundle for the whole sky or one cell
+    GaiaDr4Bundle(gaia_dr4::BundleArgs),
+    /// Pack one verified DR4 solver extension cell for 17 < G ≤ 20.
+    GaiaDr4SolverExtension(gaia_dr4::ExtensionArgs),
+    /// Pack an optional order-3 Gaia DR4 XP spectral shard.
+    GaiaDr4XpPack(gaia_dr4::XpPackArgs),
+    /// Build a regional Gaia DR4 science catalog from prepared source rows
+    GaiaDr4 {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// An ASTAP .1476 star database directory (e.g. D80, Gaia DR3)
     Astap {
         /// Directory containing *.1476 files
@@ -1274,15 +1311,14 @@ enum BuildDataSource {
         #[arg(long)]
         base_manifest: Option<PathBuf>,
         /// Version string and output layout: catalog-bundle-v2-* writes the
-        /// flat compatibility bundle; catalog-bundle-v4-* writes immutable
-        /// content-addressed artifact keys
+        /// flat compatibility bundle; v4 through v6 use immutable content-addressed keys
         #[arg(long)]
         version: String,
         /// Output manifest path
         #[arg(long)]
         output: PathBuf,
         /// Stage both uncompressed and zstd artifacts below this directory.
-        /// V4 only; the resulting content-addressed tree can be uploaded as
+        /// V4 through v6; the resulting content-addressed tree can be uploaded as
         /// one compatibility-safe publication step.
         #[arg(long)]
         artifact_dir: Option<PathBuf>,
@@ -1493,6 +1529,10 @@ fn main() -> Result<()> {
         }
         Command::DownloadData { source } => run_download_command(source),
         Command::BuildData { source } => match source {
+            BuildDataSource::GaiaDr4SolverExtension(args) => gaia_dr4::build_extension(args),
+            BuildDataSource::GaiaDr4XpPack(args) => gaia_dr4::build_xp_pack(args),
+            BuildDataSource::GaiaDr4Bundle(args) => gaia_dr4::build_bundle(args),
+            BuildDataSource::GaiaDr4 { input, output } => gaia_dr4::build(&input, &output),
             BuildDataSource::Astap {
                 input,
                 output,
@@ -1603,7 +1643,7 @@ fn main() -> Result<()> {
             output,
             index_mag_limit,
             max_pattern_deg,
-        } => build_blind_index_command(&data, &output, index_mag_limit, max_pattern_deg),
+        } => build_blind_index_command(&data, &output, index_mag_limit, max_pattern_deg, false),
         Command::SolveBlind {
             image,
             data,
@@ -1703,6 +1743,11 @@ fn main() -> Result<()> {
             limit,
         } => cone(&data, ra, dec, radius, limit),
         Command::Catalog { query } => match query {
+            CatalogCommand::GaiaDr4 {
+                data,
+                cone,
+                fetch_xp,
+            } => gaia_dr4::query(&data, cone.into(), fetch_xp),
             CatalogCommand::Object { args } => catalog_object(args),
             CatalogCommand::Objects { args } => catalog_objects(args),
             CatalogCommand::Distance { args } => catalog_distance(args),
@@ -1726,14 +1771,25 @@ pub(crate) fn run_prebuilt_download(output: PathBuf, file: Vec<String>) -> Resul
         .enable_all()
         .build()
         .context("failed to start the download runtime")?
-        .block_on(download_prebuilt(output, file))
+        .block_on(download_prebuilt(output, file, None))
 }
 
-async fn download_prebuilt(output: PathBuf, file: Vec<String>) -> Result<()> {
+async fn download_prebuilt(
+    output: PathBuf,
+    file: Vec<String>,
+    release: Option<GaiaReleaseArg>,
+) -> Result<()> {
     let selection = seiza_download::CatalogSet::from_names(file)?;
-    let manager = seiza_download::CatalogManager::builder()
-        .policy(seiza_download::CachePolicy::ForceRefresh)
-        .build()?;
+    let mut builder =
+        seiza_download::CatalogManager::builder().policy(seiza_download::CachePolicy::ForceRefresh);
+    if let Some(release) = release {
+        builder = builder.base_url(match release {
+            GaiaReleaseArg::Dr4G17 => seiza_download::DR4_G17_BUNDLE_BASE_URL,
+            GaiaReleaseArg::Dr4 => seiza_download::DEFAULT_BUNDLE_BASE_URL,
+            GaiaReleaseArg::Dr3 => seiza_download::DR3_BUNDLE_BASE_URL,
+        });
+    }
+    let manager = builder.build()?;
     let bundle = manager
         .ensure_with(&selection, report_download_event)
         .await?;
@@ -1751,8 +1807,12 @@ async fn download_prebuilt(output: PathBuf, file: Vec<String>) -> Result<()> {
 
 async fn download_command(source: DownloadSource) -> Result<()> {
     match source {
-        DownloadSource::Prebuilt { output, file } => {
-            download_prebuilt(output, file).await?;
+        DownloadSource::Prebuilt {
+            output,
+            file,
+            gaia_release,
+        } => {
+            download_prebuilt(output, file, gaia_release).await?;
         }
         DownloadSource::SatelliteHistory {
             epoch,
@@ -2914,6 +2974,13 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
         .with_context(|| format!("failed to read catalog header from {}", path.display()))?;
 
     let summary = match &magic {
+        b"SEIZAG41" | b"SEIZAG42" | b"SEIZAG43" => {
+            let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(path)?;
+            format!(
+                "regional Gaia DR4 catalog: {} sources",
+                catalog.validate_regional()?
+            )
+        }
         b"SEIZASI1" => {
             let catalog = StarIdentifierCatalog::open(path)?;
             catalog.validate()?;
@@ -2923,12 +2990,16 @@ fn catalog_validate(path: &std::path::Path) -> Result<()> {
                 catalog.name_len()
             )
         }
+        b"SEIZADI1" => {
+            let catalog = seiza::catalog::StarDistanceCatalog::open(path)?;
+            format!("star distance catalog: {} entries", catalog.star_count())
+        }
         b"SEIZAST1" | b"SEIZAST2" => {
             let catalog = TileCatalog::open(path)?;
             catalog.validate()?;
             format!("star tile catalog: {} stars", catalog.star_count())
         }
-        b"SEIZABI1" => {
+        b"SEIZABI1" | b"SEIZABI2" => {
             let index = BlindIndex::open(path)?;
             index.validate()?;
             format!("blind-pattern index: {} patterns", index.pattern_count())
@@ -4464,6 +4535,7 @@ fn build_blind_index_command(
     output: &std::path::Path,
     index_mag_limit: f32,
     max_pattern_deg: f64,
+    compact: bool,
 ) -> Result<()> {
     use seiza::blind::{BlindIndex, BlindParams};
 
@@ -4482,9 +4554,12 @@ fn build_blind_index_command(
         started.elapsed().as_secs_f64()
     );
     let started = std::time::Instant::now();
-    index
-        .write_to(output)
-        .with_context(|| format!("failed to write {}", output.display()))?;
+    (if compact {
+        index.write_compact(output)
+    } else {
+        index.write_to(output)
+    })
+    .with_context(|| format!("failed to write {}", output.display()))?;
     println!(
         "wrote {} in {:.2}s",
         output.display(),

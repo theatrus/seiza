@@ -134,6 +134,7 @@ const FIRST_QUAD_CHUNK: usize = 256;
 /// before any patterns are merged.
 const INDEX_ANCHOR_BATCH: usize = 65_536;
 const INDEX_MAGIC: &[u8; 8] = b"SEIZABI1";
+const COMPACT_INDEX_MAGIC: &[u8; 8] = b"SEIZABI2";
 const INDEX_HEADER_SIZE: usize = 64;
 const PATTERN_RECORD_SIZE: usize = 11 * size_of::<f32>();
 const SERIALIZE_BATCH: usize = 65_536;
@@ -310,6 +311,7 @@ enum BlindIndexStorage {
 
 struct MappedIndex {
     map: Mmap,
+    key_bytes: usize,
     keys_offset: usize,
     starts_offset: usize,
     candidates_offset: usize,
@@ -340,7 +342,10 @@ impl BlindIndex {
         match &self.storage {
             BlindIndexStorage::Built { keys, .. } => keys[index],
             BlindIndexStorage::Mapped(mapped) => {
-                read_u64(&mapped.map, mapped.keys_offset + index * size_of::<u64>())
+                let at = mapped.keys_offset + index * mapped.key_bytes;
+                let mut bytes = [0; 8];
+                bytes[..mapped.key_bytes].copy_from_slice(&mapped.map[at..at + mapped.key_bytes]);
+                u64::from_le_bytes(bytes)
             }
         }
     }
@@ -600,7 +605,8 @@ impl BlindIndex {
         // constraints as the existing memory-mapped star catalog.
         let map =
             unsafe { MmapOptions::new().map(&file) }.map_err(|error| invalid_index(path, error))?;
-        if map.len() < INDEX_HEADER_SIZE || &map[..8] != INDEX_MAGIC {
+        let compact = map.get(..8) == Some(COMPACT_INDEX_MAGIC);
+        if map.len() < INDEX_HEADER_SIZE || (!compact && &map[..8] != INDEX_MAGIC) {
             return Err(invalid_index(path, "not a SEIZABI1 blind index"));
         }
 
@@ -624,6 +630,9 @@ impl BlindIndex {
             return Err(invalid_index(path, "index arrays exceed the format limits"));
         }
         let key_order = read_u32(&map, INDEX_FLAGS_OFFSET) & INDEX_FLAG_KEY_ORDER != 0;
+        if compact && !key_order {
+            return Err(invalid_index(path, "compact index must be in key order"));
+        }
         if key_order && candidates_len != patterns_len {
             return Err(invalid_index(
                 path,
@@ -632,7 +641,7 @@ impl BlindIndex {
         }
 
         let Some((keys_offset, starts_offset, candidates_offset, patterns_offset, end)) =
-            index_layout(keys_len, candidates_len, patterns_len)
+            index_layout(keys_len, candidates_len, patterns_len, compact)
         else {
             return Err(invalid_index(path, "index size overflows this platform"));
         };
@@ -649,6 +658,7 @@ impl BlindIndex {
             source_star_count,
             storage: BlindIndexStorage::Mapped(MappedIndex {
                 map,
+                key_bytes: if compact { 5 } else { 8 },
                 keys_offset,
                 starts_offset,
                 candidates_offset,
@@ -694,6 +704,19 @@ impl BlindIndex {
                 return Err(invalid("candidate refers past the pattern array"));
             }
         }
+        // Key-ordered files bypass the candidate array on every lookup. Check
+        // the geometry in each contiguous run against its actual descriptor.
+        if matches!(&self.storage, BlindIndexStorage::Mapped(mapped) if mapped.key_order) {
+            for bucket in 0..self.keys_len() {
+                let key = self.key_at(bucket);
+                for index in self.start_at(bucket)..self.start_at(bucket + 1) {
+                    let pattern = self.pattern_at(index as usize);
+                    if descriptor_key(&descriptor(&pattern.points_f64())) != key {
+                        return Err(invalid("pattern stored outside its descriptor bucket"));
+                    }
+                }
+            }
+        }
         for index in 0..self.pattern_count() {
             let pattern = self.pattern_at(index);
             if pattern
@@ -717,9 +740,22 @@ impl BlindIndex {
     /// index in any order: one opened from an older file is rewritten with
     /// the same lookups, each now reading one contiguous run of patterns.
     pub fn write_to(&self, path: &Path) -> io::Result<()> {
+        self.write_index(path, false)
+    }
+
+    /// Write fixed five-byte descriptor keys and implicit candidate ordinals (SEIZABI2).
+    pub fn write_compact(&self, path: &Path) -> io::Result<()> {
+        self.write_index(path, true)
+    }
+
+    fn write_index(&self, path: &Path, compact: bool) -> io::Result<()> {
         let mut out = BufWriter::with_capacity(4 * 1024 * 1024, File::create(path)?);
         let mut header = [0u8; INDEX_HEADER_SIZE];
-        header[..8].copy_from_slice(INDEX_MAGIC);
+        header[..8].copy_from_slice(if compact {
+            COMPACT_INDEX_MAGIC
+        } else {
+            INDEX_MAGIC
+        });
         header[8..16].copy_from_slice(&(self.keys_len() as u64).to_le_bytes());
         header[16..24].copy_from_slice(&(self.candidates_len() as u64).to_le_bytes());
         // One pattern per candidate, in candidate order.
@@ -737,7 +773,14 @@ impl BlindIndex {
         for start in (0..self.keys_len()).step_by(SERIALIZE_BATCH) {
             buffer.clear();
             for index in start..(start + SERIALIZE_BATCH).min(self.keys_len()) {
-                buffer.extend_from_slice(&self.key_at(index).to_le_bytes());
+                let key = self.key_at(index);
+                if compact && key >> 40 != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "descriptor exceeds 40 bits",
+                    ));
+                }
+                buffer.extend_from_slice(&key.to_le_bytes()[..if compact { 5 } else { 8 }]);
             }
             out.write_all(&buffer)?;
         }
@@ -748,12 +791,14 @@ impl BlindIndex {
             }
             out.write_all(&buffer)?;
         }
-        for start in (0..self.candidates_len()).step_by(SERIALIZE_BATCH) {
-            buffer.clear();
-            for index in start..(start + SERIALIZE_BATCH).min(self.candidates_len()) {
-                buffer.extend_from_slice(&(index as u32).to_le_bytes());
+        if !compact {
+            for start in (0..self.candidates_len()).step_by(SERIALIZE_BATCH) {
+                buffer.clear();
+                for index in start..(start + SERIALIZE_BATCH).min(self.candidates_len()) {
+                    buffer.extend_from_slice(&(index as u32).to_le_bytes());
+                }
+                out.write_all(&buffer)?;
             }
-            out.write_all(&buffer)?;
         }
         for start in (0..self.candidates_len()).step_by(SERIALIZE_BATCH) {
             buffer.clear();
@@ -818,13 +863,15 @@ fn index_layout(
     keys_len: usize,
     candidates_len: usize,
     patterns_len: usize,
+    compact: bool,
 ) -> Option<(usize, usize, usize, usize, usize)> {
     let keys_offset = INDEX_HEADER_SIZE;
-    let starts_offset = keys_offset.checked_add(keys_len.checked_mul(size_of::<u64>())?)?;
+    let starts_offset =
+        keys_offset.checked_add(keys_len.checked_mul(if compact { 5 } else { 8 })?)?;
     let candidates_offset =
         starts_offset.checked_add(keys_len.checked_add(1)?.checked_mul(size_of::<u32>())?)?;
-    let patterns_offset =
-        candidates_offset.checked_add(candidates_len.checked_mul(size_of::<u32>())?)?;
+    let patterns_offset = candidates_offset
+        .checked_add(candidates_len.checked_mul(if compact { 0 } else { 4 })?)?;
     let end = patterns_offset.checked_add(patterns_len.checked_mul(PATTERN_RECORD_SIZE)?)?;
     Some((
         keys_offset,
@@ -2283,6 +2330,34 @@ pub(crate) mod tests {
         let index = BlindIndex::open(&path).unwrap();
         index.validate().unwrap();
         assert_eq!(index.pattern_count(), built.pattern_count());
+        let compact_path = dir.join("compact.idx");
+        index.write_compact(&compact_path).unwrap();
+        let compact = BlindIndex::open(&compact_path).unwrap();
+        compact.validate().unwrap();
+        assert_eq!(patterns_by_key(&compact), patterns_by_key(&index));
+        // Strictly sorted keys alone do not guarantee contiguous pattern runs.
+        let mut scrambled = std::fs::read(&compact_path).unwrap();
+        let first = scrambled.len() - compact.pattern_count() * PATTERN_RECORD_SIZE;
+        let last = scrambled.len() - PATTERN_RECORD_SIZE;
+        assert!(compact.keys_len() > 1);
+        for byte in 0..PATTERN_RECORD_SIZE {
+            scrambled.swap(first + byte, last + byte);
+        }
+        let scrambled_path = dir.join("scrambled.idx");
+        std::fs::write(&scrambled_path, scrambled).unwrap();
+        assert!(
+            BlindIndex::open(&scrambled_path)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(compact_path.metadata().unwrap().len() < path.metadata().unwrap().len());
+        let restored = dir.join("restored.idx");
+        compact.write_to(&restored).unwrap();
+        assert_eq!(
+            std::fs::read(restored).unwrap(),
+            std::fs::read(&path).unwrap()
+        );
         assert_eq!(index.index_mag_limit(), 16.0);
         assert_eq!(index.max_pattern_deg(), params.max_pattern_deg);
         assert_eq!(index.source_star_count(), catalog.star_count());

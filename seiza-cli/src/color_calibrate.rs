@@ -45,10 +45,12 @@ pub(crate) struct ColorCalibrateArgs {
     /// Gaia BP-RP color to render neutral; the default is the Sun's (G2V)
     #[arg(long, default_value_t = SOLAR_BP_RP)]
     white_bp_rp: f32,
-    /// Faintest Gaia G magnitude to fetch from the archive or read from a
-    /// CSV; the offline catalog holds every star to G 15
+    /// Faintest Gaia G magnitude to fetch from the archive or read from a CSV.
     #[arg(long, default_value_t = 15.0)]
     gaia_max_mag: f32,
+    /// Faintest Gaia G magnitude eligible for the color fit.
+    #[arg(long, allow_negative_numbers = true)]
+    calibrator_max_g: Option<f32>,
     /// Aperture radius in pixels (default: twice the measured FWHM)
     #[arg(long)]
     aperture: Option<f64>,
@@ -64,10 +66,9 @@ pub(crate) struct ColorCalibrateArgs {
     /// phot_rp_mean_mag and ruwe, as the archive returns them
     #[arg(long, conflicts_with = "gaia_catalog")]
     gaia_csv: Option<PathBuf>,
-    /// Offline Gaia photometry catalog, or a directory holding
-    /// stars-gaia-photometry.bin (built by `seiza build-data
-    /// gaia-photometry`). Seiza's catalog directories are searched when
-    /// omitted, and the ESA archive is queried when none is found
+    /// Gaia DR4 science catalog, Gaia DR3 photometry catalog, or a directory
+    /// holding one. Seiza's catalog directories are searched when omitted,
+    /// and the ESA archive is queried when none is found.
     #[arg(long)]
     gaia_catalog: Option<PathBuf>,
     /// Calibrate spectrophotometrically through these three filters, in
@@ -221,12 +222,23 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
             detail: "the image has no TAN astrometric solution in its headers".into(),
         }),
     };
+    let dr4 = matches!(&gaia, Ok(GaiaInput::Dr4Catalog(_)));
+    anyhow::ensure!(
+        !dr4 || args.gaia_spectra.is_none(),
+        "the DR4 catalog supplies its own XP spectra; omit --gaia-spectra"
+    );
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp: args.white_bp_rp,
         aperture_radius: args.aperture,
+        calibrator_max_g: args.calibrator_max_g,
         neutralize_background: !args.no_background_neutralization,
         spectral: spectral_model(&args)?,
-        star_spectra: std::sync::Arc::new(star_spectra(&args, wcs.as_ref(), width, height)?),
+        star_spectra: if dr4 {
+            Default::default()
+        } else {
+            std::sync::Arc::new(star_spectra(&args, wcs.as_ref(), width, height)?)
+        },
         ..ColorCalibrationOptions::default()
     };
 
@@ -338,7 +350,12 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
             if let Some(map) = &clipped {
                 neutralize_clipped(&mut frame.image, map)?;
             }
-            write_calibrated(&args, &frame, &calibration)
+            let catalog = if dr4 {
+                "Gaia DR4 BP-RP"
+            } else {
+                "Gaia DR3 BP-RP"
+            };
+            write_calibrated(&args, &frame, &calibration, catalog)
         }
         ColorCalibrationOutcome::Skipped(skip) => {
             println!("not color calibrated: {}", skip.detail);
@@ -363,6 +380,7 @@ pub(crate) fn run(args: ColorCalibrateArgs) -> Result<()> {
 /// Gaia colours for an image: a CSV, the offline catalog, or ESA's archive.
 enum GaiaInput {
     Catalog(seiza::catalog::PhotometryCatalog),
+    Dr4Catalog(seiza::catalog::gaia_dr4::GaiaDr4Catalog),
     Sources {
         sources: Vec<GaiaColorSource>,
         epoch: Option<f64>,
@@ -373,6 +391,7 @@ impl GaiaInput {
     fn colors(&self) -> GaiaColors<'_> {
         match self {
             Self::Catalog(catalog) => GaiaColors::Catalog(catalog),
+            Self::Dr4Catalog(catalog) => GaiaColors::Dr4Catalog(catalog),
             Self::Sources { sources, epoch } => GaiaColors::Sources {
                 sources,
                 epoch: *epoch,
@@ -413,8 +432,19 @@ fn gaia_input(
         return Ok(from_rows(rows));
     }
     if let Some(path) = seiza::data_paths::gaia_photometry(args.gaia_catalog.as_deref())? {
-        let catalog = seiza::catalog::PhotometryCatalog::open(&path)
-            .with_context(|| format!("could not open {}", path.display()))?;
+        let catalog = match seiza::catalog::PhotometryCatalog::open(&path) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(&path)
+                    .map_err(|_| error)
+                    .with_context(|| format!("could not open {}", path.display()))?;
+                println!(
+                    "Gaia DR4 photometry from {} (epoch J2017.5)",
+                    path.display()
+                );
+                return Ok(GaiaInput::Dr4Catalog(catalog));
+            }
+        };
         println!(
             "Gaia photometry from {} (epoch {})",
             path.display(),
@@ -488,6 +518,13 @@ fn report_calibration(calibration: &ColorCalibration) {
         calibration.stars_measured,
         calibration.stars_offered,
     );
+    if calibration.model == seiza_compose::ColorCalibrationModel::Spectral {
+        let [red, blue] = calibration.prediction_counts();
+        eprintln!(
+            "Fitted XP / color-model predictions: red {} / {}, blue {} / {}",
+            red[0], red[1], blue[0], blue[1]
+        );
+    }
     if calibration.stars_with_spectra > 0 {
         println!(
             "{} stars predicted from their Gaia XP spectra",
@@ -504,13 +541,14 @@ fn write_calibrated(
     args: &ColorCalibrateArgs,
     frame: &seiza_stacking::FitsFrame,
     calibration: &ColorCalibration,
+    catalog: &str,
 ) -> Result<()> {
     let space = calibration.space.map(|space| {
         WriteHeaderCard::new("COLORSPC", HeaderValue::String(space.to_string()))
             .with_comment("primaries of the linear RGB channels")
     });
     let cards = [
-        WriteHeaderCard::new("COLORCAL", HeaderValue::String("Gaia DR3 BP-RP".into()))
+        WriteHeaderCard::new("COLORCAL", HeaderValue::String(catalog.into()))
             .with_comment("photometric color calibration"),
         WriteHeaderCard::new(
             "CCWHITE",

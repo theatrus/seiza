@@ -11,7 +11,9 @@ wire format.
 | `/data/` | classic files with `SEIZAOB1` objects | v0.3 and classic-v1 clients |
 | `/data/v3/` | reserved historical standalone object-v3 rollout URL; may be absent | v0.4.0 falls back to `/data/` |
 | `/data/v2/` | frozen complete bundle with `SEIZAOB3` objects | v0.4.1 and v0.5 |
-| `/data/v4/` | current complete bundle with sectioned `SEIZAOB\0` objects | v4-capable clients |
+| `/data/v4/` | Gaia DR3 with sectioned `SEIZAOB\0` objects | DR3 and v4-capable clients |
+| `/data/v5/` | standard Gaia DR4 all-sky G≤13 bundle with the same object format | v5-capable clients |
+| `/data/v6/` | opt-in Gaia DR4 all-sky G≤17 once the complete manifest is published | compact G17 readers |
 
 The complete bundle generation deliberately skips v3 because that path was
 already released for the standalone object-v3 transition. Bundle generations
@@ -23,7 +25,33 @@ environment variables continue to use familiar names such as `objects.bin`.
 New readers accept v1, v3, and v4 object files, but old readers never receive a
 v4 file from a URL they already know.
 
-## V4 manifest
+## Gaia release selection
+
+V5 uses the SHA-256 keys and optional zstd transports from v4. It carries
+`stars-gaia.bin`, `stars-gaia.pm.bin`, `blind-gaia13.idx`, `gaia-dr4.bin`,
+`star-distances.bin`, and the shared Tycho-2 and annotation catalogs.
+`gaia-dr4.bin` contains photometry, parallaxes, GSP-Phot distances and
+available XP pilot spectra. The deeper DR3 catalogs are at v4.
+
+`seiza setup` defaults to DR4 G≤13 and offers DR3 deep packages. Setup
+installs DR4 in a `gaia-dr4` subdirectory of the platform directory and
+discovers it when the solver and science files are present. DR3 files can
+stay in the parent directory. Install both releases in distinct directories
+and set `SEIZA_CATALOG_DIR` to the release you want to use.
+
+```sh
+seiza download-data prebuilt --output ./catalogs/dr4
+seiza download-data prebuilt --gaia-release dr3 --output ./catalogs/dr3
+SEIZA_CATALOG_DIR=./catalogs/dr3 seiza solve-blind image.fits
+```
+
+Rust hosts can select the v4 URL through the existing manager builder.
+Python accepts `gaia_release="dr3"` in `fetch_catalogs()`. C hosts use setup
+preset `0` for DR4 G≤13 or `5` for the previous DR3 G≤17 package. For a
+hosted rollback to a previous v5 revision, restore its versioned manifest
+as the current v5 pointer.
+
+## Content-addressed manifests
 
 `/data/v4/manifest.json` describes one complete, coherent catalog set. Every
 artifact is addressed by its SHA-256 so an older cached manifest remains valid

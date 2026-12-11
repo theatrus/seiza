@@ -262,27 +262,57 @@ pub type SeizaCatalogSetupProgressCallback =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum CatalogSetupPreset {
-    StandardBlind = 0,
+    GaiaDr4 = 0,
     DeepestBlind = 1,
     All = 2,
     GaiaPhotometry = 3,
     GaiaSpectra = 4,
+    StandardBlind = 5,
+    GaiaDr4G17 = 6,
+    GaiaDr4Solver = 7,
+    GaiaDr4SolverG20 = 8,
 }
 
 impl CatalogSetupPreset {
     fn from_raw(value: u32) -> Result<Self, String> {
         match value {
-            0 => Ok(Self::StandardBlind),
+            0 => Ok(Self::GaiaDr4),
             1 => Ok(Self::DeepestBlind),
             2 => Ok(Self::All),
             3 => Ok(Self::GaiaPhotometry),
             4 => Ok(Self::GaiaSpectra),
+            5 => Ok(Self::StandardBlind),
+            6 => Ok(Self::GaiaDr4G17),
+            7 => Ok(Self::GaiaDr4Solver),
+            8 => Ok(Self::GaiaDr4SolverG20),
             _ => Err(format!("unsupported catalog setup preset: {value}")),
         }
     }
 
     fn datasets(self) -> &'static [Dataset] {
         match self {
+            Self::GaiaDr4 => &[
+                Dataset::Objects,
+                Dataset::MinorBodies,
+                Dataset::Transients,
+                Dataset::StarsGaia,
+                Dataset::GaiaProperMotions,
+                Dataset::BlindGaia13,
+                Dataset::GaiaDr4,
+                Dataset::StarDistances,
+            ],
+            Self::GaiaDr4Solver => Dataset::DR4_SOLVER,
+            Self::GaiaDr4SolverG20 => Dataset::DR4_SOLVER_G20,
+            Self::GaiaDr4G17 => &[
+                Dataset::Objects,
+                Dataset::MinorBodies,
+                Dataset::Transients,
+                Dataset::StarsGaia,
+                Dataset::GaiaProperMotions,
+                Dataset::BlindGaia17,
+                Dataset::GaiaDr4,
+                Dataset::StarDistances,
+            ],
             Self::StandardBlind => &[
                 Dataset::Objects,
                 Dataset::MinorBodies,
@@ -3363,6 +3393,7 @@ struct ColorCalibrationJson {
     stars_offered: usize,
     stars_measured: usize,
     stars_with_spectra: usize,
+    prediction_counts: [[usize; 2]; 2],
     measurements: Vec<ColorStarMeasurementJson>,
     /// The space the calibrated image is in, or null for the camera's
     /// channels.
@@ -3424,6 +3455,7 @@ impl ColorCalibrationOptionsJson {
     fn calibration_options(&self) -> seiza_compose::ColorCalibrationOptions {
         let defaults = seiza_compose::ColorCalibrationOptions::default();
         seiza_compose::ColorCalibrationOptions {
+            observation_epoch: self.observation_epoch,
             white_bp_rp: self.white_bp_rp.unwrap_or(defaults.white_bp_rp),
             fit_bp_rp_range: self
                 .fit_bp_rp_range
@@ -3469,6 +3501,7 @@ impl ColorCalibrationJson {
             stars_offered: calibration.stars_offered,
             stars_measured: calibration.stars_measured,
             stars_with_spectra: calibration.stars_with_spectra,
+            prediction_counts: calibration.prediction_counts(),
             measurements: calibration
                 .measurements
                 .iter()
@@ -3665,6 +3698,91 @@ pub unsafe extern "C" fn seiza_gaia_photometry_cone_json(
 }
 
 #[unsafe(no_mangle)]
+/// Query a regional Gaia DR4 catalog at epoch J2017.5, to Gaia G `max_mag`.
+/// Coordinates and radius are in degrees. A query extending outside the
+/// catalog's coverage fails. The owned JSON contains `coverage`, `epoch`,
+/// `healpixCell` (order and NESTED pixel for a shard, otherwise null),
+/// `wavelengthsNm` and `stars` with photometry, parallaxes, GSP-Phot distances
+/// and mean XP samples. Free the result or error with [`seiza_string_free`].
+///
+/// # Safety
+/// `catalog_path` must be a valid NUL-terminated path. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
+    catalog_path: *const c_char,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        seiza_gaia_dr4_catalog_cone_with_xp_json(
+            catalog_path,
+            ra,
+            dec,
+            radius_deg,
+            max_mag,
+            false,
+            error_out,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Query local DR4 science and optionally fetch verified regional XP packs for the
+/// returned stars. A cell with no published pack still returns its science rows.
+/// With fetching enabled this synchronous call should run off the UI thread.
+///
+/// # Safety
+/// Pointer and result ownership follow [`seiza_gaia_dr4_catalog_cone_json`].
+pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_with_xp_json(
+    catalog_path: *const c_char,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+    fetch_xp: bool,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
+
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let path = required_str(catalog_path, "Gaia DR4 catalog path")?;
+        let catalog =
+            GaiaDr4Catalog::open(std::path::Path::new(&path)).map_err(|error| error.to_string())?;
+        let cone = GaiaDr4Cone {
+            ra,
+            dec,
+            radius_deg,
+            max_mag,
+        };
+        let rows = if fetch_xp {
+            let manager = seiza::downloads::CatalogManager::builder()
+                .build()
+                .map_err(|e| e.to_string())?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?
+                .block_on(catalog.cone_search_with_xp(cone, &manager))
+        } else {
+            catalog.cone_search(cone)
+        }
+        .map_err(|e| e.to_string())?;
+        owned_json(&serde_json::json!({
+            "coverage": catalog.coverage(),
+            "healpixCell": catalog.cell(),
+            "epoch": GaiaDr4Star::EPOCH,
+            "wavelengthsNm": GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
+            "stars": rows,
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
 /// down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
 /// installs (`stars-gaia-photometry.bin`), for
@@ -3715,6 +3833,66 @@ pub unsafe extern "C" fn seiza_gaia_photometry_catalog_cone_json(
                 })
                 .collect::<Vec<_>>(),
         )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Render a linear mono star layer into interleaved RGB. WCS is FITS keyword JSON.
+/// Options take spectral, whiteBpRp and observationEpoch as for color calibration.
+/// Returns owned JSON counts of matched sources, xp and bpRp. Free with seiza_string_free.
+/// # Safety
+/// Input and output must be disjoint, readable width*height and writable
+/// 3*width*height floats. Strings must be NUL-terminated and error_out writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_tint_dr4_stars_json(
+    data: *const f32,
+    width: usize,
+    height: usize,
+    wcs_json: *const c_char,
+    catalog_path: *const c_char,
+    options_json: *const c_char,
+    amount: f32,
+    out: *mut f32,
+    out_length: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let count = display_length(width, height, 1)?;
+        if out.is_null() || out_length != display_length(width, height, 3)? {
+            return Err("invalid RGB output buffer".into());
+        }
+        let data = unsafe { required_f32_slice(data, count, "mono star layer")? };
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(Path::new(&required_str(
+            catalog_path,
+            "DR4 catalog",
+        )?))
+        .map_err(|e| e.to_string())?;
+        let options = ColorCalibrationOptionsJson::parse(options_json)?.calibration_options();
+        let model = options
+            .spectral
+            .unwrap_or_else(seiza_compose::spectral::SpectralModel::chroma_rgb_imx571);
+        let patches = seiza_compose::StarPatches::find_linear(data, width, height);
+        let (tints, [xp, bp_rp]) = seiza_compose::StarTints::from_dr4(
+            &patches,
+            &catalog,
+            &wcs,
+            &model,
+            f64::from(options.white_bp_rp),
+            options.observation_epoch,
+        )
+        .map_err(|e| e.to_string())?;
+        let rgb = tints
+            .color(
+                &patches,
+                data,
+                amount,
+                seiza_compose::TintChange::HueAndBrightness,
+            )
+            .map_err(|e| e.to_string())?;
+        unsafe { std::slice::from_raw_parts_mut(out, out_length) }.copy_from_slice(&rgb.data);
+        owned_json(&serde_json::json!({"xp":xp,"bpRp":bp_rp}))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -4022,8 +4200,8 @@ unsafe fn clipped_map_from_ffi(
 /// Gaia colours come from the offline catalog at `catalog_path` (the file
 /// or the directory that holds it; null looks in the standard places).
 /// `options_json` is as [`seiza_color_calibrate_json`] takes it; its
-/// `observationEpoch` applies to `gaia_json` sources only, since the
-/// catalog's positions are already at its own epoch.
+/// `observationEpoch` propagates supplied sources or file-backed DR4 astrometry
+/// to the observation year. The legacy photometry file stores fixed positions.
 ///
 /// When calibration cannot run, the image is left as it was. Either way
 /// the call returns owned JSON: `{"schemaVersion": 1, "status":
@@ -7558,13 +7736,15 @@ pub unsafe extern "C" fn seiza_catalog_status_json(
 #[unsafe(no_mangle)]
 /// Downloads and installs a solver-ready Seiza catalog preset.
 ///
-/// Preset `0` is the standard G≤17 blind-solving package, `1` is the optional
-/// G≤20 package, `2` installs every published catalog, `3` installs only
-/// the Gaia photometry catalog that colour calibration reads, and `4` only
-/// the Gaia XP spectra catalog that spectral colour calibration predicts
-/// stars from ([`seiza_gaia_spectra_catalog_json`]). The call is
+/// Preset `0` installs the standard Gaia DR4 G≤13 bundle. Gaia DR3 remains
+/// available as `5` for the G≤17 blind-solving package, `1` for G≤20,
+/// `2` for the full DR3 bundle, `3` for its photometry, and `4` for its XP
+/// spectra ([`seiza_gaia_spectra_catalog_json`]). The call is
 /// synchronous and must run off the UI thread. Progress JSON is valid only for
 /// the duration of each callback.
+/// Preset `6` installs the compact Gaia DR4 G≤17 bundle. Preset `7` installs
+/// its solver and annotations, with G≤16 pattern stars and G≤17 verification.
+/// Preset `8` pairs the same DR4 index with DR4 G≤20 verification.
 ///
 /// This builds its own blocking Tokio runtime for the download, so it must not
 /// be called from a thread already inside an async runtime; doing so panics,
@@ -7588,10 +7768,46 @@ pub unsafe extern "C" fn seiza_catalog_setup(
         run_catalog_setup(
             catalog_directory.as_deref(),
             preset,
+            preset.selection()?,
             CatalogSetupReporter {
                 callback: progress,
                 context: context as usize,
                 files_total: preset.datasets().len(),
+            },
+        )
+    })
+    .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// Download a named DR4 regional XP or science file from the shared manifest.
+/// Uses the same directory selection, integrity checks and callbacks as G17 setup.
+///
+/// # Safety
+/// `file_name` must point to a NUL-terminated UTF-8 filename. Other pointers
+/// and callback lifetimes follow [`seiza_catalog_setup`].
+pub unsafe extern "C" fn seiza_catalog_setup_regional_file(
+    catalog_directory: *const c_char,
+    file_name: *const c_char,
+    progress: SeizaCatalogSetupProgressCallback,
+    context: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let name = required_str(file_name, "regional filename")?;
+        if !seiza::downloads::is_dr4_regional_file(&name) {
+            return Err(format!("invalid DR4 regional catalog filename {name:?}"));
+        }
+        let selection = CatalogSet::from_names([name]).map_err(|e| e.to_string())?;
+        run_catalog_setup(
+            optional_path(catalog_directory)?.as_deref(),
+            CatalogSetupPreset::GaiaDr4G17,
+            selection,
+            CatalogSetupReporter {
+                callback: progress,
+                context: context as usize,
+                files_total: 1,
             },
         )
     })
@@ -10610,16 +10826,35 @@ fn optional_component_status<E: std::fmt::Display>(
 fn run_catalog_setup(
     catalog_directory: Option<&Path>,
     preset: CatalogSetupPreset,
+    selection: CatalogSet,
     reporter: CatalogSetupReporter,
 ) -> Result<(), String> {
-    let output = catalog_directory
-        .map(Path::to_path_buf)
-        .unwrap_or_else(seiza::data_paths::default_catalog_dir);
+    let output = catalog_directory.map(Path::to_path_buf).unwrap_or_else(|| {
+        let root = seiza::data_paths::default_catalog_dir();
+        if matches!(
+            preset,
+            CatalogSetupPreset::GaiaDr4
+                | CatalogSetupPreset::GaiaDr4G17
+                | CatalogSetupPreset::GaiaDr4Solver
+                | CatalogSetupPreset::GaiaDr4SolverG20
+        ) && std::env::var_os(seiza::data_paths::CATALOG_DIR_ENV)
+            .is_none_or(|value| value.is_empty())
+        {
+            root.join(if preset == CatalogSetupPreset::GaiaDr4SolverG20 {
+                "gaia-dr4-g20"
+            } else if preset != CatalogSetupPreset::GaiaDr4 {
+                "gaia-dr4-g17"
+            } else {
+                seiza::data_paths::GAIA_DR4_SUBDIRECTORY
+            })
+        } else {
+            root
+        }
+    });
     reporter.simple(
         "preparing",
         format!("Preparing catalog setup in {}", output.display()),
     );
-    let selection = preset.selection()?;
     let manager = CatalogManager::builder()
         .policy(CachePolicy::ForceRefresh)
         .build()
@@ -20124,7 +20359,20 @@ mod tests {
 
     #[test]
     fn catalog_setup_presets_include_solver_and_overlay_data() {
-        let standard = CatalogSetupPreset::StandardBlind.datasets();
+        let dr4 = CatalogSetupPreset::from_raw(0).unwrap().datasets();
+        assert!(dr4.contains(&Dataset::BlindGaia13));
+        assert!(dr4.contains(&Dataset::GaiaDr4));
+        assert!(dr4.contains(&Dataset::GaiaProperMotions));
+        assert!(dr4.contains(&Dataset::StarDistances));
+        assert_eq!(
+            CatalogSetupPreset::from_raw(7).unwrap().datasets(),
+            Dataset::DR4_SOLVER
+        );
+        let compact = CatalogSetupPreset::from_raw(6).unwrap().datasets();
+        assert!(compact.contains(&Dataset::BlindGaia17));
+        assert!(compact.contains(&Dataset::GaiaProperMotions));
+        assert!(!compact.contains(&Dataset::BlindGaia13));
+        let standard = CatalogSetupPreset::from_raw(5).unwrap().datasets();
         assert!(standard.contains(&Dataset::StarsDeepGaia17));
         assert!(standard.contains(&Dataset::BlindGaia16));
         assert!(standard.contains(&Dataset::Objects));

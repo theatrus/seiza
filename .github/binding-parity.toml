@@ -453,6 +453,7 @@ core = "seiza-satellites::PixelSegment"
 "seiza-stacking::measure_flat_stability_with_overscan" = { none = "the file measurement calls it; C and Python pass FlatStabilityFileRequest.overscan to seiza_master_flat_stability_json and master_flat_stability" }
 "seiza-stacking::measure_flat_stability" = { none = "C and Python offer both file and cached-image measurement; this native hybrid accepts a loaded master and streams file sources through the same algorithm" }
 objects = [
+    "seiza::GaiaDr4Catalog",
     "seiza-download::OnnxRuntimeInstaller",
     "seiza-stacking::AperturePhotometry",
     "seiza-image-ser::SerReader",
@@ -500,6 +501,9 @@ objects = [
 "seiza-image-io::read_astronomy_with" = { none = "the stacker's reading of each light into a recycled buffer, inside stacking calls both bindings make" }
 "seiza-image-io::capture_time_from_headers" = { none = "reading inside image_solve::solve_image, which both bindings call" }
 "seiza::catalog::*" = { none = "catalog arithmetic for the solver, field objects and parallax" }
+"seiza::GaiaDr4Catalog::write_cell" = { none = "catalog acquisition uses the CLI builder; bindings open the resulting HEALPix file" }
+"seiza::GaiaDr4Catalog::write_regional" = { none = "catalog acquisition uses the CLI builder; bindings open its data for runtime lookups" }
+"seiza::GaiaDr4Catalog::validate_regional" = { none = "whole-file validation runs through the CLI; runtime queries check the file index and their selected tiles" }
 "seiza::constellations::project_figures" = { none = "project, which both bindings call, wraps it with the attribution" }
 "seiza::constellations::line_stars" = { none = "dataset, which both bindings call, carries every line star" }
 "seiza::constellations::figure" = { none = "a lookup in the figures dataset carries" }
@@ -998,6 +1002,7 @@ seiza_live_stacker_render_preview = { none = "live display preview for the deskt
 
 # --- catalogs ---------------------------------------------------------------
 seiza_catalog_setup = "fetch_catalogs"
+seiza_catalog_setup_regional_file = "fetch_catalogs"
 seiza_catalog_status_json = { none = "catalog readiness for the apps' setup screen; Python's StarCatalog.open and BlindIndex.open find the files or raise FileNotFoundError" }
 
 # --- stars ------------------------------------------------------------------
@@ -1025,6 +1030,8 @@ seiza_star_fit_free = { none = "frees a C handle; Python's garbage collector fre
 # --- color ------------------------------------------------------------------
 seiza_gaia_photometry_cone_json = "gaia_photometry_cone"
 seiza_gaia_photometry_catalog_cone_json = "gaia_photometry_catalog_cone"
+seiza_gaia_dr4_catalog_cone_json = "gaia_dr4_catalog_cone"
+seiza_gaia_dr4_catalog_cone_with_xp_json = "gaia_dr4_catalog_cone"
 seiza_gaia_spectra_catalog_json = "gaia_spectra_catalog"
 seiza_gaia_black_body_temperature = "gaia_black_body_temperature"
 seiza_color_calibrate_json = "calibrate_color"
@@ -1055,6 +1062,11 @@ seiza_continuum_fit_json = "fit_continuum"
 seiza_continuum_measure_fit_json = "measure_and_fit_continuum"
 seiza_continuum_measure_masked_fit_json = "measure_and_fit_continuum_masked"
 seiza_continuum_subtract_json = "subtract_continuum"
+seiza_place_dr4_apertures_json = "place_dr4_apertures"
+seiza_tint_dr4_stars_json = "tint_dr4_stars"
+seiza_calibrate_apertures_json = "calibrate_apertures"
+seiza_differential_apertures_json = "differential_apertures"
+seiza_relative_throughput_json = "relative_throughput"
 seiza_saturation_level_json = "saturation_level"
 seiza_aperture_photometry_json = "aperture_photometry"
 seiza_color_balance_narrowband_json = "balance_narrowband"

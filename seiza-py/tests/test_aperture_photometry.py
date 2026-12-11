@@ -329,3 +329,33 @@ def test_sparse_sampling_handles_strides_maps_and_multiple_batches():
     with pytest.raises(ValueError):
         seiza.aperture_photometry(image, [], aperture_radius=0,
                                   annulus_inner=10, annulus_outer=16)
+
+def test_catalog_ensemble_and_exposure_normalized_throughput():
+    positions = [(20 + 25*(i % 4), 20 + 23*(i // 4)) for i in range(10)]
+    stars = [(pos, 5000 + 170*i) for i,pos in enumerate(positions)]
+    image = field(stars).astype(np.float32)
+    measured = seiza.aperture_photometry(image, positions, **GEOMETRY)
+    standards = [
+        dict(role="comparison" if i<8 else ("check" if i==8 else "target"),
+             color=i/8, magnitude=m.magnitude+20+0.3*(i/8-1), error=0.02)
+        for i,m in enumerate(measured)]
+    standards[1]["magnitude"] += 3
+    clear = seiza.calibrate_apertures(measured,standards,"Gaia G",1)
+    assert clear["comparisons"] == [0,2,3,4,5,6,7]
+    assert clear["calibration"]["color_term"] == pytest.approx(0.3)
+    assert clear["stars"][8]["residual"] == pytest.approx(0,abs=1e-7)
+    assert clear["stars"][9]["error"] > 0
+    dim = seiza.aperture_photometry(image*0.6,positions,**GEOMETRY)
+    variable = list(stars)
+    variable[9] = (variable[9][0], variable[9][1] * 0.5)
+    faded = seiza.aperture_photometry((field(variable)*0.6).astype(np.float32),positions,**GEOMETRY)
+    diff = seiza.differential_apertures(faded,measured,[row["role"] for row in standards])
+    assert diff["offset"]["change"] == pytest.approx(-2.5*math.log10(0.6), abs=2e-5)
+    assert diff["stars"][8]["change"] == pytest.approx(0, abs=2e-5)
+    assert diff["stars"][9]["change"] == pytest.approx(-2.5*math.log10(0.5), abs=2e-5)
+    other = seiza.calibrate_apertures(dim,standards,"Gaia G",2)
+    ratio, error = seiza.relative_throughput(other["calibration"],clear["calibration"])
+    assert ratio == pytest.approx(0.3, abs=1e-5)
+    assert error > 0
+    with pytest.raises(ValueError,match="same catalog passband"):
+        seiza.relative_throughput(dict(clear["calibration"],passband="Gaia RP"),other["calibration"])

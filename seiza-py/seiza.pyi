@@ -241,7 +241,11 @@ class MultiFrameTilt:
 
 class StarCatalog:
     @staticmethod
-    def open(path: str | Path | None = None) -> StarCatalog: ...
+    def open(
+        path: str | Path | None = None,
+        *,
+        proper_motions: str | Path | None = None,
+    ) -> StarCatalog: ...
     @staticmethod
     def from_stars(stars: Sequence[tuple[float, float, float]]) -> StarCatalog: ...
     def star_count(self) -> int: ...
@@ -1774,7 +1778,10 @@ def fetch_catalogs(
     datasets: str | Sequence[str] | None = None,
     *,
     cache_dir: str | Path | None = None,
-) -> dict[str, Path]: ...
+    gaia_release: Literal["dr4", "dr3", "dr4-g17"] | None = None,
+) -> dict[str, Path]:
+    """Use "gaia-dr4-solver" or "gaia-dr4-solver-g20" for DR4 solving, or a manifest filename for a regional product."""
+    ...
 def fit_background(
     image: npt.NDArray[np.float32],
     *,
@@ -2136,6 +2143,10 @@ class ApertureMeasurement:
     peak: float | None
     flags: ApertureFlags
 
+def place_dr4_apertures(catalog: str | Path, wcs: Wcs, standards: Sequence[Mapping[str, Any]], *, match_arcsec: float, blend_arcsec: float, epoch: float | None = None, band: Literal["standard", "g", "bp", "rp"] = "standard") -> list[dict[str, Any]]: ...
+def calibrate_apertures(measurements: Sequence[ApertureMeasurement], catalog: Sequence[Mapping[str, Any]], passband: str, exposure_seconds: float) -> dict[str, Any]: ...
+def differential_apertures(current: Sequence[ApertureMeasurement], reference: Sequence[ApertureMeasurement], roles: Sequence[Literal["comparison", "check", "target", "excluded"]]) -> dict[str, Any]: ...
+def relative_throughput(frame: Mapping[str, Any], reference: Mapping[str, Any]) -> tuple[float, float]: ...
 def aperture_photometry(
     image: npt.NDArray[np.float32],
     positions: Sequence[tuple[float, float]] | npt.NDArray[np.float64],
@@ -2814,6 +2825,7 @@ class ColorCalibration:
     stars_offered: int
     stars_measured: int
     stars_with_spectra: int
+    prediction_counts: list[list[int]]
     measurements: list[dict[str, Any]]
     space: str | None
     matrix: list[list[float]] | None
@@ -2822,6 +2834,12 @@ class ColorCalibration:
 def gaia_photometry_cone(
     ra: float, dec: float, radius_deg: float, max_mag: float = 15.0
 ) -> list[dict[str, float | None]]: ...
+def tint_dr4_stars(image: npt.NDArray[np.float32], wcs: Wcs, catalog: str | Path, *, spectral: SpectralModel | None = None, white_bp_rp: float = 0.82, epoch: float | None = None, amount: float = 1.0) -> tuple[npt.NDArray[np.float32], int, int]: ...
+def gaia_dr4_catalog_cone(
+    path: str | Path, ra: float, dec: float, radius_deg: float, max_mag: float = 20.0, *, fetch_xp: bool = False
+) -> dict[str, Any]:
+    """Return the bounding cone, optional HEALPix cell, epoch, wavelengths and stars."""
+    ...
 def gaia_photometry_catalog_cone(
     path: str | Path,
     ra: float,

@@ -857,6 +857,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "healpix"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcb3ba057d9ba971f8183c4666f22ffca59d556edaa118a88edb85a9b26d473d"
+dependencies = [
+ "arrayvec",
+ "either",
+ "triomphe",
+]
+
+[[package]]
 name = "heapless"
 version = "0.7.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2441,6 +2452,7 @@ name = "seiza"
 version = "0.68.0"
 dependencies = [
  "directories",
+ "healpix",
  "image",
  "memmap2",
  "multiversion",
@@ -2457,6 +2469,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]
@@ -3300,6 +3313,12 @@ dependencies = [
  "num-integer",
  "strength_reduce",
 ]
+
+[[package]]
+name = "triomphe"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 
 [[package]]
 name = "try-lock"

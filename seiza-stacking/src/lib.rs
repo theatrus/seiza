@@ -66,6 +66,7 @@ mod fits;
 mod image;
 mod lens;
 pub use lens::ExpandedLens;
+mod ensemble;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod gpu_options;
@@ -76,6 +77,12 @@ mod normalization;
 mod orientation;
 mod overscan;
 mod paths;
+pub use ensemble::{
+    ApertureBand, ApertureMatch, ApertureMatchOptions, ApertureStandard, DifferentialPhotometry,
+    EnsembleCalibration, EnsembleMagnitude, EnsembleStar, MagnitudeChange, PhotometricRole,
+    PhotometricZeroPoint, PhotometryError, PlacedAperture, calibrate_apertures,
+    differential_apertures, place_dr4_apertures,
+};
 mod photometry;
 mod pipeline;
 mod pixinsight;

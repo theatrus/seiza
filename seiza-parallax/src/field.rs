@@ -1,16 +1,22 @@
-//! The stars of a solved image with their distances: Gaia DR3 and
-//! Hipparcos stars from the offline star distance file or the archives,
-//! matched to the stars found in the image.
+//! Distances for stars detected in a solved image, from Gaia and Hipparcos.
 
 use crate::pipeline::{Error, Event};
 use crate::scene::Star;
 use seiza::Wcs;
+use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone};
 use seiza_sources::{GaiaDistance, HipparcosStar};
 use seiza_stars::PeakStar;
 use std::path::{Path, PathBuf};
 
 /// A field's Gaia stars and Hipparcos stars.
-type CatalogueStars = (Vec<GaiaDistance>, Vec<HipparcosStar>);
+type CatalogueStars = (Vec<FieldStar>, Vec<HipparcosStar>);
+
+pub(crate) struct FieldStar {
+    pub(crate) ra: f64,
+    pub(crate) dec: f64,
+    g: f32,
+    pub(crate) distance_pc: Option<f64>,
+}
 
 /// Where the field's catalogue stars come from.
 pub(crate) struct FieldSource<'a> {
@@ -43,7 +49,15 @@ pub(crate) fn catalogue_stars(
         return Ok((Vec::new(), Vec::new()));
     }
     Ok((
-        gaia_field(source, wcs, width, height, report)?,
+        gaia_field(source, wcs, width, height, report)?
+            .into_iter()
+            .map(|star| FieldStar {
+                ra: star.ra,
+                dec: star.dec,
+                g: star.g,
+                distance_pc: star.best_distance(),
+            })
+            .collect(),
         hipparcos_field(source, wcs, width, height, report),
     ))
 }
@@ -97,12 +111,53 @@ fn offline_field(
     else {
         return Ok(None);
     };
-    let catalog =
-        seiza::catalog::StarDistanceCatalog::open(&path).map_err(|error| Error::Catalog {
-            path: path.clone(),
-            message: error.to_string(),
-        })?;
-    if catalog.max_mag() < source.gaia_max_mag {
+    let catalog = match seiza::catalog::StarDistanceCatalog::open(&path) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            let catalog = GaiaDr4Catalog::open(&path).map_err(|_| Error::Catalog {
+                path: path.clone(),
+                message: error.to_string(),
+            })?;
+            let ((ra, dec), radius_deg) = field(wcs, width, height);
+            let rows = catalog
+                .cone_search(GaiaDr4Cone {
+                    ra,
+                    dec,
+                    radius_deg,
+                    max_mag: source.gaia_max_mag,
+                })
+                .map_err(|error| Error::Catalog {
+                    path: path.clone(),
+                    message: error.to_string(),
+                })?;
+            let stars = rows
+                .into_iter()
+                .map(|star| FieldStar {
+                    ra: star.ra,
+                    dec: star.dec,
+                    g: star.g,
+                    distance_pc: star
+                        .gsp_phot_distance
+                        .map(|distance| f64::from(distance.distance_parsecs)),
+                })
+                .collect::<Vec<_>>();
+            report(Event::Note(&format!(
+                "{} Gaia DR4 stars from {}",
+                stars.len(),
+                path.display()
+            )));
+            return Ok(Some((stars, Vec::new())));
+        }
+    };
+    let mut max_mag = source.gaia_max_mag;
+    if catalog.max_mag() < max_mag && catalog.attribution().starts_with("Gaia DR4 (") {
+        max_mag = catalog.max_mag();
+        report(Event::Note(&format!(
+            "{} holds Gaia DR4 stars to G {max_mag}; fainter stars are unmatched",
+            path.display(),
+        )));
+    }
+    if catalog.max_mag() < max_mag {
         report(Event::Note(&format!(
             "{} holds Gaia stars to G {}, short of G {}; fetching online",
             path.display(),
@@ -128,19 +183,12 @@ fn offline_field(
                 pmra: None,
                 pmdec: None,
             });
-        } else if star.mag <= source.gaia_max_mag {
-            gaia.push(GaiaDistance {
+        } else if star.mag <= max_mag {
+            gaia.push(FieldStar {
                 ra: star.ra,
                 dec: star.dec,
-                pmra: None,
-                pmdec: None,
                 g: star.mag,
-                bp_rp: None,
-                parallax: None,
-                parallax_error: None,
-                distance: star.distance_pc,
-                distance_low: None,
-                distance_high: None,
+                distance_pc: star.distance_pc,
             });
         }
     }
@@ -362,7 +410,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
 /// place gives theirs.
 pub(crate) fn match_distances(
     detections: &[PeakStar],
-    gaia: &[GaiaDistance],
+    gaia: &[FieldStar],
     hipparcos: &[HipparcosStar],
     wcs: &Wcs,
     scale_arcsec: f64,
@@ -424,7 +472,7 @@ pub(crate) fn match_distances(
             used[index] = true;
             found += 1;
             let star = &gaia[index];
-            star.best_distance().or_else(|| {
+            star.distance_pc.or_else(|| {
                 hipparcos
                     .iter()
                     .filter(|hip| separation((hip.ra, hip.dec), (star.ra, star.dec)) * 3600.0 < 5.0)
@@ -522,6 +570,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_all_sky_dr4_distance_file_uses_its_depth_and_keeps_hipparcos() {
+        use seiza::catalog::{DistanceStar, StarDistanceCatalogBuilder};
+
+        let wcs = Wcs::from_center_scale_rotation((20.0, 10.0), (49.5, 49.5), 1.0, 0.0, false);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut catalog =
+            StarDistanceCatalogBuilder::new(180, 2017.5, 13.0, "Gaia DR4 (ESA/Gaia/DPAC)");
+        for (mag, distance_pc, hipparcos) in [(12.0, 500.0, false), (4.0, 50.0, true)] {
+            catalog.add(DistanceStar {
+                ra: 20.0,
+                dec: 10.0,
+                mag,
+                distance_pc: Some(distance_pc),
+                hipparcos,
+            });
+        }
+        catalog.write_to(file.path()).unwrap();
+        let source = FieldSource {
+            star_distances: Some(file.path()),
+            gaia_max_mag: 16.0,
+            cache: None,
+            online: false,
+        };
+        let (gaia, hipparcos) = catalogue_stars(&source, &wcs, (100, 100), &mut |_| {}).unwrap();
+        assert_eq!(gaia.len(), 1);
+        assert_eq!(hipparcos.len(), 1);
+        assert!((gaia[0].distance_pc.unwrap() - 500.0).abs() < 1.0);
+        assert!((hipparcos[0].distance().unwrap() - 50.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_regional_dr4_catalog_supplies_a_faint_scene_distance() {
+        use seiza::catalog::gaia_dr4::{GaiaDr4Distance, GaiaDr4Star};
+
+        let wcs = Wcs::from_center_scale_rotation((20.0, 10.0), (49.5, 49.5), 1.0, 0.0, false);
+        let (ra, dec) = wcs.pixel_to_world(49.5, 49.5);
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        GaiaDr4Catalog::write_regional(
+            file.as_file_mut(),
+            GaiaDr4Cone {
+                ra,
+                dec,
+                radius_deg: 0.1,
+                max_mag: 20.0,
+            },
+            vec![GaiaDr4Star {
+                source_id: 42,
+                ra,
+                dec,
+                g: 19.95,
+                bp: None,
+                rp: None,
+                g_flux_over_error: None,
+                bp_flux_over_error: None,
+                rp_flux_over_error: None,
+                ruwe: None,
+                pmra: None,
+                pmdec: None,
+                parallax_mas: Some(-0.2),
+                parallax_error_mas: Some(0.4),
+                gsp_phot_distance: Some(GaiaDr4Distance {
+                    distance_parsecs: 800.0,
+                    lower_parsecs: 700.0,
+                    upper_parsecs: 950.0,
+                }),
+                xp: None,
+            }],
+        )
+        .unwrap();
+        let source = FieldSource {
+            star_distances: Some(file.path()),
+            gaia_max_mag: 20.0,
+            cache: None,
+            online: false,
+        };
+        let (gaia, hipparcos) = catalogue_stars(&source, &wcs, (100, 100), &mut |_| {}).unwrap();
+        let star = PeakStar {
+            x: 49.5,
+            y: 49.5,
+            area: 10,
+            flux: 400.0,
+        };
+        let (stars, found) = match_distances(&[star], &gaia, &hipparcos, &wcs, 1.0);
+        assert_eq!(found, 1);
+        assert_eq!(stars[0].distance_pc, Some(800.0));
+    }
+
+    #[test]
     fn cones_cover_the_image_and_merged_rows_appear_once() {
         let wcs =
             Wcs::from_center_scale_rotation((56.75, 24.12), (3124.0, 2088.0), 4.47, 0.0, false);
@@ -549,18 +685,11 @@ mod tests {
     fn detections_take_the_nearest_unused_gaia_star() {
         let wcs = Wcs::from_center_scale_rotation((56.75, 24.12), (500.0, 500.0), 2.0, 0.0, false);
         let place = |dx: f64, dy: f64| wcs.pixel_to_world(500.0 + dx, 500.0 + dy);
-        let gaia_star = |(ra, dec): (f64, f64), distance: Option<f64>| GaiaDistance {
+        let gaia_star = |(ra, dec): (f64, f64), distance_pc: Option<f64>| FieldStar {
             ra,
             dec,
-            pmra: None,
-            pmdec: None,
             g: 10.0,
-            bp_rp: None,
-            parallax: None,
-            parallax_error: None,
-            distance,
-            distance_low: None,
-            distance_high: None,
+            distance_pc,
         };
         let gaia = [
             gaia_star(place(0.5, 0.0), Some(136.0)),
@@ -605,18 +734,11 @@ mod tests {
         let place = |dx: f64, dy: f64| wcs.pixel_to_world(500.0 + dx, 500.0 + dy);
         // Gaia has only a faint field star 2.5 pixels off the bright one.
         let (ra, dec) = place(2.5, 0.0);
-        let gaia = [GaiaDistance {
+        let gaia = [FieldStar {
             ra,
             dec,
-            pmra: None,
-            pmdec: None,
             g: 15.0,
-            bp_rp: None,
-            parallax: None,
-            parallax_error: None,
-            distance: Some(3000.0),
-            distance_low: None,
-            distance_high: None,
+            distance_pc: Some(3000.0),
         }];
         let (ra, dec) = place(0.0, 0.0);
         let hipparcos = [HipparcosStar {

@@ -843,7 +843,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1299,6 +1299,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "foldhash",
+]
+
+[[package]]
+name = "healpix"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcb3ba057d9ba971f8183c4666f22ffca59d556edaa118a88edb85a9b26d473d"
+dependencies = [
+ "arrayvec",
+ "either",
+ "triomphe",
 ]
 
 [[package]]
@@ -3323,6 +3334,7 @@ name = "seiza"
 version = "0.68.0"
 dependencies = [
  "directories",
+ "healpix",
  "image",
  "memmap2",
  "multiversion",
@@ -3340,6 +3352,7 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
+ "zstd",
 ]
 
 [[package]]
@@ -4405,6 +4418,12 @@ dependencies = [
  "num-integer",
  "strength_reduce",
 ]
+
+[[package]]
+name = "triomphe"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 
 [[package]]
 name = "try-lock"

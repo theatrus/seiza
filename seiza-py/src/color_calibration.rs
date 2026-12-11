@@ -4,6 +4,7 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
 use seiza_compose::{
     ColorCalibration, ColorCalibrationOptions, ColorCalibrationOutcome, ColorFit, GaiaColorSource,
     GaiaColors, SOLAR_BP_RP, calibrate_and_stretch as rust_calibrate_and_stretch,
@@ -11,6 +12,107 @@ use seiza_compose::{
     place_gaia_sources,
 };
 use seiza_stretch::{StretchConfig, StretchStack};
+
+/// Read Gaia DR4 astrometry, photometry, and sampled XP from a local catalog.
+/// The result includes the epoch, wavelength grid, and sources in the cone.
+#[pyfunction]
+#[pyo3(signature = (path, ra, dec, radius_deg, max_mag=20.0, *, fetch_xp=false))]
+fn gaia_dr4_catalog_cone(
+    py: Python<'_>,
+    path: std::path::PathBuf,
+    ra: f64,
+    dec: f64,
+    radius_deg: f64,
+    max_mag: f32,
+    fetch_xp: bool,
+) -> PyResult<Py<PyDict>> {
+    let (coverage, cell, stars) = py
+        .detach(|| {
+            let catalog = GaiaDr4Catalog::open(&path)?;
+            let cone = GaiaDr4Cone {
+                ra,
+                dec,
+                radius_deg,
+                max_mag,
+            };
+            let stars = if fetch_xp {
+                let manager = seiza::downloads::CatalogManager::builder()
+                    .build()
+                    .map_err(std::io::Error::other)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(catalog.cone_search_with_xp(cone, &manager))
+            } else {
+                catalog.cone_search(cone)
+            }
+            .map_err(std::io::Error::other)?;
+            Ok::<_, std::io::Error>((catalog.coverage(), catalog.cell(), stars))
+        })
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let rows = stars
+        .into_iter()
+        .map(|star| -> PyResult<_> {
+            let row = PyDict::new(py);
+            row.set_item("source_id", star.source_id)?;
+            row.set_item("ra", star.ra)?;
+            row.set_item("dec", star.dec)?;
+            row.set_item("g", star.g)?;
+            row.set_item("bp", star.bp)?;
+            row.set_item("rp", star.rp)?;
+            row.set_item("g_flux_over_error", star.g_flux_over_error)?;
+            row.set_item("bp_flux_over_error", star.bp_flux_over_error)?;
+            row.set_item("rp_flux_over_error", star.rp_flux_over_error)?;
+            row.set_item("ruwe", star.ruwe)?;
+            row.set_item("pmra", star.pmra)?;
+            row.set_item("pmdec", star.pmdec)?;
+            row.set_item("parallax_mas", star.parallax_mas)?;
+            row.set_item("parallax_error_mas", star.parallax_error_mas)?;
+            let distance = star
+                .gsp_phot_distance
+                .map(|values| -> PyResult<_> {
+                    let distance = PyDict::new(py);
+                    distance.set_item("distance_pc", values.distance_parsecs)?;
+                    distance.set_item("lower_pc", values.lower_parsecs)?;
+                    distance.set_item("upper_pc", values.upper_parsecs)?;
+                    Ok(distance.unbind())
+                })
+                .transpose()?;
+            row.set_item("gsp_phot_distance", distance)?;
+            let xp = star
+                .xp
+                .map(|values| -> PyResult<_> {
+                    let xp = PyDict::new(py);
+                    xp.set_item("flux", values.flux)?;
+                    xp.set_item("flux_error", values.flux_error)?;
+                    Ok(xp.unbind())
+                })
+                .transpose()?;
+            row.set_item("xp", xp)?;
+            Ok(row.unbind())
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let result = PyDict::new(py);
+    let scope = PyDict::new(py);
+    scope.set_item("ra", coverage.ra)?;
+    scope.set_item("dec", coverage.dec)?;
+    scope.set_item("radius_deg", coverage.radius_deg)?;
+    scope.set_item("max_mag", coverage.max_mag)?;
+    let cell = cell
+        .map(|cell| -> PyResult<_> {
+            let result = PyDict::new(py);
+            result.set_item("order", cell.order)?;
+            result.set_item("pixel", cell.pixel)?;
+            Ok(result)
+        })
+        .transpose()?;
+    result.set_item("healpix_cell", cell)?;
+    result.set_item("coverage", scope)?;
+    result.set_item("epoch", GaiaDr4Star::EPOCH)?;
+    result.set_item("wavelengths_nm", GaiaDr4Spectrum::WAVELENGTHS_NM.to_vec())?;
+    result.set_item("stars", rows)?;
+    Ok(result.unbind())
+}
 
 /// Fetch Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
 /// down to G `max_mag` from the ESA Gaia archive.
@@ -246,6 +348,12 @@ impl PyColorCalibration {
     #[getter]
     fn stars_with_spectra(&self) -> usize {
         self.inner.stars_with_spectra
+    }
+
+    /// Numbers of fitted XP and BP−RP predictions, by red and blue fit.
+    #[getter]
+    fn prediction_counts(&self) -> [[usize; 2]; 2] {
+        self.inner.prediction_counts()
     }
 
     /// Every cleanly measured star: a dict with `x`, `y`, `g`, `bp_rp`,
@@ -649,6 +757,7 @@ fn calibrate_color(
     let wcs = wcs.wcs.clone();
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -669,7 +778,7 @@ fn calibrate_color(
     Ok(PyColorCalibration { inner })
 }
 
-/// Colour calibrate a linear `(height, width, 3)` image against Gaia DR3
+/// Colour calibrate a linear `(height, width, 3)` image against Gaia
 /// star colours and return the calibrated copy with the outcome.
 ///
 /// `wcs` is the image's own solution (for an image made from a solved
@@ -724,6 +833,7 @@ fn calibrate_color_image<'py>(
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -817,6 +927,7 @@ fn calibrate_and_stretch(
     let wcs = wcs.map(|wcs| wcs.wcs.clone());
     let (model, star_spectra) = spectral_model(spectral)?;
     let options = ColorCalibrationOptions {
+        observation_epoch: epoch,
         white_bp_rp,
         fit_bp_rp_range,
         aperture_radius,
@@ -874,9 +985,59 @@ fn neutralize_clipped<'py>(
     image_array(py, &image)
 }
 
+/// Render a solved, linear monochrome star layer with DR4 XP and BP−RP colors.
+#[pyfunction]
+#[pyo3(signature=(image,wcs,catalog,*,spectral=None,white_bp_rp=0.82,epoch=None,amount=1.0))]
+#[allow(clippy::too_many_arguments)]
+fn tint_dr4_stars<'py>(
+    py: Python<'py>,
+    image: PyReadonlyArrayDyn<'py, f32>,
+    wcs: PyRef<'_, PyWcs>,
+    catalog: std::path::PathBuf,
+    spectral: Option<Bound<'_, PyAny>>,
+    white_bp_rp: f64,
+    epoch: Option<f64>,
+    amount: f32,
+) -> PyResult<(Bound<'py, PyArrayDyn<f32>>, usize, usize)> {
+    let image = linear_image(image)?;
+    if image.channels != 1 {
+        return Err(PyValueError::new_err("star layer must be mono"));
+    }
+    let wcs = wcs.wcs.clone();
+    let (model, _) = spectral_model(spectral)?;
+    let model = model.unwrap_or_else(seiza_compose::spectral::SpectralModel::chroma_rgb_imx571);
+    let (image, [xp, bp_rp]) = py
+        .detach(|| {
+            let catalog = GaiaDr4Catalog::open(&catalog).map_err(|err| err.to_string())?;
+            let patches =
+                seiza_compose::StarPatches::find_linear(&image.data, image.width, image.height);
+            let (tints, counts) = seiza_compose::StarTints::from_dr4(
+                &patches,
+                &catalog,
+                &wcs,
+                &model,
+                white_bp_rp,
+                epoch,
+            )
+            .map_err(|err| err.to_string())?;
+            let rgb = tints
+                .color(
+                    &patches,
+                    &image.data,
+                    amount,
+                    seiza_compose::TintChange::HueAndBrightness,
+                )
+                .map_err(|err| err.to_string())?;
+            Ok::<_, String>((rgb, counts))
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((crate::arrays::into_image_array(py, image)?, xp, bp_rp))
+}
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(tint_dr4_stars, module)?)?;
     module.add_class::<PyColorCalibration>()?;
     module.add_function(wrap_pyfunction!(gaia_photometry_cone, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_dr4_catalog_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_photometry_catalog_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_spectra_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_black_body_temperature, module)?)?;

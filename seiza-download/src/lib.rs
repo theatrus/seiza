@@ -22,8 +22,8 @@ pub use catalog::{
 };
 pub use error::{Error, Result};
 pub use manifest::{
-    BundleManifest, BundleManifestDocument, CatalogSet, Dataset, ManifestFile, ManifestTransport,
-    REQUIRED_BUNDLE_FILES, REQUIRED_V2_FILES,
+    BundleManifest, BundleManifestDocument, CatalogProduct, CatalogSet, Dataset, ManifestFile,
+    ManifestTransport, REQUIRED_BUNDLE_FILES, REQUIRED_V2_FILES, is_dr4_regional_file,
 };
 pub use models::{
     HostedModel, MODEL_CARD_FILE, ModelFiles, ModelManager, ModelManagerBuilder, ModelManifest,
@@ -34,7 +34,13 @@ pub use models::{
 /// `/data` and `/data/v2` remain frozen compatibility surfaces for v1 and the
 /// complete v2 bundle. The historical `/data/v3` probe URL remains reserved
 /// and may be absent. New clients never replace artifacts under those URLs.
-pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
+pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v5";
+
+/// Opt-in Gaia DR4 all-sky G≤17 compact bundle.
+pub const DR4_G17_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v6";
+
+/// The Gaia DR3 bundle, including the original deeper solver and XP catalogs.
+pub const DR3_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
 
 /// Frozen complete v2 bundle for applications that explicitly need the
 /// previous `SEIZAOB3` object artifact.
