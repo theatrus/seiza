@@ -54,11 +54,22 @@ impl WorkingSpace {
     /// [`WorkingSpace::map_to_display`] does. Values above 1, HDR's
     /// highlights, are kept.
     pub fn map_to(self, color: [f32; 3], target: OutputSpace) -> [f32; 3] {
-        let light = apply(
-            multiply(target.from_xyz(), self.to_xyz()),
-            color.map(|value| extended_srgb_decode(value.max(0.0))),
-        );
-        within_gamut(light, target.luma_weights()).map(|light| target.encode(light))
+        self.map_to_with(color, target, Intent::Relative)
+    }
+
+    /// [`WorkingSpace::map_to`], bringing a color inside `target`'s gamut
+    /// as `intent` does.
+    pub fn map_to_with(self, color: [f32; 3], target: OutputSpace, intent: Intent) -> [f32; 3] {
+        let source = color.map(|value| extended_srgb_decode(value.max(0.0)));
+        let light = apply(multiply(target.from_xyz(), self.to_xyz()), source);
+        bring_inside(
+            light,
+            target.luma_weights(),
+            intent,
+            source,
+            self.luma_weights(),
+        )
+        .map(|light| target.encode(light))
     }
 }
 
@@ -276,12 +287,170 @@ impl WorkingSpace {
     /// is desaturated toward gray until no channel is negative. Values above
     /// 1, HDR's highlights, are kept.
     pub fn map_to_display(self, color: [f32; 3], target: WorkingSpace) -> [f32; 3] {
-        let light = apply(
-            self.matrix_to(target),
-            color.map(|value| extended_srgb_decode(value.max(0.0))),
-        );
-        within_gamut(light, target.luma_weights()).map(extended_srgb_encode)
+        self.map_to_display_with(color, target, Intent::Relative)
     }
+
+    /// [`WorkingSpace::map_to_display`], bringing a color inside the
+    /// display's gamut as `intent` does.
+    pub fn map_to_display_with(
+        self,
+        color: [f32; 3],
+        target: WorkingSpace,
+        intent: Intent,
+    ) -> [f32; 3] {
+        let source = color.map(|value| extended_srgb_decode(value.max(0.0)));
+        let light = apply(self.matrix_to(target), source);
+        bring_inside(
+            light,
+            target.luma_weights(),
+            intent,
+            source,
+            self.luma_weights(),
+        )
+        .map(extended_srgb_encode)
+    }
+}
+
+/// How a color outside a space's gamut is brought inside it. Both intents
+/// move a color along the line toward the gray of its own luminance, so
+/// they keep its luminance and its hue as that line keeps them.
+///
+/// Spelled `relative` and `perceptual` ([`std::str::FromStr`],
+/// [`std::fmt::Display`] and serde).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    /// Relative colorimetric: a color inside the gamut is kept exactly, and
+    /// a color outside is desaturated just to the gamut's edge
+    /// ([`within_gamut`]). Colors outside that differ only in saturation
+    /// become the same color.
+    #[default]
+    Relative,
+    /// Perceptual: saturation is compressed smoothly from
+    /// [`PERCEPTUAL_THRESHOLD`] of the way to the gamut's edge, so the
+    /// source space's most saturated color of each hue lands on the edge
+    /// and colors outside keep their order of saturation. The most
+    /// saturated colors inside the gamut lose a little saturation too,
+    /// in the hues where the source space reaches past the target's.
+    Perceptual,
+}
+
+/// The share of the way to a gamut's edge, as [`gamut_reach`] measures it,
+/// below which [`Intent::Perceptual`] keeps a color as it is.
+pub const PERCEPTUAL_THRESHOLD: f32 = 0.8;
+
+/// The shape of [`Intent::Perceptual`]'s compression: higher bends later
+/// and more sharply toward the edge.
+const PERCEPTUAL_POWER: f32 = 1.2;
+
+impl Intent {
+    /// Both intents.
+    pub const ALL: [Intent; 2] = [Self::Relative, Self::Perceptual];
+
+    /// The intent's word: `relative` or `perceptual`.
+    pub fn as_word(self) -> &'static str {
+        match self {
+            Self::Relative => "relative",
+            Self::Perceptual => "perceptual",
+        }
+    }
+}
+
+impl std::fmt::Display for Intent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_word())
+    }
+}
+
+/// A word that names no intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownIntent(pub String);
+
+impl std::fmt::Display for UnknownIntent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "no rendering intent is called {:?}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownIntent {}
+
+impl std::str::FromStr for Intent {
+    type Err = UnknownIntent;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|intent| intent.as_word() == word)
+            .ok_or_else(|| UnknownIntent(word.to_string()))
+    }
+}
+
+/// How far linear `light` reaches from the gray of its luminance toward
+/// the edge of the gamut whose luminance `weights` are given: 0 for gray, 1
+/// on the edge, where its lowest channel is 0, and above 1 outside. Light
+/// with no luminance reaches 0.
+pub fn gamut_reach(light: [f32; 3], weights: [f32; 3]) -> f32 {
+    let luminance = weights[0].mul_add(
+        light[0],
+        weights[1].mul_add(light[1], weights[2] * light[2]),
+    );
+    if luminance <= 0.0 {
+        return 0.0;
+    }
+    let least = light[0].min(light[1]).min(light[2]);
+    (luminance - least) / luminance
+}
+
+/// Linear `light` brought inside the gamut whose luminance `weights` are
+/// given, as `intent` does. `source` is the same light in the space it
+/// comes from, linear and with no channel below 0, and `source_weights`
+/// that space's luminance weights.
+///
+/// [`Intent::Perceptual`] finds where the source space's gamut ends along
+/// the line from the light's gray through the light: that point's
+/// [`gamut_reach`] in the target is the light's own over its reach in the
+/// source. A reach above [`PERCEPTUAL_THRESHOLD`] is compressed so that
+/// point lands on the target's edge. Where the source's gamut ends inside
+/// the target's, the light is kept.
+pub fn bring_inside(
+    light: [f32; 3],
+    weights: [f32; 3],
+    intent: Intent,
+    source: [f32; 3],
+    source_weights: [f32; 3],
+) -> [f32; 3] {
+    let threshold = PERCEPTUAL_THRESHOLD;
+    let from = gamut_reach(light, weights);
+    let in_source = gamut_reach(source, source_weights);
+    if intent == Intent::Relative || from <= threshold || in_source <= 0.0 {
+        return within_gamut(light, weights);
+    }
+    let reach = from / in_source;
+    if reach <= 1.0 + 1e-4 {
+        return within_gamut(light, weights);
+    }
+    let to = compress_reach(from, threshold, reach);
+    let luminance = weights[0].mul_add(
+        light[0],
+        weights[1].mul_add(light[1], weights[2] * light[2]),
+    );
+    let share = to / from;
+    // Rounding may leave the light a hair outside: the clip takes it to
+    // the edge.
+    within_gamut(
+        light.map(|channel| luminance + share * (channel - luminance)),
+        weights,
+    )
+}
+
+/// `from`, a reach above `threshold`, compressed so that `reach` lands on
+/// 1, the gamut's edge, along a curve that leaves `threshold` with slope 1.
+fn compress_reach(from: f32, threshold: f32, reach: f32) -> f32 {
+    let power = PERCEPTUAL_POWER;
+    let span = ((reach - threshold) / (1.0 - threshold)).powf(power) - 1.0;
+    let scale = (reach - threshold) / span.powf(power.recip());
+    let past = (from - threshold) / scale;
+    threshold + scale * past / (1.0 + past.powf(power)).powf(power.recip())
 }
 
 /// Linear `light` with no channel below 0: the color desaturated toward the
@@ -491,5 +660,103 @@ mod tests {
         let bright = [1.6, 1.5, 1.4];
         let shown = WorkingSpace::Rec2020.map_to_display(bright, WorkingSpace::DisplayP3);
         assert!(shown.iter().all(|channel| *channel > 1.0), "{shown:?}");
+    }
+
+    /// Perceptual keeps a color well inside as it is, lands the working
+    /// space's primaries on the target's edge rather than past it, keeps
+    /// colors outside apart where the clip makes them one, and keeps each
+    /// color's luminance.
+    #[test]
+    fn perceptual_compresses_toward_the_edge_and_keeps_luminance() {
+        let to = WorkingSpace::DisplayP3;
+        let weights = to.luma_weights();
+        let light_of = |color: [f32; 3]| color.map(extended_srgb_decode);
+        // A pale color is kept by both intents.
+        let pale = [0.6, 0.5, 0.45];
+        let relative = WorkingSpace::Rec2020.map_to_display(pale, to);
+        let perceptual = WorkingSpace::Rec2020.map_to_display_with(pale, to, Intent::Perceptual);
+        for (a, b) in relative.iter().zip(perceptual) {
+            assert!((a - b).abs() < 1e-5, "{relative:?} {perceptual:?}");
+        }
+        // Rec. 2020's primaries and secondaries land on P3's edge: each
+        // one's lowest channel is 0.
+        for color in [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.5, 0.0, 0.0],
+        ] {
+            let shown = WorkingSpace::Rec2020.map_to_display_with(color, to, Intent::Perceptual);
+            let light = light_of(shown);
+            assert!(
+                light.iter().all(|channel| *channel >= -1e-5),
+                "{color:?} {light:?}"
+            );
+            assert!(
+                (gamut_reach(light, weights) - 1.0).abs() < 2e-3,
+                "{color:?} {light:?}"
+            );
+        }
+        // Two greens outside P3 on one line from gray, which the clip makes
+        // one color, stay apart.
+        let rec2020 = WorkingSpace::Rec2020.luma_weights();
+        let full = [0.0, 0.6, 0.0];
+        let gray = (0..3).map(|at| rec2020[at] * full[at]).sum::<f32>();
+        let paler = full.map(|channel| gray + 0.85 * (channel - gray));
+        let greens = [full, paler].map(|light| {
+            let color = light.map(extended_srgb_encode);
+            (
+                WorkingSpace::Rec2020.map_to_display(color, to),
+                WorkingSpace::Rec2020.map_to_display_with(color, to, Intent::Perceptual),
+            )
+        });
+        let apart = |a: [f32; 3], b: [f32; 3]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max)
+        };
+        assert!(apart(greens[0].0, greens[1].0) < 1e-3, "{greens:?}");
+        assert!(apart(greens[0].1, greens[1].1) > 1e-2, "{greens:?}");
+        // A saturated green inside P3, where Rec. 2020 reaches much further,
+        // loses a little saturation, and keeps
+        // its luminance.
+        let inside = WorkingSpace::DisplayP3.convert([0.1, 0.9, 0.1], WorkingSpace::Rec2020);
+        let kept = light_of(WorkingSpace::Rec2020.map_to_display(inside, to));
+        let pressed =
+            light_of(WorkingSpace::Rec2020.map_to_display_with(inside, to, Intent::Perceptual));
+        assert!(gamut_reach(pressed, weights) < gamut_reach(kept, weights));
+        let luma = |light: [f32; 3]| (0..3).map(|at| weights[at] * light[at]).sum::<f32>();
+        assert!((luma(pressed) - luma(kept)).abs() < 1e-4);
+        // From a space no wider than the target, perceptual keeps colors.
+        let srgb_red = WorkingSpace::Srgb.convert([1.0, 0.0, 0.0], WorkingSpace::Srgb);
+        assert_eq!(
+            WorkingSpace::Srgb.map_to_display_with(srgb_red, to, Intent::Perceptual),
+            WorkingSpace::Srgb.map_to_display(srgb_red, to)
+        );
+        // The compression is continuous where it starts and rises with the
+        // reach it is given.
+        let reach = 1.6;
+        let start = compress_reach(PERCEPTUAL_THRESHOLD + 1e-4, PERCEPTUAL_THRESHOLD, reach);
+        assert!((start - PERCEPTUAL_THRESHOLD).abs() < 2e-4, "{start}");
+        let mut last = PERCEPTUAL_THRESHOLD;
+        for step in 1..=20 {
+            let from = PERCEPTUAL_THRESHOLD + (reach - PERCEPTUAL_THRESHOLD) * step as f32 / 20.0;
+            let to = compress_reach(from, PERCEPTUAL_THRESHOLD, reach);
+            assert!(to > last && to <= from, "{from} {to}");
+            last = to;
+        }
+        assert!((last - 1.0).abs() < 1e-4, "{last}");
+    }
+
+    #[test]
+    fn intents_are_spelled_as_words() {
+        for intent in Intent::ALL {
+            assert_eq!(intent.to_string().parse::<Intent>().unwrap(), intent);
+        }
+        assert!("absolute".parse::<Intent>().is_err());
     }
 }
