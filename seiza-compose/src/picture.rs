@@ -98,6 +98,12 @@ pub struct LayeredStage {
     /// `seiza_stretch::fine_luminance`, for star-core compression. `None`
     /// compresses no star cores.
     pub fine: Option<usize>,
+    /// The input that holds the plain mean of red, green and blue, as the
+    /// luminance is held: where it is given, a channel reads it in the sky
+    /// instead of the luminance
+    /// ([`ResolvedLayered::channel_guide`](seiza_stretch::ResolvedLayered::channel_guide)),
+    /// so noise there stays neutral. `None` reads the luminance everywhere.
+    pub average: Option<usize>,
     tail: Option<HdrTail>,
 }
 
@@ -111,6 +117,7 @@ impl LayeredStage {
             maps,
             luminance: None,
             fine: None,
+            average: None,
             tail,
         }
     }
@@ -123,6 +130,12 @@ impl LayeredStage {
             fine,
             ..self
         }
+    }
+
+    /// The stage reading the mean of red, green and blue from input
+    /// `average` in the sky; see [`Self::average`].
+    pub fn with_average(self, average: Option<usize>) -> Self {
+        Self { average, ..self }
     }
 
     /// The HDR tail the stage continues its curve with, if any.
@@ -138,31 +151,39 @@ impl LayeredStage {
     /// The stage of a sample at picture pixel `(x, y)`, with the values of
     /// its guide inputs there; with no place, of a sample alone, which
     /// reads no maps.
-    pub fn map(
-        &self,
-        value: f32,
-        at: Option<(usize, usize)>,
-        luminance: Option<f32>,
-        fine: Option<f32>,
-    ) -> f32 {
+    pub fn map(&self, value: f32, at: Option<(usize, usize)>, guides: Guides) -> f32 {
         let sample = at.map_or_else(Default::default, |(x, y)| self.maps.sample(x, y));
-        let read = luminance.unwrap_or(value);
+        let own = guides.luminance.unwrap_or(value);
+        // A channel reads the mean of red, green and blue in the sky, and
+        // their luminance above it.
+        let read = match (guides.luminance, guides.average) {
+            (Some(luminance), Some(average)) => self.layered.channel_guide(luminance, average),
+            _ => own,
+        };
         let mut stretched = self
             .layered
             .stretch_luminance(read, sample, self.tail.as_ref());
-        if let Some(fine) = fine {
-            stretched = self.layered.star_cores(stretched, read, fine);
+        if let Some(fine) = guides.fine {
+            // A star's core stands above the fine blur of the luminance.
+            stretched = self.layered.star_cores(stretched, own, fine);
         }
         let peak = f64::from(self.peak());
         let stretched = self.layered.sky_floor(stretched, peak);
-        let out = match luminance {
-            Some(luminance) => self
-                .layered
-                .colour_channel(value, luminance, stretched, peak),
+        let out = match guides.luminance {
+            Some(_) => self.layered.colour_channel(value, read, stretched, peak),
             None => stretched.clamp(0.0, peak),
         };
         out as f32
     }
+}
+
+/// The values of a layered stage's guide inputs at one pixel; see
+/// [`LayeredStage`]'s fields of the same names.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Guides {
+    pub luminance: Option<f32>,
+    pub fine: Option<f32>,
+    pub average: Option<f32>,
 }
 
 /// How an input's samples become a layer's values: its stages, in order. No
@@ -216,8 +237,8 @@ impl Transfer {
         self.stages
             .iter()
             .flat_map(|stage| match stage {
-                TransferStage::Layered(stage) => [stage.luminance, stage.fine],
-                _ => [None, None],
+                TransferStage::Layered(stage) => [stage.luminance, stage.fine, stage.average],
+                _ => [None, None, None],
             })
             .flatten()
     }
@@ -299,6 +320,7 @@ impl Transfer {
                 TransferStage::Layered(stage) => {
                     let luminance = stage.luminance.and_then(planes);
                     let fine = stage.fine.and_then(planes);
+                    let average = stage.average.and_then(planes);
                     for (index, sample) in samples.iter_mut().enumerate() {
                         if !sample.is_finite() {
                             continue;
@@ -311,7 +333,12 @@ impl Transfer {
                         });
                         let guide =
                             |plane: Option<&[f32]>| plane.and_then(|p| p.get(index).copied());
-                        *sample = stage.map(*sample, at, guide(luminance), guide(fine));
+                        let guides = Guides {
+                            luminance: guide(luminance),
+                            fine: guide(fine),
+                            average: guide(average),
+                        };
+                        *sample = stage.map(*sample, at, guides);
                     }
                 }
             }

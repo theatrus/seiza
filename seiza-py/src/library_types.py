@@ -275,6 +275,9 @@ class SpectralModel(TypedDict):
     # The spectrum of a star without an XP spectrum: "gaia_black_body"
     # (the default) or "dwarf_sequence".
     stars: NotRequired[Literal["gaia_black_body", "dwarf_sequence"]]
+    # The space the calibrated colours are in, through the camera matrix
+    # fitted from the curves; absent or None keeps the camera's channels.
+    space: NotRequired[Literal["srgb", "display_p3", "rec2020"] | None]
     # Gaia XP spectra, matched to the gaia rows by their "source_id".
     xp_spectra: NotRequired[Sequence[XpSpectrum]]
 

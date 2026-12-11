@@ -61,6 +61,11 @@ struct LayeredStep {
     // peak, or -1 for nothing. z: 1 for core compression alone, before any
     // stretch: the sample compressed, and the stretch left to row y.
     floor: vec4f,
+    // The mean of red, green and blue a channel reads in the sky: x its
+    // layer of the input tiles (-1 for none), y the value a texel of 1
+    // stands for; z, w the noise sigmas above the background median over
+    // which it gives way to the luminance.
+    average: vec4f,
 }
 
 // One step of the Finish stage.

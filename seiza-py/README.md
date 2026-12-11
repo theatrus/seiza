@@ -1004,6 +1004,16 @@ installed, `seiza.gaia_spectra_catalog(path, wcs, width, height)` reads the
 Gaia XP spectra of an image's stars; pass them as `"xp_spectra"` and those
 stars are predicted from their own spectra.
 
+Without a `"space"`, a calibrated image stays in the camera's red, green and
+blue, which are not any display's primaries. Set `"space"` to `"srgb"`,
+`"display_p3"` or `"rec2020"` and `calibration.apply` also carries the image
+into that space, through a matrix fitted from the passbands' curves to the
+CIE 1931 colour-matching functions. The white reference stays white and
+keeps its brightness. A colour outside the space loses saturation toward the
+gray of its luminance. `calibration.space` and `calibration.matrix` report
+the space and the matrix, by rows. `"space"` needs `"white": "star"`: a
+narrowband palette is false colour.
+
 `calibrate_color_image` and `calibrate_and_stretch` place the Gaia stars
 themselves, from rows or the offline catalog, and never fail because
 calibration cannot run: the outcome says why (`no_solution`, `no_catalog`,

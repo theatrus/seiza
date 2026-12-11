@@ -636,7 +636,8 @@ fn a_layered_stretch_with_a_sky_floor_matches_the_cpu() {
 
 /// A layered stretch that follows another input's luminance and compresses
 /// star cores against that luminance's fine blur draws on the GPU as the
-/// CPU renders it.
+/// CPU renders it, with and without the mean of the channels to read in the
+/// sky.
 #[test]
 fn a_layered_stretch_with_guides_matches_the_cpu() {
     use seiza_compose::picture::{
@@ -655,7 +656,16 @@ fn a_layered_stretch_with_guides_matches_the_cpu() {
         fine_luminance(&luminance.data, luminance.width, luminance.height),
     )
     .unwrap();
-    let all = [first, luminance, third, fine];
+    let average = LinearImage::new(
+        luminance.width,
+        luminance.height,
+        1,
+        (0..luminance.data.len())
+            .map(|at| (first.data[at] + luminance.data[at] + third.data[at]) / 3.0)
+            .collect(),
+    )
+    .unwrap();
+    let all = [first, luminance, third, fine, average];
     let images: Vec<&LinearImage> = all.iter().collect();
     let guide = &all[1];
     let config = StretchConfig {
@@ -681,29 +691,33 @@ fn a_layered_stretch_with_guides_matches_the_cpu() {
     assert!(layered.compresses_star_cores());
     let (reduced, width, height) = reduce_luminance(&guide.data, guide.width, guide.height);
     let maps = Arc::new(layered.measure(&reduced, width, height));
-    let stage = LayeredStage::new(layered, maps).with_guides(Some(1), Some(3));
-    let picture = Picture {
-        layers: vec![Layer::new(LayerKind::Input {
-            read: InputRead::new(0, Transfer::of([TransferStage::Layered(stage)])),
-            color: [1.0, 0.0, 0.0],
-            curve: 0.0,
-        })],
-        ..Picture::default()
-    };
-    assert_eq!(picture.inputs(), vec![0, 1, 3]);
-    let Some((cpu, gpu)) = both(&picture, &images) else {
-        eprintln!("no GPU: the GPU compositor was not checked");
-        return;
-    };
-    let (mean, p99, largest) = gap(&cpu, &gpu);
-    eprintln!("guided: mean {mean:e}, p99 {p99:e}, max {largest:e}");
-    // No speck where the luminance is at the black point: a channel that
-    // follows it divides by at least one noise sigma.
-    assert!(largest < 0.1, "max {largest:e}");
-    assert!(
-        mean < 2e-3 && p99 < 1e-2,
-        "mean {mean:e}, p99 {p99:e}, max {largest:e}"
-    );
+    for (average, inputs) in [(None, vec![0, 1, 3]), (Some(4), vec![0, 1, 3, 4])] {
+        let stage = LayeredStage::new(layered, maps.clone())
+            .with_guides(Some(1), Some(3))
+            .with_average(average);
+        let picture = Picture {
+            layers: vec![Layer::new(LayerKind::Input {
+                read: InputRead::new(0, Transfer::of([TransferStage::Layered(stage)])),
+                color: [1.0, 0.0, 0.0],
+                curve: 0.0,
+            })],
+            ..Picture::default()
+        };
+        assert_eq!(picture.inputs(), inputs);
+        let Some((cpu, gpu)) = both(&picture, &images) else {
+            eprintln!("no GPU: the GPU compositor was not checked");
+            return;
+        };
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("guided, average {average:?}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        // No speck where the luminance is at the black point: a channel
+        // that follows it divides by at least one noise sigma.
+        assert!(largest < 0.1, "max {largest:e}");
+        assert!(
+            mean < 2e-3 && p99 < 1e-2,
+            "mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+    }
 }
 
 /// A screened layer over a picture brighter than SDR white keeps what is

@@ -3293,6 +3293,10 @@ struct SpectralModelJson {
     /// (the default) or `dwarf_sequence`.
     #[serde(default)]
     stars: seiza_compose::spectral::StarSpectra,
+    /// The space the calibrated colours are in: `srgb`, `display_p3` or
+    /// `rec2020`. Absent or null keeps the camera's channels.
+    #[serde(default)]
+    space: Option<seiza_compose::space::WorkingSpace>,
 }
 
 impl SpectralModelJson {
@@ -3312,6 +3316,7 @@ impl SpectralModelJson {
             ],
             white: self.white,
             stars: self.stars,
+            space: self.space,
         })
     }
 }
@@ -3359,6 +3364,12 @@ struct ColorCalibrationJson {
     stars_measured: usize,
     stars_with_spectra: usize,
     measurements: Vec<ColorStarMeasurementJson>,
+    /// The space the calibrated image is in, or null for the camera's
+    /// channels.
+    space: Option<seiza_compose::space::WorkingSpace>,
+    /// From the camera's channels, after the gains and offsets, to linear
+    /// light in `space`, by rows; null without a space.
+    matrix: Option<[[f32; 3]; 3]>,
 }
 
 impl GaiaSourceJson {
@@ -3471,6 +3482,8 @@ impl ColorCalibrationJson {
                     xp_spectrum: star.xp_spectrum,
                 })
                 .collect(),
+            space: calibration.space,
+            matrix: calibration.matrix,
         }
     }
 }
@@ -3881,6 +3894,43 @@ pub unsafe extern "C" fn seiza_color_calibration_apply(
         let offsets = unsafe { offsets.cast::<[f32; 3]>().read_unaligned() };
         let data = unsafe { std::slice::from_raw_parts_mut(data, length) };
         seiza_compose::apply_color_gains(data, gains, offsets).map_err(|error| error.to_string())
+    })
+    .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// Carry an interleaved linear RGB image, already scaled by
+/// [`seiza_color_calibration_apply`], into a calibration's space in place:
+/// each pixel goes through `matrix`, the calibration's `matrix` from
+/// [`seiza_color_calibrate_json`] as nine floats by rows, and a colour that
+/// comes out with a negative channel is brought inside the space toward the
+/// gray of its luminance. Pixels with a non-finite sample, and pixels with
+/// no positive luminance, keep what the matrix gives them. `space` is the
+/// calibration's `space`: `srgb`, `display_p3` or `rec2020`.
+///
+/// # Safety
+/// `data` must point to `length` writable floats, a multiple of three.
+/// `matrix` must point to nine readable floats and `space` to a
+/// NUL-terminated UTF-8 string. When non-null, `error_out` must point to
+/// writable storage for one pointer.
+pub unsafe extern "C" fn seiza_color_calibration_apply_matrix(
+    data: *mut f32,
+    length: usize,
+    matrix: *const f32,
+    space: *const c_char,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if data.is_null() || matrix.is_null() {
+            return Err("image and matrix are required".into());
+        }
+        let space: seiza_compose::space::WorkingSpace = required_str(space, "space")?
+            .parse()
+            .map_err(|error: seiza_compose::space::UnknownSpace| error.to_string())?;
+        let matrix = unsafe { matrix.cast::<[[f32; 3]; 3]>().read_unaligned() };
+        let data = unsafe { std::slice::from_raw_parts_mut(data, length) };
+        seiza_compose::apply_color_matrix(data, matrix, space).map_err(|error| error.to_string())
     })
     .is_some()
 }
@@ -23148,6 +23198,60 @@ done < "$list"
             let used = star["used"].as_array().unwrap();
             (0.3 - 1e-6..=1.4 + 1e-6).contains(&bp_rp) || used.iter().all(|used| used == false)
         }));
+
+        // A spectral model with a space reports the space and its matrix,
+        // which carries gray to gray; without one, both are null.
+        let passbands = r#"[
+            {"filter": "chroma-27041-red", "sensor": "sony-imx571"},
+            {"filter": "chroma-27042-green", "sensor": "sony-imx571"},
+            {"filter": "chroma-27043-blue", "sensor": "sony-imx571"}]"#;
+        let in_camera = calibrate(
+            &format!(r#"{{"spectral": {{"passbands": {passbands}}}}}"#),
+            &mut error,
+        )
+        .expect("spectral calibration");
+        assert!(in_camera["space"].is_null() && in_camera["matrix"].is_null());
+        let in_p3 = calibrate(
+            &format!(r#"{{"spectral": {{"passbands": {passbands}, "space": "display_p3"}}}}"#),
+            &mut error,
+        )
+        .expect("spectral calibration into Display P3");
+        assert_eq!(in_p3["space"], "display_p3");
+        let matrix: Vec<f32> = in_p3["matrix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.as_array().unwrap().clone())
+            .map(|value| value.as_f64().unwrap() as f32)
+            .collect();
+        assert_eq!(matrix.len(), 9);
+        let mut gray = [0.4_f32, 0.4, 0.4, 1.0, 0.0, 0.0];
+        let p3 = CString::new("display_p3").unwrap();
+        assert!(unsafe {
+            seiza_color_calibration_apply_matrix(
+                gray.as_mut_ptr(),
+                gray.len(),
+                matrix.as_ptr(),
+                p3.as_ptr(),
+                &mut error,
+            )
+        });
+        for value in &gray[..3] {
+            assert!((value - 0.4).abs() < 1e-5, "{gray:?}");
+        }
+        assert!(gray[3..].iter().all(|value| *value >= 0.0), "{gray:?}");
+        let unknown = CString::new("prophoto").unwrap();
+        assert!(!unsafe {
+            seiza_color_calibration_apply_matrix(
+                gray.as_mut_ptr(),
+                gray.len(),
+                matrix.as_ptr(),
+                unknown.as_ptr(),
+                &mut error,
+            )
+        });
+        unsafe { seiza_string_free(error) };
+        error = ptr::null_mut();
 
         let before = data[0..3].to_vec();
         assert!(unsafe {

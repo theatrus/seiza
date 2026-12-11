@@ -2787,6 +2787,9 @@ class SpectralModel(TypedDict):
     # The spectrum of a star without an XP spectrum: "gaia_black_body"
     # (the default) or "dwarf_sequence".
     stars: NotRequired[Literal["gaia_black_body", "dwarf_sequence"]]
+    # The space the calibrated colours are in, through the camera matrix
+    # fitted from the curves; absent or None keeps the camera's channels.
+    space: NotRequired[Literal["srgb", "display_p3", "rec2020"] | None]
     # Gaia XP spectra, matched to the gaia rows by their "source_id".
     xp_spectra: NotRequired[Sequence[XpSpectrum]]
 
@@ -2804,6 +2807,8 @@ class ColorCalibration:
     stars_measured: int
     stars_with_spectra: int
     measurements: list[dict[str, Any]]
+    space: str | None
+    matrix: list[list[float]] | None
     def apply(self, image: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]: ...
 
 def gaia_photometry_cone(

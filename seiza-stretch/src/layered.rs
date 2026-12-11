@@ -716,6 +716,31 @@ impl ResolvedLayered {
                 * (compress_highlights(stretched, DRC_KNEE, end_slope) - stretched)
     }
 
+    /// What a channel of red, green and blue stretched together reads as
+    /// its pixel's luminance, from the pixel's `luminance` and `average`,
+    /// the plain mean of its three channels: the average up to
+    /// [`SKY_GUIDE_FROM`] noise sigmas above the background median, the
+    /// luminance from [`SKY_GUIDE_TO`] sigmas up, and a smooth blend
+    /// between.
+    ///
+    /// In the sky, noise outweighs color. Luminance weighs green most, so
+    /// green's noise moves with it and keeps its ratio near 1 while red's
+    /// and blue's swing and are clipped at black: a neutral sky turns
+    /// green. With every channel weighed the same, it stays neutral. The
+    /// blend follows the average, which weighs every channel the same too.
+    /// A pixel with no finite average reads its luminance.
+    pub fn channel_guide(&self, luminance: f32, average: f32) -> f32 {
+        if !average.is_finite() || !luminance.is_finite() {
+            return luminance;
+        }
+        let noise = self.noise.max(1.0e-12);
+        let sigmas = (f64::from(average) - self.median) / noise;
+        let share = smoothstep(
+            ((sigmas - SKY_GUIDE_FROM) / (SKY_GUIDE_TO - SKY_GUIDE_FROM)).clamp(0.0, 1.0),
+        );
+        (f64::from(average) + share * (f64::from(luminance) - f64::from(average))) as f32
+    }
+
     /// One colour channel of a pixel whose luminance is `luminance` and
     /// whose stretched luminance is `stretched`: the channel's `sample`,
     /// less the black point, scaled as the luminance was, within `peak`.
@@ -801,7 +826,20 @@ pub(crate) fn apply(layered: &ResolvedLayered, data: &[f32], shape: ImageShape) 
     }
     let tail = layered.tail(&maps);
     let peak = f64::from(layered.peak(tail.as_ref()));
-    let mut stretched: Vec<f64> = luminance
+    // What each pixel reads: for RGB, the mean of its channels in the sky
+    // and its luminance above ([`ResolvedLayered::channel_guide`]).
+    let read: Vec<f32> = if channels == 3 {
+        data.par_chunks_exact(3)
+            .zip(luminance.par_iter())
+            .map(|(pixel, &luma)| {
+                let average = (pixel[0] + pixel[1] + pixel[2]) / 3.0;
+                layered.channel_guide(luma, average)
+            })
+            .collect()
+    } else {
+        luminance.clone()
+    };
+    let mut stretched: Vec<f64> = read
         .par_iter()
         .enumerate()
         .map(|(at, &value)| {
@@ -842,7 +880,7 @@ pub(crate) fn apply(layered: &ResolvedLayered, data: &[f32], shape: ImageShape) 
     output
         .par_chunks_mut(3 * width)
         .zip(data.par_chunks(3 * width))
-        .zip(stretched.par_chunks(width).zip(luminance.par_chunks(width)))
+        .zip(stretched.par_chunks(width).zip(read.par_chunks(width)))
         .for_each(|((output, input), (stretched, luminance))| {
             for (((output, pixel), &value), &luma) in output
                 .as_chunks_mut::<3>()
@@ -895,6 +933,15 @@ fn luminance(data: &[f32], channels: usize) -> Vec<f32> {
         })
         .collect()
 }
+
+/// The noise sigmas above the background median below which a channel of red,
+/// green and blue stretched together reads the plain mean of the three as
+/// its luminance ([`ResolvedLayered::channel_guide`]).
+pub const SKY_GUIDE_FROM: f64 = 1.0;
+
+/// The noise sigmas above the background median from which such a channel reads
+/// the luminance itself.
+pub const SKY_GUIDE_TO: f64 = 4.0;
 
 /// The slope at 1 of the highlight curve star cores are pulled toward.
 pub const STAR_CORE_END_SLOPE: f64 = 1.0 + HDR_MAX_EXTRA_SLOPE;
@@ -1118,6 +1165,87 @@ mod tests {
         let mut other = maps.clone();
         other.large[0] = 0.25;
         assert_ne!(maps, other);
+    }
+
+    /// A neutral sky whose channels carry noise of their own stays
+    /// neutral when red, green and blue are stretched together: each
+    /// channel's median comes out alike. Read through the luminance alone,
+    /// green's noise moves with it and red's and blue's are clipped at
+    /// black, so the sky turns green.
+    #[test]
+    fn a_noisy_neutral_sky_stays_neutral_when_linked() {
+        let (width, height) = (256, 256);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        };
+        let mut gauss = || {
+            let (a, b) = (uniform(), uniform());
+            (-2.0 * a.ln()).sqrt() * (std::f64::consts::TAU * b).cos()
+        };
+        let data: Vec<f32> = (0..width * height * 3)
+            .map(|_| (0.05 + 0.004 * gauss()) as f32)
+            .collect();
+        let stack = crate::StretchStack::new(vec![crate::StretchConfig {
+            model: crate::StretchModel::Layered(LayeredParams {
+                target_background: 0.19,
+                sky_floor: 0.07,
+                ..LayeredParams::default()
+            }),
+            color_strategy: crate::ColorStrategy::Linked,
+            max_analysis_samples: 200_000,
+        }])
+        .unwrap();
+        let out = stack
+            .apply_f32_image(
+                &data,
+                ImageShape {
+                    width,
+                    height,
+                    channels: 3,
+                },
+            )
+            .unwrap()
+            .data;
+        let median = |channel: usize| {
+            let mut values: Vec<f32> = out.iter().skip(channel).step_by(3).copied().collect();
+            values.sort_by(f32::total_cmp);
+            values[values.len() / 2]
+        };
+        let medians = [0, 1, 2].map(median);
+        let largest = medians.iter().copied().fold(f32::MIN, f32::max);
+        let least = medians.iter().copied().fold(f32::MAX, f32::min);
+        assert!(least > 0.0, "{medians:?}");
+        assert!((largest - least) / largest < 0.015, "{medians:?}");
+    }
+
+    #[test]
+    fn a_channel_reads_the_mean_in_the_sky_and_the_luminance_above() {
+        let finite: Vec<f32> = (0..4096).map(|i| 0.01 + (i % 97) as f32 * 1e-4).collect();
+        let plan = crate::StretchConfig {
+            model: crate::StretchModel::Layered(LayeredParams::default()),
+            color_strategy: crate::ColorStrategy::Linked,
+            max_analysis_samples: 10_000,
+        }
+        .resolve_for(&finite, 1)
+        .unwrap();
+        let ResolvedCurve::Layered(layered) = plan.curves()[0] else {
+            panic!("not a layered curve");
+        };
+        let at = |sigmas: f64| (layered.median + sigmas * layered.noise) as f32;
+        // In the sky, the mean; well above it, the luminance.
+        assert_eq!(layered.channel_guide(at(0.5) + 1e-4, at(0.5)), at(0.5));
+        let high = at(SKY_GUIDE_TO + 1.0);
+        assert_eq!(layered.channel_guide(high + 1e-3, high), high + 1e-3);
+        // Between, a blend.
+        let middle = at((SKY_GUIDE_FROM + SKY_GUIDE_TO) / 2.0);
+        let read = layered.channel_guide(middle + 1e-3, middle);
+        assert!(read > middle && read < middle + 1e-3, "{read}");
+        // With no mean, the luminance.
+        assert_eq!(layered.channel_guide(0.2, f32::NAN), 0.2);
     }
 
     #[test]

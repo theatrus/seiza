@@ -1,11 +1,12 @@
 //! A picture's color for a display, on the GPU: what a host's present pass
 //! does to the compositor's finished picture.
 
-use crate::space::WorkingSpace;
+use crate::space::{Intent, OutputSpace, Proof, WorkingSpace};
 use bytemuck::{Pod, Zeroable};
 
 /// The WGSL of `to_display(color, mapping)`, the GPU twin of
-/// [`WorkingSpace::map_to_display`], for a host to include in its present
+/// [`WorkingSpace::map_to_display_with`] and, for a mapping with a proof,
+/// [`WorkingSpace::proof_on_display`], for a host to include in its present
 /// shader.
 pub const DISPLAY_SHADER: &str = include_str!("display.wgsl");
 
@@ -16,25 +17,78 @@ pub const DISPLAY_SHADER: &str = include_str!("display.wgsl");
 pub struct DisplayMapping {
     /// The matrix from working light to display light, by columns of four.
     pub matrix: [f32; 12],
-    /// The display's luminance weights, and a 0.
+    /// The display's luminance weights, then 0 to bring a color inside the
+    /// display's gamut with [`Intent::Relative`] or 1 with
+    /// [`Intent::Perceptual`].
     pub weights: [f32; 4],
+    /// The working space's luminance weights, and a 0.
+    pub working_weights: [f32; 4],
+    /// For a soft proof, the matrix from working light to light in the
+    /// file's space, by columns of four.
+    pub to_proof: [f32; 12],
+    /// For a soft proof, the matrix from light in the file's space to
+    /// display light, by columns of four.
+    pub proof_to_display: [f32; 12],
+    /// The file's space's luminance weights, then 0 without a proof, 1 for
+    /// one with [`Intent::Relative`] or 2 with [`Intent::Perceptual`].
+    pub proof_weights: [f32; 4],
+}
+
+/// The matrix from linear light in `from` to linear light in `to`, by
+/// columns of four.
+fn columns(from: OutputSpace, to: OutputSpace) -> [f32; 12] {
+    let rows = crate::space::multiply(to.from_xyz(), from.to_xyz());
+    let mut matrix = [0.0; 12];
+    for (row, values) in rows.iter().enumerate() {
+        for (column, value) in values.iter().enumerate() {
+            matrix[column * 4 + row] = *value;
+        }
+    }
+    matrix
 }
 
 impl DisplayMapping {
     /// The mapping from a picture in `working` to a display whose
     /// primaries are `display`'s.
     pub fn new(working: WorkingSpace, display: WorkingSpace) -> Self {
-        let rows = working.matrix_to(display);
-        let mut matrix = [0.0; 12];
-        for column in 0..3 {
-            for row in 0..3 {
-                matrix[column * 4 + row] = rows[row][column];
-            }
-        }
         let [r, g, b] = display.luma_weights();
+        let [wr, wg, wb] = working.luma_weights();
         Self {
-            matrix,
+            matrix: columns(working.into(), display.into()),
             weights: [r, g, b, 0.0],
+            working_weights: [wr, wg, wb, 0.0],
+            ..Self::zeroed()
+        }
+    }
+
+    /// The mapping from a picture in `working` to a display whose
+    /// primaries are `display`'s, with `intent` bringing a color inside the
+    /// display's gamut. With a `proof`, the display shows the picture as a
+    /// file written with it would look.
+    pub fn for_screen(
+        working: WorkingSpace,
+        display: WorkingSpace,
+        intent: Intent,
+        proof: Option<Proof>,
+    ) -> Self {
+        let mut mapping = Self::new(working, display);
+        mapping.weights[3] = match intent {
+            Intent::Relative => 0.0,
+            Intent::Perceptual => 1.0,
+        };
+        let Some(Proof { space, intent }) = proof else {
+            return mapping;
+        };
+        let [r, g, b] = space.luma_weights();
+        let kind = match intent {
+            Intent::Relative => 1.0,
+            Intent::Perceptual => 2.0,
+        };
+        Self {
+            to_proof: columns(working.into(), space),
+            proof_to_display: columns(space, display.into()),
+            proof_weights: [r, g, b, kind],
+            ..mapping
         }
     }
 }
@@ -147,6 +201,34 @@ mod tests {
                         (cpu[channel] - shown[channel]).abs() < 1e-4 * cpu[channel].max(1.0),
                         "{working:?} to {display:?}, {color:?}: {cpu:?} on the CPU, {shown:?}"
                     );
+                }
+            }
+        }
+        // Every screen intent, alone and with a soft proof of every file, on
+        // a screen wider and one narrower.
+        let working = WorkingSpace::Rec2020;
+        let mut proofs = vec![None];
+        for space in OutputSpace::ALL {
+            proofs.extend(Intent::ALL.map(|intent| Some(Proof { space, intent })));
+        }
+        for proof in proofs {
+            for intent in Intent::ALL {
+                for display in [WorkingSpace::DisplayP3, WorkingSpace::Srgb] {
+                    let mapping = DisplayMapping::for_screen(working, display, intent, proof);
+                    let gpu = on_gpu(&context, mapping, &colors);
+                    for (color, shown) in colors.iter().zip(&gpu) {
+                        let cpu = match proof {
+                            Some(proof) => working.proof_on_display(*color, proof, display, intent),
+                            None => working.map_to_display_with(*color, display, intent),
+                        };
+                        let near = |channel: usize| {
+                            (cpu[channel] - shown[channel]).abs() < 5e-4 * cpu[channel].max(1.0)
+                        };
+                        assert!(
+                            (0..3).all(near),
+                            "{proof:?}, {intent} on {display:?}, {color:?}: {cpu:?} on the CPU, {shown:?}"
+                        );
+                    }
                 }
             }
         }

@@ -440,6 +440,7 @@ fn core_constants(stage: &crate::picture::CoreStage, map_layer: usize) -> [f32; 
     constants[24] = -1.0;
     constants[26] = -1.0;
     constants[34] = 1.0;
+    constants[36] = -1.0;
     constants
 }
 
@@ -502,12 +503,19 @@ fn layered_constants(
     constants[30] = curve.black;
     constants[31] = seiza_stretch::DRC_KNEE as f32;
     constants[32] = layered.params.sky_floor.clamp(0.0, 0.5) as f32;
+    // The mean of red, green and blue a channel reads in the sky, and the
+    // noise sigmas over which it gives way to the luminance.
+    let [average_layer, average_scale] = guide(stage.average.filter(|_| stage.luminance.is_some()));
+    constants[36] = average_layer;
+    constants[37] = average_scale;
+    constants[38] = seiza_stretch::SKY_GUIDE_FROM as f32;
+    constants[39] = seiza_stretch::SKY_GUIDE_TO as f32;
     constants
 }
 
 /// The constants of one layered stretch, as `LayeredStep` in
-/// `globals.wgsl` holds them: nine vectors of four.
-const LAYERED_CONSTANTS: usize = 36;
+/// `globals.wgsl` holds them: ten vectors of four.
+const LAYERED_CONSTANTS: usize = 40;
 
 /// A texture of `width` by `height` texels with a layer for each layered
 /// stretch's maps.
