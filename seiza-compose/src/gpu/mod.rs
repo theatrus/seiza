@@ -101,7 +101,8 @@ pub const MAX_LAYERED: usize = 12;
 /// The most steps one draw measures windows for, Tone steps that read
 /// neighborhoods and multiscale steps together; another is drawn with each
 /// pixel alone and named in `left_out`. A Tone step whose Clarity reads a
-/// window other than the one its other controls read counts as two.
+/// window other than the one its other controls read counts as two, and so
+/// does a local histogram equalization.
 pub const MAX_LOCAL_TONES: usize = 4;
 /// The widest a local window is drawn, in drawn pixels either side, however
 /// far the view is zoomed in.
@@ -338,13 +339,17 @@ enum LocalWindows {
     /// An unsharp mask's: a Gaussian of `sigma`, and a square window of
     /// half-width `window` whose means and range are taken.
     Unsharp { sigma: f32, window: usize },
-    /// A glow's: a Gaussian of `sigma`, of the light each pixel gives the
-    /// glow. It has no second window.
-    Glow { sigma: f32 },
+    /// A glow's or a color noise reduction's: a Gaussian of `sigma`, of
+    /// the light each pixel gives it. It has no second window.
+    Gaussian { sigma: f32 },
+    /// A local histogram equalization's: a square window of half-width
+    /// `radius`, of one half of its eight bins, the first or the second.
+    Histogram { radius: usize, second: bool },
 }
 
 /// A step in the stack that reads neighbors: a heal, a Tone step that
-/// reads neighborhoods, a multiscale step, an unsharp mask or a glow. The
+/// reads neighborhoods, a multiscale step, an unsharp mask, a glow, a color
+/// noise reduction or a local histogram equalization. The
 /// layers beneath it are drawn first, then the step on them, and the
 /// layers above it start from what it made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +362,16 @@ struct StackStage {
     /// kept are open there: where the next stage starts.
     depth: usize,
     flattened: usize,
+}
+
+/// How many drawn pixels one pixel of a window's means covers, each way,
+/// when draws work coarsely: more for a window of more drawn pixels.
+fn coarse_window(drawn: f32) -> u32 {
+    match drawn as u32 {
+        32.. => 4,
+        12.. => 2,
+        _ => 1,
+    }
 }
 
 /// A transfer as a stretch-table row: entry `i` is the transfer of the
@@ -1034,6 +1049,8 @@ impl GpuScene {
             FinishKind::Multiscale(step) => step.is_local(),
             FinishKind::Unsharp(step) => step.is_local(),
             FinishKind::Glow(step) => step.is_local(),
+            FinishKind::ColorNoise(step) => step.is_local(),
+            FinishKind::LocalEqualization(step) => step.is_local(),
             _ => false,
         });
         if stacked.is_some() && reads_before && picture.finish.len() > 1 {
@@ -1529,6 +1546,8 @@ impl GpuScene {
                 FinishKind::Multiscale(step) => step.is_local(),
                 FinishKind::Unsharp(step) => step.is_local(),
                 FinishKind::Glow(step) => step.is_local(),
+                FinishKind::ColorNoise(step) => step.is_local(),
+                FinishKind::LocalEqualization(step) => step.is_local(),
                 _ => false,
             };
             if heal || local {
@@ -1871,10 +1890,58 @@ impl GpuScene {
                 if step.is_local() {
                     if self.local.len() < MAX_LOCAL_TONES {
                         self.local.push(self.finish.len());
-                        self.local_windows.push(LocalWindows::Glow {
+                        self.local_windows.push(LocalWindows::Gaussian {
                             sigma: step.held().radius,
                         });
                         slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            FinishKind::ColorNoise(step) => {
+                slot[0] = 15.0;
+                let [amount, protect_above] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = protect_above;
+                // A layer of the local textures, as a glow takes; without
+                // one, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() < MAX_LOCAL_TONES {
+                        self.local.push(self.finish.len());
+                        self.local_windows.push(LocalWindows::Gaussian {
+                            sigma: step.held().radius,
+                        });
+                        slot[14] = self.local.len() as f32;
+                    } else {
+                        self.left_out.push(format!(
+                            "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
+                        ));
+                        self.overflow = true;
+                    }
+                }
+            }
+            FinishKind::LocalEqualization(step) => {
+                slot[0] = 16.0;
+                let [amount, limit] = step.resolved().packed();
+                slot[1] = amount;
+                slot[4] = limit;
+                // Two layers of the local textures, one after the other:
+                // four bins of the window's histogram in each. Without
+                // them, the step leaves each pixel as it is.
+                if step.is_local() {
+                    if self.local.len() + 2 <= MAX_LOCAL_TONES {
+                        slot[14] = (self.local.len() + 1) as f32;
+                        for second in [false, true] {
+                            self.local.push(self.finish.len());
+                            self.local_windows.push(LocalWindows::Histogram {
+                                radius: step.window(),
+                                second,
+                            });
+                        }
                     } else {
                         self.left_out.push(format!(
                             "the surroundings of finishing step {index}, past the GPU's {MAX_LOCAL_TONES}"
@@ -2707,7 +2774,7 @@ impl GpuCompositor {
     /// wider, in drawn pixels, than the widest window a pass reads.
     fn window_scales(&self, windows: LocalWindows, zoom: f64) -> [u32; 2] {
         match windows {
-            LocalWindows::Glow { sigma } => {
+            LocalWindows::Gaussian { sigma } => {
                 let drawn = f64::from(sigma) * zoom;
                 let fits = |scale: u32| {
                     crate::sharpen::kernel_radius(drawn / f64::from(scale)) as f64
@@ -2726,11 +2793,10 @@ impl GpuCompositor {
                 [needed.max(coarse), 1]
             }
             LocalWindows::Boxes(windows) if self.coarse => {
-                windows.map(|window| match drawn_window(window, zoom) as u32 {
-                    32.. => 4,
-                    12.. => 2,
-                    _ => 1,
-                })
+                windows.map(|window| coarse_window(drawn_window(window, zoom)))
+            }
+            LocalWindows::Histogram { radius, .. } if self.coarse => {
+                [coarse_window(drawn_window(radius, zoom)), 1]
             }
             _ => [1, 1],
         }
@@ -3422,9 +3488,16 @@ impl GpuCompositor {
                         sigma as f32,
                     ]
                 }
+                // A window, and which half of the bins it counts.
+                LocalWindows::Histogram { radius, second } => [
+                    step as f32,
+                    (drawn_window(radius, self.zoom) / scales[0] as f32).round(),
+                    f32::from(second),
+                    0.0,
+                ],
                 // The Gaussian in the pixels it is worked out in: drawn
                 // pixels, or those a part of that size.
-                LocalWindows::Glow { sigma } => {
+                LocalWindows::Gaussian { sigma } => {
                     let sigma = f64::from(sigma) * self.zoom / f64::from(scales[0]);
                     [
                         step as f32,
@@ -3510,7 +3583,10 @@ impl GpuCompositor {
                 (gauss_across, gauss_down, &local.local_means),
                 (range_across, range_down, &local.detail_means),
             ],
-            LocalWindows::Glow { .. } => vec![(gauss_across, gauss_down, &local.local_means)],
+            LocalWindows::Gaussian { .. } => vec![(gauss_across, gauss_down, &local.local_means)],
+            LocalWindows::Histogram { .. } => {
+                vec![(local_across, local_down, &local.local_means)]
+            }
         };
         for (pair, (across, down, array)) in pairs.into_iter().enumerate() {
             let scale = scales[pair];

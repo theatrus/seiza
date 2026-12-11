@@ -1230,6 +1230,67 @@ fn a_glow_does_not_depend_on_tiling_or_threads() {
     }
 }
 
+/// A color noise reduction and a local histogram equalization give the same
+/// pixels to the bit in any tiling, in the stack and as Finish steps, and
+/// change nothing at an Amount of 0.
+#[test]
+fn the_window_steps_do_not_depend_on_tiling() {
+    use seiza_compose::color_noise::ColorNoise;
+    use seiza_compose::equalize::LocalEqualization;
+    use seiza_compose::picture::{FinishKind, FinishStep};
+    let (inputs, read) = stacked_inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let region = whole(&inputs[0]);
+    let noise = |amount: f32| {
+        FinishKind::ColorNoise(ColorNoise {
+            amount,
+            radius: 3.0,
+            protect_above: 1.0,
+        })
+    };
+    let equalized = |amount: f32| {
+        FinishKind::LocalEqualization(LocalEqualization {
+            amount,
+            limit: 3.0,
+            radius: 12.0,
+        })
+    };
+    let plain = Picture {
+        layers: vec![
+            Layer::added(read(0), [0.6, 0.25, 0.1]),
+            Layer::added(read(1), [0.1, 0.5, 0.3]),
+        ],
+        ..Picture::default()
+    };
+    let without = render(&plain, &images, region, 128);
+    for (kind, changes) in [
+        (noise(0.9), true),
+        (equalized(0.8), true),
+        (noise(0.0), false),
+        (equalized(0.0), false),
+    ] {
+        let finished = Picture {
+            finish: vec![FinishStep {
+                kind: kind.clone(),
+                opacity: 1.0,
+                mask: None,
+                range: None,
+            }],
+            ..plain.clone()
+        };
+        let mut stacked = plain.clone();
+        stacked.layers.push(step(kind.clone()));
+        let one = render(&finished, &images, region, 4096);
+        for tile in [32, 90, 128] {
+            let tiled = render(&finished, &images, region, tile);
+            assert!(same_bits(&one, &tiled), "{kind:?}, tiles of {tile}");
+        }
+        let in_stack = render(&stacked, &images, region, 128);
+        assert!(same_bits(&one, &in_stack), "{kind:?}");
+        assert_eq!(same_bits(&one, &without), !changes, "{kind:?}");
+    }
+}
+
 /// A white balance in a picture renders with the gains of the picture's
 /// working space, and a neutral patch a host samples from the render is
 /// neutral after the step `WhiteBalance::neutralizing` answers with.

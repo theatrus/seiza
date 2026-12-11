@@ -226,6 +226,29 @@ pub(crate) fn gaussian_mean(plane: &[f32], width: usize, height: usize, sigma: f
     transposed(&down, height, width)
 }
 
+/// The Gaussian of `sigma` pixels around each pixel of a picture of `width`
+/// by `height` pixels whose colors are `rgb`, of what `source` makes of
+/// each color.
+pub(crate) fn gaussian_colors(
+    rgb: &[f32],
+    width: usize,
+    height: usize,
+    sigma: f64,
+    source: impl Fn([f32; 3]) -> [f32; 3],
+) -> Vec<[f32; 3]> {
+    if rgb.is_empty() || width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let pixels = rgb.as_chunks::<3>().0;
+    let blurred: [Vec<f32>; 3] = std::array::from_fn(|channel| {
+        let plane: Vec<f32> = pixels.iter().map(|pixel| source(*pixel)[channel]).collect();
+        gaussian_mean(&plane, width, height, sigma)
+    });
+    (0..pixels.len())
+        .map(|at| [blurred[0][at], blurred[1][at], blurred[2][at]])
+        .collect()
+}
+
 /// The least or the greatest of `plane` over the square of `2 × radius +
 /// 1` pixels around each pixel, the square cut at the plane's edges:
 /// `pick` is `f32::min` or `f32::max`.

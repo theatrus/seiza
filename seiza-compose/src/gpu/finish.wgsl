@@ -157,6 +157,12 @@ fn adjust(color: vec3f, step: FinishStep, pixel: vec2i) -> vec3f {
     }
     if step.kind.x > 13.5 && step.local.z > 0.5 {
         let layer = i32(step.local.z) - 1;
+        if step.kind.x > 15.5 {
+            return equalized(color, wide_means(pixel, layer), wide_means(pixel, layer + 1), step);
+        }
+        if step.kind.x > 14.5 {
+            return color_noise(color, wide_means(pixel, layer).rgb, step);
+        }
         return glow(color, wide_means(pixel, layer).rgb, step);
     }
     if step.kind.x > 8.5 && step.kind.x < 9.5 && step.local.z > 0.5 {
@@ -188,12 +194,19 @@ fn before(pixel: vec2i, upto: i32) -> vec3f {
 // The local passes. The first measures, at each pixel, the luminance, its
 // square, the darkest channel and their product, of the picture as the
 // steps before the local Tone step leave it. For a glow it measures the
-// light the pixel gives the glow.
+// light the pixel gives the glow, for a color noise reduction the pixel's
+// color, and for a local histogram equalization its share in four bins.
 @fragment
 fn local_measure_fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let index = i32(globals.local.x);
     let color = before(vec2i(position.xy), index);
     let step = globals.finish[index];
+    if step.kind.x > 15.5 {
+        return histogram_bins(dot(color, globals.luma.xyz), globals.local.z > 0.5);
+    }
+    if step.kind.x > 14.5 {
+        return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 0.0);
+    }
     if step.kind.x > 13.5 {
         return vec4f(glow_source(color, step), 0.0);
     }

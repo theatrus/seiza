@@ -207,22 +207,10 @@ impl ResolvedGlow {
 /// each pixel under a Gaussian of the step's Radius. The Gaussian near the
 /// picture's edge holds only the pixels inside it.
 pub(crate) fn surroundings(rgb: &[f32], width: usize, height: usize, step: &Glow) -> Vec<[f32; 3]> {
-    if rgb.is_empty() || width == 0 || height == 0 {
-        return Vec::new();
-    }
     let resolved = step.resolved();
-    let pixels = rgb.as_chunks::<3>().0;
-    let sigma = f64::from(resolved.sigma);
-    let blurred: [Vec<f32>; 3] = std::array::from_fn(|channel| {
-        let plane: Vec<f32> = pixels
-            .iter()
-            .map(|pixel| resolved.source(*pixel)[channel])
-            .collect();
-        crate::sharpen::gaussian_mean(&plane, width, height, sigma)
-    });
-    (0..pixels.len())
-        .map(|at| [blurred[0][at], blurred[1][at], blurred[2][at]])
-        .collect()
+    crate::sharpen::gaussian_colors(rgb, width, height, f64::from(resolved.sigma), |color| {
+        resolved.source(color)
+    })
 }
 
 #[cfg(test)]

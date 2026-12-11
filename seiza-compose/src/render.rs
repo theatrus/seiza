@@ -364,7 +364,8 @@ impl Plan {
         // A Tone step that reads neighborhoods reads that far around, in
         // a picture an earlier such step already read around; a multiscale
         // step reads its wide window, an unsharp mask its Gaussian and
-        // its window, and a glow its Gaussian.
+        // its window, a glow or a color noise reduction its Gaussian, and
+        // a local histogram equalization its window.
         let local = steps()
             .filter_map(|kind| match kind {
                 FinishKind::Tone(tone) if tone.is_local() => Some(tone.windows().reach()),
@@ -381,6 +382,8 @@ impl Plan {
                 .filter_map(|kind| match kind {
                     FinishKind::Unsharp(step) if step.is_local() => Some(step.reach()),
                     FinishKind::Glow(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::ColorNoise(step) if step.is_local() => Some(step.reach()),
+                    FinishKind::LocalEqualization(step) if step.is_local() => Some(step.window()),
                     _ => None,
                 })
                 .sum::<usize>();
@@ -1122,6 +1125,31 @@ fn apply_step(
                     *pixel = cover_mix(*pixel, lit, cover[at]);
                 });
         }
+        FinishKind::ColorNoise(step) if step.is_local() => {
+            let around = crate::color_noise::surroundings(rgb, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let smoothed = step.apply_around(*pixel, around[at], space);
+                    *pixel = cover_mix(*pixel, smoothed, cover[at]);
+                });
+        }
+        FinishKind::LocalEqualization(step) if step.is_local() => {
+            let measured = crate::multiscale::luminances(rgb, space);
+            let around = crate::equalize::histograms(&measured, padded.width, padded.height, step);
+            let step = step.resolved();
+            rgb.as_chunks_mut::<3>()
+                .0
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(at, pixel)| {
+                    let equalized = step.apply_around(*pixel, &around[at], space);
+                    *pixel = cover_mix(*pixel, equalized, cover[at]);
+                });
+        }
         kind => {
             let adjusted = adjust_finish(kind, rgb, space);
             for (at, (pixel, new)) in rgb
@@ -1324,6 +1352,43 @@ fn finish(
                         });
                 }
             }
+            FinishKind::ColorNoise(step) if step.is_local() => {
+                // The surroundings are of the picture as the steps before
+                // left it, heals left out, as a glow's are.
+                let around =
+                    crate::color_noise::surroundings(&plain, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let smoothed = step.apply_around(*pixel, around[at], picture.space);
+                            *pixel = cover_mix(*pixel, smoothed, cover(at));
+                        });
+                }
+            }
+            FinishKind::LocalEqualization(step) if step.is_local() => {
+                // The windows are of the picture as the steps before left
+                // it, heals left out, as a glow's light is.
+                let measured = crate::multiscale::luminances(&plain, picture.space);
+                let around =
+                    crate::equalize::histograms(&measured, padded.width, padded.height, step);
+                let step = step.resolved();
+                for buffer in [&mut out, &mut plain] {
+                    buffer
+                        .as_chunks_mut::<3>()
+                        .0
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(at, pixel)| {
+                            let equalized = step.apply_around(*pixel, &around[at], picture.space);
+                            *pixel = cover_mix(*pixel, equalized, cover(at));
+                        });
+                }
+            }
             kind => {
                 // Pixel math reads its inputs beside the picture.
                 let planes: Option<Vec<Vec<f32>>> = match kind {
@@ -1431,9 +1496,13 @@ fn adjust_finish(kind: &FinishKind, rgb: &[f32], space: WorkingSpace) -> Vec<f32
             .iter()
             .flat_map(|pixel| step.apply(*pixel))
             .collect(),
-        // An unsharp mask or a glow that changes the picture reads each
-        // pixel's surroundings, and is applied where they are measured.
-        FinishKind::Unsharp(_) | FinishKind::Glow(_) | FinishKind::Heal { .. } => rgb.to_vec(),
+        // One of these that changes the picture reads each pixel's
+        // surroundings, and is applied where they are measured.
+        FinishKind::Unsharp(_)
+        | FinishKind::Glow(_)
+        | FinishKind::ColorNoise(_)
+        | FinishKind::LocalEqualization(_)
+        | FinishKind::Heal { .. } => rgb.to_vec(),
     }
 }
 

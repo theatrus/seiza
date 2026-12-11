@@ -44,9 +44,11 @@
 
 mod color;
 mod color_calibration;
+pub mod color_noise;
 mod comet;
 mod crop;
 pub mod curve;
+pub mod equalize;
 mod fits;
 pub mod glow;
 #[cfg(feature = "gpu")]

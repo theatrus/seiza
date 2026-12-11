@@ -701,6 +701,22 @@ mod tests {
                 }),
             ),
             (
+                "Color noise reduction",
+                FinishKind::ColorNoise(crate::color_noise::ColorNoise {
+                    amount: 1.0,
+                    radius: 12.0,
+                    protect_above: 1.0,
+                }),
+            ),
+            (
+                "Local histogram equalization",
+                FinishKind::LocalEqualization(crate::equalize::LocalEqualization {
+                    amount: 1.0,
+                    limit: 2.0,
+                    radius: 64.0,
+                }),
+            ),
+            (
                 "Glow, a narrower one",
                 FinishKind::Glow(crate::glow::Glow {
                     amount: 1.0,

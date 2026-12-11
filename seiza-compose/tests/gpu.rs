@@ -3628,7 +3628,12 @@ fn check_placements(label: &str, kind: &seiza_compose::picture::FinishKind, chan
             .unwrap()
             .data;
             let (moved, _, _) = gap(&plain, &cpu);
-            if changes {
+            // One layer is one color, which a step of color alone leaves.
+            let one_color = name == "a step on one layer"
+                && matches!(kind, seiza_compose::picture::FinishKind::ColorNoise(_));
+            if changes && one_color {
+                assert!(moved < 2e-5, "{label}, {name}: the step moved {moved:e}");
+            } else if changes {
                 assert!(moved > 2e-5, "{label}, {name}: the step moved {moved:e}");
             } else {
                 // To the bit; an uncovered pixel is NaN in both.
@@ -3767,6 +3772,73 @@ fn a_glow_matches_the_cpu() {
         &FinishKind::Glow(Glow {
             radius: 8.0,
             ..Glow::default()
+        }),
+        false,
+    );
+}
+
+/// A color noise reduction in the same placements.
+#[test]
+fn a_color_noise_reduction_matches_the_cpu() {
+    use seiza_compose::color_noise::ColorNoise;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        ColorNoise {
+            amount: 1.0,
+            radius: 2.0,
+            protect_above: 1.0,
+        },
+        ColorNoise {
+            amount: 0.8,
+            radius: 9.0,
+            protect_above: 0.4,
+        },
+    ] {
+        check_placements(
+            &format!("color noise, radius {}", step.radius),
+            &FinishKind::ColorNoise(step),
+            true,
+        );
+    }
+    check_placements(
+        "color noise at an amount of 0",
+        &FinishKind::ColorNoise(ColorNoise {
+            amount: 0.0,
+            ..ColorNoise::default()
+        }),
+        false,
+    );
+}
+
+/// A local histogram equalization in the same placements: the GPU counts
+/// the window's eight bins in two layers of the local textures.
+#[test]
+fn a_local_equalization_matches_the_cpu() {
+    use seiza_compose::equalize::LocalEqualization;
+    use seiza_compose::picture::FinishKind;
+    for step in [
+        LocalEqualization {
+            amount: 1.0,
+            limit: 2.0,
+            radius: 10.0,
+        },
+        LocalEqualization {
+            amount: 0.6,
+            limit: 4.0,
+            radius: 40.0,
+        },
+    ] {
+        check_placements(
+            &format!("local equalization, radius {}", step.radius),
+            &FinishKind::LocalEqualization(step),
+            true,
+        );
+    }
+    check_placements(
+        "local equalization at a limit of 1",
+        &FinishKind::LocalEqualization(LocalEqualization {
+            limit: 1.0,
+            ..LocalEqualization::default()
         }),
         false,
     );

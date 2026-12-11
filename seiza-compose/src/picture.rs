@@ -1564,6 +1564,14 @@ pub enum FinishKind {
     /// A glow: the picture's bright parts, blurred and added back as
     /// light. It reads each pixel's surroundings.
     Glow(crate::glow::Glow),
+    /// Color noise reduction: each pixel's color drawn toward its
+    /// surroundings', with its brightness kept. It reads each pixel's
+    /// surroundings.
+    ColorNoise(crate::color_noise::ColorNoise),
+    /// Local histogram equalization: contrast raised within a window
+    /// around each pixel, up to a limit. It reads each pixel's
+    /// surroundings.
+    LocalEqualization(crate::equalize::LocalEqualization),
     /// Pixel math: the new red, green and blue as expressions of the
     /// picture beneath and of inputs by name.
     PixelMath(std::sync::Arc<crate::pixel_math::PixelMath>),

@@ -80,7 +80,8 @@ struct FinishStep {
     // x: 1 curves, 2 saturation, 3 heal, 4 stretch, 5 tone and color, 6 a
     // color mixer, 7 a color grading, 8 a tone curve, 9 a multiscale step,
     // 10 a white balance, 11 an unsharp mask, 12 a roll-off, 13 pixel
-    // math, 14 a glow.
+    // math, 14 a glow, 15 a color noise reduction, 16 a local histogram
+    // equalization.
     // y: amount; for tone and color, exposure; for a tone curve or a white
     // balance, 1 when it changes nothing; for a roll-off, where it starts. z: the mask layer that limits the step, or -1
     // for everywhere. w: the step's opacity.
@@ -95,7 +96,9 @@ struct FinishStep {
     // is a lift into the headroom, and 1 for HDR to SDR or 2 for dark
     // structure. For an unsharp
     // mask, x: its threshold, y: the variance its masking gives half the
-    // step. For a glow, x: its black point.
+    // step. For a glow, x: its black point. For a color noise reduction,
+    // x: the brightness it protects above. For a local histogram
+    // equalization, x: its contrast limit.
     heal: vec4f,
     // rgb: for a heal, the brightness added to the copied color. For tone
     // and color: blacks, texture, clarity, dehaze. For a tone curve, x: its
@@ -826,6 +829,105 @@ fn glow(color: vec3f, around: vec3f, step: FinishStep) -> vec3f {
     return color + step.kind.y * around * (vec3f(1.0) - clamp(color, vec3f(0.0), vec3f(1.0)));
 }
 
+// A color noise reduction with the blurred color around a pixel, `around`,
+// as `ResolvedColorNoise::apply_around` in Rust.
+fn color_noise(color: vec3f, around: vec3f, step: FinishStep) -> vec3f {
+    let own = dot(color, globals.luma.xyz);
+    let near = dot(around, globals.luma.xyz);
+    if own <= 1.0e-5 || near <= 1.0e-5 {
+        return color;
+    }
+    let past = clamp((near - step.heal.x) / 0.15, 0.0, 1.0);
+    let apart = (own - near) / (0.6 * (near + 0.02));
+    let share = step.kind.y * (1.0 - past * past * (3.0 - 2.0 * past)) * exp(-apart * apart);
+    let limit = max(max(color.r, color.g), max(color.b, 1.0));
+    let smoothed = min(around * (own / near), vec3f(limit));
+    return color + share * (smoothed - color);
+}
+
+// The share of a pixel of this luminance in each of four bins of a local
+// histogram equalization, the first four or the last, as `bins_of` in Rust.
+fn histogram_bins(luminance: f32, second: bool) -> vec4f {
+    let along = clamp(luminance, 0.0, 1.0) * 7.0;
+    var bins = vec4f(0.0, 1.0, 2.0, 3.0);
+    if second {
+        bins += vec4f(4.0);
+    }
+    return max(vec4f(1.0) - abs(vec4f(along) - bins), vec4f(0.0));
+}
+
+// How wide a bin of that histogram is: the first and the last are half as
+// wide as the others.
+fn histogram_width(bin: i32) -> f32 {
+    if bin == 0 || bin == 7 {
+        return 0.5 / 7.0;
+    }
+    return 1.0 / 7.0;
+}
+
+// The new luminance of a pixel in a window whose histogram is `low` then
+// `high`, as `ResolvedEqualization::luminance` in Rust.
+fn equalized_luminance(own: f32, low: vec4f, high: vec4f, step: FinishStep) -> f32 {
+    if own <= 0.0 || own >= 1.0 {
+        return own;
+    }
+    let width = 1.0 / 7.0;
+    let limit = step.heal.x;
+    let counts = array<f32, 8>(
+        low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w,
+    );
+    var cut = limit;
+    var spread = 0.0;
+    for (var pass_of = 0; pass_of < 8; pass_of++) {
+        var kept = 0.0;
+        for (var bin = 0; bin < 8; bin++) {
+            kept += min(counts[bin] / histogram_width(bin), cut) * histogram_width(bin);
+        }
+        spread = 1.0 - kept;
+        cut = max(limit - spread, 0.0);
+    }
+    var density = array<f32, 8>();
+    for (var bin = 0; bin < 8; bin++) {
+        density[bin] = min(counts[bin] / histogram_width(bin), cut) + spread;
+    }
+    var sums = array<f32, 8>();
+    var shift = 0.0;
+    for (var bin = 0; bin < 8; bin++) {
+        if bin > 0 {
+            sums[bin] = sums[bin - 1] + 0.5 * width * (density[bin - 1] + density[bin]);
+        }
+        shift += counts[bin] * (f32(bin) * width - sums[bin]);
+    }
+    let along = own * 7.0;
+    let first = min(i32(along), 6);
+    let part = along - f32(first);
+    let curved = sums[first]
+        + width * (density[first] * part
+            + 0.5 * (density[first + 1] - density[first]) * part * part);
+    let change = step.kind.y * (curved + shift - own);
+    if change < 0.0 {
+        return own * exp(change / own);
+    }
+    let room = 1.0 - own;
+    return own + room * (1.0 - exp(-change / room));
+}
+
+// A local histogram equalization, as `ResolvedEqualization::apply_around`
+// in Rust.
+fn equalized(color: vec3f, low: vec4f, high: vec4f, step: FinishStep) -> vec3f {
+    let own = dot(color, globals.luma.xyz);
+    if own <= 1.0e-6 {
+        return color;
+    }
+    let brightest = max(max(color.r, color.g), color.b);
+    let limit = max(brightest, 1.0);
+    var scale = equalized_luminance(own, low, high, step) / own;
+    if brightest * scale > limit {
+        scale = limit / brightest;
+    }
+    return color * scale;
+}
+
 // The local and detail means of a pixel alone.
 fn alone(color: vec3f) -> array<vec4f, 2> {
     let luminance = dot(color, globals.luma.xyz);
@@ -1132,7 +1234,8 @@ fn step_alone(color: vec3f, step: FinishStep) -> vec3f {
 // inputs it reads in `reads`.
 fn step_with(color: vec3f, step: FinishStep, reads: array<f32, 8>) -> vec3f {
     if step.kind.x > 13.5 {
-        // A glow of a pixel alone changes nothing.
+        // A glow, a color noise reduction or a local histogram
+        // equalization of a pixel alone changes nothing.
         return color;
     }
     if step.kind.x > 12.5 {
