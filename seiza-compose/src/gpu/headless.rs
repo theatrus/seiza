@@ -16,6 +16,10 @@ pub struct GpuContext {
 impl GpuContext {
     /// A device on the system's GPU, or `None` when it has none wgpu can
     /// use.
+    ///
+    /// On Windows, build wgpu with its `static-dxc` feature, or have
+    /// `dxcompiler.dll` on the path. Without either, wgpu compiles the
+    /// shaders with FXC, which takes minutes and has compiled them wrongly.
     pub fn new() -> Option<Self> {
         pollster::block_on(async {
             let instance = wgpu::Instance::default();

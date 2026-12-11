@@ -151,7 +151,7 @@ pub struct ResolvedEqualization {
 
 /// The share of a pixel of this `luminance` in each bin: all of it in one,
 /// or split between two.
-pub fn bins_of(luminance: f32) -> Histogram {
+fn bins_of(luminance: f32) -> Histogram {
     let along = luminance.clamp(0.0, 1.0) * (BINS - 1) as f32;
     std::array::from_fn(|bin| (1.0 - (along - bin as f32).abs()).max(0.0))
 }
