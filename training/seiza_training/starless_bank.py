@@ -55,6 +55,9 @@ import hashlib
 import importlib
 import json
 import math
+import multiprocessing
+import os
+import shutil
 import sys
 import time
 from collections.abc import Callable
@@ -294,6 +297,20 @@ GALAXY_POINT_PEAK = 50.0
 GALAXY_CATALOGUED = 0.9
 GALAXY_CATALOGUED_SHARP = 0.6
 GALAXY_CATALOGUE_REACH = 2.0
+# A made galaxy the fit takes out as it would a star, with no light left
+# about it, is one nothing tells from a star (`star_like_galaxies`): the fit
+# takes at least `STAR_LIKE_TAKEN` of its light over the noise, and its
+# estimate lies over the sky by under `STAR_LIKE_LEFT` of it, and under the
+# sky by as little: each counted alone, so that a hole dug in a wide
+# galaxy's middle does not hide the light left about it. `STAR_LIKE_VALID` of it must be where the loss
+# looks. The Coma cluster's galaxies no catalogue lists all leave more. Its
+# light is followed out to `STAR_LIKE_FAINT` times the noise, at most
+# `STAR_LIKE_REACH` px past where it tops it.
+STAR_LIKE_TAKEN = 0.5
+STAR_LIKE_LEFT = 0.15
+STAR_LIKE_VALID = 0.9
+STAR_LIKE_FAINT = 0.05
+STAR_LIKE_REACH = 16
 # Large galaxies, as a near one fills a window and its bulge looks like a
 # bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
 # within the window's middle `LARGE_MIDDLE` of its side, its disc of
@@ -1208,5 +1225,126 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "comet_windows": sum(1 for record in records if (record.get("trailed") or {}).get("comet")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
+    (directory / "done.json").write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def patches(mask: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The connected patches of `mask` (by their sides), as indices."""
+    height, width = mask.shape
+    todo = mask.copy()
+    found = []
+    for y, x in zip(*np.nonzero(mask)):
+        if not todo[y, x]:
+            continue
+        todo[y, x] = False
+        stack, at = [(int(y), int(x))], []
+        while stack:
+            here = stack.pop()
+            at.append(here)
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                down, across = here[0] + dy, here[1] + dx
+                if 0 <= down < height and 0 <= across < width and todo[down, across]:
+                    todo[down, across] = False
+                    stack.append((down, across))
+        rows, columns = np.array(at).T
+        found.append((rows, columns))
+    return found
+
+
+def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
+    """Where a window's made galaxies are ones nothing tells from a star:
+    the patches of their light that the fit takes out whole, as a star's
+    (`STAR_LIKE_*`)."""
+    light = np.asarray(planes["galaxies"], dtype=np.float64)
+    noise = np.asarray(planes["noise"], dtype=np.float64)
+    shown = np.isfinite(light) & (light > noise)
+    out = np.zeros(light.shape, dtype=bool)
+    if not (shown & (np.asarray(planes["fit_model"]) > noise)).any():
+        return out
+    left = np.asarray(planes["fit_starless"], dtype=np.float64) - (planes["starless"] - light)
+    left = np.where(np.isfinite(left), left, 0.0)
+    # What noise alone would leave over the sky, or under it, is not light.
+    over, under = (np.maximum(side, 0.0) - noise / math.sqrt(2.0 * math.pi) for side in (left, -left))
+    valid = np.asarray(planes["valid"]) > 0
+    others = np.zeros(light.shape, dtype=bool)
+    for at in patches(shown):
+        whole = float(light[at].sum())
+        taken = float(np.asarray(planes["fit_model"])[at].sum()) / whole
+        star_like = (taken >= STAR_LIKE_TAKEN
+                     and max(float(over[at].sum()), float(under[at].sum())) < STAR_LIKE_LEFT * whole
+                     and float(valid[at].mean()) >= STAR_LIKE_VALID)
+        (out if star_like else others)[at] = True
+    if not out.any():
+        return out
+    # And the light about each, short of the next galaxy's.
+    around = np.isfinite(light) & (light > STAR_LIKE_FAINT * noise) & ~others
+    for _ in range(STAR_LIKE_REACH):
+        grown = out.copy()
+        grown[1:] |= out[:-1]
+        grown[:-1] |= out[1:]
+        grown[:, 1:] |= out[:, :-1]
+        grown[:, :-1] |= out[:, 1:]
+        grown &= around | out
+        if (grown == out).all():
+            break
+        out = grown
+    return out
+
+
+def _starred(directory: str, indices: np.ndarray) -> tuple[int, int]:
+    """`relabelled`'s work on the windows `indices` of the bank under
+    `directory`, in place: how many windows and pixels changed."""
+    read = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r")
+            for name in ("fit_starless", "fit_model", "noise", "valid")}
+    written = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r+") for name in ("starless", "galaxies")}
+    windows = pixels = 0
+    for index in indices:
+        planes = {name: np.asarray(plane[index]) for name, plane in (*read.items(), *written.items())}
+        where = star_like_galaxies(planes)
+        if not where.any():
+            continue
+        starless, galaxies = planes["starless"].copy(), planes["galaxies"].copy()
+        starless[where] -= galaxies[where]
+        galaxies[where] = 0.0
+        written["starless"][index], written["galaxies"][index] = starless, galaxies
+        windows += 1
+        pixels += int(where.sum())
+    for plane in written.values():
+        plane.flush()
+    return windows, pixels
+
+
+def relabelled(bank: Path, work: Path, workers: int = 2) -> dict[str, Any]:
+    """A copy of the bank under `bank`, put under `work`, whose truth takes
+    its star-like made galaxies (`star_like_galaxies`) out with the stars:
+    a bank made before they were known. The planes that do not change are
+    linked, not copied. A finished copy is not made again."""
+    bank = Path(bank)
+    summary = json.loads((bank / "done.json").read_text())
+    parts = [summary["name"], "star-like", STAR_LIKE_TAKEN, STAR_LIKE_LEFT, STAR_LIKE_VALID, STAR_LIKE_FAINT,
+             STAR_LIKE_REACH]
+    name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
+    directory = Path(work) / name
+    if (directory / "done.json").exists():
+        return json.loads((directory / "done.json").read_text())
+    directory.mkdir(parents=True, exist_ok=True)
+    for plane in summary["planes"]:
+        target = directory / f"{plane}.npy"
+        target.unlink(missing_ok=True)
+        if plane in ("starless", "galaxies"):
+            shutil.copyfile(bank / f"{plane}.npy", target)
+        else:
+            os.link(bank / f"{plane}.npy", target)
+    shutil.copyfile(bank / "sources.json", directory / "sources.json")
+    shares = [share for share in np.array_split(np.arange(summary["windows"]), max(1, workers) * 8) if len(share)]
+    if workers > 1:
+        with multiprocessing.get_context("spawn").Pool(workers) as pool:
+            found = pool.starmap(_starred, [(str(directory), share) for share in shares])
+    else:
+        found = [_starred(str(directory), share) for share in shares]
+    summary = {**summary, "name": name, "relabelled": summary["name"],
+               "star_like_windows": sum(windows for windows, _ in found),
+               "star_like_pixels": sum(pixels for _, pixels in found)}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
     return summary

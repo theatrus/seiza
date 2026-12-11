@@ -1,6 +1,7 @@
 """The starless model's known-truth composites: stars put back into a clean
 sky, their truth, and the catalogue fit of them."""
 
+import json
 import math
 
 import numpy as np
@@ -818,3 +819,56 @@ def test_a_comet_stack_s_window_keeps_its_comet_in_the_truth_and_unmarked(monkey
     assert float(added.sum()) > 0.0
     np.testing.assert_array_equal(window["fit_starless"], window["input"])
     assert not window["fit_model"].any()
+
+
+def spot(size, x, y, flux, wide):
+    yy, xx = np.mgrid[:size, :size]
+    light = np.exp(-0.5 * ((xx - x) ** 2 + (yy - y) ** 2) / wide**2)
+    return flux * light / light.sum()
+
+
+def test_a_relabelled_bank_takes_out_the_galaxies_nothing_tells_from_stars_and_keeps_the_rest(tmp_path):
+    rng = np.random.default_rng(4)
+    size, sky = 96, rng.normal(10.0, 1.0, (4, 96, 96)).astype(np.float32)
+    point, wide = spot(size, 30, 30, 900.0, 1.5), spot(size, 66, 60, 4000.0, 5.0)
+    core = spot(size, 66, 60, 1200.0, 1.5)
+    galaxies, model = np.zeros((2, 4, size, size), dtype=np.float32)
+    # A window with a galaxy the fit takes whole as a star, and one wide
+    # galaxy of which it takes the core; a window with the first alone,
+    # which no catalogue lists and no fit takes; one with no galaxy, and a
+    # star; and one of a wide galaxy whose middle the fit digs too deep, by
+    # as much light as it leaves about it.
+    galaxies[0], model[0] = point + wide, point + core
+    galaxies[1] = point
+    model[2] = point
+    galaxies[3], model[3] = wide, spot(size, 66, 60, 4000.0, 2.0)
+    starless = sky + galaxies
+    planes = {"galaxies": galaxies, "fit_model": model, "starless": starless, "noise": np.ones_like(sky),
+              "fit_starless": starless - np.where(galaxies > 0, model, 0.0), "input": starless.copy(),
+              "valid": np.ones(sky.shape, dtype=np.uint8)}
+    planes["fit_starless"][2] = sky[2]
+    planes["input"][2] += model[2]
+    source = tmp_path / "starless-source"
+    source.mkdir()
+    for name, plane in planes.items():
+        np.save(source / f"{name}.npy", plane)
+    (source / "sources.json").write_text("[{}, {}, {}, {}]")
+    (source / "done.json").write_text(json.dumps({"name": source.name, "windows": 4, "planes": list(planes)}))
+
+    made = bank.relabelled(source, tmp_path, workers=1)
+
+    assert made["star_like_windows"] == 1 and made["relabelled"] == source.name
+    there = tmp_path / made["name"]
+    new = {name: np.load(there / f"{name}.npy") for name in planes}
+    # The point is the stars' now, and the wide galaxy as it was.
+    assert new["galaxies"][0, 20:40, 20:40].max() < 0.06
+    np.testing.assert_allclose(new["starless"][0, 24:37, 24:37], sky[0, 24:37, 24:37], atol=0.1)
+    np.testing.assert_array_equal(new["galaxies"][0, 45:80, 50:85], galaxies[0, 45:80, 50:85])
+    np.testing.assert_array_equal(new["starless"][0, 45:80, 50:85], starless[0, 45:80, 50:85])
+    for name in ("galaxies", "starless"):
+        np.testing.assert_array_equal(new[name][1:], planes[name][1:])
+        # The bank it was made from is not changed, and the rest is linked.
+        np.testing.assert_array_equal(np.load(source / f"{name}.npy"), planes[name])
+    assert (there / "input.npy").samefile(source / "input.npy")
+    assert not (there / "starless.npy").samefile(source / "starless.npy")
+    assert bank.relabelled(source, tmp_path) == made
