@@ -111,7 +111,7 @@ naga = { version = "31", features = ["wgsl-in"] }
 quick-xml = "0.42"
 lz4_flex = "0.14"
 sha1 = "0.11"
-satkit = { version = "0.24.1", default-features = false }
+satkit = { version = "0.25.0", default-features = false }
 font8x8 = "0.3"
 
 # Tests run the image code over whole planes; unoptimised, seiza-calibration's

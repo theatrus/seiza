@@ -62,7 +62,7 @@ objc2-metal = { version = "0.3.2", optional = true, default-features = false, fe
 # DXGI reports this process's allocations, including shared buffers which
 # bypass wgpu's allocator on integrated Direct3D 12 devices.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, default-features = false, features = ["Win32_Graphics_Dxgi"] }
+windows = { version = "0.101", optional = true, default-features = false, features = ["Win32_Graphics_Dxgi"] }
 
 [dev-dependencies]
 flate2.workspace = true
