@@ -140,9 +140,8 @@ pub use fits::{
     write_stack_export_fits_f32,
 };
 pub use fusion::{
-    Fusion, FusionError, FusionInput, FusionInputReport, FusionMethod, FusionOptions,
-    FusionPrepareOptions, FusionPsf, FusionReport, FusionWarning, FusionWarningKind, NoiseSpectrum,
-    fuse,
+    Fusion, FusionError, FusionInput, FusionInputReport, FusionOptions, FusionPrepareOptions,
+    FusionPsf, FusionReport, FusionWarning, FusionWarningKind, NoiseSpectrum, fuse,
 };
 pub use gpu_options::GpuOptions;
 pub use image::{BayerLayout, Demosaic, LinearImage};

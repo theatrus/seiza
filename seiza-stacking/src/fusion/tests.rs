@@ -128,7 +128,6 @@ fn linear() -> FusionOptions {
     FusionOptions {
         align: false,
         match_levels: false,
-        guard: 0.0,
         ..FusionOptions::default()
     }
 }
@@ -145,72 +144,16 @@ fn with_psfs(planes: Vec<Vec<f32>>) -> Vec<FusionInput> {
         .collect()
 }
 
-/// FWHM of the star nearest `(x, y)` in a noise-free plane.
-fn star_fwhm(plane: &[f32], x: f64, y: f64) -> f64 {
-    let (cx, cy) = (x.round() as usize, y.round() as usize);
-    let mut stamp = Vec::with_capacity(41 * 41);
-    for yy in cy - 20..=cy + 20 {
-        for xx in cx - 20..=cx + 20 {
-            stamp.push(plane[yy * SIZE + xx] - SKY as f32);
+/// The scene as the weighted mean of the instruments renders it, with the
+/// weights `fused` reports.
+fn as_weighted(scene: &Scene, fused: &Fusion) -> Vec<f32> {
+    let mut out = vec![0.0_f32; SIZE * SIZE];
+    for (report, (fwhm, _)) in fused.report.inputs.iter().zip(INSTRUMENTS) {
+        for (o, v) in out.iter_mut().zip(render(scene, fwhm, (0.0, 0.0))) {
+            *o += report.weight[0] as f32 * v;
         }
     }
-    FusionPsf::from_stamp(&stamp, 41, 1).unwrap().fwhm(0)
-}
-
-#[test]
-fn target_psf_fusion_is_as_sharp_as_its_target_and_deeper_than_any_input() {
-    let scene = scene();
-    let clean: Vec<Vec<f32>> = INSTRUMENTS
-        .iter()
-        .map(|&(f, _)| render(&scene, f, (0.0, 0.0)))
-        .collect();
-    let noise: Vec<Vec<f32>> = INSTRUMENTS
-        .iter()
-        .enumerate()
-        .map(|(i, &(_, sigma))| noisy(&vec![0.0; SIZE * SIZE], sigma, 30 + i as u64))
-        .collect();
-    let signal = fuse(&with_psfs(clean), &linear()).unwrap();
-    let target = signal.report.target_fwhm[0];
-    assert!((target - 3.75).abs() < 1e-9);
-    // Resolution: a faint isolated star comes out at the target width,
-    // flux kept.
-    let faint = scene
-        .stars
-        .iter()
-        .copied()
-        .fold((0.0, 0.0, f64::MAX), |a, s| if s.2 < a.2 { s } else { a });
-    let fwhm = star_fwhm(&signal.image.data, faint.0, faint.1);
-    assert!((fwhm - target).abs() < 0.08 * target, "{fwhm} vs {target}");
-    // Bright stars too, within what the regularisation gives away: it
-    // damps frequencies where the inputs hold little information next to
-    // their information at zero frequency, which here is mostly the deep,
-    // broad input's.
-    let truth = render(&scene, target, (0.0, 0.0));
-    let peak = truth.iter().copied().fold(0.0_f32, f32::max) - SKY as f32;
-    let worst = signal
-        .image
-        .data
-        .iter()
-        .zip(&truth)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0_f32, f32::max);
-    assert!(worst < 0.08 * peak, "{worst} of {peak}");
-
-    // Depth: the fused noise is under the sharp input's at every pixel and
-    // under the deepest input's at large scales.
-    let fused_noise = fuse(&with_psfs(noise.clone()), &linear()).unwrap();
-    let zero = vec![0.0_f32; SIZE * SIZE];
-    let pixel = residual(&fused_noise.image.data, &zero, 0);
-    assert!(pixel < 0.6 * INSTRUMENTS[0].1, "pixel noise {pixel}");
-    // At large scales, where the broad input still holds signal.
-    for radius in [12, 20] {
-        let fused = residual(&fused_noise.image.data, &zero, radius);
-        let deepest = residual(&noise[2], &zero, radius);
-        assert!(
-            fused < 0.85 * deepest,
-            "radius {radius}: {fused} vs {deepest}"
-        );
-    }
+    out
 }
 
 #[test]
@@ -229,7 +172,6 @@ fn measured_psfs_match_the_instruments() {
         );
     }
     assert!(fused.report.stars >= 20, "{}", fused.report.stars);
-    assert!((fused.report.target_fwhm[0] - 3.75).abs() < 0.2);
     assert!(
         fused.report.warnings.is_empty(),
         "{:?}",
@@ -244,17 +186,8 @@ fn star_fluxes_survive_fusion() {
         .iter()
         .map(|&(f, _)| render(&scene, f, (0.0, 0.0)))
         .collect();
-    for options in [
-        linear(),
-        FusionOptions {
-            guard: 0.02,
-            ..linear()
-        },
-        FusionOptions {
-            method: FusionMethod::Weighted,
-            ..linear()
-        },
-    ] {
+    {
+        let options = linear();
         let fused = fuse(&with_psfs(clean.clone()), &options).unwrap();
         // Stars clear of the frame's edge, where padding by reflection is
         // not the sky.
@@ -274,25 +207,19 @@ fn star_fluxes_survive_fusion() {
                 total
             };
             // The aperture also holds some of the blobs' light, which
-            // depends on the PSF: compare with the scene as each method
-            // should render it.
-            let expected = match options.method {
-                FusionMethod::TargetPsf => {
-                    sum(&render(&scene, fused.report.target_fwhm[0], (0.0, 0.0)))
-                }
-                FusionMethod::Weighted => fused
-                    .report
-                    .inputs
-                    .iter()
-                    .zip(&clean)
-                    .map(|(r, c)| r.weight[0] * sum(c))
-                    .sum(),
-            };
+            // depends on the PSF: compare with the scene as the mean should
+            // render it.
+            let expected: f64 = fused
+                .report
+                .inputs
+                .iter()
+                .zip(&clean)
+                .map(|(r, c)| r.weight[0] * sum(c))
+                .sum();
             let got = sum(&fused.image.data);
             assert!(
                 (got - expected).abs() < 0.005 * expected,
-                "{:?}, star of {flux}: {got} vs {expected}",
-                options.method
+                "star of {flux}: {got} vs {expected}"
             );
         }
     }
@@ -303,7 +230,6 @@ fn the_weighted_mean_weighs_point_source_signal_to_noise() {
     let scene = scene();
     let inputs = three(&scene);
     let options = FusionOptions {
-        method: FusionMethod::Weighted,
         align: false,
         ..unmatched()
     };
@@ -325,7 +251,6 @@ fn the_weighted_mean_weighs_point_source_signal_to_noise() {
             *e += weight as f32 * v;
         }
     }
-    assert!(fused.report.target_fwhm.is_empty());
     let difference = residual(&fused.image.data, &expected, 0);
     assert!(difference < 1e-3, "{difference}");
 }
@@ -350,7 +275,7 @@ fn a_shifted_input_is_registered_on_its_stars() {
         },
     )
     .unwrap();
-    let truth = render(&scene, fused.report.target_fwhm[0], (0.0, 0.0));
+    let truth = as_weighted(&scene, &fused);
     let (aligned_error, unaligned_error) = (
         residual(&fused.image.data, &truth, 0),
         residual(&unaligned.image.data, &truth, 0),
@@ -377,7 +302,6 @@ fn a_narrow_footprint_is_filled_without_a_step() {
         }
     }
     let options = FusionOptions {
-        guard: 0.0,
         align: false,
         edge_taper: 8.0,
         ..unmatched()
@@ -437,14 +361,7 @@ fn a_thin_rim_costs_an_input_only_its_edge() {
             }
         }
     }
-    let fused = fuse(
-        &inputs,
-        &FusionOptions {
-            guard: 0.0,
-            ..unmatched()
-        },
-    )
-    .unwrap();
+    let fused = fuse(&inputs, &FusionOptions { ..unmatched() }).unwrap();
     let filled = fused.report.inputs[2].filled;
     // An 8-pixel band at most, not the whole frame within the edge taper.
     let band = 1.0 - ((SIZE - 18) as f64 / SIZE as f64).powi(2);
@@ -452,12 +369,12 @@ fn a_thin_rim_costs_an_input_only_its_edge() {
 }
 
 #[test]
-fn where_only_a_wide_input_has_data_it_is_not_sharpened() {
+fn where_only_a_wide_input_has_data_the_mean_is_that_input() {
     // The sharp and middling inputs see only the left half; the broad one,
     // at four grid pixels a pixel, sees everything. On the right only the
-    // broad input holds data: the fusion there must be that input, not a
-    // version sharpened towards the narrow inputs, which rings around
-    // every star.
+    // broad input holds data: the mean there must be that input, not the
+    // predictions that complete the others' planes, which hold its detail
+    // under their weights.
     let scene = scene();
     let mut inputs = three(&scene);
     for input in &mut inputs[..2] {
@@ -472,7 +389,6 @@ fn where_only_a_wide_input_has_data_it_is_not_sharpened() {
         input.psf = Some(FusionPsf::gaussian(fwhm, 1).unwrap());
     }
     let options = FusionOptions {
-        guard: 0.0,
         align: false,
         edge_taper: 4.0,
         ..unmatched()
@@ -481,15 +397,7 @@ fn where_only_a_wide_input_has_data_it_is_not_sharpened() {
     let right = |x: usize, y: usize| {
         (SIZE / 2 + 50..SIZE - 20).contains(&x) && (20..SIZE - 20).contains(&y)
     };
-    // The weighted mean is the broad input itself there.
-    let weighted = fuse(
-        &inputs,
-        &FusionOptions {
-            method: FusionMethod::Weighted,
-            ..options
-        },
-    )
-    .unwrap();
+    let weighted = fuse(&inputs, &options).unwrap();
     for y in 0..SIZE {
         for x in 0..SIZE {
             if right(x, y) {
@@ -501,24 +409,6 @@ fn where_only_a_wide_input_has_data_it_is_not_sharpened() {
             }
         }
     }
-    // Target-PSF fusion there is the broad input, smoothed a little: dark
-    // rings, which sharpening it would leave around the bright stars,
-    // would dip far below the sky.
-    let sharp = fuse(&inputs, &options).unwrap();
-    let mut worst = 0.0_f32;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            if right(x, y) {
-                worst = worst.min(sharp.image.data[y * SIZE + x] - SKY as f32);
-            }
-        }
-    }
-    // The broad input's own noise, which smoothing lowers, reaches a few
-    // sigma below the sky and no further.
-    assert!(
-        worst > -5.0 * INSTRUMENTS[2].1 as f32,
-        "deepest dip {worst}"
-    );
 }
 
 #[test]
@@ -537,7 +427,7 @@ fn clipped_cores_are_predicted_from_the_other_inputs() {
     inputs[0].clipped = clipped;
     let fused = fuse(&inputs, &unmatched()).unwrap();
     assert!(fused.report.inputs[0].clipped > 0.0);
-    let truth = render(&scene, fused.report.target_fwhm[0], (0.0, 0.0));
+    let truth = as_weighted(&scene, &fused);
     let brightest = scene
         .stars
         .iter()
@@ -574,7 +464,6 @@ fn levels_are_matched_to_the_reference() {
     }
     inputs[2].noise = NoiseSpectrum::white(&[0.75]).unwrap();
     let options = FusionOptions {
-        guard: 0.0,
         align: false,
         ..FusionOptions::default()
     };
@@ -609,7 +498,6 @@ fn levels_are_matched_on_stars_alone() {
     }
     inputs[1].noise = NoiseSpectrum::white(&[0.5]).unwrap();
     let options = FusionOptions {
-        guard: 0.0,
         align: false,
         ..FusionOptions::default()
     };
@@ -632,7 +520,6 @@ fn a_gain_the_data_cannot_tell_is_refused() {
     let error = fuse(
         &[flat(2.0, 1), flat(2.0, 2)],
         &FusionOptions {
-            guard: 0.0,
             align: false,
             ..FusionOptions::default()
         },
@@ -649,40 +536,6 @@ fn a_gain_the_data_cannot_tell_is_refused() {
         ),
         "{error:?}"
     );
-}
-
-#[test]
-fn the_guard_keeps_bright_stars_on_the_weighted_mean() {
-    let scene = scene();
-    let inputs = three(&scene);
-    let guarded = fuse(&inputs, &unmatched()).unwrap();
-    assert!(guarded.report.guarded_stars >= 10);
-    assert!(guarded.report.guarded_area > 0.0 && guarded.report.guarded_area < 1.0);
-    let mean = fuse(
-        &inputs,
-        &FusionOptions {
-            method: FusionMethod::Weighted,
-            ..unmatched()
-        },
-    )
-    .unwrap();
-    let brightest = scene
-        .stars
-        .iter()
-        .copied()
-        .fold((0.0, 0.0, 0.0), |a, s| if s.2 > a.2 { s } else { a });
-    let centre = brightest.1.round() as usize * SIZE + brightest.0.round() as usize;
-    assert!((guarded.image.data[centre] - mean.image.data[centre]).abs() < 1e-3);
-    let off = fuse(
-        &inputs,
-        &FusionOptions {
-            guard: 0.0,
-            ..unmatched()
-        },
-    )
-    .unwrap();
-    assert_eq!(off.report.guarded_stars, 0);
-    assert!((off.image.data[centre] - mean.image.data[centre]).abs() > 1.0);
 }
 
 #[test]
@@ -727,54 +580,10 @@ fn an_undersampled_input_is_reported() {
 fn a_single_input_is_returned_through_the_weighted_mean() {
     let scene = scene();
     let inputs = vec![three(&scene).remove(1)];
-    let fused = fuse(
-        &inputs,
-        &FusionOptions {
-            method: FusionMethod::Weighted,
-            ..unmatched()
-        },
-    )
-    .unwrap();
+    let fused = fuse(&inputs, &unmatched()).unwrap();
     for (a, b) in fused.image.data.iter().zip(&inputs[0].image.data) {
         assert!((a - b).abs() < 1e-2);
     }
-}
-
-#[test]
-fn a_coarse_input_keeps_its_whole_band_where_nothing_reaches_higher() {
-    // One input on pixels four times the grid's, without noise. Its band
-    // falls to zero at its own Nyquist frequency, where it still holds a
-    // little signal; cutting the output there would ring, dark around
-    // every bright star. Target-PSF fusion is the input widened to the
-    // target, the sky through a Gaussian 1.25 times as wide.
-    let scene = scene();
-    let fwhm = 8.0;
-    let mut input = input(render(&scene, fwhm, (0.0, 0.0)), 0.01);
-    input.native_scale = 4.0;
-    input.psf = Some(FusionPsf::gaussian(fwhm, 1).unwrap());
-    let fused = fuse(
-        &[input],
-        &FusionOptions {
-            guard: 0.0,
-            align: false,
-            ..unmatched()
-        },
-    )
-    .unwrap();
-    let truth = render(&scene, 1.25 * fwhm, (0.0, 0.0));
-    let peak = truth.iter().fold(0.0_f32, |a, &v| a.max(v - SKY as f32));
-    let mut worst = 0.0_f32;
-    for y in 30..SIZE - 30 {
-        for x in 30..SIZE - 30 {
-            let i = y * SIZE + x;
-            // Off the cores, where rings show: the regularisation's
-            // gentle roll-off takes a little from the brightest peaks.
-            if truth[i] - (SKY as f32) < 0.02 * peak {
-                worst = worst.max((fused.image.data[i] - truth[i]).abs());
-            }
-        }
-    }
-    assert!(worst < 1e-3 * peak, "{worst} of a peak of {peak}");
 }
 
 #[test]
@@ -838,15 +647,7 @@ fn refusals() {
             ..FusionOptions::default()
         },
         FusionOptions {
-            guard: 2.0,
-            ..FusionOptions::default()
-        },
-        FusionOptions {
-            regularization: 0.0,
-            ..FusionOptions::default()
-        },
-        FusionOptions {
-            target_fwhm_factor: f64::NAN,
+            edge_taper: f64::NAN,
             ..FusionOptions::default()
         },
     ] {
@@ -862,9 +663,8 @@ fn refusals() {
         Err(FusionError::Channels { input: 0, .. })
     ));
     assert_eq!(
-        "weighted".parse::<FusionMethod>().unwrap(),
-        FusionMethod::Weighted
+        "few_stars".parse::<FusionWarningKind>().unwrap(),
+        FusionWarningKind::FewStars
     );
-    assert_eq!(FusionMethod::TargetPsf.to_string(), "target_psf");
-    assert!("feather".parse::<FusionMethod>().is_err());
+    assert!("no_guard_stars".parse::<FusionWarningKind>().is_err());
 }

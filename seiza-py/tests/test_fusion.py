@@ -74,11 +74,9 @@ def test_an_input_refuses_what_it_cannot_use():
         seiza.FusionInput(image, noise_sigma=[1.0], psf_fwhm=3.0, psf_stamp=np.ones((5, 5), np.float32))
 
 
-def test_target_psf_fusion_is_sharp_and_reports_how():
-    fusion = seiza.fuse(inputs(), guard=0.0)
+def test_fusion_weighs_point_source_signal_to_noise_and_reports_how():
+    fusion = seiza.fuse(inputs())
     report = fusion.report
-    assert report.method == "target_psf"
-    assert report.target_fwhm[0] == pytest.approx(3.75, abs=0.2)
     # A small field: few stars, which the report says.
     assert report.stars >= 5
     assert [w.kind for w in report.warnings] == ["few_stars"]
@@ -88,34 +86,45 @@ def test_target_psf_fusion_is_sharp_and_reports_how():
         assert abs(measured.shift_x) < 0.1 and abs(measured.shift_y) < 0.1
         assert measured.gain[0] == pytest.approx(1.0, abs=0.02)
         assert measured.clipped == 0.0 and measured.filled == 0.0
-    assert sum(r.weight[0] for r in report.inputs) == pytest.approx(1.0)
+    weights = [r.weight[0] for r in report.inputs]
+    raw = [1.0 / (s * s * f * f) for f, s in INSTRUMENTS]
+    np.testing.assert_allclose(weights, np.array(raw) / sum(raw), atol=0.04)
     assert fusion.image.shape == (SIZE, SIZE)
-    # On the sky between stars, less noisy than the sharp input.
-    truth = render(report.target_fwhm[0])
+    # On the sky between stars, the weighted mean of the inputs' renders,
+    # with noise below the sharp input's.
+    truth = sum(w * render(fwhm) for w, (fwhm, _) in zip(weights, INSTRUMENTS))
     y, x = np.mgrid[0:SIZE, 0:SIZE]
     sky = np.ones((SIZE, SIZE), bool)
     for sx, sy, _ in stars():
         sky &= np.hypot(x - sx, y - sy) > 15
     error = np.sqrt(np.mean((fusion.image - truth)[sky] ** 2))
-    assert error < 0.75 * INSTRUMENTS[0][1]
+    assert error < 0.5 * INSTRUMENTS[0][1]
 
 
-def test_the_weighted_mean_is_softer_and_never_rings():
-    fusion = seiza.fuse(inputs(), method="weighted", align=False, match_levels=False)
-    assert fusion.report.method == "weighted"
-    assert fusion.report.target_fwhm == []
-    weights = [r.weight[0] for r in fusion.report.inputs]
-    raw = [1.0 / (s * s * f * f) for f, s in INSTRUMENTS]
-    np.testing.assert_allclose(weights, np.array(raw) / sum(raw), atol=0.04)
+def test_where_an_input_has_no_data_the_others_stand_in():
+    # PSFs given: half of this small field shares too few stars to measure
+    # them.
+    given = [
+        seiza.FusionInput(noisy(render(fwhm), sigma, i), noise_sigma=[sigma], psf_fwhm=fwhm)
+        for i, (fwhm, sigma) in enumerate(INSTRUMENTS)
+    ]
+    image = noisy(render(3.0), 4.0, 0)
+    image[:, SIZE // 2 :] = np.nan
+    given[0] = seiza.FusionInput(image, noise_sigma=[4.0], psf_fwhm=3.0)
+    fusion = seiza.fuse(given, align=False, match_levels=False, edge_taper=4.0)
+    assert np.isfinite(fusion.image).all()
+    assert 0.45 < fusion.report.inputs[0].filled < 0.7
+    # Far to the right, the mean of the other two alone.
+    w = np.array([r.weight[0] for r in fusion.report.inputs])
+    right = (w[1] * render(5.0) + w[2] * render(8.0)) / (w[1] + w[2])
+    error = np.sqrt(np.mean((fusion.image - right)[20:-20, SIZE // 2 + 40 : -20] ** 2))
+    assert error < 2.0
 
 
-def test_the_guard_and_warnings():
-    fusion = seiza.fuse(inputs())
-    assert fusion.report.guarded_stars >= 10
-    assert 0.0 < fusion.report.guarded_area < 0.5
+def test_an_undersampled_input_is_reported():
     under = inputs()
     under[2] = seiza.FusionInput(noisy(render(8.0), 1.5, 2), noise_sigma=[1.5], native_scale=5.0)
-    warnings = seiza.fuse(under, guard=0.0).report.warnings
+    warnings = seiza.fuse(under).report.warnings
     (warning,) = [w for w in warnings if w.kind == "undersampled"]
     assert warning.input == 2
     assert warning.value == pytest.approx(1.6, abs=0.2)
@@ -125,10 +134,12 @@ def test_the_guard_and_warnings():
 def test_fuse_refuses_bad_options():
     with pytest.raises(ValueError):
         seiza.fuse([])
-    with pytest.raises(ValueError, match="method"):
-        seiza.fuse(inputs(), method="median")
+    with pytest.raises(TypeError):
+        seiza.fuse(inputs(), method="weighted")
     with pytest.raises(ValueError):
         seiza.fuse(inputs(), reference=7)
+    with pytest.raises(ValueError):
+        seiza.fuse(inputs(), edge_taper=-1.0)
 
 
 def test_prepare_puts_a_master_on_the_grid():

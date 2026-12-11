@@ -1,6 +1,6 @@
 //! Multi-resolution fusion (`seiza_stacking::fuse`): masters of one target
-//! from different telescopes made into one image as sharp as the sharpest
-//! and as deep as all of them.
+//! from different telescopes made into one image: their mean, each weighted
+//! by its point-source signal to noise.
 //!
 //! A host puts each master on the common grid with
 //! [`seiza_fusion_input_prepare`] (or hands over one already there with
@@ -13,8 +13,8 @@ use super::{
     required_f32_slice_mut, required_str,
 };
 use seiza_stacking::{
-    FusionInput, FusionInputReport, FusionMethod, FusionOptions, FusionPrepareOptions, FusionPsf,
-    FusionReport, FusionWarning, FusionWarningKind, Interpolation, LinearImage, NoiseSpectrum,
+    FusionInput, FusionInputReport, FusionOptions, FusionPrepareOptions, FusionPsf, FusionReport,
+    FusionWarning, FusionWarningKind, Interpolation, LinearImage, NoiseSpectrum,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, c_char};
@@ -70,11 +70,6 @@ struct FusionInputOptionsJson {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct FusionOptionsJson {
-    /// `"target_psf"` (the default) or `"weighted"`.
-    method: Option<FusionMethod>,
-    target_fwhm_factor: Option<f64>,
-    regularization: Option<f64>,
-    guard: Option<f64>,
     align: Option<bool>,
     match_levels: Option<bool>,
     reference: Option<usize>,
@@ -85,12 +80,6 @@ impl FusionOptionsJson {
     fn options(self) -> FusionOptions {
         let defaults = FusionOptions::default();
         FusionOptions {
-            method: self.method.unwrap_or(defaults.method),
-            target_fwhm_factor: self
-                .target_fwhm_factor
-                .unwrap_or(defaults.target_fwhm_factor),
-            regularization: self.regularization.unwrap_or(defaults.regularization),
-            guard: self.guard.unwrap_or(defaults.guard),
             align: self.align.unwrap_or(defaults.align),
             match_levels: self.match_levels.unwrap_or(defaults.match_levels),
             reference: self.reference.unwrap_or(defaults.reference),
@@ -114,11 +103,7 @@ struct FusionInputInfoJson {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FusionReportJson {
-    method: FusionMethod,
-    target_fwhm: Vec<f64>,
     stars: usize,
-    guarded_stars: usize,
-    guarded_area: f64,
     inputs: Vec<FusionInputReportJson>,
     warnings: Vec<FusionWarningJson>,
 }
@@ -149,11 +134,7 @@ struct FusionWarningJson {
 impl From<&FusionReport> for FusionReportJson {
     fn from(report: &FusionReport) -> Self {
         Self {
-            method: report.method,
-            target_fwhm: report.target_fwhm.clone(),
             stars: report.stars,
-            guarded_stars: report.guarded_stars,
-            guarded_area: report.guarded_area,
             inputs: report
                 .inputs
                 .iter()
@@ -435,25 +416,20 @@ pub unsafe extern "C" fn seiza_fusion_input_free(input: *mut SeizaFusionInput) {
 /// Fuses `count` inputs, masters of one target on one grid, into one image,
 /// as `seiza_stacking::fuse` does.
 ///
-/// `options_json`, when non-null, is `{"method": "target_psf" | "weighted",
-/// "targetFwhmFactor": 1.25, "regularization": 0.001, "guard": 0.02,
-/// "align": true, "matchLevels": true, "reference": 0, "edgeTaper": 32}`,
-/// every field optional: the target PSF's width over the sharpest input's,
-/// the regularisation, the share of the brightest stars around which
-/// target-PSF fusion falls back to the weighted mean (0 for none), whether
-/// to take out residual shifts measured on shared stars, whether to put
+/// `options_json`, when non-null, is `{"align": true, "matchLevels": true,
+/// "reference": 0, "edgeTaper": 32}`, every field optional: whether to take
+/// out residual shifts measured on shared stars, whether to put
 /// each input on the reference input's levels, which input that is, and
 /// the taper inside each footprint's edge in multiples of the broadest
 /// FWHM.
 ///
 /// `image_out` receives the fused image, `width * height * channels` floats
 /// of the inputs' size, NaN where no input has data. Returns the report as
-/// owned JSON: `method`, `targetFwhm` (per channel, pixels), `stars`,
-/// `guardedStars`, `guardedArea`, `inputs` (each with `gain`, `offset`,
+/// owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
 /// `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
 /// per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
-/// `"undersampled"`, `"misregistered"`, `"few_stars"` or
-/// `"no_guard_stars"`, `input`, `value` and `message`). Returns null with
+/// `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
+/// and `message`). Returns null with
 /// `error_out` set on an error; free either string with
 /// [`super::seiza_string_free`].
 ///
@@ -570,7 +546,7 @@ mod tests {
         let pointers: Vec<*const SeizaFusionInput> =
             handles.iter().map(|&h| h.cast_const()).collect();
         let mut image = vec![0.0_f32; SIZE * SIZE];
-        let options = c"{\"guard\": 0, \"align\": false, \"matchLevels\": false}";
+        let options = c"{\"align\": false, \"matchLevels\": false}";
         let report = unsafe {
             seiza_fuse(
                 pointers.as_ptr(),
@@ -586,8 +562,14 @@ mod tests {
         let report: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(text) }.to_str().unwrap()).unwrap();
         unsafe { super::super::seiza_string_free(text) };
-        assert_eq!(report["method"], "target_psf");
-        assert!((report["targetFwhm"][0].as_f64().unwrap() - 3.75).abs() < 1e-9);
+        assert!(report.get("method").is_none());
+        let weights: f64 = report["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["weight"][0].as_f64().unwrap())
+            .sum();
+        assert!((weights - 1.0).abs() < 1e-9, "{weights}");
         assert_eq!(report["inputs"].as_array().unwrap().len(), 2);
         let mean = image.iter().map(|&v| f64::from(v)).sum::<f64>() / image.len() as f64;
         assert!(

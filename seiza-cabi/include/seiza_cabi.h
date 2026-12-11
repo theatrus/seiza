@@ -5236,25 +5236,20 @@ void seiza_fusion_input_free(SeizaFusionInput *input);
  Fuses `count` inputs, masters of one target on one grid, into one image,
  as `seiza_stacking::fuse` does.
 
- `options_json`, when non-null, is `{"method": "target_psf" | "weighted",
- "targetFwhmFactor": 1.25, "regularization": 0.001, "guard": 0.02,
- "align": true, "matchLevels": true, "reference": 0, "edgeTaper": 32}`,
- every field optional: the target PSF's width over the sharpest input's,
- the regularisation, the share of the brightest stars around which
- target-PSF fusion falls back to the weighted mean (0 for none), whether
- to take out residual shifts measured on shared stars, whether to put
+ `options_json`, when non-null, is `{"align": true, "matchLevels": true,
+ "reference": 0, "edgeTaper": 32}`, every field optional: whether to take
+ out residual shifts measured on shared stars, whether to put
  each input on the reference input's levels, which input that is, and
  the taper inside each footprint's edge in multiples of the broadest
  FWHM.
 
  `image_out` receives the fused image, `width * height * channels` floats
  of the inputs' size, NaN where no input has data. Returns the report as
- owned JSON: `method`, `targetFwhm` (per channel, pixels), `stars`,
- `guardedStars`, `guardedArea`, `inputs` (each with `gain`, `offset`,
+ owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
  `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
  per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
- `"undersampled"`, `"misregistered"`, `"few_stars"` or
- `"no_guard_stars"`, `input`, `value` and `message`). Returns null with
+ `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
+ and `message`). Returns null with
  `error_out` set on an error; free either string with
  [`super::seiza_string_free`].
 

@@ -1767,9 +1767,10 @@ or too little signal in common to measure a gain.
 ### Fusing masters from different telescopes
 
 `seiza.fuse` makes masters of one target, taken with different telescopes
-and cameras, into one image as sharp as the sharpest of them and as deep as
-all of them. It weighs every input at every spatial frequency by its signal
-(from its PSF) over its noise (from its measured noise spectrum).
+and cameras, into one image: their mean, each weighted by its point-source
+signal to noise, `1 / (σ² FWHM²)`, with `σ` from its measured noise
+spectrum and `FWHM` from its stars. A sharp master then counts for more
+than a plain stack gives it, and a broad one for less.
 `FusionInput.prepare` puts a master on the common grid with the noise
 spectrum and clipped cores fusion needs; PSFs, residual shifts and levels
 are measured from the stars and sky the inputs share.
@@ -1781,20 +1782,16 @@ inputs = [
     seiza.FusionInput.prepare(image, wcs, grid, width, height)
     for image, wcs in [(sharp, sharp_wcs), (medium, medium_wcs), (wide, wide_wcs)]
 ]
-fusion = seiza.fuse(inputs)                     # method="target_psf"
-print(fusion.report.target_fwhm, [w.message for w in fusion.report.warnings])
+fusion = seiza.fuse(inputs)
+print(fusion.report.stars, [w.message for w in fusion.report.warnings])
 for report in fusion.report.inputs:
     print(report.fwhm, report.shift_x, report.shift_y, report.weight, report.filled)
 ```
 
-`method="target_psf"` (the default) gives the least-squares sky through the
-sharpest input's PSF widened to `target_fwhm_factor` (1.25) times its width, and
-falls back to the weighted mean around the brightest `guard` share (2%) of
-stars, where a stacked PSF is least true. `method="weighted"` is a mean
-weighted by point-source signal to noise, `1 / (σ² FWHM²)`: it never rings
-but is softer. Outside an input's footprint and in its clipped cores, the
-image comes from the other inputs alone, at the resolution the sharpest of
-them reaches, and changes smoothly across the narrow inputs' edges. Inputs already on the grid can be
+The result is not deconvolved: it is no sharper than its inputs' weighted
+mean, and never rings. Outside an input's footprint and in its clipped
+cores, the image is the weighted mean of the other inputs alone, and
+changes smoothly across each edge. Inputs already on the grid can be
 built directly: `seiza.FusionInput(image, noise_sigma=[σ], native_scale=4.0)`
 or with `noise=` an image of their noise alone.
 

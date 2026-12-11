@@ -14,6 +14,9 @@
 //! by `1 + λ`, so that at zero frequency the transfer is exactly 1 and
 //! fluxes and levels are kept: unscaled, the regularisation would dim
 //! everything by `λ`. A weighted mean is the case of constant weights.
+//!
+//! Fusion's output is a weighted mean; the target-PSF estimate only
+//! predicts an input's missing samples from the inputs present there.
 
 use super::fft::{RealFft2, fast_length, frequency};
 use super::psf::FusionPsf;
@@ -104,12 +107,9 @@ pub(crate) enum Target<'a> {
     Gaussian(f64),
     /// One input's own transfer.
     Psf(&'a FusionPsf, usize),
-    /// One input's own transfer, widened by a Gaussian of this FWHM: never
-    /// sharper than that input at any frequency, whatever its PSF's shape,
-    /// so it asks for no detail the input does not hold.
-    Widened(&'a FusionPsf, usize, f64),
 }
 
+#[cfg(test)]
 fn gaussian_transfer(fwhm: f64, k: f64) -> f64 {
     let sigma = fwhm / (8.0 * 2.0_f64.ln()).sqrt();
     (-2.0 * (std::f64::consts::PI * sigma * k).powi(2)).exp()
@@ -121,9 +121,6 @@ impl Target<'_> {
             #[cfg(test)]
             Target::Gaussian(fwhm) => gaussian_transfer(*fwhm, k),
             Target::Psf(psf, channel) => psf.transfer(*channel, k),
-            Target::Widened(psf, channel, fwhm) => {
-                psf.transfer(*channel, k) * gaussian_transfer(*fwhm, k)
-            }
         }
     }
 }

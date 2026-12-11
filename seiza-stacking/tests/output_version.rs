@@ -6008,13 +6008,12 @@ fn detector_sky_on_an_integrated_reference_keeps_its_output() {
 /// Multi-resolution fusion: a sharp, noisy master seeing only part of the
 /// field and with a saturated star; a middling master on other levels; and
 /// a broad, deep master at twice the grid's pixel size, put on the grid by
-/// `FusionInput::prepare`. PSFs, shifts and levels are measured; both
-/// methods are summarised, the target-PSF one with its bright-star guard.
+/// `FusionInput::prepare`. PSFs, shifts and levels are measured, and the
+/// fusion is summarised with each input's levels, width, weight and filled
+/// share.
 #[test]
 fn multiresolution_fusion_keeps_its_output() {
-    use seiza_stacking::{
-        FusionInput, FusionMethod, FusionOptions, FusionPrepareOptions, NoiseSpectrum, fuse,
-    };
+    use seiza_stacking::{FusionInput, FusionOptions, FusionPrepareOptions, NoiseSpectrum, fuse};
     const W: usize = 416;
     const H: usize = 352;
     // Stars on a grid wide enough that none crowds another, and a nebula.
@@ -6107,11 +6106,9 @@ fn multiresolution_fusion_keeps_its_output() {
     .unwrap();
     let inputs = [sharp, middle, broad];
 
-    let target = fuse(&inputs, &FusionOptions::default()).unwrap();
-    let mut actual = summary(&target.image);
-    actual.extend(target.report.target_fwhm.iter().copied());
-    actual.push(target.report.guarded_stars as f64);
-    for input in &target.report.inputs {
+    let fused = fuse(&inputs, &FusionOptions::default()).unwrap();
+    let mut actual = summary(&fused.image);
+    for input in &fused.report.inputs {
         actual.extend([
             input.gain[0],
             input.offset[0],
@@ -6120,64 +6117,10 @@ fn multiresolution_fusion_keeps_its_output() {
             input.filled,
         ]);
     }
-    let weighted = fuse(
-        &inputs,
-        &FusionOptions {
-            method: FusionMethod::Weighted,
-            ..FusionOptions::default()
-        },
-    )
-    .unwrap();
-    actual.extend(summary(&weighted.image));
     check("MULTIRESOLUTION_FUSION", &actual, MULTIRESOLUTION_FUSION);
 }
 
 const MULTIRESOLUTION_FUSION: &[f64] = &[
-    1.2979673e2,
-    2.8168646e2,
-    1.0759766e4,
-    9.8634560e1,
-    1.0000391e2,
-    9.9867126e1,
-    1.0011701e2,
-    1.0008030e2,
-    9.8385651e1,
-    1.0144304e2,
-    1.1875330e2,
-    1.0481544e2,
-    9.9724487e1,
-    1.0027513e2,
-    1.6253207e2,
-    7.7887732e2,
-    1.2969098e2,
-    1.0002190e2,
-    9.8550293e1,
-    1.0001865e2,
-    1.1336922e2,
-    1.0328980e2,
-    1.0275067e2,
-    1.0017052e2,
-    1.0102596e2,
-    9.9959183e1,
-    1.0040866e2,
-    9.9970680e1,
-    3.2700493e0,
-    1.0000000e1,
-    1.0000000e0,
-    0.0000000e0,
-    2.6160395e0,
-    3.5472566e-1,
-    7.7977491e-1,
-    1.9992238e0,
-    -1.9946997e1,
-    4.1770038e0,
-    5.5699152e-1,
-    0.0000000e0,
-    9.9702755e-1,
-    2.5520658e-1,
-    6.5309666e0,
-    8.8282816e-2,
-    8.2167832e-2,
     1.3294614e2,
     2.9619203e2,
     1.0759766e4,
@@ -6206,4 +6149,19 @@ const MULTIRESOLUTION_FUSION: &[f64] = &[
     9.9959183e1,
     1.0184168e2,
     9.9915649e1,
+    1.0000000e0,
+    0.0000000e0,
+    2.6160395e0,
+    3.5472566e-1,
+    7.7977491e-1,
+    1.9992238e0,
+    -1.9946997e1,
+    4.1770038e0,
+    5.5699152e-1,
+    0.0000000e0,
+    9.9702755e-1,
+    2.5520658e-1,
+    6.5309666e0,
+    8.8282816e-2,
+    8.2167832e-2,
 ];

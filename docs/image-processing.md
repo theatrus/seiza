@@ -84,27 +84,24 @@ See the [CLI stacking guide](../seiza-cli/README.md#image-stacking),
 ### Fusing masters from different telescopes
 
 `seiza_stacking::fuse` makes masters of one target from different
-telescopes and cameras, on one grid, into one image as sharp as the
-sharpest and as deep as all of them. Each input counts at each spatial
-frequency in proportion to the signal its PSF passes there over its noise
-there. `FusionInput::prepare` puts a master on the grid together with the
+telescopes and cameras, on one grid, into one image: their mean, each
+weighted by its point-source signal to noise, `1 / (σ² FWHM²)`. The noise
+`σ` comes from the input's noise spectrum and the `FWHM` from its stars, so
+a sharp master counts for more than a plain stack gives it and a broad,
+shallow one for less. `FusionInput::prepare` puts a master on the grid together with the
 noise spectrum measured in its own pixels; a reprojected image's spectrum
 cannot be measured directly. Each input's PSF, the shift left between the
 inputs and their levels are measured from the stars and sky they share.
 Where an input has no data, outside its footprint or in a saturated core,
-the image there comes from the inputs that do, at the resolution the
-sharpest of them reaches, and changes smoothly across each edge.
+the image there is the weighted mean of the inputs that do, and changes
+smoothly across each edge.
 
-The default, `target_psf`, gives the sky through the sharpest input's PSF
-widened to 1.25 times its width. It falls back to the weighted mean around the
-brightest 2% of stars, where a stacked PSF is least true. `weighted` is a
-mean weighted by point-source signal to noise. It never rings, but it is
-softer. In a comparison of fusion methods on narrowband masters of one
-field, the default kept the sharpest master's fine detail and was as deep
-at large scales as all of them together; the weighted mean was nearly as
-deep and kept about half of that detail. Only one field was tried, so
-undersampled inputs, PSFs that vary across the field and colour data are
-untested. The [Python guide](../seiza-py/README.md#fusing-masters-from-different-telescopes)
+The image is not deconvolved, so it never rings, and it is no sharper than
+its inputs' weighted mean. It was tried on narrowband masters of one field
+from several instruments: its stars were narrower than a plain stack's and,
+blurred to the stack's sharpness, it was less noisy. Only one field was
+tried, so undersampled inputs, PSFs that vary across the field and colour
+data are untested. The [Python guide](../seiza-py/README.md#fusing-masters-from-different-telescopes)
 has an example.
 
 ## Light deconvolution (experimental)

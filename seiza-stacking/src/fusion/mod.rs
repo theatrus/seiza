@@ -1,32 +1,27 @@
 //! Fusing masters of one target taken with different telescopes and
-//! cameras: one image as sharp as the sharpest of them and as deep as all
-//! of them together.
+//! cameras into one image: sharper than a plain stack of them and, at the
+//! same sharpness, less noisy.
 //!
 //! Masters from different instruments differ in resolution, depth and
-//! field. Feathering, the usual way to combine them, takes large scales
-//! from the wide image and fine detail from the sharp one, which wastes the
-//! sharp images' depth at large scales and the wide image's at small ones,
-//! and rings where a wide image is shallow. [`fuse`] weighs every input at
-//! every spatial frequency by the information it holds there: its signal,
-//! from its PSF, over its noise, from its measured noise spectrum. Two
-//! methods ([`FusionMethod`]):
+//! field. A plain stack weighs each by its noise per pixel on the common
+//! grid, which is wrong twice over: a master resampled onto finer pixels
+//! looks quieter per pixel than it is, so a wide, coarse master takes far
+//! too much weight and blurs the result; and its stars, as wide as its PSF,
+//! count for no more than a sharp master's. [`fuse`] weighs each input by
+//! its point-source signal to noise, `1 / (σ² FWHM²)`, with `σ` from its
+//! noise spectrum, measured in its own pixels and carried to the grid
+//! ([`NoiseSpectrum`]), and `FWHM` from its stars. Each weight is constant,
+//! so the mean has no gain at any frequency and does not ring.
 //!
-//! - [`FusionMethod::TargetPsf`] (the default) is the least-squares estimate
-//!   of the sky as seen through a target PSF: the sharpest input's own,
-//!   widened to 1.25 times its width. It keeps the sharpest input's fine detail and,
-//!   at large scales, is as deep as all inputs together. Around the
-//!   brightest stars, where a stacked-star PSF is least true and dividing by
-//!   it rings, it falls back to the weighted mean ([`FusionOptions::guard`]).
-//! - [`FusionMethod::Weighted`] is a mean weighted by each input's
-//!   point-source signal to noise, `1 / (σ² FWHM²)`. It never rings and
-//!   needs only each PSF's width, but is softer than the sharpest input.
+//! The inputs need not cover the same field. Where an input has no data,
+//! the mean is of the inputs that do, and it changes smoothly across the
+//! edge of each footprint. A clipped star core is taken from the inputs
+//! that did not clip there.
 //!
-//! Both were chosen in a comparison of fusion methods on narrowband masters
-//! of one field, from 0.78 to 3.1 arcseconds per pixel: target-PSF fusion
-//! kept the sharpest master's fine detail and was as deep at large scales
-//! as all of them together; the weighted mean was nearly as deep but kept
-//! about half of that detail. One field: undersampled inputs, PSFs that
-//! vary across the field and colour masters are untested.
+//! It was tried on narrowband masters of one field from several
+//! instruments: its stars were narrower than a plain stack's and, blurred to
+//! the stack's sharpness, it was less noisy. One field: undersampled
+//! inputs, PSFs that vary across the field and colour masters are untested.
 //!
 //! The inputs must be on one grid, as [`reproject`](crate::reproject) puts
 //! them, registered to a small fraction of a pixel: a shift of half a pixel
@@ -39,7 +34,6 @@ mod coverage;
 mod engine;
 mod fft;
 mod fill;
-mod guard;
 mod psf;
 mod spectrum;
 mod support;
@@ -58,65 +52,9 @@ use seiza::Wcs;
 use support::{channel_plane, dilate, gaussian_blur};
 use thiserror::Error;
 
-/// How [`fuse`] combines its inputs.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum FusionMethod {
-    /// A mean weighted by each input's point-source signal to noise,
-    /// `1 / (σ² FWHM²)`: no gain at any frequency, so no rings, but softer
-    /// than the sharpest input.
-    Weighted,
-    /// The least-squares estimate of the sky through a target PSF: as sharp
-    /// as the sharpest input and as deep as all of them.
-    #[default]
-    TargetPsf,
-}
-
-impl std::fmt::Display for FusionMethod {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Weighted => "weighted",
-            Self::TargetPsf => "target_psf",
-        })
-    }
-}
-
-impl std::str::FromStr for FusionMethod {
-    type Err = FusionError;
-
-    fn from_str(text: &str) -> Result<Self, FusionError> {
-        match text {
-            "weighted" => Ok(Self::Weighted),
-            "target_psf" => Ok(Self::TargetPsf),
-            _ => Err(FusionError::Option(
-                "a fusion method is \"weighted\" or \"target_psf\"",
-            )),
-        }
-    }
-}
-
 /// How [`fuse`] works.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FusionOptions {
-    /// How the inputs are combined.
-    pub method: FusionMethod,
-    /// The target PSF's width, as a multiple of the sharpest input's
-    /// (default 1.25). At 1 the output is as sharp as that input but rings
-    /// faintly around stars where the inputs' PSFs are not quite true; above
-    /// 1.5 it gives away detail for little more depth.
-    /// [`FusionMethod::TargetPsf`] only.
-    pub target_fwhm_factor: f64,
-    /// Regularisation of frequencies the inputs barely constrain, as a share
-    /// of the information at zero frequency (default 0.001). Larger trades
-    /// resolution for noise. [`FusionMethod::TargetPsf`] only.
-    pub regularization: f64,
-    /// The share of the stars found in the output, brightest first, around
-    /// which target-PSF fusion falls back to the weighted mean (default
-    /// 0.02, at least ten stars); 0 turns the guard off.
-    /// [`FusionMethod::TargetPsf`] only.
-    pub guard: f64,
     /// Measure the shift that remains between the inputs on the stars they
     /// share and take it out (default true).
     pub align: bool,
@@ -136,10 +74,6 @@ pub struct FusionOptions {
 impl Default for FusionOptions {
     fn default() -> Self {
         Self {
-            method: FusionMethod::TargetPsf,
-            target_fwhm_factor: 1.25,
-            regularization: 1e-3,
-            guard: 0.02,
             align: true,
             match_levels: true,
             reference: 0,
@@ -160,8 +94,10 @@ pub struct FusionInput {
     /// there from the other inputs. Empty when none clipped.
     pub clipped: Vec<bool>,
     /// The master's own pixel size in grid pixels (its scale over the
-    /// grid's, 1 when it was not resampled). Above 1 its weight falls to
-    /// zero at its own Nyquist frequency.
+    /// grid's, 1 when it was not resampled). Above 1, nothing above its own
+    /// Nyquist frequency is taken from it where it stands in for another
+    /// input's missing data, and it is reported as undersampled when its
+    /// PSF is under two of its own pixels wide.
     pub native_scale: f64,
     /// Its PSF on the common grid, or `None` to measure it from the stars
     /// all inputs share.
@@ -323,20 +259,9 @@ pub struct Fusion {
 /// How [`fuse`] made its image.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FusionReport {
-    /// The method used.
-    pub method: FusionMethod,
-    /// The target PSF's FWHM per channel where every input has data,
-    /// pixels; empty for [`FusionMethod::Weighted`]. Where the sharpest
-    /// input has none, the target is wider.
-    pub target_fwhm: Vec<f64>,
     /// Stars the PSFs and shifts were measured from; 0 when neither was
     /// measured.
     pub stars: usize,
-    /// Stars the bright-star guard surrounded; 0 without the guard.
-    pub guarded_stars: usize,
-    /// The share of the image's data pixels the guard gave, wholly or in
-    /// part, to the weighted mean.
-    pub guarded_area: f64,
     /// Per input, in the order given.
     pub inputs: Vec<FusionInputReport>,
     /// What the caller should know about the result.
@@ -360,7 +285,8 @@ pub struct FusionInputReport {
     /// shift, pixels: centroiding noise and any misregistration a shift
     /// cannot take out. `None` when not measured.
     pub alignment_scatter: Option<f64>,
-    /// Per channel, its weight in the weighted mean.
+    /// Per channel, its weight in the mean where every input has data; where
+    /// some have none, the others' weights are scaled up in proportion.
     pub weight: Vec<f64>,
     /// The share of the image's data pixels where it clipped.
     pub clipped: f64,
@@ -387,8 +313,7 @@ pub struct FusionWarning {
 pub enum FusionWarningKind {
     /// The input's PSF is under two of its own pixels wide (`value`, in its
     /// own pixels): it is undersampled, and its finest detail is aliased.
-    /// Its weight is cut at its own Nyquist frequency, but drizzling it, or
-    /// leaving it out, may serve better.
+    /// Drizzling it, or leaving it out, may serve better.
     Undersampled,
     /// The input's stars scatter about its shift by `value` pixels: a
     /// misregistration that varies across the field, which one shift cannot
@@ -396,8 +321,6 @@ pub enum FusionWarningKind {
     Misregistered,
     /// Its PSF and shift rest on only `value` stars.
     FewStars,
-    /// The bright-star guard found no stars.
-    NoGuardStars,
 }
 
 impl std::fmt::Display for FusionWarningKind {
@@ -406,7 +329,6 @@ impl std::fmt::Display for FusionWarningKind {
             Self::Undersampled => "undersampled",
             Self::Misregistered => "misregistered",
             Self::FewStars => "few_stars",
-            Self::NoGuardStars => "no_guard_stars",
         })
     }
 }
@@ -419,7 +341,6 @@ impl std::str::FromStr for FusionWarningKind {
             "undersampled" => Ok(Self::Undersampled),
             "misregistered" => Ok(Self::Misregistered),
             "few_stars" => Ok(Self::FewStars),
-            "no_guard_stars" => Ok(Self::NoGuardStars),
             _ => Err(FusionError::Option("not a fusion warning kind")),
         }
     }
@@ -444,7 +365,6 @@ impl std::fmt::Display for FusionWarning {
                 "{input}its PSF and shift rest on only {} stars",
                 self.value
             ),
-            FusionWarningKind::NoGuardStars => write!(f, "the bright-star guard found no stars"),
         }
     }
 }
@@ -496,6 +416,10 @@ pub enum FusionError {
     Image(String),
 }
 
+/// Regularisation of the predictions that stand in for an input's missing
+/// data, as a share of the information at zero frequency.
+const PREDICTION_REGULARIZATION: f64 = 1e-3;
+
 /// A gain whose standard error is above this share of it is refused.
 const MAXIMUM_GAIN_ERROR: f64 = 0.05;
 
@@ -516,21 +440,19 @@ fn single_channel(data: Vec<f32>, width: usize, height: usize) -> LinearImage {
 /// as misregistered.
 const MISREGISTERED: f64 = 0.35;
 
-/// Fuse `inputs`, masters of one target on one grid, into one image, by
-/// one of the methods [`FusionMethod`] describes.
+/// Fuse `inputs`, masters of one target on one grid, into one image: their
+/// mean, each weighted by its point-source signal to noise.
 ///
 /// Each input is put on the reference input's levels
 /// ([`FusionOptions::match_levels`]), its PSF is measured where not given
 /// from isolated, unclipped stars all inputs share, and the shift that
 /// remains between it and the sharpest input is measured on those stars and
 /// taken out ([`FusionOptions::align`]). Where an input has no data, outside
-/// its footprint or in a clipped core, the image comes from the inputs that
-/// do, alone: each set of inputs that has data somewhere is fused on its
-/// own, towards a target its sharpest input can reach, so no input is
-/// sharpened past what it holds, and the sets are blended over a taper at
-/// each edge, so the output's resolution and noise change smoothly across
-/// the edges of the narrow inputs. Where no input has data the output is
-/// NaN.
+/// its footprint or in a clipped core, the mean is of the inputs that do,
+/// and it gives way to them over a taper inside the edge
+/// ([`FusionOptions::edge_taper`]), so the output's resolution and noise
+/// change smoothly across the edges of the narrow inputs. Where no input
+/// has data the output is NaN.
 ///
 /// Every input is transformed whole, so the result does not depend on how
 /// a caller might tile it, and the frame must fit in memory several times
@@ -705,12 +627,9 @@ pub fn fuse<I: Borrow<FusionInput>>(
         .fold(0.0, f64::max);
     let edge_taper = (options.edge_taper * broadest).max(1.0) as f32;
     let pad = padding(broadest);
-    let target_psf = options.method == FusionMethod::TargetPsf;
 
     let mut weights = vec![vec![0.0; channels]; n];
     let mut filled = vec![0.0; n];
-    let mut target_fwhm = Vec::new();
-    let mut sharp_planes: Vec<Vec<f32>> = Vec::with_capacity(channels);
     let mut mean_planes: Vec<Vec<f32>> = Vec::with_capacity(channels);
     for channel in 0..channels {
         // Noise spectra are in each input's own units; the weights must see
@@ -757,89 +676,24 @@ pub fn fuse<I: Borrow<FusionInput>>(
             width,
             height,
             edge_taper,
-            options.regularization,
+            PREDICTION_REGULARIZATION,
         );
         for (share, &replaced) in filled.iter_mut().zip(&completed.replaced) {
             *share = f64::max(*share, replaced);
         }
         let sources: Vec<&[f32]> = completed.planes.iter().map(Vec::as_slice).collect();
-        let fwhm: Vec<f64> = (0..n).map(|i| measured.psfs[i].fwhm(channel)).collect();
-        if target_psf {
-            let everyone = if n == 64 { u64::MAX } else { (1_u64 << n) - 1 };
-            target_fwhm.push(coverage::pattern_target(
-                &fwhm,
-                everyone,
-                options.target_fwhm_factor,
-            ));
-        }
-        let combined = coverage::combine(
-            &coverage::Coverage {
-                planes: &sources,
-                models: &models,
-                keep: &completed.keep,
-                snr: &raw,
-                fwhm: &fwhm,
-                width,
-                height,
-                pad,
-            },
-            target_psf.then_some((options.target_fwhm_factor, options.regularization)),
-        );
-        if let Some(sharp) = combined.sharp {
-            sharp_planes.push(sharp);
-        }
-        mean_planes.push(combined.mean);
+        mean_planes.push(coverage::combine(&coverage::Coverage {
+            planes: &sources,
+            models: &models,
+            keep: &completed.keep,
+            snr: &raw,
+            width,
+            height,
+            pad,
+        }));
     }
 
-    // The bright-star guard.
-    let (mut guarded_stars, mut guarded_area) = (0, 0.0);
-    let result_planes = if target_psf {
-        if options.guard > 0.0 {
-            let luminance: Vec<f32> = (0..pixels)
-                .into_par_iter()
-                .map(|p| {
-                    if any_data[p] {
-                        mean_planes.iter().map(|plane| plane[p]).sum::<f32>() / channels as f32
-                    } else {
-                        f32::NAN
-                    }
-                })
-                .collect();
-            let unit = target_fwhm.iter().sum::<f64>() / channels as f64;
-            let guarded = guard::guard(&luminance, width, height, unit, options.guard);
-            if guarded.stars == 0 {
-                warnings.push(FusionWarning {
-                    kind: FusionWarningKind::NoGuardStars,
-                    input: None,
-                    value: 0.0,
-                });
-            }
-            guarded_stars = guarded.stars;
-            guarded_area = guarded
-                .mask
-                .iter()
-                .zip(&any_data)
-                .filter(|(m, d)| **d && **m > 0.01)
-                .count() as f64
-                / data_pixels as f64;
-            sharp_planes
-                .into_iter()
-                .zip(&mean_planes)
-                .map(|(sharp, mean)| {
-                    sharp
-                        .par_iter()
-                        .zip(mean)
-                        .zip(&guarded.mask)
-                        .map(|((s, m), g)| g * m + (1.0 - g) * s)
-                        .collect()
-                })
-                .collect()
-        } else {
-            sharp_planes
-        }
-    } else {
-        mean_planes
-    };
+    let result_planes = mean_planes;
 
     let mut data = vec![f32::NAN; pixels * channels];
     data.par_chunks_mut(channels)
@@ -876,11 +730,7 @@ pub fn fuse<I: Borrow<FusionInput>>(
     Ok(Fusion {
         image,
         report: FusionReport {
-            method: options.method,
-            target_fwhm,
             stars: measured.stars,
-            guarded_stars,
-            guarded_area,
             inputs: reports,
             warnings,
         },
@@ -930,21 +780,6 @@ fn validate(
     }
     if inputs.len() > 63 {
         return Err(FusionError::Option("fusion takes at most 63 inputs"));
-    }
-    if !(options.target_fwhm_factor.is_finite() && options.target_fwhm_factor > 0.0) {
-        return Err(FusionError::Option(
-            "the target FWHM factor must be finite and positive",
-        ));
-    }
-    if !(options.regularization.is_finite() && options.regularization > 0.0) {
-        return Err(FusionError::Option(
-            "the regularization must be finite and positive",
-        ));
-    }
-    if !(options.guard.is_finite() && (0.0..=1.0).contains(&options.guard)) {
-        return Err(FusionError::Option(
-            "the guard share must be between 0 and 1",
-        ));
     }
     if !(options.edge_taper.is_finite() && options.edge_taper >= 0.0) {
         return Err(FusionError::Option(

@@ -2590,7 +2590,7 @@ class FusionInput:
 class FusionWarning:
     """Something to know about a fusion."""
     @property
-    def kind(self) -> Literal["undersampled", "misregistered", "few_stars", "no_guard_stars"]: ...
+    def kind(self) -> Literal["undersampled", "misregistered", "few_stars"]: ...
     @property
     def input(self) -> int | None: ...
     @property
@@ -2622,15 +2622,7 @@ class FusionInputReport:
 class FusionReport:
     """How ``fuse`` made its image."""
     @property
-    def method(self) -> Literal["target_psf", "weighted"]: ...
-    @property
-    def target_fwhm(self) -> list[float]: ...
-    @property
     def stars(self) -> int: ...
-    @property
-    def guarded_stars(self) -> int: ...
-    @property
-    def guarded_area(self) -> float: ...
     @property
     def inputs(self) -> list[FusionInputReport]: ...
     @property
@@ -2646,10 +2638,6 @@ class Fusion:
 def fuse(
     inputs: Sequence[FusionInput],
     *,
-    method: Literal["target_psf", "weighted"] = "target_psf",
-    target_fwhm_factor: float = 1.25,
-    regularization: float = 0.001,
-    guard: float = 0.02,
     align: bool = True,
     match_levels: bool = True,
     reference: int = 0,

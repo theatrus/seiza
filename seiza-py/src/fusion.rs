@@ -1,6 +1,6 @@
 //! Multi-resolution fusion — `seiza-stacking`'s `fuse`: masters of one
-//! target from different telescopes made into one image as sharp as the
-//! sharpest and as deep as all of them.
+//! target from different telescopes made into one image: their mean, each
+//! weighted by its point-source signal to noise.
 
 use crate::arrays::{float_image_view, image_array, into_image_array, linear_image};
 use crate::stacking::StackError;
@@ -8,8 +8,8 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use seiza_stacking::{
-    FusionError, FusionInput, FusionInputReport, FusionMethod, FusionOptions, FusionPrepareOptions,
-    FusionPsf, FusionReport, FusionWarning, Interpolation, NoiseSpectrum,
+    FusionError, FusionInput, FusionInputReport, FusionOptions, FusionPrepareOptions, FusionPsf,
+    FusionReport, FusionWarning, Interpolation, NoiseSpectrum,
 };
 
 fn fusion_error(error: FusionError) -> PyErr {
@@ -230,7 +230,7 @@ impl PyFusionInput {
 }
 
 /// Something to know about a fusion: ``kind`` is ``"undersampled"``,
-/// ``"misregistered"``, ``"few_stars"`` or ``"no_guard_stars"``; ``input``
+/// ``"misregistered"`` or ``"few_stars"``; ``input``
 /// the input it concerns, if one; ``value`` the measurement behind it.
 #[pyclass(skip_from_py_object, frozen, name = "FusionWarning", module = "seiza")]
 struct PyFusionWarning {
@@ -311,24 +311,13 @@ impl From<&FusionInputReport> for PyFusionInputReport {
     }
 }
 
-/// How :func:`fuse` made its image: the ``method``, the target PSF's FWHM
-/// per channel (``target_fwhm``, empty for ``"weighted"``), the ``stars``
-/// PSFs and shifts were measured from, the stars and share of the image the
-/// bright-star guard gave to the weighted mean (``guarded_stars``,
-/// ``guarded_area``), a :class:`FusionInputReport` per input and the
+/// How :func:`fuse` made its image: the ``stars`` PSFs and shifts were
+/// measured from, a :class:`FusionInputReport` per input and the
 /// :class:`FusionWarning` list.
 #[pyclass(skip_from_py_object, frozen, name = "FusionReport", module = "seiza")]
 struct PyFusionReport {
     #[pyo3(get)]
-    method: String,
-    #[pyo3(get)]
-    target_fwhm: Vec<f64>,
-    #[pyo3(get)]
     stars: usize,
-    #[pyo3(get)]
-    guarded_stars: usize,
-    #[pyo3(get)]
-    guarded_area: f64,
     #[pyo3(get)]
     inputs: Vec<Py<PyFusionInputReport>>,
     #[pyo3(get)]
@@ -338,11 +327,7 @@ struct PyFusionReport {
 impl PyFusionReport {
     fn new(py: Python<'_>, report: &FusionReport) -> PyResult<Self> {
         Ok(Self {
-            method: report.method.to_string(),
-            target_fwhm: report.target_fwhm.clone(),
             stars: report.stars,
-            guarded_stars: report.guarded_stars,
-            guarded_area: report.guarded_area,
             inputs: report
                 .inputs
                 .iter()
@@ -367,15 +352,10 @@ struct PyFusion {
 }
 
 /// Fuse ``inputs``, :class:`FusionInput` masters of one target on one
-/// grid, into one image as sharp as the sharpest and as deep as all of
-/// them.
-///
-/// ``method`` is ``"target_psf"``, the least-squares estimate of the sky
-/// through the sharpest input's PSF widened to ``target_fwhm_factor`` times
-/// its width, regularised by ``regularization``, which falls back to the
-/// weighted mean around the brightest ``guard`` share of stars (0 for
-/// none); or ``"weighted"``, a mean weighted by point-source signal to
-/// noise, ``1 / (σ² FWHM²)``, which never rings but is softer. With
+/// grid, into one image: their mean, each weighted by its point-source
+/// signal to noise, ``1 / (σ² FWHM²)``, with ``σ`` from its noise spectrum
+/// and ``FWHM`` from its stars. Where an input has no data, the mean is of
+/// the inputs that do, and it changes smoothly across each edge. With
 /// ``align`` the shift left between the inputs is measured on shared stars
 /// and taken out; with ``match_levels`` each input is put on input
 /// ``reference``'s levels. ``edge_taper`` is the taper inside each
@@ -384,26 +364,16 @@ struct PyFusion {
 /// when a PSF, levels or noise cannot be measured. The GIL is released
 /// while it works.
 #[pyfunction]
-#[pyo3(signature = (inputs, *, method="target_psf", target_fwhm_factor=1.25, regularization=1e-3, guard=0.02, align=true, match_levels=true, reference=0, edge_taper=32.0))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (inputs, *, align=true, match_levels=true, reference=0, edge_taper=32.0))]
 fn fuse(
     py: Python<'_>,
     inputs: Vec<PyRef<'_, PyFusionInput>>,
-    method: &str,
-    target_fwhm_factor: f64,
-    regularization: f64,
-    guard: f64,
     align: bool,
     match_levels: bool,
     reference: usize,
     edge_taper: f64,
 ) -> PyResult<PyFusion> {
-    let method: FusionMethod = method.parse().map_err(fusion_error)?;
     let options = FusionOptions {
-        method,
-        target_fwhm_factor,
-        regularization,
-        guard,
         align,
         match_levels,
         reference,
