@@ -299,11 +299,18 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn new(picture: &Picture) -> Self {
+        // A mask is grown, then smoothed: the blur reads the grown mask.
         let blur = picture
             .computed
             .iter()
-            .filter(|mask| mask.smoothing > 0.0)
-            .map(|mask| seiza_imgproc::blur::auto_ksize_f32(f64::from(mask.smoothing)) / 2 + 1)
+            .map(|mask| {
+                let blur = if mask.smoothing > 0.0 {
+                    seiza_imgproc::blur::auto_ksize_f32(f64::from(mask.smoothing)) / 2 + 1
+                } else {
+                    0
+                };
+                blur + crate::grow::margin(mask.grow)
+            })
             .max()
             .unwrap_or(0);
         let reach = |offset: [i64; 2]| offset[0].unsigned_abs().max(offset[1].unsigned_abs());
@@ -784,6 +791,11 @@ fn computed_mask(
             }
         })
         .collect();
+    if mask.grow != 0.0 {
+        shape = crate::grow::grown(&shape, padded.width, padded.height, mask.grow, |at| {
+            weights[at] > 0.0
+        });
+    }
     if mask.smoothing > 0.0 {
         let sigma = f64::from(mask.smoothing);
         let blur = |plane: &[f32]| {

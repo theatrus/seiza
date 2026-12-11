@@ -472,7 +472,7 @@ fn smoothed_high(scale: f32) -> vec2f {
 fn computed_mask(index: i32, uv: vec2f, pixel: vec2i) -> f32 {
     let mask = globals.computed[index];
     var value = 0.0;
-    if mask.touch.z > 0.0 {
+    if mask.touch.z > 0.0 || mask.shape.w != 0.0 {
         let scale = mask.touch.w;
         if scale > 1.5 {
             // Smoothed at a part of the drawn size: read between the
@@ -522,7 +522,8 @@ fn every_mask(values: array<f32, 8>) -> EveryMask {
     return out;
 }
 
-// The computed masks that are smoothed, one per target, before the blurs.
+// The computed masks that are grown or smoothed, one per target, before
+// those passes.
 @fragment
 fn computed_fragment(in: TileVertex) -> EveryMask {
     // Each mask goes to its place with no write at a computed place: see
@@ -530,7 +531,7 @@ fn computed_fragment(in: TileVertex) -> EveryMask {
     var low = vec4f(0.0);
     var high = vec4f(0.0);
     for (var index = 0; index < 8; index++) {
-        if globals.computed[index].touch.z > 0.0 {
+        if globals.computed[index].touch.z > 0.0 || globals.computed[index].shape.w != 0.0 {
             let value = computed_shape(index, in.uv, in.doc);
             low = placed(low, index, value);
             high = placed(high, index - 4, value);
@@ -557,11 +558,13 @@ fn blurred(position: vec2f, direction: vec2f) -> EveryMask {
         let scale = max(globals.computed[index].touch.w, 1.0);
         // In the masks' own pixels.
         let sigma = globals.computed[index].touch.z / scale;
-        if sigma <= 0.0 {
-            continue;
-        }
         let low = smoothed_low(scale);
         let high = smoothed_high(scale);
+        if sigma <= 0.0 {
+            // A mask that is grown and not smoothed passes through.
+            values[index] = textureSampleLevel(tile, linear_sampler, clamp(position, low, high) / size, index, 0.0).r;
+            continue;
+        }
         let spacing = sigma * 3.0 / 16.0;
         var sum = 0.0;
         var weights = 0.0;
@@ -575,6 +578,87 @@ fn blurred(position: vec2f, direction: vec2f) -> EveryMask {
         values[index] = sum / weights;
     }
     return every_mask(values);
+}
+
+// One pass of growing or shrinking each mask that asks for it, as
+// `grow::grown` in Rust: along the line of `step`, a mask that grows takes
+// the greatest value within its reach and one that shrinks the least. The
+// reach is in the masks' own pixels. A pass reads whole steps and, at each
+// end, a value between two steps; past sixteen steps to a side the steps
+// are spaced further apart. A sample past the pixels the draw filled reads
+// the pixel at their edge. A mask that is not grown passes through.
+fn grown(position: vec2f, step: vec2f) -> EveryMask {
+    let size = vec2f(textureDimensions(tile).xy);
+    var values = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (var index = 0; index < 8; index++) {
+        let scale = max(globals.computed[index].touch.w, 1.0);
+        let radius = globals.computed[index].shape.w / scale;
+        let low = smoothed_low(scale);
+        let high = smoothed_high(scale);
+        var value = textureSampleLevel(tile, linear_sampler, clamp(position, low, high) / size, index, 0.0).r;
+        if radius != 0.0 {
+            // 1 for a mask that grows, -1 for one that shrinks: the least
+            // of two values is the greatest of them with their signs
+            // turned.
+            let way = sign(radius);
+            // `grow::PASS_SHARE`; a diagonal step is the square root of 2
+            // pixels long.
+            var reach = abs(radius) * 0.9604 / (1.0 + sqrt(2.0));
+            if step.x != 0.0 && step.y != 0.0 {
+                reach /= sqrt(2.0);
+            }
+            let spacing = max(1.0, reach / 16.0);
+            let steps = reach / spacing;
+            let whole = floor(steps);
+            let part = steps - whole;
+            value *= way;
+            for (var tap = 1; tap <= 16; tap++) {
+                if f32(tap) <= whole {
+                    let offset = step * f32(tap) * spacing;
+                    let ahead = clamp(position + offset, low, high) / size;
+                    let behind = clamp(position - offset, low, high) / size;
+                    value = max(value, way * textureSampleLevel(tile, linear_sampler, ahead, index, 0.0).r);
+                    value = max(value, way * textureSampleLevel(tile, linear_sampler, behind, index, 0.0).r);
+                }
+            }
+            if part > 0.0 {
+                for (var side = -1; side <= 1; side += 2) {
+                    let near = clamp(position + step * f32(side) * whole * spacing, low, high) / size;
+                    let far = clamp(position + step * f32(side) * (whole + 1.0) * spacing, low, high) / size;
+                    let between = mix(
+                        textureSampleLevel(tile, linear_sampler, near, index, 0.0).r,
+                        textureSampleLevel(tile, linear_sampler, far, index, 0.0).r,
+                        part,
+                    );
+                    value = max(value, way * between);
+                }
+            }
+            value *= way;
+        }
+        values[index] = value;
+    }
+    return every_mask(values);
+}
+
+// The four passes, in the order of `grow::PASSES`.
+@fragment
+fn grow_across_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, 0.0));
+}
+
+@fragment
+fn grow_down_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(0.0, 1.0));
+}
+
+@fragment
+fn grow_falling_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, 1.0));
+}
+
+@fragment
+fn grow_rising_fragment(@builtin(position) position: vec4f) -> EveryMask {
+    return grown(position.xy, vec2f(1.0, -1.0));
 }
 
 @fragment

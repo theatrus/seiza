@@ -52,6 +52,7 @@ pub mod glow;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod grade;
+pub mod grow;
 pub mod heal;
 pub mod multiscale;
 mod narrowband_balance;

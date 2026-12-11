@@ -1306,6 +1306,17 @@ fn pixel_math_masks_match_the_cpu() {
             vec![read(0), read(1), read(2)],
             2.0,
         ),
+        // A mask by color: a range of hue, of colors far enough from gray.
+        (
+            "near_hue(hue(a, b, c), 240, 120, 30) * within(saturation(a, b, c), 0.15, 1, 0.1)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
+        (
+            "s = saturation(a, b, c); within(hue(a, b, c), 20, 200, 40) * s + 0.2 * near_hue(360 * a, 350, 40, 15)",
+            vec![read(0), read(1), read(2)],
+            0.0,
+        ),
         // Eight reads, the most a mask has.
         (
             "p = a * b * c; q = max(d, e, f); iif(g > h, p ^ ~q, mean(a, d, g, h)) + 0.1 * (e - f)",
@@ -1350,6 +1361,112 @@ fn pixel_math_masks_match_the_cpu() {
             assert!(moved > 1e-3, "{source}: moved {moved:e}");
         }
     }
+}
+
+/// A computed mask grown or shrunk by a number of pixels, alone and before
+/// it is smoothed, of a product and of pixel math: the GPU makes the four
+/// passes the CPU makes. A mask grown covers more of the picture and one
+/// shrunk less.
+#[test]
+fn grown_masks_match_the_cpu() {
+    use seiza_compose::gpu::{GpuInput, GpuScene};
+    use seiza_compose::picture::{ComputedMask, InputRead, Layer, Transfer, TransferStage};
+    use seiza_compose::pixel_math::Expression;
+    use seiza_stretch::ResolvedCurve;
+    let inputs = inputs();
+    let images: Vec<&LinearImage> = inputs.iter().collect();
+    let read = |input: usize| {
+        InputRead::new(
+            input,
+            Transfer::of([TransferStage::Curve(ResolvedCurve::Mtf {
+                shadows: 0.0,
+                midtone: 0.25,
+                highlights: 1.0,
+            })]),
+        )
+    };
+    let shown = |computed: ComputedMask| Picture {
+        layers: vec![
+            Layer::added(read(1), [0.1, 0.5, 0.2]),
+            Layer {
+                computed: Some(0),
+                ..Layer::added(read(0), [0.9, 0.3, 0.1])
+            },
+        ],
+        computed: vec![computed],
+        ..Picture::default()
+    };
+    let places: Vec<GpuInput> = (0..3).map(|layer| GpuInput { layer, scale: 1.0 }).collect();
+    let product = |grow: f32, smoothing: f32| ComputedMask {
+        grow,
+        ..ComputedMask::foraxx(vec![read(0), read(2)], smoothing)
+    };
+    let math = |grow: f32, smoothing: f32| ComputedMask {
+        grow,
+        ..ComputedMask::of_expression(
+            Expression::parse("a > 0.6").unwrap(),
+            vec![read(0)],
+            smoothing,
+        )
+    };
+    if both(&shown(math(0.0, 0.0)), &images).is_none() {
+        eprintln!("no GPU: the GPU compositor was not checked");
+        return;
+    }
+    for (name, mask, close) in [
+        ("grown by 6", product(6.0, 0.0), [1e-3, 5e-3]),
+        ("grown by 2.5", product(2.5, 0.0), [1e-3, 5e-3]),
+        ("shrunk by 4", product(-4.0, 0.0), [1e-3, 5e-3]),
+        ("grown by the most", product(32.0, 0.0), [1e-3, 5e-3]),
+        ("a hard edge grown by 9.25", math(9.25, 0.0), [1e-3, 5e-3]),
+        ("a hard edge shrunk by 3.5", math(-3.5, 0.0), [1e-3, 5e-3]),
+        // Smoothing is the GPU's own approximation.
+        ("grown by 5, smoothed", product(5.0, 3.0), [5e-3, 3e-2]),
+        (
+            "a hard edge shrunk by 6, smoothed",
+            math(-6.0, 4.0),
+            [5e-3, 3e-2],
+        ),
+    ] {
+        let picture = shown(mask.clone());
+        assert_eq!(
+            GpuScene::new(&picture, &places).left_out,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        let (cpu, gpu) = both(&picture, &images).unwrap();
+        let (mean, p99, largest) = gap(&cpu, &gpu);
+        eprintln!("{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}");
+        assert!(
+            mean < f64::from(close[0]) && p99 < close[1],
+            "{name}: mean {mean:e}, p99 {p99:e}, max {largest:e}"
+        );
+        // The mask is not as it was before it was grown.
+        let before = ComputedMask { grow: 0.0, ..mask };
+        let (ungrown, _) = both(&shown(before), &images).unwrap();
+        let (moved, _, _) = gap(&cpu, &ungrown);
+        assert!(moved > 1e-3, "{name}: moved {moved:e}");
+    }
+    // The layer behind the mask is brighter in red than the one beneath:
+    // more of it shows through a mask that is grown, less through one
+    // that is shrunk.
+    let red = |mask: ComputedMask| -> f64 {
+        let (cpu, _) = both(&shown(mask), &images).unwrap();
+        cpu.iter()
+            .step_by(3)
+            .filter(|value| value.is_finite())
+            .map(|value| f64::from(*value))
+            .sum()
+    };
+    let (shrunk, as_made, grown) = (
+        red(math(-4.0, 0.0)),
+        red(math(0.0, 0.0)),
+        red(math(4.0, 0.0)),
+    );
+    assert!(
+        shrunk < as_made && as_made < grown,
+        "{shrunk} {as_made} {grown}"
+    );
 }
 
 /// Pixel math steps in the stack: of the picture beneath alone, and of

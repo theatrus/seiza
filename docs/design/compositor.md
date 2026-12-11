@@ -54,9 +54,13 @@ A `Picture` lists:
   is LRGB's weight), and *super luminance*, whose target is the layer plus
   `R + G + B`.
 - **Computed masks:** the product of one or two transferred inputs, shaped
-  `p^(1−p)` and raised to a reach, optionally smoothed by Seiza's
-  coverage-weighted Gaussian blur, with painted strokes added or removed.
-  Foraxx's blend factors are such masks.
+  `p^(1−p)` and raised to a reach, or a pixel math expression of up to
+  eight inputs; optionally grown or shrunk by a number of pixels
+  (`ComputedMask::grow`), then smoothed by Seiza's coverage-weighted
+  Gaussian blur, with painted strokes added or removed. Foraxx's blend
+  factors are such masks. Pixel math has functions for a mask by color:
+  `hue` and `saturation` of three inputs, and `near_hue` and `within` to
+  select a range of each with a soft edge.
 - **Painted masks and heals:** brush strokes in document pixels, and heals
   of an input, a layer or the whole picture. A stroke's segment moves the
   mask toward its value by its coverage (`SegmentBlend::Toward`), or
@@ -439,7 +443,8 @@ feature) draws a `Picture` with wgpu:
   stretch table indexed by the square root of a sample, each finishing
   stretch its curves. Tone and color is computed in the shader.
 - `GpuCompositor::draw` runs the passes (painted masks, healed layers,
-  computed masks and their blur, layers, a Tone step's neighborhoods,
+  computed masks, their growing and their blur, layers, a Tone step's
+  neighborhoods,
   finishing steps) into targets the
   size of the area drawn, from input tiles the host binds, and leaves the
   finished picture in the working space. A canvas applies its display
@@ -522,3 +527,14 @@ PSF Guard's color previews render through the same crate.
   steps. The recorded cases pass unchanged.
 - A pixel any input of the picture does not cover is `NaN`, and has no
   weight in a computed mask's smoothing.
+- A mask grown by a radius takes, at each pixel, the greatest value within
+  an octagon of that radius, and one shrunk by it the least. The octagon
+  is four passes along lines (across, down and the two diagonals), which
+  the CPU and the GPU make the same way (`grow.rs`, `grown` in
+  `layers.wgsl`); its edges are 4% inside the circle and its corners 4%
+  outside. A pass reads whole pixels and one value between two pixels at
+  each end, so a mask grows smoothly with its radius. A pixel no input
+  covers does not count. The most is 32 pixels either way. The GPU grows a
+  mask in drawn pixels, with at most sixteen steps to a side of a pass:
+  zoomed in past where the reach is sixteen drawn pixels, its steps are
+  spaced further apart than a pixel.

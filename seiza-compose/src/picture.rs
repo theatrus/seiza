@@ -712,7 +712,8 @@ impl RangeMask {
 
 /// A mask computed at each pixel from its inputs: the product of their
 /// transferred samples, or a pixel math expression of them, kept within 0
-/// to 1, shaped, smoothed, with painted strokes added or taken away.
+/// to 1, shaped, grown or shrunk, smoothed, with painted strokes added or
+/// taken away.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComputedMask {
     pub reads: Vec<InputRead>,
@@ -726,6 +727,12 @@ pub struct ComputedMask {
     pub power_of_inverse: bool,
     /// The power the shaped product is raised to. 1 leaves it as it is.
     pub reach: f32,
+    /// How far the mask is grown before it is smoothed, in pixels: each
+    /// pixel takes the greatest value within that radius. Below 0 the mask
+    /// is shrunk by that much: each pixel takes the least. 0 leaves the
+    /// mask as it is, and [`crate::grow::MOST_GROW`] either way is the
+    /// most. See [`crate::grow`].
+    pub grow: f32,
     /// The standard deviation, in pixels, of the Gaussian blur the mask is
     /// smoothed with before the strokes, weighted by where its inputs cover
     /// the picture and reflected at the picture's edge, as Foraxx's
@@ -783,6 +790,7 @@ impl ComputedMask {
             expression: None,
             power_of_inverse: true,
             reach: 1.0,
+            grow: 0.0,
             smoothing,
             added: None,
             removed: None,

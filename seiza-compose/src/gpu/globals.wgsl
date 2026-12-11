@@ -182,6 +182,8 @@ struct ComputedMask {
     reads: array<vec4f, 8>,
     // x: 1 to raise the product to the power of 1 minus itself. y: 1 for
     // 1 minus the result. z: the power the shaped product is raised to.
+    // w: how far the mask is grown before it is smoothed, in surface
+    // pixels; below 0 it is shrunk by that much, and 0 is neither.
     shape: vec4f,
     // x: the mask layer of strokes that set the mask to 1, or -1. y: the
     // mask layer of strokes that set it to 0, or -1. z: how far the mask is
@@ -814,6 +816,68 @@ fn program_midtones(m: f32, x: f32) -> f32 {
     return (m - 1.0) * x / ((2.0 * m - 1.0) * x - m);
 }
 
+// The place of a color on the color wheel in degrees, as
+// `pixel_math::hue` in Rust. A gray has no hue and gives 0.
+fn program_hue(r: f32, g: f32, b: f32) -> f32 {
+    let most = max(r, max(g, b));
+    let least = min(r, min(g, b));
+    let spread = most - least;
+    if !(spread > 0.0) {
+        return 0.0;
+    }
+    var sixth = 0.0;
+    if most == r {
+        sixth = (g - b) / spread;
+    } else if most == g {
+        sixth = (b - r) / spread + 2.0;
+    } else {
+        sixth = (r - g) / spread + 4.0;
+    }
+    let degrees = 60.0 * sixth;
+    if degrees < 0.0 {
+        return degrees + 360.0;
+    }
+    return degrees;
+}
+
+// How far a color is from gray, as `pixel_math::saturation` in Rust.
+fn program_saturation(r: f32, g: f32, b: f32) -> f32 {
+    let most = max(r, max(g, b));
+    let least = min(r, min(g, b));
+    if !(most > 0.0) {
+        return 0.0;
+    }
+    let share = (most - least) / most;
+    if share >= 0.0 {
+        return min(share, 1.0);
+    }
+    return 0.0;
+}
+
+// `within(x, low, high, feather)`, as `pixel_math::within` in Rust.
+fn program_within(x: f32, low: f32, high: f32, feather: f32) -> f32 {
+    let soft = max(feather, 1.0e-6);
+    let rise = clamp(1.0 + (x - low) / soft, 0.0, 1.0);
+    let fall = clamp(1.0 + (high - x) / soft, 0.0, 1.0);
+    let weight = rise * fall;
+    if weight >= 0.0 {
+        return weight;
+    }
+    return 0.0;
+}
+
+// `near_hue(hue, center, width, feather)`, as `pixel_math::near_hue` in
+// Rust.
+fn program_near_hue(hue: f32, center: f32, width: f32, feather: f32) -> f32 {
+    let turned = hue - center + 180.0;
+    let apart = abs(turned - 360.0 * floor(turned / 360.0) - 180.0);
+    let weight = clamp(1.0 + (0.5 * width - apart) / max(feather, 1.0e-6), 0.0, 1.0);
+    if weight >= 0.0 {
+        return weight;
+    }
+    return 0.0;
+}
+
 // A pixel math program run on a pixel's inputs, as
 // `pixel_math::Expression::value` in Rust: `count` steps from `start` in
 // `globals.programs`, on a stack whose first `named` places are the
@@ -868,11 +932,27 @@ fn run_program(start: i32, count: i32, named: i32, inputs: array<f32, 12>) -> f3
             }
             place = first;
             next = first + 1;
-        } else if code >= 30 && code <= 32 {
+        } else if code == 36 || code == 37 {
+            let d = stack[top - 1];
+            let c = stack[top - 2];
+            let b = stack[top - 3];
+            let a = stack[top - 4];
+            if code == 36 {
+                value = program_within(a, b, c, d);
+            } else {
+                value = program_near_hue(a, b, c, d);
+            }
+            place = top - 4;
+            next = top - 3;
+        } else if (code >= 30 && code <= 32) || code == 34 || code == 35 {
             let c = stack[top - 1];
             let b = stack[top - 2];
             let a = stack[top - 3];
-            if code == 30 {
+            if code == 34 {
+                value = program_hue(a, b, c);
+            } else if code == 35 {
+                value = program_saturation(a, b, c);
+            } else if code == 30 {
                 if a != 0.0 {
                     value = b;
                 } else {

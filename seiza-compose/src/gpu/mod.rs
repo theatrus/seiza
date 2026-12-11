@@ -6,7 +6,9 @@
 //! speed over the last bits: its inputs and stretch tables are half floats,
 //! a computed mask's smoothing is a 33-tap Gaussian clamped at the drawn
 //! area's edge, at half the drawn size when a host asks for that
-//! ([`GpuCompositor::draw_coarsely`]), and an uncovered pixel draws
+//! ([`GpuCompositor::draw_coarsely`]), a mask is grown in drawn pixels
+//! with at most sixteen steps to each side of a pass
+//! ([`crate::grow`]), and an uncovered pixel draws
 //! as black rather than `NaN`. A host says where an input has no sample
 //! with a texel below 0 ([`NO_SAMPLE`]), which a picture drawn layer by
 //! layer ([`crate::picture::Cover::EachLayer`]) leaves its layers out by.
@@ -245,12 +247,32 @@ fn range_slots(range: Option<crate::picture::RangeMask>) -> [f32; 4] {
     }
 }
 
+/// One computed mask as the shaders read it, with the two settings a draw
+/// turns into drawn pixels.
+#[derive(Clone, Copy, Debug)]
+struct PackedMask {
+    floats: [f32; COMPUTED_FLOATS],
+    /// The blur's standard deviation in the picture's pixels: 0 for none.
+    smoothing: f32,
+    /// How far the mask is grown, or shrunk when below 0, in the picture's
+    /// pixels: 0 for neither.
+    grow: f32,
+}
+
+impl PackedMask {
+    /// Whether the mask is worked out into a texture before the layers
+    /// read it, as a mask that reads its neighbors is.
+    fn is_drawn_first(&self) -> bool {
+        self.smoothing > 0.0 || self.grow != 0.0
+    }
+}
+
 /// A picture packed for the GPU: its entries as the shaders read them, the
 /// rows of its stretch table, and its masks' segments.
 #[derive(Clone, Debug, Default)]
 pub struct GpuScene {
     layers: Vec<[f32; LAYER_FLOATS]>,
-    computed: Vec<([f32; COMPUTED_FLOATS], f32)>,
+    computed: Vec<PackedMask>,
     /// The steps of the pixel math programs the computed masks and the
     /// pixel math steps run, one after another.
     programs: Vec<[f32; 2]>,
@@ -1296,7 +1318,16 @@ impl GpuScene {
                         .extend(steps.iter().map(|step| step.packed()));
                 }
             }
-            scene.computed.push((slot, mask.smoothing.max(0.0)));
+            scene.computed.push(PackedMask {
+                floats: slot,
+                smoothing: mask.smoothing.max(0.0),
+                grow: if mask.grow.is_finite() {
+                    mask.grow
+                        .clamp(-crate::grow::MOST_GROW, crate::grow::MOST_GROW)
+                } else {
+                    0.0
+                },
+            });
         }
         let mut healed_layers: Vec<usize> = Vec::new();
         for heal in &picture.heals {
@@ -1482,7 +1513,11 @@ impl GpuScene {
                 slot[4 * MAX_COMPUTED_READS + 4] = -1.0;
                 slot[4 * MAX_COMPUTED_READS + 5] = -1.0;
                 scene.math_reads = scene.computed.len() as f32;
-                scene.computed.push((slot, 0.0));
+                scene.computed.push(PackedMask {
+                    floats: slot,
+                    smoothing: 0.0,
+                    grow: 0.0,
+                });
             }
             let packed = scene.pack_step(&kind, -1.0, 1.0, layer.range, false, at);
             scene.layers[at][13] = scene.finish.len() as f32;
@@ -2042,6 +2077,9 @@ pub struct GpuCompositor {
     tile_pipeline: wgpu::RenderPipeline,
     healed_pipeline: wgpu::RenderPipeline,
     smoothed_pipeline: wgpu::RenderPipeline,
+    /// The four passes that grow or shrink a mask, in the order of
+    /// [`crate::grow::PASSES`].
+    grow_pipelines: [wgpu::RenderPipeline; 4],
     blur_pipelines: [wgpu::RenderPipeline; 2],
     /// One for each [`crate::picture::SegmentBlend`], in its order.
     stroke_pipelines: [wgpu::RenderPipeline; 3],
@@ -2314,8 +2352,25 @@ impl GpuCompositor {
             Instanced::Tiles,
             &smoothed_targets,
         );
-        // A blur reads the masks through the tile binding: both are arrays of
-        // single-channel images.
+        // A pass that grows a mask, and a blur, read the masks through the
+        // tile binding: both are arrays of single-channel images.
+        let grow_pipelines = [
+            "grow_across_fragment",
+            "grow_down_fragment",
+            "grow_falling_fragment",
+            "grow_rising_fragment",
+        ]
+        .map(|fragment| {
+            pipeline(
+                "compose mask grow",
+                &layers_shader,
+                Some(&tile_layout),
+                None,
+                ("whole_vertex", fragment),
+                Instanced::No,
+                &smoothed_targets,
+            )
+        });
         let blur_pipelines = ["blur_across_fragment", "blur_down_fragment"].map(|fragment| {
             pipeline(
                 "compose mask blur",
@@ -2515,6 +2570,7 @@ impl GpuCompositor {
             tile_pipeline,
             healed_pipeline,
             smoothed_pipeline,
+            grow_pipelines,
             blur_pipelines,
             stroke_pipelines,
             finish_pipeline,
@@ -2589,11 +2645,13 @@ impl GpuCompositor {
     /// each way, at `zoom` drawn pixels per picture pixel: 2 when the masks
     /// are smoothed at half the drawn size, 1 otherwise.
     fn smoothed_scale(&self, scene: &GpuScene, zoom: f64) -> u32 {
+        // A mask that is grown and not smoothed counts with a blur of 0,
+        // so it is worked out at the drawn size.
         let mut smoothed = scene
             .computed
             .iter()
-            .map(|(_, smoothing)| f64::from(*smoothing) * zoom)
-            .filter(|sigma| *sigma > 0.0)
+            .filter(|mask| mask.is_drawn_first())
+            .map(|mask| f64::from(mask.smoothing) * zoom)
             .peekable();
         if self.coarse
             && smoothed.peek().is_some()
@@ -3028,10 +3086,12 @@ impl GpuCompositor {
             *slot = *layer;
         }
         let smoothed_scale = self.smoothed_scale(scene, view.zoom);
-        for (slot, (mask, smoothing)) in globals.computed.iter_mut().zip(&scene.computed) {
-            *slot = *mask;
-            // The blur's reach in drawn pixels.
-            slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(*smoothing) * view.zoom) as f32;
+        for (slot, mask) in globals.computed.iter_mut().zip(&scene.computed) {
+            *slot = mask.floats;
+            // How far the mask is grown, and the blur's reach, in drawn
+            // pixels.
+            slot[4 * MAX_COMPUTED_READS + 3] = (f64::from(mask.grow) * view.zoom) as f32;
+            slot[4 * MAX_COMPUTED_READS + 6] = (f64::from(mask.smoothing) * view.zoom) as f32;
             slot[4 * MAX_COMPUTED_READS + 7] = smoothed_scale as f32;
         }
         for (slot, step) in globals.programs.iter_mut().zip(&scene.programs) {
@@ -3488,7 +3548,7 @@ impl GpuCompositor {
             pass.set_bind_group(0, &self.common, &[]);
             draw_tiles(&mut pass);
         }
-        if scene.computed.iter().any(|(_, smoothing)| *smoothing > 0.0) {
+        if scene.computed.iter().any(PackedMask::is_drawn_first) {
             {
                 let attachments: Vec<_> = targets.smoothed[0]
                     .iter()
@@ -3504,13 +3564,23 @@ impl GpuCompositor {
                 pass.set_bind_group(0, &self.common, &[]);
                 draw_tiles(&mut pass);
             }
-            for (blur, pipeline) in self.blur_pipelines.iter().enumerate() {
+            // Each pass reads the set the pass before it filled. Four
+            // passes that grow leave the masks in the first set, where the
+            // blur reads them and leaves them.
+            let grown = scene.computed.iter().any(|mask| mask.grow != 0.0);
+            let smoothed = scene.computed.iter().any(|mask| mask.smoothing > 0.0);
+            let passes = self
+                .grow_pipelines
+                .iter()
+                .filter(|_| grown)
+                .chain(self.blur_pipelines.iter().filter(|_| smoothed));
+            for (blur, pipeline) in passes.enumerate().map(|(at, pass)| (at % 2, pass)) {
                 let attachments: Vec<_> = targets.smoothed[1 - blur]
                     .iter()
                     .map(|view| Some(clear(view)))
                     .collect();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("compose mask blur"),
+                    label: Some("compose mask grow or blur"),
                     color_attachments: &attachments,
                     ..Default::default()
                 });
