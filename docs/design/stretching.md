@@ -210,7 +210,17 @@ and carry no weight in the statistics or the blurs.
 
 1. Luminance `L` is Rec.709 for RGB and the channel itself for mono.
 2. From the bounded analysis sample of `L`: median `m`, lower-half noise `σ`
-   (as for the median anchor) and minimum.
+   (as for the median anchor) and minimum. Where nebulosity fills an
+   image, `m` lies in the nebulosity and `σ` measures its structure, several
+   times the noise, so the stretch is weaker than the noise allows. With
+   `faint_light` `f` above 0, `m` moves `f` of the way to the image's sky
+   `s`, and `σ` becomes `σ^(1 − f)·τ^f`, where `τ` is the lower-half noise of
+   the samples at or below `s`. `s` is read from `L` averaged in squares of
+   4 pixels: the level 2% of the squares are under, plus 2.054 times the
+   noise of a square, measured from neighbours. A sky at or above `m` changes
+   nothing, so an image that is mostly sky keeps its stretch. A gradient
+   left in the image reads as structure above its darkest end and is drawn
+   brighter with the rest.
 3. The global curve `S` is the median anchor curve with target
    `target_background`, black point `max(min, m − k·σ)` with
    `k = 6 − 4.5·aggressiveness`, and no boost, compression or normalizing.
@@ -258,6 +268,7 @@ and carry no weight in the statistics or the blurs.
 | `dynamic_range_compression` | `[0, 1]` | 0 |
 | `scale_separation` | 8 to 1024 pixels | 256 |
 | `contrast_recovery` | `[0, 1]` | 0 |
+| `faint_light` | `[0, 1]` | 0 |
 | `saturation_amount` | `[0, 1]` | 0 |
 | `saturation_boost` | `[0, 1]` | 0.5 |
 | `lightness_mask` | on or off | on |

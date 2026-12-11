@@ -299,6 +299,11 @@ enum StretchModelArgs {
         /// the range above stretched to fill again
         #[arg(long, default_value_t = 0.0)]
         sky_floor: f64,
+        /// How far the background is read from the image's darkest areas
+        /// instead of its median, from 0 through 1. Raises faint light in an
+        /// image that nebulosity fills
+        #[arg(long, default_value_t = 0.0)]
+        faint_light: f64,
         /// Saturation lift, from 0 through 1
         #[arg(long, default_value_t = 0.0)]
         saturation_amount: f64,
@@ -416,6 +421,7 @@ impl StretchModelArgs {
                 scale_separation,
                 contrast_recovery,
                 sky_floor,
+                faint_light,
                 saturation_amount,
                 saturation_boost,
                 no_lightness_mask,
@@ -426,6 +432,7 @@ impl StretchModelArgs {
                 scale_separation,
                 contrast_recovery,
                 sky_floor,
+                faint_light,
                 saturation_amount,
                 saturation_boost,
                 lightness_mask: !no_lightness_mask,
@@ -510,11 +517,12 @@ impl StretchModelArgs {
                 scale_separation,
                 contrast_recovery,
                 sky_floor,
+                faint_light,
                 saturation_amount,
                 saturation_boost,
                 no_lightness_mask,
             } => format!(
-                "layered target background {target_background}, aggressiveness {aggressiveness}, dynamic range compression {dynamic_range_compression}, scale separation {scale_separation} px, contrast recovery {contrast_recovery}, sky floor {sky_floor}, saturation {saturation_amount} (boost {saturation_boost}{})",
+                "layered target background {target_background}, aggressiveness {aggressiveness}, dynamic range compression {dynamic_range_compression}, scale separation {scale_separation} px, contrast recovery {contrast_recovery}, sky floor {sky_floor}, faint light {faint_light}, saturation {saturation_amount} (boost {saturation_boost}{})",
                 if no_lightness_mask {
                     ", no lightness mask"
                 } else {

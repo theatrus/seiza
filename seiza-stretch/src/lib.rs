@@ -31,6 +31,7 @@ pub use layered::{
     CORE_FLOOR, CORE_KNEE_WIDTH, DRC_KNEE, LayeredHdr, LayeredHdrParams, LayeredHighlights,
     LayeredMaps, LayeredParams, MAP_REDUCTION, MAX_DETAIL_GAIN, MapSample, ResolvedLayered,
     SKY_GUIDE_FROM, SKY_GUIDE_TO, STAR_CORE_END_SLOPE, fine_luminance, reduce_luminance, sky_guide,
+    sky_level,
 };
 pub use masked::{MASKED_MAX_ITERATIONS, MaskedParams, ResolvedMasked};
 
@@ -806,15 +807,17 @@ fn apply_stack_f32(
             state,
         };
         progress(event(StretchStageState::Resolving));
-        let plan = config
-            .resolve_for(&current, channel_count)
-            .map_err(|error| {
-                StretchError::Invalid(format!(
-                    "failed to resolve stretch stage {}/{}: {error}",
-                    stage_index + 1,
-                    stages.len()
-                ))
-            })?;
+        let plan = match shape {
+            Some(shape) => config.resolve_for_image(&current, shape),
+            None => config.resolve_for(&current, channel_count),
+        }
+        .map_err(|error| {
+            StretchError::Invalid(format!(
+                "failed to resolve stretch stage {}/{}: {error}",
+                stage_index + 1,
+                stages.len()
+            ))
+        })?;
         progress(event(StretchStageState::Applying));
         let applied = match shape {
             Some(shape) => plan.apply_f32_image(&current, shape),
@@ -875,6 +878,34 @@ impl StretchConfig {
         } else {
             self.resolve_explicit(channel_count)
         }
+    }
+
+    /// [`Self::resolve_for`] for an image of a known shape, which also
+    /// measures the image's sky for a layered stretch that reads it
+    /// ([`LayeredParams::faint_light`]).
+    pub fn resolve_for_image(&self, data: &[f32], shape: ImageShape) -> Result<StretchPlan> {
+        let reads_sky = match self.model {
+            StretchModel::Layered(params) => params.faint_light > 0.0,
+            StretchModel::LayeredHdr(params) => params.layered.faint_light > 0.0,
+            _ => false,
+        };
+        if !reads_sky {
+            return self.resolve_for(data, shape.channels);
+        }
+        shape.validate(data)?;
+        let analysis = self.analyze(data, shape.channels)?;
+        let luminance: std::borrow::Cow<'_, [f32]> = if shape.channels == 3 {
+            data.par_chunks_exact(3)
+                .map(|pixel| rgb_luminance(pixel[0], pixel[1], pixel[2]))
+                .collect::<Vec<_>>()
+                .into()
+        } else {
+            data.into()
+        };
+        let sky = (luminance.len() == shape.width * shape.height)
+            .then(|| reduce_luminance(&luminance, shape.width, shape.height))
+            .and_then(|(blocks, width, _)| sky_level(&blocks, width));
+        self.resolve(&analysis.with_sky(sky))
     }
 
     /// Resolve this request against reusable image analysis.
@@ -949,9 +980,13 @@ impl StretchConfig {
                 ));
             }
         };
+        let (median, noise) = distribution.background(analysis.sky, params.faint_light);
         let curve = ResolvedCurve::Layered(ResolvedLayered::new(
-            distribution.statistics,
-            distribution.lower_half_noise(),
+            RobustStatistics {
+                median,
+                ..distribution.statistics
+            },
+            noise,
             params,
             hdr,
         )?);
@@ -1039,9 +1074,38 @@ impl Distribution {
     /// bright structure cannot inflate. For Gaussian noise that median
     /// distance is the same 0.6745 sigma as a two-sided MAD.
     fn lower_half_noise(&self) -> f64 {
-        let lower = &self.sorted[..=self.sorted.len() / 2];
-        let median = lower[lower.len() - 1];
-        f64::from(median - lower[lower.len() / 2]) * NORMAL_MAD_SCALE
+        self.noise_below(self.sorted.len() / 2)
+    }
+
+    /// [`Self::lower_half_noise`] of the samples up to the one at `index`,
+    /// about that one's value.
+    fn noise_below(&self, index: usize) -> f64 {
+        let lower = &self.sorted[..=index];
+        f64::from(lower[index] - lower[lower.len() / 2]) * NORMAL_MAD_SCALE
+    }
+
+    /// The background's level and noise, read `share` of the way from the
+    /// median and the noise below it to the `sky` and the noise below
+    /// that. The noise moves by ratio, since nebulosity makes it several
+    /// times too large. A sky at or above the median, and one with too few
+    /// samples below it to read a noise from, leaves both as they are.
+    fn background(&self, sky: Option<f64>, share: f64) -> (f64, f64) {
+        let (median, noise) = (self.statistics.median, self.lower_half_noise());
+        let Some(sky) = sky.filter(|sky| *sky < median && share > 0.0) else {
+            return (median, noise);
+        };
+        let below = self.sorted.partition_point(|v| f64::from(*v) <= sky);
+        if below < SKY_SAMPLES {
+            return (median, noise);
+        }
+        let sky_noise = self.noise_below(below - 1);
+        let read = if noise > 0.0 && sky_noise > 0.0 {
+            // Never noisier than the whole image reads.
+            noise * (sky_noise / noise).min(1.0).powf(share)
+        } else {
+            noise
+        };
+        (median + share * (sky - median), read)
     }
 
     fn percentile(&self, percentile: f64) -> f32 {
@@ -1051,6 +1115,9 @@ impl Distribution {
     }
 }
 
+/// The fewest samples at or below a sky level that its noise is read from.
+const SKY_SAMPLES: usize = 64;
+
 /// Bounded analysis that can be reused while interactive parameters change.
 #[derive(Clone, Debug)]
 pub struct StretchAnalysis {
@@ -1058,6 +1125,7 @@ pub struct StretchAnalysis {
     linked: Distribution,
     channels: Vec<Option<Distribution>>,
     luminance: Option<Distribution>,
+    sky: Option<f64>,
 }
 
 impl StretchAnalysis {
@@ -1125,7 +1193,19 @@ impl StretchAnalysis {
                     (!values.is_empty()).then(|| Distribution::new(values, "luminance"))
                 })
                 .transpose()?,
+            sky: None,
         })
+    }
+
+    /// The analysis with the level of the image's sky, as [`sky_level`]
+    /// measures it from the image on the samples' range, or from its
+    /// luminance for RGB. The samples alone cannot tell sky from faint
+    /// nebulosity. [`LayeredParams::faint_light`] reads it.
+    pub fn with_sky(self, level: Option<f64>) -> Self {
+        Self {
+            sky: level.filter(|level| level.is_finite()),
+            ..self
+        }
     }
 
     pub fn channel_count(&self) -> usize {
@@ -4414,6 +4494,146 @@ mod tests {
     /// centre and its dark ring.
     fn green(output: &[f32], x: usize, y: usize) -> f32 {
         output[(y * 160 + x) * 3 + 1]
+    }
+
+    /// The sky of an image is the level of its darkest part: that of plain
+    /// noise is its median, and that of an image nebulosity covers but for
+    /// a tenth is the tenth's. Blocks with no sample do not count. A whole
+    /// image's stretch measures it.
+    #[test]
+    fn a_sky_is_the_level_of_the_darkest_part() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut noise = || {
+            let mut sum = 0.0;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                sum += (state >> 11) as f64 / (1u64 << 53) as f64;
+            }
+            0.004 * (sum - 6.0)
+        };
+        let (width, height) = (640, 400);
+        let image = |nebula: &dyn Fn(usize) -> f64, noise: &mut dyn FnMut() -> f64| {
+            (0..width * height)
+                .map(|at| (0.05 + nebula(at % width) + noise()) as f32)
+                .collect::<Vec<f32>>()
+        };
+        let sky_of = |data: &[f32]| {
+            let (blocks, width, _) = reduce_luminance(data, width, height);
+            sky_level(&blocks, width).unwrap()
+        };
+        let plain = image(&|_| 0.0, &mut noise);
+        assert!((sky_of(&plain) - 0.05).abs() < 0.0005, "{}", sky_of(&plain));
+        let covered = image(&|x| if x < 64 { 0.0 } else { 0.02 }, &mut noise);
+        let sky = sky_of(&covered);
+        // A little above it: 2% of the blocks are a fifth of the tenth.
+        assert!((sky - 0.05).abs() < 0.0015, "{sky}");
+        // Edges no frame reached, at 0 or with no sample.
+        for edge in [0.0, f32::NAN] {
+            let mut edged = covered.clone();
+            for row in edged.chunks_mut(width) {
+                row[600..].fill(edge);
+            }
+            assert!((sky_of(&edged) - sky).abs() < 0.001, "{}", sky_of(&edged));
+        }
+        assert!(sky_level(&[0.05; 63], 9).is_none());
+        assert!(sky_level(&[0.05; 64], 0).is_none());
+
+        let config = layered(LayeredParams {
+            faint_light: 1.0,
+            ..LayeredParams::default()
+        });
+        let shape = ImageShape::new(width, height, 1);
+        let given = StretchAnalysis::analyze(&covered, 1, config.max_analysis_samples)
+            .unwrap()
+            .with_sky(Some(sky));
+        assert_eq!(
+            config.resolve_for_image(&covered, shape).unwrap(),
+            config.resolve(&given).unwrap()
+        );
+        let whole = StretchStack::single(config.clone())
+            .apply_f32_image(&covered, shape)
+            .unwrap();
+        assert_eq!(whole.plans[0], config.resolve(&given).unwrap());
+        // Gray read as color has the same sky.
+        let color: Vec<f32> = covered.iter().flat_map(|value| [*value; 3]).collect();
+        let color = config
+            .resolve_for_image(&color, ImageShape::new(width, height, 3))
+            .unwrap();
+        let (ResolvedCurve::Layered(color), ResolvedCurve::Layered(mono)) =
+            (color.curves()[0], whole.plans[0].curves()[0])
+        else {
+            panic!("not layered");
+        };
+        assert!((color.median - mono.median).abs() < 1e-4);
+        assert!((color.noise / mono.noise - 1.0).abs() < 0.05);
+    }
+
+    /// A frame that nebulosity covers but for an eighth of it is read
+    /// nearer its sky: the background's level falls toward the sky and its
+    /// noise toward the sky's own, and faint light above the sky is drawn
+    /// brighter. A frame that is all sky, and a host that gives no sky,
+    /// change nothing.
+    #[test]
+    fn faint_light_reads_the_background_from_the_sky() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut noise = || {
+            let mut sum = 0.0;
+            for _ in 0..12 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                sum += (state >> 11) as f64 / (1u64 << 53) as f64;
+            }
+            0.001 * (sum - 6.0)
+        };
+        let count = 80_000;
+        let frame: Vec<f32> = (0..count)
+            .map(|at| {
+                let nebula = (at as f64 / count as f64 - 0.125).max(0.0) * 0.05;
+                (0.05 + nebula + noise()) as f32
+            })
+            .collect();
+        let resolve = |data: &[f32], share: f64, sky: Option<f64>| {
+            let analysis = StretchAnalysis::analyze(data, 1, usize::MAX)
+                .unwrap()
+                .with_sky(sky);
+            let plan = layered(LayeredParams {
+                faint_light: share,
+                ..LayeredParams::default()
+            })
+            .resolve(&analysis)
+            .unwrap();
+            match plan.curves()[0] {
+                ResolvedCurve::Layered(layered) => layered,
+                other => panic!("{other:?}"),
+            }
+        };
+        let now = resolve(&frame, 0.0, Some(0.05));
+        assert_eq!(now, resolve(&frame, 0.0, None));
+        let unread = resolve(&frame, 0.5, None);
+        assert_eq!((unread.median, unread.noise), (now.median, now.noise));
+        let (half, whole) = (
+            resolve(&frame, 0.5, Some(0.05)),
+            resolve(&frame, 1.0, Some(0.05)),
+        );
+        assert!((whole.median - 0.05).abs() < 1e-9, "{whole:?}");
+        // A third of the way up the noise's bell the estimate is rough.
+        assert!((0.0007..0.0015).contains(&whole.noise), "{whole:?}");
+        assert!(now.noise > 4.0 * whole.noise, "{now:?} {whole:?}");
+        assert!((half.median - (now.median + whole.median) / 2.0).abs() < 1e-9);
+        assert!((half.noise - (now.noise * whole.noise).sqrt()).abs() < 1e-9);
+        let faint = |resolved: &ResolvedLayered| resolved.curve.map(0.06);
+        assert!(faint(&now) < faint(&half) && faint(&half) < faint(&whole));
+
+        let sky: Vec<f32> = (0..count).map(|_| (0.05 + noise()) as f32).collect();
+        let (plain, read) = (resolve(&sky, 0.0, None), resolve(&sky, 1.0, Some(0.05)));
+        assert!((plain.median - read.median).abs() < 1e-4);
+        assert!((plain.noise / read.noise - 1.0).abs() < 0.05);
+        // A sky above the median is not one.
+        let above = resolve(&frame, 1.0, Some(0.09));
+        assert_eq!((above.median, above.noise), (now.median, now.noise));
     }
 
     #[test]
