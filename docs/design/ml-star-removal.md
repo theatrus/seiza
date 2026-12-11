@@ -3006,6 +3006,65 @@ come from the banks or from the network's reach.
 One fault is the same in all three runs: along the thinly covered bottom
 edge of NGC 6820's Hα stack, the stars' layer takes noise.
 
+#### Thirty-fourth run: X65, a network that sees twice as far (2026-12-11)
+
+X65 adds a context block at the network's bottleneck (`--context 2 4`): two
+3×3 convolutions, dilated 2 and 4 bottleneck pixels, which take the reach
+from 109 px to 205. The block's last convolution starts at zero, so X65
+starts exactly as X63, and it trained 60,000 steps on from it, on X63's
+banks, in 448 px windows. Its runtime tiles are 1024 px with a 208 px
+margin; the card's tile follows the reach.
+
+| | X44 | X63 | X65 |
+|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.141 | 0.140 | 0.133 |
+| `stars_rms` | 0.447 | 0.437 | 0.433 |
+| `structure_rms` | 0.320 | 0.276 | 0.252 |
+| `galaxies_kept`, on the relabelled bank | | 0.994 | 0.996 |
+| `halos_rms` | 0.878 | 0.830 | 0.714 |
+| `spikes_rms` | 0.861 | 0.877 | 0.820 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 15, 8, 2 | 10, 3, 2 | 34, 28, 24 |
+| all their light lost | 2.6% | 0.7% | 4.1% |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 921, 1,761 | 743, 1,505 | 147, 707 |
+| and NGC 6820 Hα, R | 550, 458 | 448, 358 | 220, 191 |
+| the Trunk's stars the galaxies' layer claims | 27 | 3 | 0 |
+| Sh2 230's | 25 | 14 | 24 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 4, 11, 18 | 4, 9, 15 | 4, 11, 19 |
+| dark pits over 8 times the noise, raw Coma | 108 | 74 | 86 |
+| and sharpened | 14, 20 | 7, 13 | 10, 17 |
+| the comet's light kept within 60 px | 99.3% | 96.3% | 99.0% |
+
+**X63 stays the best run, though X65's numbers are better.** X65's loss is
+lower than X63's on 122 of 150 shared batches, and every median of the bank
+tests improves, halos by 14%. Every full image was looked at whole beside
+X63's, all five outputs of the six stacks, raw and sharpened:
+
+- **On nebula it is better.** Its galaxies' layer claims a fifth to a half
+  of the nebula X63's does, and no longer claims the Trunk's stars; spikes
+  leave fewer dark spots. The starless images look the same.
+- **Coma's right bright star** keeps a smaller, rounder ring in the stars'
+  layer, where X63's had the square of the reach. The reach helps there but
+  does not finish it.
+- **It takes Coma's crowded core for stars.** 24 galaxies keep under 70% of
+  their light, where X63 has 2: IC 4021, IC 3960 and IC 4012 keep nothing,
+  NGC 4876 4%, NGC 4875 10%, NGC 4898 11%. Nearly all lie within 600 px of
+  the cluster's middle, and the stars' layer holds them as fuzzy dots. Away
+  from the crowd, galaxies are kept as before.
+- **Sharpened M51's core square doubles.** The galaxies' layer claims the
+  core in a square, as X63's does, but twice as wide, and the stars' layer
+  takes knots in the same square: 26% more light at the stronger setting.
+
+The crowd is missing from the banks. Of bank 15r's 8,008 windows, 96.4%
+hold no galaxy, 2.5% one, and only 5 hold five or more; Coma's core holds
+dozens in one window. A network that sees 200 px sees a crowd of small
+round things, and in the banks every such crowd is a star cluster. X63,
+seeing half as far, judges each galaxy more by itself.
+
+So the wider reach stays an option, and needs crowds of galaxies in the
+banks before a model with it can ship: windows of real galaxy clusters
+where the corpus has them, and galaxies' light added into windows where it
+has not.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
