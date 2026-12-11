@@ -28,7 +28,7 @@ READ_ONLY = ("psf-fields", "clean-sky", "cut-starless", "cut-sharpen", "sheet-sh
 # The commands that read the sharpening banks, and the manifest, if at
 # all, only for the sets' names.
 BANKS_ONLY = ("train-sharpen", "evaluate-sharpen", "clean-sharpen", "cut-external", "bundle-sharpen",
-              "train-starless", "evaluate-starless")
+              "train-starless", "evaluate-starless", "relabel-starless")
 
 
 def numbers(text: str) -> tuple[float, ...]:
@@ -304,6 +304,13 @@ def main(argv: list[str] | None = None) -> int:
     starless.add_argument("--sharpener", action="append", dest="sharpeners",
                           help="a sharpener a sharpened composite may be given, drawn evenly: deconvolve, or "
                                "module:function (default: deconvolve)")
+
+    relabels = commands.add_parser("relabel-starless", help="copy a starless bank with its made galaxies that nothing "
+                                                            "tells from stars taken out with the stars")
+    relabels.add_argument("--bank", type=Path, required=True, help="a starless bank's directory")
+    relabels.add_argument("--work", type=Path, required=True, help="the directory the copy goes under, on the bank's "
+                                                                   "own disk")
+    relabels.add_argument("--workers", type=int, default=2, help="read this many windows at once")
 
     psf = commands.add_parser("psf-fields", help="measure each sharpening source's PSF field once and keep it in "
                                                  "the store, under psf/ (reads the manifest only)")
@@ -1016,6 +1023,10 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       more_banks=tuple(arguments.more_banks))
         return {"name": arguments.name, "last": record["history"][-1] if record["history"] else None}
 
+    if arguments.command == "relabel-starless":
+        from . import starless_bank
+
+        return starless_bank.relabelled(arguments.bank, arguments.work, workers=arguments.workers)
     if arguments.command == "evaluate-starless":
         from . import starless_model
 
