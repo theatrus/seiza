@@ -3184,6 +3184,57 @@ a crowd, which the made clusters cannot, and draw galaxies with round
 edges; a smaller share of made clusters leaves more of the draws to the
 banks where a bright round core is a star's.
 
+#### Galaxies no larger than a star (2026-12-12)
+
+The cluster bank taught X66 to spare stars because it kept galaxies that
+are stars to every eye. The relabelling moves a made galaxy to the stars
+only when the fit takes it out as a star; a catalogued galaxy is left
+unmarked, so the fit never takes it, and it stayed in the truth however
+small. Most cluster members are catalogued, and the smallest are discs of
+0.4 star widths: blurred, a star. Counting kept galaxies peaking over
+twenty times the noise, unmarked, and narrower than one and a half star
+widths:
+
+| bank | a window |
+|---|---|
+| 15r | 0.06 |
+| 13sr | 0.10 |
+| version 18's clusters, relabelled (X66's fifth) | 5.8 |
+| version 19's clusters, relabelled | 6.1 |
+| Hercules, relabelled | 0.5 |
+
+So the relabelling now also moves, whether the fit takes it or not, a
+made galaxy peaking over ten times the noise of which under 15% of the
+light lies past a star of its peak grown 1.3 times each way, the star's
+profile the median of the window's bright stars in the fit's model. Light
+about a star-like core keeps it a galaxy: a bulge in a disc stays. A first
+form, which compared only the light over a fifth of the peak, moved 78% of
+the Hercules bank's made light, the large galaxies whole by their bulges.
+Fainter galaxies stay as before, so that faint compact galaxies, as many
+of Coma's, are not taught away.
+
+On 150 windows of each raw bank:
+
+| bank | patches moved a window, before and now | light moved, now | star-sized left a window, before and now |
+|---|---|---|---|
+| 15 | 0.53, 0.70 | 0.4% | 0.06, 0.02 |
+| 13s | 0.60, 0.76 | 0.4% | 0.22, 0.12 |
+| version 19's clusters | 2.8, 9.7 | 4.5% | 5.0, 1.9 |
+| Hercules | 0.23, 0.73 | 0.1% | 0.48, 0.26 |
+
+Sharpened windows' stars are narrower than the width the count measures
+against, so the counts left overstate them there. In the clusters the
+moved members are the small round ones; elongated and wider members, and
+merged cores, stay galaxies.
+
+The Hercules bank's windows were looked at before use: its cluster's
+galaxies are whole in the clean sky's truth and in the galaxy mask, and
+its stars go to the stars as elsewhere.
+
+X67 is X66's run, on from X63's weights with the same seed, on banks 15
+and 13s relabelled so, version 19's cluster bank relabelled so (about 19%
+of the draws), and the Hercules bank (about 5%).
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
