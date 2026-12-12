@@ -98,6 +98,128 @@ pub unsafe extern "C" fn seiza_aperture_photometry_json(
     .unwrap_or(ptr::null_mut())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnsembleRequest {
+    measurements: Vec<ApertureMeasurement>,
+    catalog: Vec<seiza_stacking::EnsembleStar>,
+    passband: String,
+    exposure_seconds: f64,
+}
+
+/// Fit calibrated magnitudes for aperture measurements in input order.
+/// Request fields are measurements, catalog, passband and exposureSeconds.
+/// Each catalog entry carries role, color (BP−RP), magnitude and error.
+/// Returns calibration, comparisons, scatter and stars. Release with seiza_string_free.
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_calibrate_apertures_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let req: EnsembleRequest = parse_request(request_json, "aperture ensemble")?;
+        let fit = seiza_stacking::calibrate_apertures(
+            &req.measurements,
+            &req.catalog,
+            &req.passband,
+            req.exposure_seconds,
+        )
+        .map_err(|error| error.to_string())?;
+        owned_json(&fit)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Compare two exposure-normalized catalog zero points. Returns [countRateRatio, standardError].
+/// # Safety
+/// Each JSON string must contain a calibration object returned by seiza_calibrate_apertures_json.
+/// The strings must be NUL-terminated UTF-8. error_out must be writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_relative_throughput_json(
+    frame_json: *const c_char,
+    reference_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let frame: seiza_stacking::PhotometricZeroPoint =
+            parse_request(frame_json, "frame calibration")?;
+        let reference = parse_request(reference_json, "reference calibration")?;
+        owned_json(
+            &frame
+                .relative_throughput(&reference)
+                .map_err(|error| error.to_string())?,
+        )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApertureFieldRequest {
+    standards: Vec<seiza_stacking::ApertureStandard>,
+    options: seiza_stacking::ApertureMatchOptions,
+}
+
+/// Place catalog standards on a solved field. Returns positions, DR4 IDs, quality
+/// and records for seiza_calibrate_apertures_json. Uses FITS keyword WCS JSON.
+/// # Safety
+/// Strings must be NUL-terminated UTF-8. error_out must be writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_place_dr4_apertures_json(
+    catalog_path: *const c_char,
+    wcs_json: *const c_char,
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let req: ApertureFieldRequest = parse_request(request_json, "DR4 aperture standards")?;
+        let catalog = seiza::catalog::gaia_dr4::GaiaDr4Catalog::open(Path::new(&required_str(
+            catalog_path,
+            "DR4 catalog",
+        )?))
+        .map_err(|e| e.to_string())?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        owned_json(
+            &seiza_stacking::place_dr4_apertures(&catalog, &wcs, &req.standards, &req.options)
+                .map_err(|error| error.to_string())?,
+        )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DifferentialRequest {
+    current: Vec<ApertureMeasurement>,
+    reference: Vec<ApertureMeasurement>,
+    roles: Vec<seiza_stacking::PhotometricRole>,
+}
+/// Compare the same aperture stars on two images through the same passband.
+/// Supply current and reference measurement arrays and their shared roles.
+/// Returns offset, comparisons and per-star changes. Free with seiza_string_free.
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_differential_apertures_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let req: DifferentialRequest = parse_request(request_json, "differential apertures")?;
+        owned_json(
+            &seiza_stacking::differential_apertures(&req.current, &req.reference, &req.roles)
+                .map_err(|error| error.to_string())?,
+        )
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +294,51 @@ mod tests {
         assert_eq!(mapped["measurements"][0]["flags"]["saturated"], true);
         assert_eq!(mapped["measurements"][0]["flags"]["missingCoverage"], true);
         assert_ne!(mapped, plain);
+    }
+
+    #[test]
+    fn catalog_measurements_and_throughput_cross_the_c_boundary() {
+        let coords = (0..6)
+            .map(|i| [12.0 + 16.0 * i as f64, 12.0])
+            .collect::<Vec<_>>();
+        let mut pixels = vec![1.0; 112 * 25];
+        for (i, pos) in coords.iter().enumerate() {
+            pixels[pos[1] as usize * 112 + pos[0] as usize] += 1000.0 + i as f32 * 100.0;
+        }
+        let image = LinearImage::new(112, 25, 1, pixels).unwrap();
+        let ms = seiza_stacking::aperture_photometry(
+            &image,
+            &coords,
+            &AperturePhotometryOptions::new(ApertureGeometry::new(2.0, 4.0, 7.0)),
+            &ApertureMaps::default(),
+        )
+        .unwrap();
+        let stars = ms
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                serde_json::json!({"role":if i==5 {"check"} else {"comparison"},
+            "color":i as f64*0.2,"magnitude":m.magnitude.unwrap()+20.0,"error":0.01})
+            })
+            .collect::<Vec<_>>();
+        let req=CString::new(serde_json::json!({"measurements":ms,"catalog":stars,"passband":"Gaia G","exposureSeconds":1.0}).to_string()).unwrap();
+        let decode = |p: *mut c_char| {
+            assert!(!p.is_null());
+            let v: serde_json::Value =
+                unsafe { serde_json::from_str(CStr::from_ptr(p).to_str().unwrap()).unwrap() };
+            unsafe { seiza_string_free(p) };
+            v
+        };
+        let mut err = ptr::null_mut();
+        let fit = decode(unsafe { seiza_calibrate_apertures_json(req.as_ptr(), &mut err) });
+        assert!(err.is_null());
+        assert_eq!(fit["comparisons"], serde_json::json!([0, 1, 2, 3, 4]));
+        assert!(fit["stars"][5]["residual"].as_f64().unwrap().abs() < 1e-8);
+        let zp = CString::new(fit["calibration"].to_string()).unwrap();
+        let ratio =
+            decode(unsafe { seiza_relative_throughput_json(zp.as_ptr(), zp.as_ptr(), &mut err) });
+        assert!(err.is_null());
+        assert_eq!(ratio[0], 1.0);
     }
 
     #[test]

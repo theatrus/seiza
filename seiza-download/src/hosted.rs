@@ -29,6 +29,14 @@ pub(crate) struct Hosted {
 }
 
 impl Hosted {
+    pub(crate) fn at_endpoint(&self, base_url: &str, manifest_file: String) -> Self {
+        Self {
+            base_url: base_url.into(),
+            manifest_file,
+            ..self.clone()
+        }
+    }
+
     /// An endpoint caching in `cache_dir`, else `SEIZA_CACHE_DIR`, else
     /// `default_dir` in the platform's cache directory.
     pub(crate) fn new(

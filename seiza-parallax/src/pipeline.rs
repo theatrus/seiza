@@ -325,7 +325,8 @@ pub struct SceneOptions {
     /// if `None`.
     pub objects: Option<PathBuf>,
     pub object_distances: Option<PathBuf>,
-    /// The offline star distance file, or the standard places if `None`.
+    /// The offline star distance file or a regional Gaia DR4 science
+    /// catalog, or the standard places if `None`.
     pub star_distances: Option<PathBuf>,
     /// The faintest Gaia G magnitude to match.
     pub gaia_max_mag: f32,
@@ -1300,7 +1301,7 @@ impl Parallax {
             let gaia_stars: Vec<(f64, f64, f64)> = gaia
                 .iter()
                 .filter_map(|star| {
-                    let star_distance = star.best_distance()?;
+                    let star_distance = star.distance_pc?;
                     let (x, y) = wcs.world_to_pixel(star.ra, star.dec)?;
                     (x >= 0.0 && y >= 0.0 && x < width as f64 && y < height as f64).then_some((
                         x,

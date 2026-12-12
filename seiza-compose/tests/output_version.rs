@@ -1096,3 +1096,325 @@ const SPECTRAL_CALIBRATION: &[f64] = &[
     4.6120776e3,
     5.8044111e3,
 ];
+
+#[test]
+fn faint_stars_keep_their_spectral_color_calibration() {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
+    use seiza_compose::spectral::{SampledSpectrum, SpectralModel};
+    use seiza_compose::{
+        ColorCalibrationOptions, GaiaColorSource, GaiaColorUse, GaiaColors, calibrate_color_image,
+    };
+
+    let (width, height) = (144, 112);
+    let wcs = seiza::Wcs {
+        crval: (30.0, 10.0),
+        crpix: (72.0, 56.0),
+        cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
+        sip: None,
+    };
+    let model = SpectralModel::chroma_rgb_imx571();
+    let wavelengths = (0..73).map(|i| 330.0 + i as f32 * 10.0).collect::<Vec<_>>();
+    let mut pixels = [11.0_f32, 14.0, 16.0].repeat(width * height);
+    let mut sources = Vec::new();
+    let mut spectra = Vec::new();
+    for i in 0..16 {
+        let x = 20 + (i % 4) * 32;
+        let y = 18 + (i / 4) * 24;
+        let color = 0.35 + i as f32 * 0.08;
+        let flux = wavelengths
+            .iter()
+            .map(|nm| 0.9 + color * (nm - 550.0) / 1_000.0)
+            .collect::<Vec<_>>();
+        let spectrum = SampledSpectrum::new(&wavelengths, &flux).unwrap();
+        let [red, blue] = model.spectrum_colors(&spectrum, f64::from(color));
+        let intensity = 800.0 * 10.0_f64.powf(-0.4 * i as f64 / 30.0);
+        let heights = [
+            intensity * 0.7 * 10.0_f64.powf(-0.4 * red),
+            intensity,
+            intensity * 1.4 * 10.0_f64.powf(-0.4 * blue),
+        ];
+        for py in y - 7..=y + 7 {
+            for px in x - 7..=x + 7 {
+                let r2 = (px as f64 - x as f64).powi(2) + (py as f64 - y as f64).powi(2);
+                for (k, peak) in heights.iter().enumerate() {
+                    pixels[(py * width + px) * 3 + k] += (peak * (-r2 / 4.5).exp()) as f32;
+                }
+            }
+        }
+        let (ra, dec) = wcs.pixel_to_world(x as f64, y as f64);
+        let source_id = i as i64 + 1;
+        sources.push(GaiaColorSource {
+            ra,
+            dec,
+            pmra: None,
+            pmdec: None,
+            g: 19.5 + i as f32 / 30.0,
+            bp_rp: Some(color),
+            ruwe: Some(1.0),
+            source_id: Some(source_id),
+        });
+        spectra.push((source_id, None, spectrum));
+    }
+    let image = LinearImage::new(width, height, 3, pixels).unwrap();
+    let dry_rows: Vec<_> = sources
+        .iter()
+        .zip(&spectra)
+        .map(|(source, (_, _, spectrum))| GaiaDr4Star {
+            source_id: source.source_id.unwrap() as u64,
+            ra: source.ra,
+            dec: source.dec,
+            g: source.g,
+            bp: source.bp_rp,
+            rp: Some(0.0),
+            ruwe: source.ruwe,
+            pmra: None,
+            pmdec: None,
+            parallax_mas: None,
+            parallax_error_mas: None,
+            g_flux_over_error: None,
+            bp_flux_over_error: None,
+            rp_flux_over_error: None,
+            gsp_phot_distance: None,
+            xp: Some(GaiaDr4Spectrum {
+                flux: spectrum
+                    .points()
+                    .iter()
+                    .map(|(_, flux)| Some(*flux))
+                    .collect(),
+                flux_error: vec![Some(0.001); wavelengths.len()],
+            }),
+        })
+        .collect();
+    // The uncertainty-weighted case has a red-channel error on two clean
+    // stars whose catalog colors also have much larger errors.
+    let mut noisy_rows: Vec<GaiaDr4Star> = dry_rows.clone();
+    let mut noisy_image = image.clone();
+    for (i, row) in noisy_rows.iter_mut().enumerate() {
+        row.bp_flux_over_error = Some(if i == 10 || i == 12 { 4.0 } else { 400.0 });
+        row.rp_flux_over_error = Some(300.0);
+        let (x, y) = (20 + i % 4 * 32, 18 + i / 4 * 24);
+        let factor = if i == 10 || i == 12 {
+            1.12
+        } else {
+            1.0 + (i % 5) as f32 * 0.012
+        };
+        for py in y - 6..=y + 6 {
+            for px in x - 6..=x + 6 {
+                let sample = &mut noisy_image.data[(py * width + px) * 3];
+                *sample = 11.0 + (*sample - 11.0) * factor;
+            }
+        }
+    }
+    // Measured spectra distinguish two stars with the same catalog color.
+    // The second spectrum is too noisy for these filters, and a third star
+    // moves onto its patch ten years after the DR4 reference epoch.
+    let mut tint_rows = dry_rows[..3].to_vec();
+    tint_rows[1].bp = tint_rows[0].bp;
+    tint_rows[1]
+        .xp
+        .as_mut()
+        .unwrap()
+        .flux_error
+        .fill(Some(100.0));
+    tint_rows[2].pmra = Some(1000.0);
+    tint_rows[2].xp = None;
+    let mut tint_file = tempfile::NamedTempFile::new().unwrap();
+    let scope = GaiaDr4Cone {
+        ra: 30.0,
+        dec: 10.0,
+        radius_deg: 0.1,
+        max_mag: 20.0,
+    };
+    GaiaDr4Catalog::write_regional(tint_file.as_file_mut(), scope, tint_rows).unwrap();
+    let tint_catalog = GaiaDr4Catalog::open(tint_file.path()).unwrap();
+    let mut plane = vec![0.0; width * height];
+    for x in [20, 52, 74] {
+        for dx in 0..3 {
+            plane[18 * width + x + dx] = 1.0;
+        }
+    }
+    let patches = seiza_compose::StarPatches::find_linear(&plane, width, height);
+    let (tints, counts) = seiza_compose::StarTints::from_dr4(
+        &patches,
+        &tint_catalog,
+        &wcs,
+        &model,
+        0.82,
+        Some(2027.5),
+    )
+    .unwrap();
+    assert_eq!(counts, [1, 2]);
+    let rendered = tints
+        .color(
+            &patches,
+            &plane,
+            1.0,
+            seiza_compose::TintChange::HueAndBrightness,
+        )
+        .unwrap();
+    let at = |x: usize| &rendered.data[(18 * width + x) * 3..(18 * width + x + 1) * 3];
+    let expected = model
+        .star_rgb(f64::from(sources[0].bp_rp.unwrap()), 0.82)
+        .unwrap();
+    for (actual, expected) in at(52).iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-5);
+    }
+    assert!(at(20).iter().zip(at(52)).any(|(a, b)| (a - b).abs() > 0.01));
+    let space = seiza_compose::space::WorkingSpace::Rec2020;
+    let wide_model = SpectralModel {
+        space: Some(space),
+        ..model.clone()
+    };
+    let wide_matrix = model.camera_matrix(0.82).unwrap().to_space(space);
+    let (wide_tints, wide_counts) = seiza_compose::StarTints::from_dr4(
+        &patches,
+        &tint_catalog,
+        &wcs,
+        &wide_model,
+        0.82,
+        Some(2027.5),
+    )
+    .unwrap();
+    assert_eq!(wide_counts, counts);
+    let wide_rendered = wide_tints
+        .color(
+            &patches,
+            &plane,
+            1.0,
+            seiza_compose::TintChange::HueAndBrightness,
+        )
+        .unwrap();
+    for x in [20, 52] {
+        let mut expected = <[f32; 3]>::try_from(at(x)).unwrap();
+        seiza_compose::apply_color_matrix(&mut expected, wide_matrix, space).unwrap();
+        let peak = expected.into_iter().fold(0.0_f32, f32::max);
+        let start = (18 * width + x) * 3;
+        for (actual, expected) in wide_rendered.data[start..start + 3].iter().zip(expected) {
+            assert!((actual - expected / peak).abs() < 1e-5, "star at x={x}");
+        }
+    }
+    assert_eq!(
+        seiza_compose::StarTints::from_dr4(&patches, &tint_catalog, &wcs, &model, 0.82, None)
+            .unwrap()
+            .1,
+        [1, 1]
+    );
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_regional(
+        file.as_file_mut(),
+        GaiaDr4Cone {
+            ra: 30.0,
+            dec: 10.0,
+            radius_deg: 0.1,
+            max_mag: 20.0,
+        },
+        dry_rows,
+    )
+    .unwrap();
+    let catalog = GaiaDr4Catalog::open(file.path()).unwrap();
+    let placed_from_sources = GaiaColors::Sources {
+        sources: &sources,
+        epoch: None,
+    };
+    for colors in [GaiaColorUse::Show, GaiaColorUse::Calibrate] {
+        let mut expected = placed_from_sources
+            .stars_on(&wcs, width, height, colors)
+            .unwrap();
+        let mut placed = GaiaColors::CatalogPath(Some(file.path()))
+            .stars_on(&wcs, width, height, colors)
+            .unwrap();
+        expected.sort_by_key(|star| star.source_id);
+        placed.sort_by_key(|star| star.source_id);
+        assert_eq!(placed, expected);
+    }
+    let options = ColorCalibrationOptions {
+        calibrator_max_g: Some(20.0),
+        aperture_radius: Some(4.0),
+        minimum_stars: 8,
+        spectral: Some(model),
+        star_spectra: std::sync::Arc::new(spectra.into_iter().collect()),
+        ..ColorCalibrationOptions::default()
+    };
+    let wide_options = ColorCalibrationOptions {
+        spectral: Some(wide_model),
+        ..options.clone()
+    };
+    let mut wide_image = image.clone();
+    let result = calibrate_color_image(
+        &mut wide_image,
+        Some(&wcs),
+        GaiaColors::Dr4Catalog(&catalog),
+        &wide_options,
+    );
+    let wide_fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+    assert_eq!(wide_fit.space, Some(space));
+    let wide_matrix = wide_options
+        .spectral
+        .as_ref()
+        .unwrap()
+        .camera_matrix(f64::from(wide_options.white_bp_rp))
+        .unwrap()
+        .to_space(space);
+    assert_eq!(wide_fit.matrix, Some(wide_matrix));
+    let mut noisy_file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_regional(noisy_file.as_file_mut(), catalog.coverage(), noisy_rows)
+        .unwrap();
+    let noisy_options = ColorCalibrationOptions {
+        minimum_stars: 4,
+        rejection_sigma: 8.0,
+        ..options.clone()
+    };
+    let result = calibrate_color_image(
+        &mut noisy_image,
+        Some(&wcs),
+        GaiaColors::CatalogPath(Some(noisy_file.path())),
+        &noisy_options,
+    );
+    let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+    check(
+        "DR4_NOISY_COLOR",
+        &[f64::from(fit.gains[0]), f64::from(fit.gains[2])],
+        DR4_NOISY_COLOR,
+    );
+    for gaia in [
+        GaiaColors::Sources {
+            sources: &sources,
+            epoch: None,
+        },
+        GaiaColors::Dr4Catalog(&catalog),
+        GaiaColors::CatalogPath(Some(file.path())),
+    ] {
+        let mut image = image.clone();
+        let result = calibrate_color_image(&mut image, Some(&wcs), gaia, &options);
+        let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+        let output = [
+            f64::from(fit.gains[0]),
+            f64::from(fit.gains[2]),
+            fit.stars_with_spectra as f64,
+            f64::from(image.data[0]),
+            f64::from(image.data[1]),
+            f64::from(image.data[2]),
+        ];
+        check("FAINT_SPECTRAL_COLOR", &output, FAINT_SPECTRAL_COLOR);
+        assert_eq!(wide_fit.stars_with_spectra, fit.stars_with_spectra);
+        seiza_compose::apply_color_matrix(&mut image.data, wide_matrix, space).unwrap();
+        assert!(
+            image
+                .data
+                .iter()
+                .zip(&wide_image.data)
+                .all(|(a, b)| (a - b).abs() < 1e-3)
+        );
+    }
+}
+
+const FAINT_SPECTRAL_COLOR: &[f64] = &[
+    1.6761497e0,
+    7.8317040e-1,
+    8.0000000e0,
+    1.4000000e1,
+    1.4000000e1,
+    1.4000000e1,
+];
+
+const DR4_NOISY_COLOR: &[f64] = &[1.6371460e0, 7.8317040e-1];

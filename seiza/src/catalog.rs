@@ -9,6 +9,7 @@
 //! file's stars, to move it to an image's date.
 
 pub mod distances;
+pub mod gaia_dr4;
 pub mod motion;
 pub mod photometry;
 pub mod spectra;

@@ -24,6 +24,9 @@
 use crate::space::WorkingSpace;
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
+use seiza::catalog::gaia_dr4::{
+    GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4QueryError, GaiaDr4Spectrum, GaiaDr4Star,
+};
 use seiza_stats::{median_in_place, robust_sigma_in_place};
 use seiza_stretch::{ImageShape, StretchPlan, StretchStack};
 use serde::{Deserialize, Serialize};
@@ -254,6 +257,8 @@ pub fn identify_sources(sources: &mut [GaiaColorSource], spectra: &GaiaSpectra) 
 /// Settings for [`calibrate_color`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorCalibrationOptions {
+    /// Julian year of the image for file-backed DR4 astrometry. None keeps J2017.5.
+    pub observation_epoch: Option<f64>,
     /// The BP − RP colour rendered neutral: [`SOLAR_BP_RP`] by default.
     pub white_bp_rp: f32,
     /// Stars bluer or redder than this BP − RP range are left out of the
@@ -286,6 +291,7 @@ pub struct ColorCalibrationOptions {
 impl Default for ColorCalibrationOptions {
     fn default() -> Self {
         Self {
+            observation_epoch: None,
             white_bp_rp: SOLAR_BP_RP,
             fit_bp_rp_range: (0.0, 1.8),
             aperture_radius: None,
@@ -396,6 +402,17 @@ pub struct ColorCalibration {
 }
 
 impl ColorCalibration {
+    /// Counts for the red/green and blue/green fits, each as [XP, BP−RP model].
+    /// Clipped stars do not contribute to that channel's counts.
+    pub fn prediction_counts(&self) -> [[usize; 2]; 2] {
+        [0, 1].map(|channel| {
+            let mut counts = [0, 0];
+            for star in self.measurements.iter().filter(|s| s.used[channel]) {
+                counts[usize::from(!star.xp_spectrum)] += 1;
+            }
+            counts
+        })
+    }
     /// Scale and offset each channel of a linear RGB image in place, then,
     /// with a [`ColorCalibration::space`], carry it into that space as
     /// [`apply_color_matrix`] does. Non-finite samples are left as they
@@ -833,7 +850,7 @@ pub fn calibrate_color(
     stars: &[ColorReferenceStar],
     options: &ColorCalibrationOptions,
 ) -> Result<ColorCalibration> {
-    fit_color(image, stars, options).map_err(|skip| Error::Color(skip.detail))
+    fit_color(image, stars, options, &Default::default()).map_err(|skip| Error::Color(skip.detail))
 }
 
 /// [`calibrate_color`], saying why it could not calibrate.
@@ -841,6 +858,7 @@ fn fit_color(
     image: &LinearImage,
     stars: &[ColorReferenceStar],
     options: &ColorCalibrationOptions,
+    uncertainties: &CatalogErrors,
 ) -> std::result::Result<ColorCalibration, ColorCalibrationSkip> {
     if image.channels != 3 {
         return Err(ColorCalibrationSkip::new(
@@ -916,13 +934,13 @@ fn fit_color(
     let isolated = isolated_stars(stars, geometry.reach());
     // Each measured star, with its XP spectrum when a spectral calibration
     // has one for it.
-    let (mut measurements, spectra): (Vec<_>, Vec<_>) = isolated
+    let (mut measurements, catalog_noise): (Vec<_>, Vec<_>) = isolated
         .par_iter()
         .filter(|star| star.g <= calibrator_max_g)
         .filter_map(|star| {
             let bp_rp = star.colour()?;
             let (x, y) = refine_centroid(image, star.x, star.y, aperture_radius)?;
-            let flux = measure(image, x, y, &geometry, &ceilings)?;
+            let (flux, relative_noise) = measure(image, x, y, &geometry, &ceilings)?;
             let spectrum = options
                 .spectral
                 .as_ref()
@@ -938,10 +956,15 @@ fn fit_color(
                     used: [false; 2],
                     xp_spectrum: spectrum.is_some(),
                 },
-                spectrum,
+                (
+                    spectrum,
+                    relative_noise,
+                    star.source_id.and_then(|id| uncertainties.get(&id)),
+                ),
             ))
         })
         .unzip();
+    let spectra: Vec<_> = catalog_noise.iter().map(|entry| entry.0).collect();
     // Colour changes a star's profile: optics, seeing and demosaicing all
     // spread red light further than green, so a fixed aperture misses a
     // different share of each channel. Bright, isolated stars measured in
@@ -986,7 +1009,7 @@ fn fit_color(
         } else {
             robust_line(&points, options.rejection_sigma)
         };
-        let (fit, kept) = fitted.ok_or_else(|| {
+        let (mut fit, kept) = fitted.ok_or_else(|| {
             ColorCalibrationSkip::new(
                 ColorCalibrationSkipReason::TooFewStars,
                 format!(
@@ -1005,6 +1028,22 @@ fn fit_color(
                     options.minimum_stars
                 ),
             ));
+        }
+        if !uncertainties.is_empty() {
+            let samples = kept
+                .iter()
+                .map(|&i| {
+                    let star = &measurements[i];
+                    let x = f64::from(star.bp_rp);
+                    let y = -2.5 * (star.flux[channel] / star.flux[1]).log10() - predicted[i][slot];
+                    let (_, noise, errors) = catalog_noise[i];
+                    let sky = MAG_FACTOR.powi(2) * (noise[channel].powi(2) + noise[1].powi(2));
+                    let variance = errors
+                        .and_then(|e| e.variance(options.spectral.as_ref(), x, slot, fit.slope));
+                    (x, y, sky, variance)
+                })
+                .collect::<Vec<_>>();
+            refine_color_fit(&mut fit, &samples, options.spectral.is_none());
         }
         for index in kept {
             measurements[index].used[slot] = true;
@@ -1132,8 +1171,11 @@ pub enum GaiaColors<'a> {
     /// The offline Gaia photometry catalog (`stars-gaia-photometry.bin`),
     /// already open. Its positions are at its own epoch.
     Catalog(&'a seiza::catalog::PhotometryCatalog),
-    /// The offline catalog at this path, the file or the directory that
-    /// holds it, or with `None` wherever Seiza's catalogs are installed.
+    /// Regional Gaia DR4 catalog containing the photometry and any XP
+    /// spectra at J2017.5.
+    Dr4Catalog(&'a seiza::catalog::gaia_dr4::GaiaDr4Catalog),
+    /// An offline catalog at this path, or with `None` wherever Seiza's
+    /// catalogs are installed. A Gaia DR4 catalog can be supplied as a file.
     CatalogPath(Option<&'a Path>),
     /// Sources the caller has, such as an archive query, at J2016.0 with
     /// proper motions; `epoch` is the observation's Julian year.
@@ -1178,10 +1220,34 @@ impl GaiaColors<'_> {
                     .ok_or_else(|| {
                         Error::Color("no Gaia photometry catalog is installed".into())
                     })?;
-                let opened = seiza::catalog::PhotometryCatalog::open(&path).map_err(|error| {
+                let opened = OpenGaiaCatalog::open(&path).map_err(|error| {
                     Error::Color(format!("could not open {}: {error}", path.display()))
                 })?;
-                (catalog_sources(&opened, wcs, width, height, colors), None)
+                return match opened {
+                    OpenGaiaCatalog::Dr3(catalog) => {
+                        GaiaColors::Catalog(&catalog).stars_on(wcs, width, height, colors)
+                    }
+                    OpenGaiaCatalog::Dr4(catalog) => {
+                        GaiaColors::Dr4Catalog(&catalog).stars_on(wcs, width, height, colors)
+                    }
+                };
+            }
+            GaiaColors::Dr4Catalog(catalog) => {
+                let rows = dr4_image_rows(
+                    catalog,
+                    wcs,
+                    width,
+                    height,
+                    catalog.coverage().max_mag,
+                    None,
+                )
+                .map_err(|error| Error::Color(error.to_string()))?;
+                (
+                    rows.iter()
+                        .map(|row| dr4_source(row, colors, None))
+                        .collect(),
+                    None,
+                )
             }
             GaiaColors::Sources { sources, epoch } => {
                 let mut sources = sources.to_vec();
@@ -1317,6 +1383,302 @@ fn catalog_sources(
         .collect()
 }
 
+enum OpenGaiaCatalog {
+    Dr3(seiza::catalog::PhotometryCatalog),
+    Dr4(GaiaDr4Catalog),
+}
+
+impl OpenGaiaCatalog {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        match seiza::catalog::PhotometryCatalog::open(path) {
+            Ok(catalog) => Ok(Self::Dr3(catalog)),
+            Err(error) => GaiaDr4Catalog::open(path).map(Self::Dr4).map_err(|_| error),
+        }
+    }
+}
+
+pub(crate) fn dr4_image_rows(
+    catalog: &GaiaDr4Catalog,
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    max_mag: f32,
+    epoch: Option<f64>,
+) -> std::result::Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
+    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
+    // Include stars that moved into the footprint. Twelve arcseconds/year
+    // covers the fastest known stellar proper motions. Limit the margin to
+    // the available tile; a footprint outside the catalog still fails.
+    let scope = catalog.coverage();
+    let available = if scope.radius_deg == 180.0 {
+        180.0
+    } else {
+        scope.radius_deg - seiza::catalog::angular_separation_deg(ra, dec, scope.ra, scope.dec)
+    };
+    let margin = epoch.map_or(0.0, |year| {
+        (year - GaiaDr4Star::EPOCH).abs() * 12.0 / 3600.0
+    });
+    let radius_deg = (radius_deg + margin).min(available).max(radius_deg);
+    catalog.cone_search(GaiaDr4Cone {
+        ra,
+        dec,
+        radius_deg,
+        max_mag,
+    })
+}
+
+pub(crate) fn dr4_source(
+    row: &GaiaDr4Star,
+    colors: GaiaColorUse,
+    epoch: Option<f64>,
+) -> GaiaColorSource {
+    let (ra, dec) = match epoch {
+        Some(epoch) if row.pmra.is_some() || row.pmdec.is_some() => {
+            seiza::catalog::propagate_proper_motion(
+                row.ra,
+                row.dec,
+                row.pmra.unwrap_or_default(),
+                row.pmdec.unwrap_or_default(),
+                epoch - GaiaDr4Star::EPOCH,
+            )
+        }
+        _ => (row.ra, row.dec),
+    };
+    GaiaColorSource {
+        ra,
+        dec,
+        pmra: None,
+        pmdec: None,
+        g: row.g,
+        bp_rp: row.bp.zip(row.rp).map(|(bp, rp)| bp - rp),
+        ruwe: match colors {
+            GaiaColorUse::Calibrate => row.ruwe,
+            GaiaColorUse::Show => None,
+        },
+        source_id: i64::try_from(row.source_id).ok(),
+    }
+}
+
+const MAG_FACTOR: f64 = 2.5 / std::f64::consts::LN_10;
+#[derive(Default)]
+struct ColorError {
+    bp_rp: Option<f64>,
+    xp: Option<[f64; 2]>,
+}
+impl ColorError {
+    fn variance(
+        &self,
+        model: Option<&crate::spectral::SpectralModel>,
+        color: f64,
+        slot: usize,
+        slope: f64,
+    ) -> Option<f64> {
+        if let (Some(_), Some(xp)) = (model, self.xp) {
+            return Some(xp[slot]);
+        }
+        let slope = model.map_or(slope, |m| {
+            (m.star_colors(color + 0.01)[slot] - m.star_colors(color - 0.01)[slot]) / 0.02
+        });
+        Some(slope.powi(2) * self.bp_rp?)
+    }
+}
+
+/// Refit the survivors of robust rejection. Missing catalog uncertainties use
+/// the median catalog variance; each aperture retains its own sky uncertainty.
+fn refine_color_fit(fit: &mut ColorFit, samples: &[(f64, f64, f64, Option<f64>)], fit_slope: bool) {
+    let mut known: Vec<_> = samples
+        .iter()
+        .filter_map(|s| s.3.filter(|v| v.is_finite()))
+        .collect();
+    if known.is_empty() {
+        return;
+    }
+    known.sort_by(f64::total_cmp);
+    let fallback = known[known.len() / 2];
+    let floor = fit.scatter.max(0.001).powi(2);
+    let weight = |sky: f64, catalog: Option<f64>| {
+        1.0 / (floor + sky + catalog.filter(|v| v.is_finite()).unwrap_or(fallback))
+    };
+    let mut sum = 0.0;
+    let (mut mean_x, mut mean_y) = (0.0, 0.0);
+    let (mut xx, mut xy) = (0.0, 0.0);
+    for &(x, y, sky, catalog) in samples {
+        let w = weight(sky, catalog);
+        sum += w;
+        let dx = x - mean_x;
+        mean_x += w / sum * dx;
+        mean_y += w / sum * (y - mean_y);
+        xx += w * dx * (x - mean_x);
+        xy += w * dx * (y - mean_y);
+    }
+    fit.slope = if fit_slope && xx > 0.0 { xy / xx } else { 0.0 };
+    fit.intercept = mean_y - fit.slope * mean_x;
+    let mut residuals = samples
+        .iter()
+        .map(|&(x, y, _, _)| (y - fit.at(x)) as f32)
+        .collect::<Vec<_>>();
+    if let Some(center) = median_in_place(&mut residuals) {
+        fit.scatter = f64::from(robust_sigma_in_place(&mut residuals, center).unwrap_or_default());
+    }
+}
+type CatalogErrors = std::collections::HashMap<i64, ColorError>;
+
+/// Photon-count integrals as weights on the tabulated XP flux densities.
+/// Integrate the actual filter and sensor curves even for a narrow filter
+/// that falls between adjacent XP samples.
+pub(crate) struct XpBands([[f64; 73]; 3]);
+impl XpBands {
+    pub(crate) fn new(model: &crate::spectral::SpectralModel) -> Self {
+        Self(model.passbands.each_ref().map(|band| {
+            let mut weights = [0.0; 73];
+            let mut outside = 0.0;
+            for step in 0..3200 {
+                let nm = 300.0 + (step as f64 + 0.5) * 0.25;
+                let w = nm * band.response(nm);
+                if !(330.0..1050.0).contains(&nm) {
+                    outside += w;
+                    continue;
+                }
+                let t = (nm - 330.0) / 10.0;
+                let i = t.floor() as usize;
+                weights[i] += (1.0 - t.fract()) * w;
+                weights[i + 1] += t.fract() * w;
+            }
+            if outside > weights.iter().sum::<f64>() / 19.0 {
+                weights.fill(0.0);
+            }
+            weights
+        }))
+    }
+
+    pub(crate) fn spectrum(
+        &self,
+        xp: &GaiaDr4Spectrum,
+    ) -> Option<(crate::spectral::SampledSpectrum, [f64; 2])> {
+        // Do not interpolate across a missing interior sample. Missing
+        // ends may lie outside every instrument channel.
+        let start = xp.flux.iter().position(Option::is_some)?;
+        let end = xp.flux.iter().rposition(Option::is_some)?;
+        let flux = xp.flux[start..=end]
+            .iter()
+            .copied()
+            .collect::<Option<Vec<_>>>()?;
+        let mut errors = [0.0; 3];
+        for (weights, error) in self.0.iter().zip(&mut errors) {
+            let mut light = 0.0;
+            let mut noise = 0.0;
+            for (i, &w) in weights.iter().enumerate().filter(|(_, w)| **w > 0.0) {
+                let f = f64::from(xp.flux[i]?);
+                let e = f64::from(xp.flux_error[i]?);
+                if !(e.is_finite() && e >= 0.0) {
+                    return None;
+                }
+                light += w * f;
+                // XP samples are correlated. Summing standard errors is a
+                // conservative bound when the covariance is unavailable.
+                noise += w * e;
+            }
+            if !light.is_finite() || light <= 0.0 || noise * 5.0 > light {
+                return None;
+            }
+            *error = MAG_FACTOR * noise / light;
+        }
+        let spectrum = crate::spectral::SampledSpectrum::new(
+            &GaiaDr4Spectrum::WAVELENGTHS_NM[start..=end],
+            &flux,
+        )
+        .ok()?;
+        Some((
+            spectrum,
+            [
+                (errors[0] + errors[1]).powi(2),
+                (errors[2] + errors[1]).powi(2),
+            ],
+        ))
+    }
+}
+
+fn dr4_color_input(
+    catalog: &GaiaDr4Catalog,
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    options: &ColorCalibrationOptions,
+) -> std::result::Result<
+    (Vec<GaiaColorSource>, ColorCalibrationOptions, CatalogErrors),
+    ColorCalibrationSkip,
+> {
+    let catalog_limit = catalog.coverage().max_mag;
+    let mut options = options.clone();
+    // The native blend test considers neighbours up to three magnitudes
+    // fainter. The catalog depth and fit depth are independent.
+    let fit_limit = options
+        .calibrator_max_g
+        .unwrap_or((catalog_limit - 3.0).min(20.0));
+    if options
+        .observation_epoch
+        .is_some_and(|epoch| !epoch.is_finite())
+    {
+        return Err(ColorCalibrationSkip::new(
+            ColorCalibrationSkipReason::InvalidOptions,
+            "invalid observation epoch",
+        ));
+    }
+    if !fit_limit.is_finite() || fit_limit > catalog_limit {
+        return Err(ColorCalibrationSkip::new(
+            ColorCalibrationSkipReason::InvalidOptions,
+            format!("Gaia DR4 catalog goes to G {catalog_limit}; the fit asks for G {fit_limit}"),
+        ));
+    }
+    options.calibrator_max_g = Some(fit_limit);
+    let rows = dr4_image_rows(
+        catalog,
+        wcs,
+        width,
+        height,
+        (fit_limit + 3.0).min(catalog_limit),
+        options.observation_epoch,
+    )
+    .map_err(|error| {
+        ColorCalibrationSkip::new(ColorCalibrationSkipReason::NoCatalog, error.to_string())
+    })?;
+    let bands = options.spectral.as_ref().map(XpBands::new);
+    let mut uncertainties = CatalogErrors::new();
+    let mut spectra = Vec::new();
+    let mut sources = Vec::with_capacity(rows.len());
+    for row in rows {
+        let source = dr4_source(&row, GaiaColorUse::Calibrate, options.observation_epoch);
+        sources.push(source);
+        if row.g > fit_limit {
+            continue;
+        }
+        let Some(id) = source.source_id else {
+            continue;
+        };
+        let variance = |snr: f32| {
+            (snr.is_finite() && snr > 0.0).then(|| (MAG_FACTOR / f64::from(snr)).powi(2))
+        };
+        let bp_rp = row
+            .bp_flux_over_error
+            .and_then(variance)
+            .zip(row.rp_flux_over_error.and_then(variance))
+            .map(|(b, r)| b + r);
+        let xp = bands
+            .as_ref()
+            .zip(row.xp.as_ref())
+            .and_then(|(b, x)| b.spectrum(x))
+            .map(|(spectrum, error)| {
+                spectra.push((id, None, spectrum));
+                error
+            });
+        if bp_rp.is_some() || xp.is_some() {
+            uncertainties.insert(id, ColorError { bp_rp, xp });
+        }
+    }
+    options.star_spectra = std::sync::Arc::new(spectra.into_iter().collect());
+    Ok((sources, options, uncertainties))
+}
+
 /// Colour calibrate a linear RGB image in place against Gaia: place the
 /// Gaia stars through `wcs`, the image's own solution, fit the gains with
 /// [`calibrate_color`], and apply them. When calibration cannot run (no
@@ -1347,6 +1709,9 @@ pub fn calibrate_color_image(
         );
     };
     let (width, height) = (image.width, image.height);
+    let dr4_options;
+    let mut errors = CatalogErrors::new();
+    let mut options = options;
     let (sources, epoch) = match gaia {
         GaiaColors::Catalog(catalog) => (
             catalog_sources(catalog, wcs, width, height, GaiaColorUse::Calibrate),
@@ -1365,19 +1730,37 @@ pub fn calibrate_color_image(
                     return skip(ColorCalibrationSkipReason::NoCatalog, error.to_string());
                 }
             };
-            let opened = match seiza::catalog::PhotometryCatalog::open(&path) {
-                Ok(catalog) => catalog,
+            match OpenGaiaCatalog::open(&path) {
+                Ok(OpenGaiaCatalog::Dr3(catalog)) => (
+                    catalog_sources(&catalog, wcs, width, height, GaiaColorUse::Calibrate),
+                    None,
+                ),
+                Ok(OpenGaiaCatalog::Dr4(catalog)) => {
+                    return calibrate_color_image(
+                        image,
+                        Some(wcs),
+                        GaiaColors::Dr4Catalog(&catalog),
+                        options,
+                    );
+                }
                 Err(error) => {
                     return skip(
                         ColorCalibrationSkipReason::NoCatalog,
                         format!("could not open {}: {error}", path.display()),
                     );
                 }
-            };
-            (
-                catalog_sources(&opened, wcs, width, height, GaiaColorUse::Calibrate),
-                None,
-            )
+            }
+        }
+        GaiaColors::Dr4Catalog(catalog) => {
+            let (sources, resolved_options, catalog_errors) =
+                match dr4_color_input(catalog, wcs, width, height, options) {
+                    Ok(input) => input,
+                    Err(skip) => return ColorCalibrationOutcome::Skipped(skip),
+                };
+            errors = catalog_errors;
+            dr4_options = resolved_options;
+            options = &dr4_options;
+            (sources, None)
         }
         GaiaColors::Sources { sources, epoch } => (sources.to_vec(), epoch),
     };
@@ -1390,7 +1773,7 @@ pub fn calibrate_color_image(
             "no Gaia star with a colour falls on the image".into(),
         );
     }
-    match fit_color(image, &stars, options) {
+    match fit_color(image, &stars, options, &errors) {
         Ok(calibration) => match calibration.apply(image) {
             Ok(()) => ColorCalibrationOutcome::Calibrated(calibration),
             Err(error) => skip(ColorCalibrationSkipReason::FitFailed, error.to_string()),
@@ -1506,8 +1889,8 @@ fn aperture_correction(
         .par_iter()
         .take(100)
         .filter_map(|measurement| {
-            let total = measure(image, measurement.x, measurement.y, &large, ceilings)?;
-            let small = measure(image, measurement.x, measurement.y, geometry, ceilings)?;
+            let (total, _) = measure(image, measurement.x, measurement.y, &large, ceilings)?;
+            let (small, _) = measure(image, measurement.x, measurement.y, geometry, ceilings)?;
             Some([
                 total[0] / small[0],
                 total[1] / small[1],
@@ -1683,7 +2066,7 @@ fn measure(
     y: f64,
     geometry: &ApertureGeometry,
     ceilings: &[f32; 3],
-) -> Option<[f64; 3]> {
+) -> Option<([f64; 3], [f64; 3])> {
     let (x0, y0, x1, y1) = window(image, x, y, geometry.outer)?;
     let mut aperture = [Vec::new(), Vec::new(), Vec::new()];
     let mut annulus = [Vec::new(), Vec::new(), Vec::new()];
@@ -1713,6 +2096,7 @@ fn measure(
     // 0.19 sigma² pixels. Three times that, and at least four, is a plateau.
     let plateau_limit = (0.57 * geometry.sigma * geometry.sigma).max(4.0);
     let mut flux = [0.0_f64; 3];
+    let mut relative_noise = [0.0; 3];
     for channel in 0..3 {
         let samples = &mut annulus[channel];
         if samples.len() < 20 {
@@ -1737,11 +2121,14 @@ fn measure(
         // alone, which keeps each colour's error near 0.05 magnitudes. NaN
         // noise fails this too.
         let noise = f64::from(sigma) * (values.len() as f64).sqrt();
+        relative_noise[channel] = noise / flux[channel]
+            * (1.0 + std::f64::consts::FRAC_PI_2 * values.len() as f64 / samples.len() as f64)
+                .sqrt();
         if flux[channel].partial_cmp(&(20.0 * noise)) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
     }
-    Some(flux)
+    Some((flux, relative_noise))
 }
 
 /// The median FWHM, from luminance second moments, of up to 200 of the
@@ -2011,6 +2398,34 @@ mod tests {
     }
 
     #[test]
+    fn uncertain_color_or_noisy_aperture_has_less_leverage() {
+        let fit = ColorFit {
+            intercept: 0.0,
+            slope: 1.0,
+            scatter: 0.005,
+            stars: 5,
+        };
+        let mut points = [
+            (0.0, 0.0, 0.0001, Some(0.0001)),
+            (0.5, 0.5, 0.0001, Some(0.0001)),
+            (1.0, 1.0, 0.0001, Some(0.0001)),
+            (1.5, 1.5, 0.0001, None),
+            (2.0, 2.5, 0.0001, Some(0.0001)),
+        ];
+        let mut uniform = fit;
+        refine_color_fit(&mut uniform, &points, true);
+        assert!(uniform.slope > 1.1);
+        points[4].3 = Some(0.25);
+        let mut weighted = fit;
+        refine_color_fit(&mut weighted, &points, true);
+        assert!((weighted.slope - 1.0).abs() < 0.002);
+        points[4].3 = None;
+        points[4].2 = 0.25;
+        refine_color_fit(&mut weighted, &points, true);
+        assert!((weighted.slope - 1.0).abs() < 0.002);
+    }
+
+    #[test]
     fn calibration_recovers_the_camera_response_and_neutralizes_the_sky() {
         let (mut image, stars) = field();
         let calibration =
@@ -2049,7 +2464,7 @@ mod tests {
         );
         // After calibration a solar-coloured star measures neutral.
         let geometry = ApertureGeometry::new(calibration.aperture_radius, 1.5);
-        let solar = stars
+        let (solar, _) = stars
             .iter()
             .filter(|star| (star.bp_rp.unwrap() - SOLAR_BP_RP).abs() < 0.05)
             .find_map(|star| measure(&image, star.x, star.y, &geometry, &[f32::MAX; 3]))
@@ -2259,7 +2674,7 @@ mod tests {
             spectral: Some(model),
             ..ColorCalibrationOptions::default()
         };
-        let skip = fit_color(&image, &stars, &options).unwrap_err();
+        let skip = fit_color(&image, &stars, &options, &Default::default()).unwrap_err();
         assert_eq!(skip.reason, ColorCalibrationSkipReason::InvalidOptions);
         assert!(skip.detail.contains("line wavelength"), "{}", skip.detail);
     }

@@ -242,9 +242,8 @@ pub(crate) struct ParallaxVideoArgs {
     /// directory)
     #[arg(long)]
     gaia_cache: Option<PathBuf>,
-    /// Star distance file (`seiza setup --star-distances`) giving the
-    /// field's Gaia and Hipparcos stars offline (default: the standard
-    /// catalog locations; without one they are fetched online)
+    /// Offline star distance file or a regional Gaia DR4 science catalog
+    /// (default: search the standard catalog locations)
     #[arg(long)]
     star_distances: Option<PathBuf>,
     /// Star tile file or catalog directory for plate solving (default:

@@ -134,6 +134,66 @@ impl StarTints {
         model: &SpectralModel,
         white_bp_rp: f64,
     ) -> Result<Self> {
+        Self::with_spectra(patches, stars, model, white_bp_rp, &Default::default())
+            .map(|(tints, _)| tints)
+    }
+
+    /// Place DR4 stars at the observation's Julian year and render their measured
+    /// XP through the chosen passbands. Returns the tints and the numbers of
+    /// matched catalog sources rendered with XP and with BP−RP, respectively.
+    pub fn from_dr4(
+        patches: &StarPatches,
+        catalog: &seiza::catalog::gaia_dr4::GaiaDr4Catalog,
+        wcs: &seiza::Wcs,
+        model: &SpectralModel,
+        white_bp_rp: f64,
+        epoch: Option<f64>,
+    ) -> Result<(Self, [usize; 2])> {
+        use crate::color_calibration::{XpBands, dr4_image_rows, dr4_source};
+        if epoch.is_some_and(|year| !year.is_finite()) {
+            return Err(Error::Color("invalid observation epoch".into()));
+        }
+        model.validate()?;
+        let (width, height) = patches.size();
+        let rows = dr4_image_rows(
+            catalog,
+            wcs,
+            width,
+            height,
+            catalog.coverage().max_mag,
+            epoch,
+        )
+        .map_err(|err| Error::Color(err.to_string()))?;
+        let bands = XpBands::new(model);
+        let mut spectra = Vec::new();
+        let mut sources = Vec::with_capacity(rows.len());
+        for row in rows {
+            let source = dr4_source(&row, crate::GaiaColorUse::Show, epoch);
+            if let Some((spectrum, _)) = row.xp.as_ref().and_then(|xp| bands.spectrum(xp))
+                && let Some(id) = source.source_id
+            {
+                spectra.push((id, None, spectrum));
+            }
+            sources.push(source);
+        }
+        let stars = crate::place_gaia_sources(wcs, width, height, None, &sources);
+        Self::with_spectra(
+            patches,
+            &stars,
+            model,
+            white_bp_rp,
+            &spectra.into_iter().collect(),
+        )
+    }
+
+    fn with_spectra(
+        patches: &StarPatches,
+        stars: &[ColorReferenceStar],
+        model: &SpectralModel,
+        white_bp_rp: f64,
+        spectra: &crate::GaiaSpectra,
+    ) -> Result<(Self, [usize; 2])> {
+        let mut counts = [0, 0];
         let (width, height) = patches.size();
         let rendering = model.star_rendering(white_bp_rp)?;
         // Catalogues repeat colours, and each one costs the passband
@@ -150,11 +210,18 @@ impl StarTints {
             let Some(patch) = nearest_patch(patches, width, height, star.x, star.y) else {
                 continue;
             };
-            let tint = match tints.entry(bp_rp.to_bits()) {
-                Entry::Occupied(known) => *known.get(),
-                Entry::Vacant(new) => {
-                    let bp_rp = f64::from(bp_rp);
-                    *new.insert(rendering.rgb(model.star_colors(bp_rp), bp_rp)?)
+            let tint = if let Some(spectrum) = star.source_id.and_then(|id| spectra.get(id)) {
+                counts[0] += 1;
+                let color = f64::from(bp_rp);
+                rendering.rgb(model.spectrum_colors(spectrum, color), color)?
+            } else {
+                counts[1] += 1;
+                match tints.entry(bp_rp.to_bits()) {
+                    Entry::Occupied(known) => *known.get(),
+                    Entry::Vacant(new) => {
+                        let bp_rp = f64::from(bp_rp);
+                        *new.insert(rendering.rgb(model.star_colors(bp_rp), bp_rp)?)
+                    }
                 }
             };
             let g = if star.g.is_finite() {
@@ -183,13 +250,16 @@ impl StarTints {
                 (patch, cells)
             })
             .collect();
-        Ok(Self {
-            width,
-            height,
-            listed,
-            crowds,
-            unlisted: None,
-        })
+        Ok((
+            Self {
+                width,
+                height,
+                listed,
+                crowds,
+                unlisted: None,
+            },
+            counts,
+        ))
     }
 
     /// These tints with every star no Gaia star was matched to given the
