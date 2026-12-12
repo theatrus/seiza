@@ -118,7 +118,9 @@ from .store import Store
 # and fades out in a circle, as a star does (`galaxy_reach`): 18's ended in
 # a square where their stamps did, a bright one's light dropping from 0.8
 # to 0.2 times the noise in one step 114 px out, and a field's blur ended
-# with the field's own stamp.
+# with the field's own stamp. A bank may also put a share of its windows
+# over the clean sky's own crowds of catalogued galaxies (`cut`'s
+# `crowded`, `window_corners`); a bank cut without is 19's all the same.
 BANK_VERSION = 19
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
@@ -354,6 +356,13 @@ LARGE_BULGE_PEAK = (1.0, 100.0)
 LARGE_CORE = (0.5, 1.5)
 LARGE_REACH = 5.0
 LARGE_STAMP = 2047
+# Real crowds of galaxies: a bank may put a share of its windows (`cut`'s
+# `crowded`) where the clean sky's own catalogue holds the middles of
+# `CROWD_LEAST` galaxies or more in one window, the more the likelier
+# (`window_corners`). Of 654 clean skies, 7 hold a 448 px window of 10 or
+# more: the Coma cluster's test stack and six of the Hercules cluster's,
+# over whose crowd version 15 drew 5 windows in 8008.
+CROWD_LEAST = 5
 # Clusters of galaxies, as Coma's core packs dozens of compact galaxies,
 # most of them catalogued and unmarked, into a window's width: in the share
 # of a bank's windows it asks for (`cluster_places`), one, centred within
@@ -1259,17 +1268,40 @@ def points_plane(placed: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return plane
 
 
-def window_corners(valid: np.ndarray, side: int, count: int, rng: np.random.Generator) -> list[tuple[int, int]]:
+def window_corners(valid: np.ndarray, side: int, count: int, rng: np.random.Generator,
+                   galaxies: np.ndarray | None = None, crowded: float = 0.0) -> list[tuple[int, int]]:
     """Up to `count` windows' top left corners, drawn from a grid half a
-    window apart, each `VALID_SHARE` valid at least."""
+    window apart, each `VALID_SHARE` valid at least. Given `crowded`, each
+    is one over a crowd of the catalogued `galaxies` (`CROWD_LEAST` of their
+    middles at least, drawn as often as it holds them) with that chance, as
+    far as there are such windows."""
     height, width = valid.shape
     corners = [(top, left) for top in range(0, height - side + 1, side // 2)
                for left in range(0, width - side + 1, side // 2)
                if valid[top:top + side, left:left + side].mean() >= VALID_SHARE]
     if not corners:
         return []
-    chosen = rng.choice(len(corners), size=min(count, len(corners)), replace=False)
-    return [corners[index] for index in sorted(chosen)]
+    wanted = min(count, len(corners))
+    held = catalogued_in(corners, side, galaxies) if crowded and galaxies is not None else None
+    dense = np.nonzero(held >= CROWD_LEAST)[0] if held is not None else np.zeros(0, dtype=int)
+    if not dense.size:
+        chosen = rng.choice(len(corners), size=wanted, replace=False)
+        return [corners[index] for index in sorted(chosen)]
+    crowds = min(int(rng.binomial(wanted, crowded)), dense.size)
+    first = rng.choice(dense, size=crowds, replace=False, p=held[dense] / held[dense].sum())
+    rest = np.setdiff1d(np.arange(len(corners)), first)
+    more = rng.choice(rest, size=min(wanted - crowds, rest.size), replace=False)
+    return [corners[int(index)] for index in sorted(np.concatenate([first, more]))]
+
+
+def catalogued_in(corners: list[tuple[int, int]], side: int, galaxies: np.ndarray | None) -> np.ndarray:
+    """How many of the catalogued `galaxies`' middles each window (top left
+    `corners`, `side` across) holds."""
+    if galaxies is None or not len(galaxies):
+        return np.zeros(len(corners), dtype=int)
+    x, y = galaxies[:, 0], galaxies[:, 1]
+    return np.array([int(((x >= left) & (x < left + side) & (y >= top) & (y < top + side)).sum())
+                     for top, left in corners], dtype=int)
 
 
 def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Generator, fwhm: float) -> Telescope:
@@ -1291,12 +1323,14 @@ def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Gener
 
 def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, draws: int, windows: int,
              side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",),
-             clusters: float = 0.0) -> dict[str, Any]:
+             clusters: float = 0.0, crowded: float = 0.0) -> dict[str, Any]:
     """`draws` composites of one cleaned product, `share` of them sharpened
     by one of `sharpeners` (`sharpened`), each fitted, and up to `windows`
     windows of each, `clusters` of them holding a cluster of galaxies
-    (`cluster_places`): their planes (`PLANES`) and records. In a process of
-    its own; an error comes back as the product's record."""
+    (`cluster_places`) and `crowded` of them over a crowd of the clean
+    sky's catalogued galaxies, where it has one (`window_corners`): their
+    planes (`PLANES`) and records. In a process of its own; an error comes
+    back as the product's record."""
     from . import psf_fields
     from .noise_model import image_sigma
 
@@ -1322,9 +1356,10 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
         for draw in range(draws):
             rng = np.random.default_rng([seed, int(hashlib.sha256(product["id"].encode()).hexdigest()[:8], 16), draw])
             # The windows first, so that large galaxies can be put in some.
-            corners = window_corners(valid, side, windows, rng)
+            corners = window_corners(valid, side, windows, rng, known, crowded)
+            held = dict(zip(corners, catalogued_in(corners, side, known).tolist()))
             telescope = source_telescope(store, product, rng, fwhm)
-            if not share and not clusters and rng.random() < TRAILED_SHARE:
+            if not share and not clusters and not crowded and rng.random() < TRAILED_SHARE:
                 # A comet stack's draw, a window at a time.
                 for top, left in corners:
                     window = trailed_window(sky, table, summary, telescope, rng, noise_sky, top, left, side,
@@ -1363,6 +1398,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                                          "stars": int(len(made["placed"])), "telescope_kind":
                                              "pupil" if telescope.field is None else "field",
                                          "sharpened": sharpening, "trailed": None,
+                                         "catalogued": held[(top, left)],
                                          "clusters": [cluster for cluster in made["clusters"]
                                                       if top <= cluster["y"] < top + side
                                                       and left <= cluster["x"] < left + side]}})
@@ -1374,7 +1410,8 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
 
 def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int = 2, windows: int = 8,
         side: int = 512, seed: int = 0, workers: int = 2, sharpened: float = 0.0,
-        sharpeners: tuple[str, ...] = ("deconvolve",), clusters: float = 0.0) -> dict[str, Any]:
+        sharpeners: tuple[str, ...] = ("deconvolve",), clusters: float = 0.0,
+        crowded: float = 0.0) -> dict[str, Any]:
     """Cut a bank of composites of `products` (cleaned by the clean-sky
     pass) under `work`, named by a hash of what went into it: `draws`
     composites a product, up to `windows` windows of `side` a composite.
@@ -1382,14 +1419,17 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
     window's product, draw, place, telescope and sharpening, and
     `done.json`, written last, the count. `sharpened` of the composites are
     sharpened, each by one of `sharpeners` drawn (`sharpener`), and
-    `clusters` of the windows hold a cluster of galaxies (`cluster_places`;
-    with clusters, no draw is a comet stack's). A finished bank is not cut
-    again."""
+    `clusters` of the windows hold a cluster of galaxies (`cluster_places`)
+    and `crowded` lie over a crowd of the clean sky's catalogued galaxies
+    where it has one (`window_corners`; with either, no draw is a comet
+    stack's). A finished bank is not cut again."""
     parts = [BANK_VERSION, seed, draws, windows, side, [product["id"] for product in products]]
     if sharpened:
         parts += [sharpened, list(sharpeners)]
     if clusters:
         parts += ["clusters", clusters]
+    if crowded:
+        parts += ["crowded", crowded]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = work / name
     if (directory / "done.json").exists():
@@ -1401,7 +1441,8 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                                                shape=(capacity, side, side)) for plane in PLANES}
     records, dropped, count = [], [], 0
     task = functools.partial(prepared, str(store.root), str(store.scratch), draws=draws, windows=windows, side=side,
-                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners), clusters=clusters)
+                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners), clusters=clusters,
+                             crowded=crowded)
     from .noise_model import in_order
 
     began = time.monotonic()
@@ -1426,6 +1467,8 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "trailed_windows": sum(1 for record in records if record.get("trailed")),
                "comet_windows": sum(1 for record in records if (record.get("trailed") or {}).get("comet")),
                "clusters": clusters, "cluster_windows": sum(1 for record in records if record.get("clusters")),
+               "crowded": crowded, "crowded_windows": sum(1 for record in records
+                                                          if (record.get("catalogued") or 0) >= CROWD_LEAST),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
