@@ -30,7 +30,7 @@ extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 seiza-analysis = { path = "../seiza-analysis" }
-seiza = { path = "../seiza", features = ["downloads"] }
+seiza = { path = "../seiza", features = ["downloads", "live-xp"] }
 seiza-background = { path = "../seiza-background" }
 seiza-calibration = { path = "../seiza-calibration" }
 seiza-deconvolution = { path = "../seiza-deconvolution" }

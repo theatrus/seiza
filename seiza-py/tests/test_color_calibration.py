@@ -136,6 +136,13 @@ def test_gaia_dr4_xp_color_returns_xyz_and_conservative_errors():
         seiza.gaia_dr4_xp_color(flux, flux_error)
 
 
+def test_gaia_dr4_xp_live_empty_and_invalid_ids():
+    result = seiza.gaia_dr4_xp_live([])
+    assert result == {"wavelengths_nm": list(range(330, 1051, 10)), "spectra": {}}
+    with pytest.raises(ValueError, match="invalid Gaia DR4 source ID 0"):
+        seiza.gaia_dr4_xp_live([0])
+
+
 def test_gaia_dr4_catalog_cone_reports_the_selected_cell(tmp_path):
     import math
     import struct

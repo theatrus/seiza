@@ -1310,6 +1310,19 @@ char *seiza_gaia_dr4_catalog_cone_with_xp_json(const char *catalog_path,
                                                char **error_out);
 
 /*
+ Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+ Pass a JSON array of integer source IDs. The owned result contains
+ `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
+ omitted. Free the result or error with [`seiza_string_free`]. Run this
+ synchronous call off the UI thread.
+
+ # Safety
+ `source_ids_json` must be a valid NUL-terminated string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_xp_live_json(const char *source_ids_json, char **error_out);
+
+/*
  Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
  down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
  installs (`stars-gaia-photometry.bin`), for

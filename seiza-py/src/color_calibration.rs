@@ -4,7 +4,9 @@ use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
+use seiza::catalog::gaia_dr4::{
+    GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star, GaiaDr4XpClient, GaiaDr4XpError,
+};
 use seiza_compose::{
     ColorCalibration, ColorCalibrationOptions, ColorCalibrationOutcome, ColorFit, GaiaColorSource,
     GaiaColors, SOLAR_BP_RP, calibrate_and_stretch as rust_calibrate_and_stretch,
@@ -79,15 +81,7 @@ fn gaia_dr4_catalog_cone(
                 })
                 .transpose()?;
             row.set_item("gsp_phot_distance", distance)?;
-            let xp = star
-                .xp
-                .map(|values| -> PyResult<_> {
-                    let xp = PyDict::new(py);
-                    xp.set_item("flux", values.flux)?;
-                    xp.set_item("flux_error", values.flux_error)?;
-                    Ok(xp.unbind())
-                })
-                .transpose()?;
+            let xp = star.xp.map(|values| xp_spectrum(py, values)).transpose()?;
             row.set_item("xp", xp)?;
             Ok(row.unbind())
         })
@@ -111,6 +105,40 @@ fn gaia_dr4_catalog_cone(
     result.set_item("epoch", GaiaDr4Star::EPOCH)?;
     result.set_item("wavelengths_nm", GaiaDr4Spectrum::WAVELENGTHS_NM.to_vec())?;
     result.set_item("stars", rows)?;
+    Ok(result.unbind())
+}
+
+fn xp_spectrum(py: Python<'_>, spectrum: GaiaDr4Spectrum) -> PyResult<Py<PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("flux", spectrum.flux)?;
+    result.set_item("flux_error", spectrum.flux_error)?;
+    Ok(result.unbind())
+}
+
+/// Read Gaia DR4 mean XP spectra by source ID from the local cache or ESA archive.
+/// The result contains the wavelength grid and spectra keyed by integer source ID.
+/// Sources without published XP are omitted.
+#[pyfunction]
+fn gaia_dr4_xp_live(py: Python<'_>, source_ids: Vec<u64>) -> PyResult<Py<PyDict>> {
+    let spectra = py
+        .detach(|| {
+            let client = GaiaDr4XpClient::new()?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(client.spectra(&source_ids))
+        })
+        .map_err(|error| match error {
+            GaiaDr4XpError::InvalidSource(_) => PyValueError::new_err(error.to_string()),
+            _ => PyRuntimeError::new_err(error.to_string()),
+        })?;
+    let rows = PyDict::new(py);
+    for (source_id, spectrum) in spectra {
+        rows.set_item(source_id, xp_spectrum(py, spectrum)?)?;
+    }
+    let result = PyDict::new(py);
+    result.set_item("wavelengths_nm", GaiaDr4Spectrum::WAVELENGTHS_NM.to_vec())?;
+    result.set_item("spectra", rows)?;
     Ok(result.unbind())
 }
 
@@ -1054,6 +1082,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyColorCalibration>()?;
     module.add_function(wrap_pyfunction!(gaia_photometry_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_dr4_catalog_cone, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_dr4_xp_live, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_photometry_catalog_cone, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_spectra_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(gaia_black_body_temperature, module)?)?;

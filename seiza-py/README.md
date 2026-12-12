@@ -1037,6 +1037,12 @@ a pack contains that source. The default release remains the G13 bundle.
 `fetch_xp=True` to fill missing spectra from the published XP packs for the
 returned stars. The verified packs are cached for reuse. Sources outside XP
 coverage retain their astrometry and photometry.
+
+For direct access before a regional pack is published, use
+`seiza.gaia_dr4_xp_live([source_id])`. It reads Gaia DR4 mean XP from the local
+cache or ESA archive and returns `wavelengths_nm` and `spectra`, keyed by
+integer source ID. Missing spectra have no entry. Use
+`gaia_dr4_xp_color(**result["spectra"][source_id])` to calculate XYZ.
 For a star with XP, `gaia_dr4_xp_color(**star["xp"])` returns its CIE XYZ
 flux and an upper bound on each axis's standard error. A missing visible flux
 sample raises `ValueError`. A missing uncertainty leaves the XYZ result

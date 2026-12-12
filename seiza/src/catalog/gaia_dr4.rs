@@ -1,6 +1,10 @@
 //! Regional Gaia DR4 science catalogs with a memory-mapped sky index.
 
 mod compact;
+#[cfg(feature = "live-xp")]
+mod live;
+#[cfg(feature = "live-xp")]
+pub use live::{GaiaDr4XpClient, GaiaDr4XpError};
 mod xp;
 pub use compact::GaiaDr4CompactBuilder;
 pub use xp::write_xp_pack;

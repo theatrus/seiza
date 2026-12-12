@@ -770,6 +770,12 @@ enum CatalogCommand {
         #[arg(long)]
         fetch_xp: bool,
     },
+    /// Read Gaia DR4 mean XP spectra by source ID from the ESA archive or local cache
+    GaiaDr4Xp {
+        /// Gaia DR4 source IDs.
+        #[arg(required = true)]
+        source_ids: Vec<u64>,
+    },
     /// Resolve an object name, alias, or stable ID from objects.bin
     Object {
         #[command(flatten)]
@@ -1748,6 +1754,7 @@ fn main() -> Result<()> {
                 cone,
                 fetch_xp,
             } => gaia_dr4::query(&data, cone.into(), fetch_xp),
+            CatalogCommand::GaiaDr4Xp { source_ids } => gaia_dr4::live_xp(&source_ids),
             CatalogCommand::Object { args } => catalog_object(args),
             CatalogCommand::Objects { args } => catalog_objects(args),
             CatalogCommand::Distance { args } => catalog_distance(args),
