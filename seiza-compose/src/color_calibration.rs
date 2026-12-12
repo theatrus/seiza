@@ -36,6 +36,8 @@ use std::path::Path;
 /// VandenBerg 2018): the default white reference.
 pub const SOLAR_BP_RP: f32 = 0.82;
 
+const GAIA_DR3_EPOCH: f64 = 2016.0;
+
 /// A catalogue star placed on the image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorReferenceStar {
@@ -68,7 +70,7 @@ impl ColorReferenceStar {
         g: f32,
         bp_rp: Option<f32>,
     ) -> Option<Self> {
-        let years = epoch.map_or(0.0, |epoch| epoch - 2016.0);
+        let years = epoch.map_or(0.0, |epoch| epoch - GAIA_DR3_EPOCH);
         let (ra, dec) = seiza::catalog::propagate_proper_motion(
             ra,
             dec,
@@ -1330,23 +1332,44 @@ fn image_field(wcs: &seiza::Wcs, width: usize, height: usize) -> ((f64, f64), f6
     (center, radius * 1.02)
 }
 
-/// The published Gaia DR4 sky cells that a `width` × `height` image solved
-/// by `wcs` touches: the cells a calibration against
-/// [`GaiaColors::Dr4Catalog`] queries. One cell means that cell's catalog
-/// serves the image. More than one means the image crosses a cell edge, and
-/// only a catalog that covers all of them serves it. A calibration given an
-/// observation epoch widens its query for proper motion, so an image at a
-/// cell edge can then touch one more cell than this gives.
-pub fn gaia_dr4_cells(wcs: &seiza::Wcs, width: usize, height: usize) -> Vec<GaiaDr4Cell> {
-    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
+fn dr4_image_cone(
+    (ra, dec): (f64, f64),
+    radius_deg: f64,
+    max_mag: f32,
+    epoch: Option<f64>,
+) -> GaiaDr4Cone {
+    // Include stars that moved into the image. Twelve arcseconds per Julian
+    // year covers the fastest known stellar proper motions.
+    let margin = epoch.map_or(0.0, |year| {
+        (year - GaiaDr4Star::EPOCH).abs() * (12.0 / 3600.0)
+    });
+    GaiaDr4Cone {
+        ra,
+        dec,
+        radius_deg: (radius_deg + margin).min(180.0).max(radius_deg),
+        max_mag,
+    }
+}
+
+/// The published Gaia DR4 sky cells needed to calibrate an image solved by
+/// `wcs`. Pass the same Julian year as
+/// [`ColorCalibrationOptions::observation_epoch`] to include the proper-motion
+/// margin. One cell means that cell's catalog serves the query. Several
+/// cells require a catalog covering the entire query. An invalid field or
+/// observation epoch returns no cells.
+pub fn gaia_dr4_cells(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    observation_epoch: Option<f64>,
+) -> Vec<GaiaDr4Cell> {
+    if observation_epoch.is_some_and(|epoch| !epoch.is_finite()) {
+        return Vec::new();
+    }
+    let (center, radius_deg) = image_field(wcs, width, height);
     GaiaDr4Cell::touching(
         GaiaDr4Cell::PUBLISHED_ORDER,
-        GaiaDr4Cone {
-            ra,
-            dec,
-            radius_deg,
-            max_mag: 0.0,
-        },
+        dr4_image_cone(center, radius_deg, 0.0, observation_epoch),
     )
 }
 
@@ -1427,34 +1450,21 @@ pub(crate) fn dr4_image_rows(
     max_mag: f32,
     epoch: Option<f64>,
 ) -> std::result::Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
-    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
-    // Include stars that moved into the footprint. Twelve arcseconds/year
-    // covers the fastest known stellar proper motions. Limit the margin to
-    // the available tile; a footprint outside the catalog still fails.
+    let (center, radius_deg) = image_field(wcs, width, height);
+    let mut cone = dr4_image_cone(center, radius_deg, max_mag, epoch);
     let scope = catalog.coverage();
-    let available = if scope.radius_deg == 180.0 {
-        180.0
-    } else {
-        scope.radius_deg - seiza::catalog::angular_separation_deg(ra, dec, scope.ra, scope.dec)
-    };
-    let margin = epoch.map_or(0.0, |year| {
-        (year - GaiaDr4Star::EPOCH).abs() * 12.0 / 3600.0
-    });
-    let radius_deg = (radius_deg + margin).min(available).max(radius_deg);
-    catalog.cone_search(GaiaDr4Cone {
-        ra,
-        dec,
-        radius_deg,
-        max_mag,
-    })
+    // A custom cone catalog can only offer the proper-motion margin its
+    // coverage contains. The image itself must still fit.
+    if catalog.cell().is_none() && scope.radius_deg < 180.0 {
+        let available = scope.radius_deg
+            - seiza::catalog::angular_separation_deg(cone.ra, cone.dec, scope.ra, scope.dec);
+        cone.radius_deg = cone.radius_deg.min(available).max(radius_deg);
+    }
+    catalog.cone_search(cone)
 }
 
-pub(crate) fn dr4_source(
-    row: &GaiaDr4Star,
-    colors: GaiaColorUse,
-    epoch: Option<f64>,
-) -> GaiaColorSource {
-    let (ra, dec) = match epoch {
+fn dr4_position(row: &GaiaDr4Star, epoch: Option<f64>) -> (f64, f64) {
+    match epoch {
         Some(epoch) if row.pmra.is_some() || row.pmdec.is_some() => {
             seiza::catalog::propagate_proper_motion(
                 row.ra,
@@ -1465,7 +1475,15 @@ pub(crate) fn dr4_source(
             )
         }
         _ => (row.ra, row.dec),
-    };
+    }
+}
+
+pub(crate) fn dr4_source(
+    row: &GaiaDr4Star,
+    colors: GaiaColorUse,
+    epoch: Option<f64>,
+) -> GaiaColorSource {
+    let (ra, dec) = dr4_position(row, epoch);
     GaiaColorSource {
         ra,
         dec,
@@ -1720,7 +1738,12 @@ fn given_spectrum<'a>(
     row: &GaiaDr4Star,
     id: i64,
 ) -> Option<&'a crate::spectral::SampledSpectrum> {
-    given.get(given.identify(row.ra, row.dec).unwrap_or(id))
+    if given.positions.is_empty() {
+        return given.get(id);
+    }
+    // GaiaSpectra indexes the supplied positions at the DR3 reference epoch.
+    let (ra, dec) = dr4_position(row, Some(GAIA_DR3_EPOCH));
+    given.get(given.identify(ra, dec).unwrap_or(id))
 }
 
 /// Colour calibrate a linear RGB image in place against Gaia: place the
