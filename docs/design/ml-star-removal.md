@@ -3104,6 +3104,18 @@ field's own stamp, a second square. Stretched so that a fiftieth of the
 noise shows, version 18's bright galaxies are squares and version 19's are
 round. The windows, draws and galaxies are 18's, only drawn further out.
 
+Real crowds are rare in the corpus. Of 654 clean skies, only seven hold a
+448 px window with ten or more catalogued galaxies in it: the Coma
+cluster's test stack and six stacks of the Hercules cluster (Abell 2151),
+a different field, all six train stacks. Bank 15 drew a window over their
+crowd 5 times in 8008, because windows are drawn evenly over a stack. A
+bank can now put a share of its windows over a stack's own crowd
+(`cut-starless --crowded`): a window holding five catalogued galaxies or
+more, the more the likelier, as far as there are such windows. Without
+the option the windows are drawn as before. A bank of the six Hercules
+stacks, every window over the crowd, is cut beside version 19's cluster
+banks, ready for the run after X66.
+
 X66 is that run: X65's run, on from X63's weights with the same seed and
 draws, with a bank of clusters drawn beside 15r and 13sr. The cluster bank
 has one composite of eight windows from each stack, every window holding a
