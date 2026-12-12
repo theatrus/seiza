@@ -486,6 +486,8 @@ objects = [
     "seiza-model::Denoised",
     "seiza-model::SharpenModel",
     "seiza-model::Sharpened",
+    "seiza-model::StarlessModel",
+    "seiza-model::Starless",
     "seiza-model::ModelBundle",
     "seiza-model::ModelStore",
 ]
@@ -982,6 +984,14 @@ seiza_sharpen_model_tile = "SharpenModel.tile"
 seiza_sharpen_model_sharpen = "SharpenModel.sharpen"
 seiza_sharpen_model_sharpen_file = "SharpenModel.sharpen_file"
 seiza_sharpen_model_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
+seiza_starless_model_open = "StarlessModel"
+seiza_starless_model_backend = "StarlessModel.backend"
+seiza_starless_model_tile = "StarlessModel.tile"
+seiza_starless_model_remove_stars = "StarlessModel.remove_stars"
+seiza_starless_model_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
+seiza_starless_kept = "Starless.kept"
+seiza_starless_report_json = "Starless.report"
+seiza_starless_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
 seiza_model_backends_json = "model_backends"
 seiza_model_catalog_json = "model_catalog"
 seiza_onnxruntime_installed_json = "installed_onnxruntime"

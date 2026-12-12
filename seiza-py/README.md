@@ -875,6 +875,55 @@ cache of results keys on `report.card_sha256`, the backend, the precision,
 `stars`, `rest`, `rolloff`, `hold_noise`, `binned_rest`, `full_size_only`
 and `MODEL_OUTPUT_VERSION`.
 
+A `StarlessModel` takes an image's stars out, and gives them back as layers that
+add up to the image. It reads the image, the noise map made from it, and the
+stars the run lists and fits itself: the caller lists the star catalogue's stars
+over the image's astrometric solution as (x, y, magnitude) in its pixels, or
+none, and `galaxies`, the object catalogue's galaxies over it as (x, y,
+semi_major, semi_minor, angle_deg). Each channel's PSF field is measured; the
+catalogue stars a first fit shows are taken out, with the stars its detector
+finds that the catalogue lacks (the detector's alone with no catalogue), less
+the galaxies' own sources; and a model that heals a fit of them reads one the
+run makes, which takes no halo about a star within a galaxy.
+`report.channels[i].fit` says how (`StarlessFitReport`). An image
+with too few stars for a PSF raises `TooFewStarsError`. The whole image is read
+about one level and scale, so tiles do not show where they meet:
+
+```python
+model = seiza.StarlessModel("starless-v1")
+result = model.remove_stars(stack, stars, galaxies=galaxies)
+layers = result.kept(halos=0.25)
+starless, stars_layer = layers.starless, layers.stars
+assert np.allclose(layers.starless + layers.stars + layers.spikes + layers.galaxies,
+                   stack, equal_nan=True)
+```
+
+`kept` makes the outputs at any shares without running the model again:
+`halos` is the share of the stars' halos kept in the starless image (the rest
+goes with the stars), and `galaxies` the share of the galaxies kept (the rest
+goes to `layers.galaxies`), each 0 to 1 and the model's own, which
+`installed_models()` lists under `starless`, when left out. The model sees about
+100 pixels about each one, so of the `galaxies` given, one larger than that is
+moved as one piece, all that stands over the sky about it; it stays in the
+starless image whole when no sky shows about it or it was not given. A caller
+that made the fit itself passes it as `fit_starless` and `fit_model`, each
+shaped as the image, with `stars` the stars it took out, which are then marked
+as given. No star-removal model is published yet.
+
+A comet stack, whose frames were moved to hold the comet still, trails its
+stars: no PSF can be measured on it, and none is. Pass its `track`,
+((x1, y1), (x2, y2)), the comet's moves from its place in the reference frame
+at the stack's first and last moments (`seiza stack --comet` writes the
+nucleus as `CMTNUCX`, `CMTNUCY` and the path's ends as `CMTPTHX1` to
+`CMTPTHY2`: the track is each end less the nucleus). Each of `stars` is then
+marked from s − (x1, y1) to s − (x2, y2) and nothing is fitted, so list the
+catalogue's every star whose track crosses the image, off it as well as on
+it:
+
+```python
+result = model.remove_stars(comet_stack, stars, track=((-40.0, 12.5), (35.0, -11.0)))
+```
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and

@@ -25,6 +25,8 @@ pub enum Task {
     Denoise,
     /// Brings an image's PSF to a narrower one.
     Sharpen,
+    /// Takes an image's stars out, and gives them as layers of their own.
+    Starless,
 }
 
 impl fmt::Display for Task {
@@ -32,6 +34,7 @@ impl fmt::Display for Task {
         f.write_str(match self {
             Self::Denoise => "denoise",
             Self::Sharpen => "sharpen",
+            Self::Starless => "starless",
         })
     }
 }
@@ -43,8 +46,9 @@ impl std::str::FromStr for Task {
         match text {
             "denoise" => Ok(Self::Denoise),
             "sharpen" => Ok(Self::Sharpen),
+            "starless" => Ok(Self::Starless),
             other => Err(ModelError::InvalidOption(format!(
-                "a model's task is denoise or sharpen, not {other:?}"
+                "a model's task is denoise, sharpen or starless, not {other:?}"
             ))),
         }
     }
@@ -86,6 +90,36 @@ pub enum InputPlane {
     /// The image's point sources, rendered with the local PSF, as
     /// `asinh(p / σ̄)`.
     Points,
+    /// A star-removal model's: the catalogue fit's starless estimate, read
+    /// as the image is ([`StarlessCard`]).
+    FitStarless,
+    /// A star-removal model's: the catalogue fit's model of the stars, read
+    /// about zero.
+    FitModel,
+    /// A star-removal model's: each listed star's place marked with its
+    /// light's share of the brightest's, `10^(−0.4 (m − m_brightest))`.
+    StarPlaces,
+    /// A star-removal model's: 1 wherever [`InputPlane::StarPlaces`] marks a
+    /// star, 0 elsewhere.
+    StarMarks,
+    /// A star-removal model's: how far bright stars' light reaches each
+    /// pixel from beyond the network's reach, made over the whole image
+    /// before it is tiled. No build makes it yet, so a card that reads it is
+    /// refused.
+    Reach,
+}
+
+impl InputPlane {
+    /// The planes only a star-removal model reads.
+    const STARLESS: [InputPlane; 5] = [
+        Self::FitStarless,
+        Self::FitModel,
+        Self::StarPlaces,
+        Self::StarMarks,
+        Self::Reach,
+    ];
+    /// The planes only a sharpening model reads.
+    const SHARPEN: [InputPlane; 3] = [Self::Ratio, Self::NonstellarRatio, Self::Points];
 }
 
 impl fmt::Display for InputPlane {
@@ -96,6 +130,11 @@ impl fmt::Display for InputPlane {
             Self::Ratio => "ratio",
             Self::NonstellarRatio => "nonstellar-ratio",
             Self::Points => "points",
+            Self::FitStarless => "fit-starless",
+            Self::FitModel => "fit-model",
+            Self::StarPlaces => "star-places",
+            Self::StarMarks => "star-marks",
+            Self::Reach => "reach",
         })
     }
 }
@@ -447,6 +486,592 @@ fn scaled_stars() -> f64 {
     2.0
 }
 
+/// A layer of a star's light a star-removal model gives beside the starless
+/// image, each one more plane of its output, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StarlessLayer {
+    /// The stars' halos and the rings their optics' reflections throw.
+    Halos,
+    /// The stars' diffraction spikes. Their light is signed: the vanes take
+    /// from a core the light they throw out along its spikes.
+    Spikes,
+    /// The galaxies' light, which the starless image holds.
+    Galaxies,
+}
+
+impl StarlessLayer {
+    /// The layers a model may give, in the order its output holds them:
+    /// none, the halos and spikes, or those and the galaxies.
+    const ORDERS: [&'static [StarlessLayer]; 3] = [
+        &[],
+        &[Self::Halos, Self::Spikes],
+        &[Self::Halos, Self::Spikes, Self::Galaxies],
+    ];
+}
+
+impl fmt::Display for StarlessLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Halos => "halos",
+            Self::Spikes => "spikes",
+            Self::Galaxies => "galaxies",
+        })
+    }
+}
+
+impl std::str::FromStr for StarlessLayer {
+    type Err = ModelError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "halos" => Ok(Self::Halos),
+            "spikes" => Ok(Self::Spikes),
+            "galaxies" => Ok(Self::Galaxies),
+            other => Err(ModelError::InvalidOption(format!(
+                "a starless layer is halos, spikes or galaxies, not {other:?}"
+            ))),
+        }
+    }
+}
+
+/// How much of the halos and the galaxies stays in the starless image. The
+/// rest of the halos goes with the stars, and the rest of the galaxies to an
+/// output of their own, so the outputs still add back to the image.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptShares {
+    /// The share of the halos kept in the starless image, from 0 (every
+    /// halo leaves with its star) to 1 (none does).
+    pub halos: f32,
+    /// The share of the galaxies kept in the starless image, from 0 (all are
+    /// moved to the galaxies output) to 1 (none is). A galaxy larger than
+    /// the model sees is moved as one piece, or stays whole.
+    pub galaxies: f32,
+}
+
+impl KeptShares {
+    /// Refuse a share outside 0 to 1.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        for (share, what) in [(self.halos, "halos"), (self.galaxies, "galaxies")] {
+            if !(0.0..=1.0).contains(&share) {
+                return Err(ModelError::InvalidOption(format!(
+                    "the share of the {what} kept in the starless image is between 0 and 1, not \
+                     {share}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a star-removal model reads beyond a noise model's card, and what it
+/// gives. Everything it reads is made from the image and a list of its stars
+/// at their places.
+///
+/// The image and the fit's starless estimate are read about one level for
+/// the whole image, its median, as `asinh((x − level) / (scale · asinh))`,
+/// where `scale` is the noise map's median; the fit's stars' model the same
+/// about zero; the noise map as `σ / scale`, or its asinh, as `reading`'s
+/// noise plane says. The network's first output is a residual on its
+/// baseline so compressed, and each of its `layers` is read about zero, and
+/// both are taken back through `sinh`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarlessCard {
+    /// The plane the starless image is a residual on: the image itself, or
+    /// the catalogue fit's starless estimate.
+    pub baseline: InputPlane,
+    /// The layers the network gives after the starless image's residual.
+    pub layers: Vec<StarlessLayer>,
+    /// The planes are read in units of this many times the noise.
+    pub asinh: f64,
+    /// How far, in pixels, an output pixel sees: past it, a change to the
+    /// input changes nothing. The tiling's margin is at least this.
+    pub reach_px: usize,
+    /// The shares a run keeps when its caller names none.
+    pub kept: KeptShares,
+    /// How the image's stars are listed and fitted, for the stars' places
+    /// and the catalogue fit.
+    pub fit: StarlessFitCard,
+    /// How the reach plane is made: present exactly when the model reads
+    /// [`InputPlane::Reach`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<ReachReading>,
+}
+
+/// How a star-removal run lists an image's stars and fits them, as the
+/// model's training did. The stars taken out are the catalogue's that a
+/// first fit at their places measures at `shown_snr` or more, less the
+/// galaxies' own sources, and the detector's stars the catalogue lacks; they
+/// are fitted with the PSF field measured on the image, the brighter ones'
+/// places refined, the field's systematic miss is taken out of every star,
+/// and bright stars are carried past their stamps by a smooth wing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarlessFitCard {
+    /// How the PSF field is measured.
+    pub field: FieldReading,
+    /// How the detector finds the stars the catalogue lacks, and the level
+    /// the image's stars clip at.
+    pub points: PointsReading,
+    /// A catalogue star is taken out when a first fit at its place measures
+    /// it at this signal-to-noise ratio or more, or finds it saturated.
+    pub shown_snr: f64,
+    /// A star's place is refined when its flux reaches this many times the
+    /// noise over a Gaussian's effective area, 4π σ², for the field's FWHM
+    /// at the image's middle; the others are fitted where they are listed.
+    pub refine_snr: f64,
+    /// The farthest a refined star moves, in pixels.
+    pub max_shift_px: f64,
+    /// A detected star within this many pixels of a catalogue star is that
+    /// star.
+    pub same_star_px: f64,
+    /// The detector's stars are given magnitudes on the catalogue's scale,
+    /// fitted to the catalogue stars measured over this signal-to-noise
+    /// ratio, unsaturated...
+    pub scale_snr: f64,
+    /// ...of which there must be this many at least.
+    pub scale_stars: usize,
+    /// Which catalogue sources are a galaxy's rather than stars.
+    pub galaxies: GalaxySources,
+    /// How the field's systematic miss is measured.
+    pub psf_miss: PsfMissReading,
+    /// How bright stars are carried past their stamps.
+    pub wings: WingReading,
+    /// How the brightest stars' halos are measured past their wings and
+    /// taken out.
+    pub halos: HaloReading,
+}
+
+/// How each bright star's halo, as far as its wing leaves it, is measured on
+/// the image and taken out. About each star over `flux` times its noise in
+/// flux, what is left is read in `bins` rings from where its wing is blended
+/// in out to `reach_px`, evenly spread in the logarithm of the radius, and
+/// on the sky rings between the `sky_px` radii, each cut into `sectors`.
+/// The sectors' medians are fitted, weighed by the square root of their
+/// pixels, as a light for each halo ring over a sky that slopes across the
+/// star; a sector more than `clip` times the median miss off the fit is
+/// dropped and the fit made again, `rounds` times at most. The sky the halo
+/// meets is the median of the rings just past where it ends (to `around`
+/// times as far), that and where it ends found in turn `rounds` times. Only
+/// a star whose halo stands over `strong` times its noise on the ring
+/// `strong_at_px` out has it taken, and only as far as it stays over `fade`
+/// of the noise and falls, at least as `r^−fall` to `fall_ratio` times as
+/// far. Past `fine_px` the rings are read from the means of blocks
+/// `block_px` across.
+///
+/// A halo is round. A ring whose light stands over `round_strong` times the
+/// noise is round only while its faintest sector but `round_miss`, over the
+/// plane, holds `round` of its brightest but as many; a star with a strong
+/// ring that is not round (most often a galaxy about a source on its
+/// nucleus) has no halo taken at all. Nor has a star within one of the
+/// object catalogue's galaxies. The halo must also stand over `strong`
+/// times the noise over the sky past it, not only over the plane, and holds
+/// no more in a ring than its faintest sector but `round_miss`, each sector
+/// read over its own sky past the halo, with `low_slack` of the noise and
+/// `low_share` of its light to spare, wherever `low_sectors` sectors are
+/// read: a nebula on some sides of the star is the sky's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HaloReading {
+    /// A star's halo is read when its flux is this many times its noise.
+    pub flux: f64,
+    /// The halo's rings.
+    pub bins: usize,
+    /// How far the halo is read, in pixels.
+    pub reach_px: f64,
+    /// The sky rings' edges, in pixels, the first at `reach_px`.
+    pub sky_px: [f64; 3],
+    /// The sectors each ring is cut into.
+    pub sectors: usize,
+    /// A sector this many times the median miss off the fit is dropped.
+    pub clip: f64,
+    /// The halo ends where its light falls under this share of the noise.
+    pub fade: f64,
+    /// A halo is taken only where it stands this many times the noise...
+    pub strong: f64,
+    /// ...this many pixels out; the noise is the median within as many.
+    pub strong_at_px: f64,
+    /// A halo falls at least as r to the minus this...
+    pub fall: f64,
+    /// ...from each ring to this many times as far.
+    pub fall_ratio: f64,
+    /// The sky past a halo is read to this many times its reach.
+    pub around: f64,
+    /// How many times the fit is made, and the sky and the reach found.
+    pub rounds: usize,
+    /// The side of the blocks the outer rings are read from, in pixels.
+    pub block_px: usize,
+    /// Rings starting within this many pixels are read pixel by pixel.
+    pub fine_px: f64,
+    /// A strong ring is round while its faintest sector but `round_miss`
+    /// holds this share of its brightest but as many...
+    pub round: f64,
+    /// ...the sectors left out at each end...
+    pub round_miss: usize,
+    /// ...where its light stands over this many times the noise.
+    pub round_strong: f64,
+    /// A ring's light is bounded by its faint sectors where this many of
+    /// its sectors are read...
+    pub low_sectors: usize,
+    /// ...with this share of the noise to spare...
+    pub low_slack: f64,
+    /// ...and this share of the faint sector's own light.
+    pub low_share: f64,
+}
+
+/// How a star-removal run's PSF field is measured:
+/// [`seiza_stars::PsfFieldOptions`]' settings of the same names. The stamp's
+/// side, the clip level and the degree are found from the image.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldReading {
+    /// Principal components beyond the mean PSF.
+    pub components: usize,
+    /// The fewest stars a varying field is fitted from. With fewer, one PSF
+    /// is fitted for the whole image.
+    pub minimum_stars: usize,
+    /// The most stars the core is fitted from.
+    pub maximum_stars: usize,
+    /// The lowest signal-to-noise ratio of a star that gives the core.
+    pub minimum_snr: f64,
+    /// The detection threshold, in noise σ.
+    pub detection_sigma: f64,
+    /// How much fainter than a star a near neighbour may be.
+    pub isolation_magnitudes: f64,
+}
+
+impl FieldReading {
+    /// The settings [`seiza_stars::PsfField::measure`] takes, with stars
+    /// saturating at `saturation` (found from the image where None), and
+    /// `sparse` saying what too few stars lead to.
+    pub fn options(
+        &self,
+        saturation: Option<f32>,
+        sparse: seiza_stars::SparseFieldPolicy,
+    ) -> seiza_stars::PsfFieldOptions {
+        seiza_stars::PsfFieldOptions {
+            components: self.components,
+            minimum_stars: self.minimum_stars,
+            maximum_stars: self.maximum_stars,
+            minimum_snr: self.minimum_snr,
+            detection_sigma: self.detection_sigma,
+            isolation_magnitudes: self.isolation_magnitudes,
+            sparse,
+            saturation,
+            stamp_size: None,
+            degree: None,
+        }
+    }
+}
+
+/// Which catalogue sources lie within a galaxy and are its own, so are left
+/// in the starless image with it: a source within a galaxy's ellipse that a
+/// first fit finds poorly fitted as a star, or that lies near its middle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GalaxySources {
+    /// A source fitted with a reduced χ² over this is not point-like.
+    pub point_chi2: f64,
+    /// A source within this share of the way out from a galaxy's middle is
+    /// its nucleus.
+    pub middle: f64,
+    /// A galaxy's semi-axes are taken as this many pixels at least.
+    pub least_px: f64,
+}
+
+/// How the share of a star's light the PSF field misses is measured: from
+/// what bright, unclipped, isolated stars leave about them, each moved to
+/// its own centre and over its flux, at least `stars` of them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PsfMissReading {
+    /// A star gives it when its flux is this many times the local noise.
+    pub flux: f64,
+    /// ...and no other star lies within this many FWHM of it.
+    pub isolation_fwhm: f64,
+    /// The miss is read on a cut this many FWHM across.
+    pub cut_fwhm: f64,
+    /// The fewest stars it is read from; with fewer, none is taken out.
+    pub stars: usize,
+}
+
+/// How each bright star is carried past its stamp: the stamp is kept to
+/// `trusted` of its half side and blended, by a raised cosine to `blended`
+/// of it, into a Moffat wing of the field's FWHM and β there, matched to the
+/// stamp's mean light on the ring where the blend starts, which carries on
+/// as far as its light stays over `fade` of the local noise, faded over the
+/// last quarter of that.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WingReading {
+    /// The share of the stamp's half side kept as it is.
+    pub trusted: f64,
+    /// The share at which the stamp has given way to the wing.
+    pub blended: f64,
+    /// The wing ends where its light falls under this share of the noise.
+    pub fade: f64,
+    /// The wing's β is held within these.
+    pub beta: [f64; 2],
+    /// The farthest a wing reaches, in pixels.
+    pub reach_px: f64,
+}
+
+/// How the reach plane is made from the fit's stars' model, over the whole
+/// image before it is tiled: its positive light summed in cells of
+/// `cell_px`, spread by `(1 + (r / core_px)²)⁻¹` out to `radius_px`,
+/// brought back to the pixels bilinearly, and read as `asinh(spread /
+/// (scale · soft))`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReachReading {
+    /// A cell's side, in pixels.
+    pub cell_px: usize,
+    /// The spread's core, in pixels.
+    pub core_px: f64,
+    /// How far the spread reaches, in pixels: a whole number of cells.
+    pub radius_px: usize,
+    /// The plane is read in units of this many times the noise.
+    pub soft: f64,
+}
+
+impl PointsReading {
+    /// Refuse settings a detector run could not follow, for the model named
+    /// `name`.
+    fn check(&self, name: &str) -> Result<(), ModelError> {
+        let refuse = |reason: String| Err(ModelError::ModelContract(format!("{name} {reason}")));
+        if self.peak_block == 0 || self.clip_peaks == 0 {
+            return refuse(
+                "finds clipped cores in blocks of no pixels or from no peaks".to_string(),
+            );
+        }
+        let removals = &self.structure_removals;
+        if removals.is_empty()
+            || removals
+                .iter()
+                .enumerate()
+                .any(|(index, removal)| removals[..index].contains(removal))
+        {
+            return refuse(format!(
+                "detects point sources with the structure removals {removals:?}, which must be \
+                 at least one, each once"
+            ));
+        }
+        if !(self.core_radius >= 0.0 && self.core_radius.is_finite()) {
+            return refuse(format!(
+                "merges clipped cores within {} pixels, which must be finite and not negative",
+                self.core_radius
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl StarlessFitCard {
+    /// Refuse settings a fit could not follow, for the model named `name`.
+    fn check(&self, name: &str) -> Result<(), ModelError> {
+        let refuse = |reason: String| Err(ModelError::ModelContract(format!("{name} {reason}")));
+        let positive = |value: f64| value > 0.0 && value.is_finite();
+        let options = self
+            .field
+            .options(None, seiza_stars::SparseFieldPolicy::Refuse);
+        if let Err(error) = options.validate() {
+            return refuse(format!(
+                "measures its PSF field with settings refused: {error}"
+            ));
+        }
+        self.points.check(name)?;
+        let StarlessFitCard {
+            shown_snr,
+            refine_snr,
+            max_shift_px,
+            same_star_px,
+            scale_snr,
+            galaxies,
+            psf_miss,
+            wings,
+            ..
+        } = *self;
+        if !(shown_snr.is_finite()
+            && refine_snr.is_finite()
+            && scale_snr.is_finite()
+            && (0.0..=5.0).contains(&max_shift_px)
+            && same_star_px >= 0.0
+            && same_star_px.is_finite())
+        {
+            return refuse(format!(
+                "lists stars from SNR {shown_snr}, refines from {refine_snr} by up to \
+                 {max_shift_px} px and scales from {scale_snr}, with detected stars the same within \
+                 {same_star_px} px: each finite, the shift 0 to 5 px"
+            ));
+        }
+        if !(galaxies.point_chi2 >= 0.0
+            && galaxies.point_chi2.is_finite()
+            && (0.0..=1.0).contains(&galaxies.middle)
+            && positive(galaxies.least_px))
+        {
+            return refuse(format!("reads galaxies' sources by {galaxies:?}"));
+        }
+        if !(positive(psf_miss.flux)
+            && positive(psf_miss.isolation_fwhm)
+            && positive(psf_miss.cut_fwhm))
+        {
+            return refuse(format!("reads the field's miss by {psf_miss:?}"));
+        }
+        if !(0.0 < wings.trusted
+            && wings.trusted < wings.blended
+            && wings.blended <= 1.0
+            && positive(wings.fade)
+            && positive(wings.beta[0])
+            && wings.beta[0] <= wings.beta[1]
+            && wings.beta[1].is_finite()
+            && positive(wings.reach_px))
+        {
+            return refuse(format!("carries wings by {wings:?}"));
+        }
+        let halos = self.halos;
+        if !(positive(halos.flux)
+            && halos.bins > 0
+            && positive(halos.reach_px)
+            && halos.sky_px[0] == halos.reach_px
+            && halos.sky_px[0] < halos.sky_px[1]
+            && halos.sky_px[1] < halos.sky_px[2]
+            && halos.sky_px[2].is_finite()
+            && halos.sectors >= 2
+            && positive(halos.clip)
+            && positive(halos.fade)
+            && positive(halos.strong)
+            && positive(halos.strong_at_px)
+            && positive(halos.fall)
+            && halos.fall_ratio > 1.0
+            && halos.fall_ratio.is_finite()
+            && halos.around > 1.0
+            && halos.around.is_finite()
+            && halos.rounds > 0
+            && halos.block_px > 0
+            && positive(halos.fine_px)
+            && positive(halos.round)
+            && halos.round <= 1.0
+            && 2 * halos.round_miss < halos.sectors
+            && positive(halos.round_strong)
+            && halos.round_miss < halos.low_sectors
+            && halos.low_sectors <= halos.sectors
+            && halos.low_slack >= 0.0
+            && halos.low_slack.is_finite()
+            && halos.low_share >= 0.0
+            && halos.low_share.is_finite())
+        {
+            return refuse(format!("measures halos by {halos:?}"));
+        }
+        Ok(())
+    }
+}
+
+impl StarlessCard {
+    /// The planes the network gives: the starless image's residual, then
+    /// its layers.
+    pub fn outputs(&self) -> usize {
+        1 + self.layers.len()
+    }
+
+    /// Refuse a section a run could not follow.
+    fn check(&self, card: &ModelCard) -> Result<(), ModelError> {
+        let name = &card.name;
+        let refuse = |reason: String| Err(ModelError::ModelContract(format!("{name} {reason}")));
+        let planes = card.planes();
+        let count = |plane| planes.iter().filter(|&&each| each == plane).count();
+        if card.inputs.len() != 1 {
+            return refuse("must read its planes as one tensor".to_string());
+        }
+        if count(InputPlane::Noise) != 1 || count(InputPlane::StarPlaces) != 1 {
+            return refuse("must read the noise and the stars' places once each".to_string());
+        }
+        if let Some(plane) = InputPlane::STARLESS
+            .into_iter()
+            .find(|&plane| count(plane) > 1)
+        {
+            return refuse(format!("reads the {plane} plane twice"));
+        }
+        match (count(InputPlane::Reach), &self.reach) {
+            (0, None) => {}
+            (0, Some(_)) => {
+                return refuse("says how a reach plane is made, and does not read one".to_string());
+            }
+            (_, None) => return refuse("reads a reach plane, and says not how".to_string()),
+            (_, Some(reach)) => {
+                if count(InputPlane::FitModel) == 0 {
+                    return refuse(
+                        "reads a reach plane, which is made from the fit it does not read"
+                            .to_string(),
+                    );
+                }
+                if !(reach.cell_px > 0
+                    && reach.radius_px >= reach.cell_px
+                    && reach.radius_px % reach.cell_px == 0
+                    && reach.core_px > 0.0
+                    && reach.core_px.is_finite()
+                    && reach.soft > 0.0
+                    && reach.soft.is_finite())
+                {
+                    return refuse(format!(
+                        "makes its reach plane by {reach:?}: a cell of some pixels, a radius of \
+                         whole cells, and a positive core and softening"
+                    ));
+                }
+            }
+        }
+        if count(InputPlane::FitStarless) != count(InputPlane::FitModel) {
+            return refuse(
+                "must read the fit's starless estimate and its model together".to_string(),
+            );
+        }
+        if !matches!(self.baseline, InputPlane::Image | InputPlane::FitStarless)
+            || count(self.baseline) != 1
+        {
+            return refuse(format!(
+                "takes {} as its baseline, which must be the image or the fit's starless \
+                 estimate, and read",
+                self.baseline
+            ));
+        }
+        if !StarlessLayer::ORDERS.contains(&self.layers.as_slice()) {
+            return refuse(format!(
+                "gives the layers {:?}: none, the halos and spikes, or those and the galaxies, \
+                 in that order",
+                self.layers
+            ));
+        }
+        if !(self.asinh > 0.0 && self.asinh.is_finite()) {
+            return refuse(format!(
+                "reads its planes in {} noise, which must be positive",
+                self.asinh
+            ));
+        }
+        if card.tiling.margin < self.reach_px {
+            return refuse(format!(
+                "sees {} px, past its tiling's margin of {}: tiles would disagree where they meet",
+                self.reach_px, card.tiling.margin
+            ));
+        }
+        self.kept
+            .validate()
+            .or_else(|error| refuse(format!("keeps by default {error}")))?;
+        self.fit.check(name)?;
+        let reading = &card.reading;
+        if reading.noise_map != NoiseInput::Image
+            || reading.sky != SkyInput::Global
+            || reading.holes.is_some()
+        {
+            return refuse(
+                "must read the image map as its noise, the sky as one level, and no hole guard"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// One of a bundle's graphs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphFile {
@@ -472,7 +1097,8 @@ pub struct ModelCard {
     /// The graph's input tensors. A model with no noise plane lists only the
     /// image, and the order of the planes is the graph's.
     pub inputs: Vec<GraphInput>,
-    /// The graph's output tensor: one plane, the same size as a tile.
+    /// The graph's output tensor, the same size as a tile: one plane, or a
+    /// star-removal model's [`StarlessCard::outputs`].
     pub output: String,
     /// The graph's free dimensions, each set to the tile's side. None means
     /// a graph fixed at `tiling.tile`, which is then the only tile it runs.
@@ -488,6 +1114,10 @@ pub struct ModelCard {
     /// is [`Task::Sharpen`]. Its `graphs` are then the body's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharpen: Option<SharpenCard>,
+    /// What a star-removal model reads besides, and gives: present exactly
+    /// when `task` is [`Task::Starless`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starless: Option<StarlessCard>,
 }
 
 impl ModelCard {
@@ -537,11 +1167,22 @@ impl ModelCard {
         if count(InputPlane::Noise) > 1 {
             return refuse(format!("{} reads the noise input twice", self.name));
         }
-        let asked = [
-            InputPlane::Ratio,
-            InputPlane::NonstellarRatio,
-            InputPlane::Points,
-        ];
+        let asked = InputPlane::SHARPEN;
+        let starless_planes = InputPlane::STARLESS;
+        if self.task != Task::Starless
+            && let Some(plane) = starless_planes.into_iter().find(|&plane| count(plane) > 0)
+        {
+            return refuse(format!(
+                "{} is a {} model, which has no {plane} plane",
+                self.name, self.task
+            ));
+        }
+        if self.task != Task::Starless && self.starless.is_some() {
+            return refuse(format!(
+                "{} is a {} model with a starless section",
+                self.name, self.task
+            ));
+        }
         match (self.task, &self.sharpen) {
             (Task::Denoise, None) => {
                 if let Some(plane) = asked.into_iter().find(|&plane| count(plane) > 0) {
@@ -550,6 +1191,27 @@ impl ModelCard {
                         self.name
                     ));
                 }
+            }
+            (Task::Starless, None) => {
+                let Some(starless) = &self.starless else {
+                    return refuse(format!(
+                        "{} is a starless model with no starless section",
+                        self.name
+                    ));
+                };
+                if let Some(plane) = asked.into_iter().find(|&plane| count(plane) > 0) {
+                    return refuse(format!(
+                        "{} is a starless model, which has no {plane} plane",
+                        self.name
+                    ));
+                }
+                starless.check(self)?;
+            }
+            (Task::Starless, Some(_)) => {
+                return refuse(format!(
+                    "{} is a starless model with a sharpening section",
+                    self.name
+                ));
             }
             (Task::Sharpen, Some(sharpen)) => {
                 if count(InputPlane::Ratio) != 1 {
@@ -707,29 +1369,7 @@ impl SharpenCard {
                 "measures its PSF field with settings refused: {error}"
             ));
         }
-        if self.points.peak_block == 0 || self.points.clip_peaks == 0 {
-            return refuse(
-                "finds clipped cores in blocks of no pixels or from no peaks".to_string(),
-            );
-        }
-        let removals = &self.points.structure_removals;
-        if removals.is_empty()
-            || removals
-                .iter()
-                .enumerate()
-                .any(|(index, removal)| removals[..index].contains(removal))
-        {
-            return refuse(format!(
-                "detects point sources with the structure removals {removals:?}, which must be \
-                 at least one, each once"
-            ));
-        }
-        if !(self.points.core_radius >= 0.0 && self.points.core_radius.is_finite()) {
-            return refuse(format!(
-                "merges clipped cores within {} pixels, which must be finite and not negative",
-                self.points.core_radius
-            ));
-        }
+        self.points.check(&card.name)?;
         if let Some(scaled) = &self.scaled
             && !(positive(scaled.stars_px) && positive(scaled.blend) && share(scaled.rest))
         {
@@ -907,6 +1547,46 @@ fn hex(digest: impl AsRef<[u8]>) -> String {
 pub(crate) mod tests {
     use super::*;
 
+    /// A starless card's `fit` section, as the trainer's fit runs.
+    pub(crate) const STARLESS_FIT: &str = r#"{
+        "field": {"components": 3, "minimum_stars": 30, "maximum_stars": 400,
+                  "minimum_snr": 30.0, "detection_sigma": 5.0, "isolation_magnitudes": 5.0},
+        "points": {"noise_reduction_radius": 0, "structure_removals": ["filtered", "atrous"],
+                   "clip_peaks": 300, "peak_block": 16, "core_radius": 24.0},
+        "shown_snr": 3.0, "refine_snr": 5.0, "max_shift_px": 1.0, "same_star_px": 3.0,
+        "scale_snr": 20.0, "scale_stars": 20,
+        "galaxies": {"point_chi2": 2.0, "middle": 0.15, "least_px": 2.0},
+        "psf_miss": {"flux": 2000.0, "isolation_fwhm": 4.0, "cut_fwhm": 3.0, "stars": 10},
+        "wings": {"trusted": 0.6, "blended": 0.9, "fade": 0.05, "beta": [1.5, 4.0],
+                  "reach_px": 512.0},
+        "halos": {"flux": 20000.0, "bins": 24, "reach_px": 768.0,
+                  "sky_px": [768.0, 896.0, 1024.0], "sectors": 8, "clip": 4.0, "fade": 0.25,
+                  "strong": 3.0, "strong_at_px": 48.0, "fall": 0.75, "fall_ratio": 1.6,
+                  "around": 2.0, "rounds": 3, "block_px": 4, "fine_px": 64.0,
+                  "round": 0.5, "round_miss": 1, "round_strong": 10.0, "low_sectors": 4,
+                  "low_slack": 0.15, "low_share": 0.01}
+    }"#;
+
+    /// [`STARLESS_FIT`], read.
+    pub(crate) fn starless_fit() -> StarlessFitCard {
+        serde_json::from_str(STARLESS_FIT).unwrap()
+    }
+
+    /// How a star-removal model reads its noise: the image map, as the
+    /// trainer's `image_sigma` makes it.
+    pub(crate) fn starless_card_reading() -> Reading {
+        Reading {
+            noise_map: NoiseInput::Image,
+            noise_plane: NoisePlane::Asinh,
+            sky: SkyInput::Global,
+            sky_block: 32,
+            flat_block: 256,
+            image_map_scale: 1.13,
+            noise_correlation: Some(1.24),
+            holes: None,
+        }
+    }
+
     /// A bundle of one small file, its card holding `noise_map`.
     pub(crate) fn write_bundle(root: &Path, name: &str, noise_map: &str) {
         std::fs::create_dir_all(root).unwrap();
@@ -962,6 +1642,206 @@ pub(crate) mod tests {
             }}"#
         );
         std::fs::write(root.join(CARD_FILE), card).unwrap();
+    }
+
+    /// A star-removal bundle of one small file and its card, reading as the
+    /// fit-first runs do.
+    pub(crate) fn write_starless_bundle(root: &Path, name: &str) {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("model-f32.onnx"), b"graph").unwrap();
+        let sha256 = sha256_of(&root.join("model-f32.onnx")).unwrap();
+        let card = format!(
+            r#"{{
+              "format": 1, "name": "{name}", "task": "starless",
+              "graphs": [{{"precision": "f32", "file": "model-f32.onnx", "sha256": "{sha256}"}}],
+              "inputs": [{{"tensor": "planes",
+                           "planes": ["image", "fit-starless", "fit-model", "noise", "star-places",
+                                      "star-marks"]}}],
+              "output": "output",
+              "dimensions": ["height", "width"],
+              "reading": {{"noise_map": "image", "noise_plane": "asinh", "sky": "global",
+                           "sky_block": 32, "flat_block": 256, "image_map_scale": 1.13,
+                           "noise_correlation": 1.24}},
+              "tiling": {{"tile": 512, "margin": 104, "ramp": 48, "multiple": 16}},
+              "starless": {{
+                "baseline": "fit-starless", "layers": ["halos", "spikes", "galaxies"],
+                "asinh": 5.0, "reach_px": 101, "kept": {{"halos": 0.0, "galaxies": 1.0}},
+                "fit": {STARLESS_FIT}
+              }}
+            }}"#
+        );
+        std::fs::write(root.join(CARD_FILE), card).unwrap();
+    }
+
+    #[test]
+    fn a_starless_card_reads_back_and_refuses_what_a_run_could_not_follow() {
+        let temp = tempfile::tempdir().unwrap();
+        write_starless_bundle(temp.path(), "starless-test");
+        let bundle = ModelBundle::open(temp.path()).unwrap();
+        let card = bundle.card();
+        assert_eq!(card.task, Task::Starless);
+        let starless = card.starless.as_ref().unwrap();
+        assert_eq!(starless.outputs(), 4);
+        assert_eq!(starless.baseline, InputPlane::FitStarless);
+        assert_eq!(
+            "spikes".parse::<StarlessLayer>().unwrap(),
+            StarlessLayer::Spikes
+        );
+        assert_eq!(StarlessLayer::Galaxies.to_string(), "galaxies");
+        assert!("stars".parse::<StarlessLayer>().is_err());
+        assert_eq!("starless".parse::<Task>().unwrap(), Task::Starless);
+        bundle.verify().unwrap();
+
+        let path = temp.path().join(CARD_FILE);
+        let good: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let mut card = good.clone();
+            change(&mut card);
+            std::fs::write(&path, serde_json::to_vec(&card).unwrap()).unwrap();
+            let error = ModelBundle::open(temp.path()).unwrap_err();
+            assert!(
+                matches!(error, ModelError::ModelContract(_)),
+                "{why}: {error}"
+            );
+        };
+        let reach = json(r#"{"cell_px": 8, "core_px": 16.0, "radius_px": 512, "soft": 1000.0}"#);
+        let with_reach = |card: &mut serde_json::Value| {
+            card["inputs"][0]["planes"] = json(
+                r#"["image", "fit-starless", "fit-model", "noise", "star-places", "star-marks",
+                    "reach"]"#,
+            );
+            card["starless"]["reach"] = reach.clone();
+        };
+        {
+            let mut card = good.clone();
+            with_reach(&mut card);
+            std::fs::write(&path, serde_json::to_vec(&card).unwrap()).unwrap();
+            let opened = ModelBundle::open(temp.path()).unwrap();
+            let read = opened.card().starless.as_ref().unwrap().reach.unwrap();
+            assert_eq!((read.cell_px, read.radius_px), (8, 512));
+        }
+        refused(
+            &|card| {
+                card["inputs"][0]["planes"] = json(
+                    r#"["image", "fit-starless", "fit-model", "noise", "star-places", "reach"]"#,
+                )
+            },
+            "a reach plane with no reach section",
+        );
+        refused(
+            &|card| card["starless"]["reach"] = reach.clone(),
+            "a reach section with no reach plane",
+        );
+        refused(
+            &|card| {
+                with_reach(card);
+                card["starless"]["reach"]["radius_px"] = json("500");
+            },
+            "a reach radius of part of a cell",
+        );
+        refused(
+            &|card| {
+                card["inputs"][0]["planes"] = json(r#"["image", "noise", "star-places", "reach"]"#);
+                card["starless"]["baseline"] = json(r#""image""#);
+                card["starless"]["reach"] = reach.clone();
+            },
+            "a reach plane without the fit it is made from",
+        );
+        refused(
+            &|card| card["starless"]["fit"]["wings"]["blended"] = json("0.5"),
+            "a wing blended in before it is trusted",
+        );
+        refused(
+            &|card| card["starless"]["fit"]["points"]["structure_removals"] = json("[]"),
+            "no detector run",
+        );
+        refused(
+            &|card| card["starless"]["fit"]["max_shift_px"] = json("9.0"),
+            "a refined star sent too far",
+        );
+        refused(
+            &|card| {
+                card["starless"]["fit"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("psf_miss");
+            },
+            "a fit that does not say how the field's miss is read",
+        );
+        refused(
+            &|card| card["tiling"]["margin"] = json("64"),
+            "a margin short of the network's reach",
+        );
+        refused(
+            &|card| card["starless"]["layers"] = json(r#"["spikes", "halos"]"#),
+            "the layers out of order",
+        );
+        refused(
+            &|card| card["starless"]["layers"] = json(r#"["galaxies"]"#),
+            "galaxies without the stars' layers",
+        );
+        refused(
+            &|card| {
+                card["inputs"][0]["planes"] =
+                    json(r#"["image", "fit-starless", "noise", "star-places"]"#)
+            },
+            "the fit's estimate without its model",
+        );
+        refused(
+            &|card| card["inputs"][0]["planes"] = json(r#"["image", "noise", "star-places"]"#),
+            "a fit baseline the graph does not read",
+        );
+        refused(
+            &|card| card["inputs"][0]["planes"] = json(r#"["image", "noise"]"#),
+            "no stars' places",
+        );
+        refused(
+            &|card| {
+                card["inputs"][0]["planes"] = json(r#"["image", "noise", "star-places", "points"]"#)
+            },
+            "a sharpening model's plane",
+        );
+        refused(
+            &|card| card["starless"]["kept"]["halos"] = json("1.5"),
+            "a share past 1",
+        );
+        refused(
+            &|card| card["starless"]["asinh"] = json("0.0"),
+            "no compression",
+        );
+        refused(
+            &|card| card["reading"]["sky"] = json(r#""flat""#),
+            "a flattened sky",
+        );
+        refused(
+            &|card| card["starless"] = serde_json::Value::Null,
+            "no starless section",
+        );
+        refused(
+            &|card| card["task"] = json(r#""denoise""#),
+            "a noise model with starless planes",
+        );
+        refused(
+            &|card| card["starless"]["fit"]["unheard_of"] = json("{}"),
+            "a field this build does not know",
+        );
+
+        // A noise card refuses a starless section and a starless plane.
+        let noise = temp.path().join("noise");
+        write_bundle(&noise, "noise-test", "image");
+        let noise_card = noise.join(CARD_FILE);
+        let text = std::fs::read_to_string(&noise_card).unwrap();
+        std::fs::write(
+            &noise_card,
+            text.replace(r#""noise"]"#, r#""noise", "star-places"]"#),
+        )
+        .unwrap();
+        assert!(matches!(
+            ModelBundle::open(&noise),
+            Err(ModelError::ModelContract(_))
+        ));
     }
 
     #[test]

@@ -12,13 +12,16 @@ use super::{
     SeizaCancelSignal, clear_error, ffi_result, optional_path, owned_json, required_f32_slice,
     required_f32_slice_mut, required_path, required_str,
 };
+use crate::psf::SeizaPsfCatalogueStar;
 use seiza::downloads::{CachePolicy, DownloadEvent, ModelManager, OnnxRuntimeInstaller};
 use seiza_model::{
-    Backend, BackendOptions, DenoiseOptions, DenoiseReport, Denoised, FileRestoration, HoleGuard,
-    ImageView, ModelBundle, ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published,
-    RestorationArea, RestorationImage, SharpenModel, SharpenOptions, SharpenReport, Task,
-    runtime_info,
+    Backend, BackendOptions, DenoiseOptions, DenoiseReport, Denoised, FileRestoration,
+    GalaxyEllipse, HoleGuard, ImageView, KeptShares, ModelBundle, ModelStore, NoiseBands,
+    NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage, SharpenModel,
+    SharpenOptions, SharpenReport, StarTrack, Starless, StarlessFit, StarlessFitReport,
+    StarlessModel, StarlessOptions, StarlessReport, Task, runtime_info,
 };
+use seiza_stars::CatalogueStar;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, c_char, c_void};
 use std::path::PathBuf;
@@ -42,6 +45,72 @@ pub struct SeizaDenoised {
 /// [`seiza_sharpen_model_free`]. One thread may run it at a time.
 pub struct SeizaSharpenModel {
     model: SharpenModel,
+}
+
+/// An opaque star-removal model, open on a backend. Release it with
+/// [`seiza_starless_model_free`]. One thread may run it at a time.
+pub struct SeizaStarlessModel {
+    model: StarlessModel,
+}
+
+/// A galaxy of an object catalogue over the image, as an ellipse in its
+/// pixels (from 0): a catalogue star within one that is the galaxy's own
+/// source stays in the starless image with it, and the run's own fit takes
+/// no halo about a star within one.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeizaGalaxyEllipse {
+    pub x: f64,
+    pub y: f64,
+    /// The semi-axes, in pixels.
+    pub semi_major: f64,
+    pub semi_minor: f64,
+    /// The major axis's angle, in degrees from `+x` towards `+y`.
+    pub angle_deg: f64,
+}
+
+impl From<SeizaGalaxyEllipse> for GalaxyEllipse {
+    fn from(galaxy: SeizaGalaxyEllipse) -> Self {
+        Self {
+            x: galaxy.x,
+            y: galaxy.y,
+            semi_major: galaxy.semi_major,
+            semi_minor: galaxy.semi_minor,
+            angle_deg: galaxy.angle_deg,
+        }
+    }
+}
+
+/// The track each star drew across a stack that held a comet still, in
+/// pixels: a star at `s` shows from `s − (x1, y1)` to `s − (x2, y2)`, the
+/// comet's moves from its place in the reference frame at the stack's first
+/// and last moments. From `seiza stack --comet`'s cards, they are `CMTPTHX1`
+/// less `CMTNUCX`, `CMTPTHY1` less `CMTNUCY`, and the same for the path's
+/// second end.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeizaStarTrack {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+}
+
+impl From<SeizaStarTrack> for StarTrack {
+    fn from(track: SeizaStarTrack) -> Self {
+        Self {
+            ends: [(track.x1, track.y1), (track.x2, track.y2)],
+        }
+    }
+}
+
+/// A star removal's result: the network's layers, from which
+/// [`seiza_starless_kept`] makes the outputs. Release it with
+/// [`seiza_starless_free`]. It is read-only, and what it lends stays valid
+/// until it is freed.
+pub struct SeizaStarless {
+    result: Starless,
+    report_json: CString,
 }
 
 /// Told after each tile, on the thread running the model: the channel from 0,
@@ -291,6 +360,17 @@ struct SharpenStrengthsResponse {
     binned_rest: Option<f64>,
 }
 
+/// What a star-removal model reads its stars on and gives, and the shares it
+/// keeps unless told.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarlessDefaultsResponse {
+    baseline: String,
+    layers: Vec<String>,
+    halos_kept: f32,
+    galaxies_kept: f32,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstalledModelResponse {
@@ -301,7 +381,115 @@ struct InstalledModelResponse {
     noise_map: String,
     holes: Option<HoleGuardResponse>,
     sharpen: Option<SharpenStrengthsResponse>,
+    starless: Option<StarlessDefaultsResponse>,
     precisions: Vec<String>,
+}
+
+/// One channel of a star removal, as it was read.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarlessChannelResponse {
+    level: f32,
+    scale: f32,
+    stars: usize,
+    fit: Option<StarlessFitResponse>,
+}
+
+/// How a run listed one channel's stars and fitted them.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarlessFitResponse {
+    listed: usize,
+    shown: usize,
+    galaxy_sources: usize,
+    detected: usize,
+    refined: usize,
+    winged: usize,
+    haloed: usize,
+    psf_miss: bool,
+    /// None where the field has no FWHM at the image's middle.
+    fwhm_px: Option<f64>,
+    clip_level: Option<f32>,
+    global_field: bool,
+}
+
+impl From<&StarlessFitReport> for StarlessFitResponse {
+    fn from(fit: &StarlessFitReport) -> Self {
+        Self {
+            listed: fit.listed,
+            shown: fit.shown,
+            galaxy_sources: fit.galaxy_sources,
+            detected: fit.detected,
+            refined: fit.refined,
+            winged: fit.winged,
+            haloed: fit.haloed,
+            psf_miss: fit.psf_miss,
+            fwhm_px: fit.fwhm_px.is_finite().then_some(fit.fwhm_px),
+            clip_level: fit.clip_level,
+            global_field: fit.global_field,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StarlessReportResponse {
+    model: String,
+    sha256: String,
+    card_sha256: String,
+    backend: String,
+    precision: String,
+    tile: usize,
+    layers: Vec<String>,
+    reads_fit: bool,
+    channels: Vec<StarlessChannelResponse>,
+}
+
+impl From<&StarlessReport> for StarlessReportResponse {
+    fn from(report: &StarlessReport) -> Self {
+        Self {
+            model: report.model.clone(),
+            sha256: report.sha256.clone(),
+            card_sha256: report.card_sha256.clone(),
+            backend: report.backend.to_string(),
+            precision: report.precision.to_string(),
+            tile: report.tile,
+            layers: report.layers.iter().map(ToString::to_string).collect(),
+            reads_fit: report.reads_fit,
+            channels: report
+                .channels
+                .iter()
+                .map(|read| StarlessChannelResponse {
+                    level: read.level,
+                    scale: read.scale,
+                    stars: read.stars,
+                    fit: read.fit.as_ref().map(StarlessFitResponse::from),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The shares of the halos and galaxies a star removal's outputs keep in the
+/// starless image. Either may be left out: it is then the model's own.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct StarlessKeptRequest {
+    halos: Option<f32>,
+    galaxies: Option<f32>,
+}
+
+impl StarlessKeptRequest {
+    fn parse(json: *const c_char) -> Result<Self, String> {
+        if json.is_null() {
+            return Ok(Self::default());
+        }
+        let json = required_str(json, "kept shares")?;
+        if json.is_empty() {
+            return Ok(Self::default());
+        }
+        serde_json::from_str(&json).map_err(|error| format!("invalid kept shares: {error}"))
+    }
 }
 
 impl From<&ModelBundle> for InstalledModelResponse {
@@ -324,6 +512,15 @@ impl From<&ModelBundle> for InstalledModelResponse {
                     sharpest: sharpen.sharpest,
                     scaled_px: sharpen.scaled.map(|scaled| scaled.stars_px),
                     binned_rest: sharpen.scaled.map(|scaled| scaled.rest),
+                }),
+            starless: card
+                .starless
+                .as_ref()
+                .map(|starless| StarlessDefaultsResponse {
+                    baseline: starless.baseline.to_string(),
+                    layers: starless.layers.iter().map(ToString::to_string).collect(),
+                    halos_kept: starless.kept.halos,
+                    galaxies_kept: starless.kept.galaxies,
                 }),
             precisions: card
                 .graphs
@@ -1040,6 +1237,347 @@ pub unsafe extern "C" fn seiza_sharpen_model_sharpen_file(
 /// `model` must be null or a pointer from [`seiza_sharpen_model_open`] that has
 /// not already been freed.
 pub unsafe extern "C" fn seiza_sharpen_model_free(model: *mut SeizaSharpenModel) {
+    if !model.is_null() {
+        unsafe { drop(Box::from_raw(model)) };
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Open a star-removal model.
+///
+/// `model` names an installed model or a bundle's directory; null means the one
+/// installed starless model. `options_json` is as [`seiza_noise_model_open`]
+/// takes it. Release the result with [`seiza_starless_model_free`].
+///
+/// # Safety
+/// `model` and `options_json` must be null or NUL-terminated strings. When
+/// non-null, `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_starless_model_open(
+    model: *const c_char,
+    options_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaStarlessModel {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let chosen = if model.is_null() {
+            None
+        } else {
+            Some(required_str(model, "model")?)
+        };
+        let request = ModelOpenRequest::parse(options_json)?;
+        let options = request.options()?;
+        let bundle = store_at(request.store.clone())?
+            .resolve(chosen.as_deref(), Task::Starless)
+            .map_err(|error| error.to_string())?;
+        let backend = match request.backend.as_deref() {
+            Some(word) => word.parse::<Backend>().map_err(|error| error.to_string())?,
+            None => Backend::detect(&bundle, &options).map_err(|error| error.to_string())?,
+        };
+        let model =
+            StarlessModel::open(&bundle, backend, &options).map_err(|error| error.to_string())?;
+        Ok(Box::into_raw(Box::new(SeizaStarlessModel { model })))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// The backend an open star-removal model runs on, as a string the caller
+/// frees with `seiza_string_free`.
+///
+/// # Safety
+/// `model` must be a live [`SeizaStarlessModel`]. When non-null, `error_out`
+/// must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_starless_model_backend(
+    model: *const SeizaStarlessModel,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let model = unsafe { model.as_ref() }.ok_or("model is required")?;
+        CString::new(model.model.backend().to_string())
+            .map(CString::into_raw)
+            .map_err(|error| error.to_string())
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// The side of the tiles an open star-removal model runs.
+///
+/// # Safety
+/// `model` must be null or a live [`SeizaStarlessModel`].
+pub unsafe extern "C" fn seiza_starless_model_tile(model: *const SeizaStarlessModel) -> usize {
+    unsafe { model.as_ref() }.map_or(0, |model| model.model.tiling().tile)
+}
+
+/// `length` floats at `data`, read as one catalogue fit's plane for each
+/// channel of an interleaved image.
+fn channel_planes(data: &[f32], channels: usize) -> Vec<Vec<f32>> {
+    (0..channels)
+        .map(|channel| {
+            data.iter()
+                .skip(channel)
+                .step_by(channels)
+                .copied()
+                .collect()
+        })
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+/// Take the stars out of an image: a linear stack from any stacker, NaN where
+/// nothing covers a pixel, with the catalogue's `stars` over it listed at
+/// their places in its pixels (`magnitude` in any one band: only differences
+/// count), or none. Samples are row-major with channels interleaved. Each
+/// channel runs alone: its PSF field is measured, the catalogue stars a first
+/// fit shows are taken out with the detector's stars the catalogue lacks (the
+/// detector's alone where no catalogue star falls on the image), less the
+/// sources of `galaxies` that are their own, and a model that heals a
+/// catalogue fit reads one the run makes of them (no halo taken about a star
+/// within one of `galaxies`). Where [`seiza_starless_kept`] moves the galaxies
+/// out, one larger than the model sees is moved as one piece by its outline
+/// among `galaxies`. The whole image is read
+/// about one level and scale, its median and its noise map's, so tiles do
+/// not show where they meet. An image with too few stars to measure a PSF is
+/// refused.
+///
+/// A caller that made the fit itself gives it as `fit_starless` (the image
+/// less the fitted stars) and `fit_model` (the fitted stars), each laid out
+/// as `data` is, with `stars` the stars it took out, which are then marked as
+/// they are given. A comet stack's `track`, when non-null, marks each of
+/// `stars` along it and fits nothing: give the catalogue's every star whose
+/// track crosses the image, on it or off it, and no PSF is measured. Release
+/// the result with [`seiza_starless_free`]; its
+/// outputs are made at any shares by [`seiza_starless_kept`], with no second
+/// inference.
+///
+/// # Safety
+/// `model` must be a live [`SeizaStarlessModel`] no other thread is using;
+/// `data`, and `fit_starless` and `fit_model` when non-null, must each point to
+/// `data_length` floats; `stars` must point to `star_count` stars, or be null
+/// when it is 0, and `galaxies` to `galaxy_count` ellipses, or be null when it
+/// is 0. `track` must be null or point to one track. `progress` may be null,
+/// and is passed `context`. `cancel` must be null
+/// or a live [`SeizaCancelSignal`] retained until this call returns. When
+/// non-null, `error_out` must point to writable storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_starless_model_remove_stars(
+    model: *mut SeizaStarlessModel,
+    data: *const f32,
+    data_length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    stars: *const SeizaPsfCatalogueStar,
+    star_count: usize,
+    galaxies: *const SeizaGalaxyEllipse,
+    galaxy_count: usize,
+    fit_starless: *const f32,
+    fit_model: *const f32,
+    track: *const SeizaStarTrack,
+    progress: SeizaModelProgressCallback,
+    cancel: *const SeizaCancelSignal,
+    context: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaStarless {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let model = unsafe { model.as_mut() }.ok_or("model is required")?;
+        let data = unsafe { required_f32_slice(data, data_length, "image")? };
+        let view =
+            ImageView::new(data, width, height, channels).map_err(|error| error.to_string())?;
+        let stars: Vec<CatalogueStar> = if star_count == 0 {
+            Vec::new()
+        } else if stars.is_null() {
+            return Err("stars is required when star_count is not 0".to_string());
+        } else {
+            unsafe { std::slice::from_raw_parts(stars, star_count) }
+                .iter()
+                .map(|star| CatalogueStar {
+                    x: star.x,
+                    y: star.y,
+                    magnitude: star.magnitude,
+                })
+                .collect()
+        };
+        let galaxies: Vec<GalaxyEllipse> = if galaxy_count == 0 {
+            Vec::new()
+        } else if galaxies.is_null() {
+            return Err("galaxies is required when galaxy_count is not 0".to_string());
+        } else {
+            unsafe { std::slice::from_raw_parts(galaxies, galaxy_count) }
+                .iter()
+                .map(|&galaxy| galaxy.into())
+                .collect()
+        };
+        let fit = match (fit_starless.is_null(), fit_model.is_null()) {
+            (true, true) => None,
+            (false, false) => {
+                let starless =
+                    unsafe { required_f32_slice(fit_starless, data_length, "fit starless")? };
+                let fitted = unsafe { required_f32_slice(fit_model, data_length, "fit model")? };
+                Some(
+                    channel_planes(starless, channels)
+                        .into_iter()
+                        .zip(channel_planes(fitted, channels))
+                        .map(|(starless, model)| StarlessFit { starless, model })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => return Err("give the fit's starless estimate and its model together".to_string()),
+        };
+        let track = unsafe { track.as_ref() }.map(|&track| StarTrack::from(track));
+        let result = with_starless_options(
+            &galaxies,
+            fit.as_deref(),
+            track,
+            progress,
+            cancel,
+            context,
+            |options| model.model.remove_stars(view, &stars, options),
+        )
+        .map_err(|error| error.to_string())?;
+        let report_json = serde_json::to_string(&StarlessReportResponse::from(&result.report))
+            .map_err(|error| error.to_string())?;
+        let report_json = CString::new(report_json).map_err(|error| error.to_string())?;
+        Ok(Box::into_raw(Box::new(SeizaStarless {
+            result,
+            report_json,
+        })))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Run `run` with the galaxies, fit and track given, and the caller's
+/// progress callback and cancel signal.
+fn with_starless_options<T>(
+    galaxies: &[GalaxyEllipse],
+    fit: Option<&[StarlessFit]>,
+    track: Option<StarTrack>,
+    progress: SeizaModelProgressCallback,
+    cancel: *const SeizaCancelSignal,
+    context: *mut c_void,
+    run: impl FnOnce(&StarlessOptions<'_>) -> T,
+) -> T {
+    with_inference_options(progress, cancel, context, |options| {
+        run(&StarlessOptions {
+            galaxies,
+            fit,
+            track,
+            progress: options.progress,
+            cancel: options.cancel,
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+/// Write a star removal's outputs, laid out as the image given was, with the
+/// shares of the halos and galaxies `options_json` names kept in the starless
+/// image: null, or `halos` and `galaxies`, each 0 to 1 and the model's own
+/// when left out. `starless_out` takes the image without its stars,
+/// `stars_out` the stars' cores and wings and the share of the halos not kept,
+/// `spikes_out` the diffraction spikes, and `galaxies_out` the share of the
+/// galaxies not kept; the four add back to the image. Any may be null, and is
+/// then not written. It costs no inference. A galaxy larger than the model
+/// sees is moved as one piece, where its outline was given to
+/// [`seiza_starless_model_remove_stars`] and the sky about it shows, or stays
+/// in the starless image whole; keeping every galaxy costs nothing.
+///
+/// # Safety
+/// `starless` must be a live [`SeizaStarless`]; `options_json` null or a
+/// NUL-terminated string; each non-null output must point to `out_length`
+/// writable floats, as many as the image given, none overlapping another. When
+/// non-null, `error_out` must point to writable storage for one pointer.
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn seiza_starless_kept(
+    starless: *const SeizaStarless,
+    options_json: *const c_char,
+    starless_out: *mut f32,
+    stars_out: *mut f32,
+    spikes_out: *mut f32,
+    galaxies_out: *mut f32,
+    out_length: usize,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let starless = unsafe { starless.as_ref() }.ok_or("starless is required")?;
+        let result = &starless.result;
+        let expected = result.width() * result.height() * result.channels();
+        if out_length != expected {
+            return Err(format!(
+                "outputs have {out_length} floats; expected {expected}"
+            ));
+        }
+        let request = StarlessKeptRequest::parse(options_json)?;
+        let own = result.default_shares();
+        let shares = KeptShares {
+            halos: request.halos.unwrap_or(own.halos),
+            galaxies: request.galaxies.unwrap_or(own.galaxies),
+        };
+        let layers = result.kept(&shares).map_err(|error| error.to_string())?;
+        for (out, made, what) in [
+            (starless_out, &layers.starless, "starless output"),
+            (stars_out, &layers.stars, "stars output"),
+            (spikes_out, &layers.spikes, "spikes output"),
+            (galaxies_out, &layers.galaxies, "galaxies output"),
+        ] {
+            if out.is_null() {
+                continue;
+            }
+            let out = unsafe { required_f32_slice_mut(out, out_length, what)? };
+            out.copy_from_slice(made);
+        }
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+/// What ran, as JSON lent until the result is freed: `model`, `sha256` (the
+/// graph's), `cardSha256`, `backend`, `precision`, `tile`, `layers` (what the
+/// model gives beside the starless image: `halos`, `spikes`, `galaxies`),
+/// `readsFit` (whether it read the catalogue fit), and `channels`, each with
+/// the `level` and `scale` it was read about, how many `stars` were taken
+/// out, and `fit`: null where the caller gave the fit, or how the run listed
+/// and fitted the stars, `listed` (the catalogue's stars on the image),
+/// `shown` (of them, those taken out), `galaxySources` (those left as a
+/// galaxy's own), `detected` (the detector's stars added), `refined` (the
+/// places refined), `winged` (the stars carried past their stamps),
+/// `haloed` (the stars whose halos were measured past their wings),
+/// `psfMiss` (whether the field's miss was taken out), `fwhmPx` (the PSF's
+/// FWHM at the middle, or null), `clipLevel` (or null) and `globalField`
+/// (whether one PSF stood for the whole image). A host keys cached results
+/// on `cardSha256`, `backend`, `precision`, the stars, galaxies and fit
+/// given, and [`seiza_model_output_version`].
+///
+/// # Safety
+/// `starless` must be null or a live [`SeizaStarless`].
+pub unsafe extern "C" fn seiza_starless_report_json(
+    starless: *const SeizaStarless,
+) -> *const c_char {
+    unsafe { starless.as_ref() }.map_or(ptr::null(), |starless| starless.report_json.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+/// Release a star removal's result.
+///
+/// # Safety
+/// `starless` must be null or a pointer from
+/// [`seiza_starless_model_remove_stars`] that has not already been freed.
+pub unsafe extern "C" fn seiza_starless_free(starless: *mut SeizaStarless) {
+    if !starless.is_null() {
+        unsafe { drop(Box::from_raw(starless)) };
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Release an open star-removal model.
+///
+/// # Safety
+/// `model` must be null or a pointer from [`seiza_starless_model_open`] that
+/// has not already been freed.
+pub unsafe extern "C" fn seiza_starless_model_free(model: *mut SeizaStarlessModel) {
     if !model.is_null() {
         unsafe { drop(Box::from_raw(model)) };
     }
@@ -1795,6 +2333,326 @@ mod tests {
             unsafe { seiza_noise_model_open(source.as_ptr(), backend.as_ptr(), &mut error) };
         assert!(model.is_null());
         assert!(taken(error).contains("metal"));
+    }
+
+    #[test]
+    fn a_starless_open_refuses_another_task_s_model_and_null_handles_are_harmless() {
+        // The tiny noise model is not a starless model.
+        let mut error = ptr::null_mut();
+        let source = text(&fixtures().join("tiny"));
+        let options = CString::new(r#"{"backend": "cpu"}"#).unwrap();
+        let model =
+            unsafe { seiza_starless_model_open(source.as_ptr(), options.as_ptr(), &mut error) };
+        assert!(model.is_null());
+        let message = taken(error);
+        assert!(message.contains("starless"), "{message}");
+
+        unsafe {
+            assert_eq!(seiza_starless_model_tile(ptr::null()), 0);
+            assert!(seiza_starless_report_json(ptr::null()).is_null());
+            seiza_starless_free(ptr::null_mut());
+            seiza_starless_model_free(ptr::null_mut());
+            let mut error = ptr::null_mut();
+            let kept = seiza_starless_kept(
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+                &mut error,
+            );
+            assert!(!kept);
+            assert!(taken(error).contains("starless is required"));
+        }
+    }
+
+    #[test]
+    fn a_tiny_starless_model_runs_from_c_and_its_outputs_add_back() {
+        if std::env::var_os("SEIZA_ONNXRUNTIME").is_none() {
+            eprintln!("skipped: SEIZA_ONNXRUNTIME names no ONNX Runtime library");
+            return;
+        }
+        let (width, height) = (160, 120);
+        let light: Vec<f32> = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as f32, (index / width) as f32);
+                2.0 * (-((x - 50.0).powi(2) + (y - 60.0).powi(2)) / 4.5).exp()
+            })
+            .collect();
+        let image: Vec<f32> = light
+            .iter()
+            .enumerate()
+            .map(|(index, light)| 0.05 + light + 0.003 * ((index * 7919 % 101) as f32 / 101.0))
+            .collect();
+        let fit: Vec<f32> = image.iter().zip(&light).map(|(i, l)| i - l).collect();
+        let stars = [
+            SeizaPsfCatalogueStar {
+                x: 50.0,
+                y: 60.0,
+                magnitude: 9.0,
+            },
+            SeizaPsfCatalogueStar {
+                x: 120.0,
+                y: 30.0,
+                magnitude: 12.0,
+            },
+        ];
+        let source = text(&fixtures().join("starless/tiny"));
+        let options = CString::new(r#"{"backend": "cpu"}"#).unwrap();
+        let shares = CString::new(r#"{"halos": 0.3, "galaxies": 0.6}"#).unwrap();
+        let mut error = ptr::null_mut();
+        let length = image.len();
+        let (mut starless, mut stars_out, mut spikes, mut galaxies) = (
+            vec![0.0_f32; length],
+            vec![0.0_f32; length],
+            vec![0.0_f32; length],
+            vec![0.0_f32; length],
+        );
+        unsafe {
+            let model = seiza_starless_model_open(source.as_ptr(), options.as_ptr(), &mut error);
+            assert!(!model.is_null());
+            assert_eq!(seiza_starless_model_tile(model), 64);
+            assert_eq!(
+                taken(seiza_starless_model_backend(model, &mut error)),
+                "cpu"
+            );
+            let refused = seiza_starless_model_remove_stars(
+                model,
+                image.as_ptr(),
+                length,
+                width,
+                height,
+                1,
+                stars.as_ptr(),
+                stars.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            // One star is too few to measure a PSF from, so the run cannot fit
+            // the stars itself.
+            assert!(refused.is_null());
+            let message = taken(error);
+            assert!(message.contains("PSF"), "{message}");
+            // A comet stack's run measures no PSF: its stars are marked
+            // along the track and nothing is fitted.
+            let track = SeizaStarTrack {
+                x1: -3.0,
+                y1: 0.0,
+                x2: 3.0,
+                y2: 0.5,
+            };
+            let trailed = seiza_starless_model_remove_stars(
+                model,
+                image.as_ptr(),
+                length,
+                width,
+                height,
+                1,
+                stars.as_ptr(),
+                stars.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                &track,
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!trailed.is_null(), "{}", taken(error));
+            let report: Value = serde_json::from_str(
+                CStr::from_ptr(seiza_starless_report_json(trailed))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(report["channels"][0]["fit"].is_null());
+            assert_eq!(report["channels"][0]["stars"], 2);
+            seiza_starless_free(trailed);
+            let result = seiza_starless_model_remove_stars(
+                model,
+                image.as_ptr(),
+                length,
+                width,
+                height,
+                1,
+                stars.as_ptr(),
+                stars.len(),
+                ptr::null(),
+                0,
+                fit.as_ptr(),
+                light.as_ptr(),
+                ptr::null(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!result.is_null(), "{}", taken(error));
+            let report: Value = serde_json::from_str(
+                CStr::from_ptr(seiza_starless_report_json(result))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(report["readsFit"], true);
+            assert_eq!(report["channels"][0]["stars"], 2);
+            assert!(report["channels"][0]["fit"].is_null());
+            assert!(seiza_starless_kept(
+                result,
+                shares.as_ptr(),
+                starless.as_mut_ptr(),
+                stars_out.as_mut_ptr(),
+                spikes.as_mut_ptr(),
+                galaxies.as_mut_ptr(),
+                length,
+                &mut error,
+            ));
+            seiza_starless_free(result);
+            seiza_starless_model_free(model);
+        }
+        for index in 0..length {
+            let sum = starless[index] + stars_out[index] + spikes[index] + galaxies[index];
+            assert!((sum - image[index]).abs() < 1e-5, "{index}");
+        }
+    }
+
+    #[test]
+    fn a_starless_run_from_c_lists_and_fits_the_stars_itself() {
+        if std::env::var_os("SEIZA_ONNXRUNTIME").is_none() {
+            eprintln!("skipped: SEIZA_ONNXRUNTIME names no ONNX Runtime library");
+            return;
+        }
+        // The star field the trainer's fit was recorded on.
+        let directory = fixtures().join("starless/fit");
+        let expected: Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.join("expected.json")).unwrap(),
+        )
+        .unwrap();
+        let image: Vec<f32> = std::fs::read(directory.join("image.f32"))
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        let row = |value: &Value| -> Vec<f64> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect()
+        };
+        let stars: Vec<SeizaPsfCatalogueStar> = expected["catalogue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|star| {
+                let star = row(star);
+                SeizaPsfCatalogueStar {
+                    x: star[0],
+                    y: star[1],
+                    magnitude: star[2],
+                }
+            })
+            .collect();
+        let galaxies: Vec<SeizaGalaxyEllipse> = expected["galaxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|galaxy| {
+                let galaxy = row(galaxy);
+                SeizaGalaxyEllipse {
+                    x: galaxy[0],
+                    y: galaxy[1],
+                    semi_major: galaxy[2],
+                    semi_minor: galaxy[3],
+                    angle_deg: galaxy[4],
+                }
+            })
+            .collect();
+        let (width, height) = (
+            expected["width"].as_u64().unwrap() as usize,
+            expected["height"].as_u64().unwrap() as usize,
+        );
+        let source = text(&fixtures().join("starless/tiny"));
+        let options = CString::new(r#"{"backend": "cpu"}"#).unwrap();
+        let mut error = ptr::null_mut();
+        unsafe {
+            let model = seiza_starless_model_open(source.as_ptr(), options.as_ptr(), &mut error);
+            assert!(!model.is_null(), "{}", taken(error));
+            let result = seiza_starless_model_remove_stars(
+                model,
+                image.as_ptr(),
+                image.len(),
+                width,
+                height,
+                1,
+                stars.as_ptr(),
+                stars.len(),
+                galaxies.as_ptr(),
+                galaxies.len(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!result.is_null(), "{}", taken(error));
+            let report: Value = serde_json::from_str(
+                CStr::from_ptr(seiza_starless_report_json(result))
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let fit = &report["channels"][0]["fit"];
+            for (key, recorded) in [
+                ("listed", "listed"),
+                ("shown", "shown"),
+                ("galaxySources", "galaxy_sources"),
+                ("detected", "detected"),
+                ("winged", "winged"),
+                ("haloed", "haloed"),
+            ] {
+                assert_eq!(fit[key], expected[recorded], "{key}");
+            }
+            assert_eq!(fit["psfMiss"], true);
+            assert_eq!(fit["globalField"], expected["global"]);
+            assert_eq!(
+                report["channels"][0]["stars"].as_u64().unwrap() as usize,
+                expected["stars"].as_array().unwrap().len()
+            );
+            seiza_starless_free(result);
+            seiza_starless_model_free(model);
+        }
+    }
+
+    #[test]
+    fn kept_shares_read_either_or_neither_and_refuse_others() {
+        let parsed = |json: &str| {
+            let json = CString::new(json).unwrap();
+            StarlessKeptRequest::parse(json.as_ptr())
+        };
+        let request = parsed(r#"{"halos": 0.25}"#).unwrap();
+        assert_eq!((request.halos, request.galaxies), (Some(0.25), None));
+        let none = StarlessKeptRequest::parse(ptr::null()).unwrap();
+        assert_eq!((none.halos, none.galaxies), (None, None));
+        assert!(parsed(r#"{"spikes": 1.0}"#).is_err());
+        let planes = channel_planes(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 3);
+        assert_eq!(planes, vec![vec![1.0, 4.0], vec![2.0, 5.0], vec![3.0, 6.0]]);
     }
 
     #[test]

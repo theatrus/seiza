@@ -510,6 +510,44 @@ round. `--binned-rest` sets the target width fraction for non-star detail on
 the binned pass (defaulting to the card's value), and `--full-size-only`
 disables the binned pass.
 
+`seiza model starless` takes an image's stars out with a trained star-removal
+model, and gives them back as layers that add up to the image: the starless
+image, the stars (their cores and wings, and the share of their halos that
+leaves with them), their diffraction spikes, and the galaxies moved out of the
+starless image.
+
+```text
+seiza model starless stack.fits -o starless.fits --stars-output stars.fits \
+    --spikes-output spikes.fits --halos-kept 0.25
+```
+
+The model reads the image, its noise, its stars' places and a fit of them made
+from the image alone. The stars start from the star catalogue over the
+astrometric solution in the image's headers (plate solve it first), or from
+`--star-list`, CSV rows of x, y and magnitude in pixels from 0; the run measures
+the image's PSF, takes out the catalogue stars a first fit shows and the stars
+its detector finds that the catalogue lacks, and leaves the sources of the
+object catalogue's galaxies (`--objects`) that are their own. With no solution
+and no list, the detector's stars alone are taken out. It prints how many stars
+each channel listed, refined, carried past their stamps by a wing and took a
+halo from. `--halos-kept` and `--galaxies-kept` are the shares of the halos and
+galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
+stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
+model's own. No star-removal model is published yet.
+
+Moving the galaxies out is optional: with all of them kept they are left alone.
+The model sees about 100 pixels about each one, so a galaxy larger than that is
+moved by its outline in the object catalogue instead, as one piece: everything
+that stands over the sky about it. It stays in the starless image whole when it
+fills the image, so that no sky shows, or when no outline is known.
+
+A comet stack made by `seiza stack --comet` holds the comet still and trails
+its stars, so it gives no PSF to measure. The run reads the stack's `CMTNUCX`,
+`CMTNUCY` and `CMTPTH` cards (or `--nucleus` and `--comet-path`), marks each
+catalogue star along the line it drew, including stars off the image whose
+lines cross it, and fits nothing. It needs the catalogue, from the stack's
+solution or `--star-list`, since the detector cannot list trailed stars.
+
 ```text
 seiza model backends        # list available backends and why others are unavailable
 seiza model list | verify

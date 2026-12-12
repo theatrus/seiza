@@ -454,3 +454,109 @@ def test_a_sharpening_refuses_a_bad_share_a_bare_image_and_a_noise_model() -> No
         seiza.SharpenModel(str(TINY), "cpu")
     with pytest.raises(seiza.EngineError, match="noise model"):
         seiza.NoiseModel(str(SHARPEN / "tiny"), "cpu")
+
+
+def starless_bundle(directory: Path, name: str = "starless-test") -> Path:
+    """A star-removal bundle of one small file and its card, read as the
+    fit-first runs read: it cannot run, but installs and lists."""
+    import hashlib
+
+    directory.mkdir(parents=True, exist_ok=True)
+    graph = directory / "model-f32.onnx"
+    graph.write_bytes(b"graph")
+    card = {
+        "format": 1, "name": name, "task": "starless",
+        "graphs": [{"precision": "f32", "file": graph.name,
+                    "sha256": hashlib.sha256(graph.read_bytes()).hexdigest()}],
+        "inputs": [{"tensor": "planes",
+                    "planes": ["image", "fit-starless", "fit-model", "noise", "star-places", "star-marks"]}],
+        "output": "output",
+        "dimensions": ["height", "width"],
+        "reading": {"noise_map": "image", "noise_plane": "asinh", "sky": "global", "sky_block": 32,
+                    "flat_block": 256, "image_map_scale": 1.13, "noise_correlation": 1.24},
+        "tiling": {"tile": 512, "margin": 104, "ramp": 48, "multiple": 16},
+        "starless": {"baseline": "fit-starless", "layers": ["halos", "spikes", "galaxies"], "asinh": 5.0,
+                     "reach_px": 101, "kept": {"halos": 0.25, "galaxies": 1.0},
+                     # The tiny bundle's card holds the trainer's fit section.
+                     "fit": json.loads((FIXTURES / "starless" / "tiny" / "card.json").read_text())["starless"]["fit"]},
+    }
+    (directory / "card.json").write_text(json.dumps(card))
+    return directory
+
+
+def test_a_starless_model_installs_and_lists_what_it_keeps(tmp_path: Path) -> None:
+    installed = seiza.install_model(starless_bundle(tmp_path / "bundle"), store=tmp_path / "store")
+    assert installed.task == "starless"
+    assert installed.sharpen is None
+    defaults = installed.starless
+    assert defaults is not None
+    assert defaults.baseline == "fit-starless"
+    assert defaults.layers == ["halos", "spikes", "galaxies"]
+    assert (defaults.halos_kept, defaults.galaxies_kept) == (0.25, 1.0)
+    assert seiza.install_model(TINY, store=tmp_path / "store").starless is None
+
+
+@needs_runtime
+def test_a_tiny_starless_model_gives_layers_that_add_back() -> None:
+    model = seiza.StarlessModel(str(FIXTURES / "starless" / "tiny"), "cpu")
+    assert model.tile == 64
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:120, 0:160]
+    light = (2.0 * np.exp(-((xx - 50.0) ** 2 + (yy - 60.0) ** 2) / 4.5)).astype(np.float32)
+    image = (0.05 + light + rng.normal(0.0, 0.005, light.shape)).astype(np.float32)
+    image[:3, :3] = np.nan
+    stars = [(50.0, 60.0, 9.0), (120.0, 30.0, 12.0)]
+    # One star is too few to measure a PSF from, so the run cannot fit them.
+    with pytest.raises(seiza.TooFewStarsError):
+        model.remove_stars(image, stars)
+    # A comet stack's run measures no PSF: it marks the stars along their
+    # tracks and fits nothing.
+    trailed = model.remove_stars(image, stars, track=((-3.0, 0.0), (3.0, 0.5)))
+    assert trailed.report.channels[0].fit is None
+    assert trailed.report.channels[0].stars == 2
+    layers = trailed.kept()
+    assert np.allclose(layers.starless + layers.stars + layers.spikes + layers.galaxies,
+                       image, equal_nan=True, atol=1e-5)
+    with pytest.raises(ValueError, match="together"):
+        model.remove_stars(image, stars, fit_starless=image - light)
+    result = model.remove_stars(image, stars, fit_starless=image - light, fit_model=light)
+    assert result.report.reads_fit
+    assert result.report.layers == ["halos", "spikes", "galaxies"]
+    assert result.report.channels[0].stars == 2
+    assert result.report.channels[0].fit is None
+    for halos, galaxies in ((None, None), (1.0, 0.0), (0.3, 0.6)):
+        layers = result.kept(halos=halos, galaxies=galaxies)
+        total = layers.starless + layers.stars + layers.spikes + layers.galaxies
+        assert np.allclose(total, image, atol=1e-5, equal_nan=True)
+        assert np.isnan(layers.starless[0, 0])
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        result.kept(halos=1.5)
+
+
+@needs_runtime
+def test_a_starless_run_lists_and_fits_the_stars_itself() -> None:
+    # The star field the trainer's fit was recorded on
+    # (`make_starless_fit_fixtures.py`).
+    here = FIXTURES / "starless" / "fit"
+    expected = json.loads((here / "expected.json").read_text())
+    image = np.fromfile(here / "image.f32", dtype="<f4").reshape(expected["height"], expected["width"])
+    model = seiza.StarlessModel(str(FIXTURES / "starless" / "tiny"), "cpu")
+    result = model.remove_stars(image, [tuple(star) for star in expected["catalogue"]],
+                                galaxies=[tuple(galaxy) for galaxy in expected["galaxies"]])
+    channel = result.report.channels[0]
+    assert channel.stars == len(expected["stars"])
+    fit = channel.fit
+    assert fit is not None
+    for name in ("listed", "shown", "galaxy_sources", "detected", "winged", "haloed"):
+        assert getattr(fit, name) == expected[name], name
+    assert fit.refined == sum(expected["refine"])
+    assert fit.psf_miss and fit.global_field == expected["global"]
+    assert fit.clip_level == pytest.approx(expected["clip"])
+    layers = result.kept()
+    total = layers.starless + layers.stars + layers.spikes + layers.galaxies
+    assert np.allclose(total, image, atol=1e-2, equal_nan=True)
+
+
+def test_a_starless_model_refuses_another_task_s_model() -> None:
+    with pytest.raises(seiza.EngineError, match="starless"):
+        seiza.StarlessModel(str(TINY), "cpu")
