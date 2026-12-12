@@ -645,6 +645,40 @@ def test_large_galaxies_go_in_a_share_of_the_windows_bright_to_their_peak(monkey
     assert 0.0 < made["listed"][0, 3] < galaxies.sum()
 
 
+def test_a_cluster_packs_compact_galaxies_about_its_middle_most_of_them_catalogued(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
+    monkeypatch.setattr(bank, "CLUSTER_MEMBERS", (40.0, 40.0))
+    monkeypatch.setattr(bank, "CLUSTER_CORE", (40.0, 40.0))
+    rng = np.random.default_rng(31)
+    sky, table, summary, noise = clean_sky_case(rng, size=(600, 600), count=150)
+    finite = np.isfinite(sky)
+    corners = [(top, left) for top in (0, 300) for left in (0, 300)] * 50
+    assert bank.cluster_places(corners, 300, finite, 0.0, rng) == []
+    places = bank.cluster_places(corners, 300, finite, 0.5, rng)
+    assert 0.35 * len(corners) < len(places) < 0.65 * len(corners)
+    margin = 300 * (1 - bank.CLUSTER_MIDDLE) / 2
+    for x, y in places:
+        assert margin <= x % 300 <= 300 - margin and margin <= y % 300 <= 300 - margin
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    made = bank.composite(sky, table, summary, telescope, rng, noise, brightest=None, clusters_at=[(300.0, 300.0)])
+    assert made["clusters"] == [{"x": 300.0, "y": 300.0, "members": 40, "core": 40.0}]
+    galaxies = made["galaxies"].astype(np.float64)
+    floor = float(np.median(noise))
+    # Many galaxies over the noise, each apart from the rest or nearly.
+    assert len(bank.patches(galaxies > floor)) >= 15
+    # All within the cluster's edge (four core radii) and their stamps,
+    # half of them within 1.8 core radii.
+    yy, xx = np.nonzero(galaxies > 0.1 * floor)
+    reach = bank.CLUSTER_REACH * 40.0 + bank.GALAXY_REACH * bank.CLUSTER_DISC[1] * 4.0 + bank.GALAXY_BLUR * 4.0
+    assert float(np.hypot(xx - 300.0, yy - 300.0).max()) <= reach
+    catalogued = made["catalogued"]
+    assert len(catalogued) >= 0.5 * 40
+    assert 40.0 < float(np.median(np.hypot(catalogued[:, 0] - 300.0, catalogued[:, 1] - 300.0))) < 110.0
+    # Kept in the starless truth.
+    np.testing.assert_allclose(made["starless"] + made["stars"], made["input"], atol=1e-3)
+    assert float((made["starless"] - sky)[galaxies > 10.0 * floor].mean()) > 5.0 * floor
+
+
 def test_no_made_star_outshines_what_its_stack_allows(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
     rng = np.random.default_rng(23)

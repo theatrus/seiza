@@ -307,6 +307,9 @@ def main(argv: list[str] | None = None) -> int:
     starless.add_argument("--sharpener", action="append", dest="sharpeners",
                           help="a sharpener a sharpened composite may be given, drawn evenly: deconvolve, or "
                                "module:function (default: deconvolve)")
+    starless.add_argument("--clusters", type=float, default=0.0,
+                          help="put a cluster of galaxies in this share of the windows (default 0; with it, no "
+                               "draw is a comet stack's)")
 
     relabels = commands.add_parser("relabel-starless", help="copy a starless bank with its made galaxies that nothing "
                                                             "tells from stars taken out with the stars")
@@ -882,7 +885,8 @@ def run(arguments: argparse.Namespace, manifest: Manifest, store: Store, only: s
         return starless_bank.cut(store, products, work=arguments.work, draws=arguments.draws,
                                  windows=arguments.windows, side=arguments.side, seed=arguments.seed,
                                  workers=arguments.workers, sharpened=arguments.sharpened,
-                                 sharpeners=tuple(arguments.sharpeners or ("deconvolve",)))
+                                 sharpeners=tuple(arguments.sharpeners or ("deconvolve",)),
+                                 clusters=arguments.clusters)
     if command == "clean-sky":
         from . import starless_sky
 

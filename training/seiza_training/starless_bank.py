@@ -109,8 +109,12 @@ from .store import Store
 # the runtime takes a catalogued galaxy, so no source on one is marked; only
 # a galaxy no catalogue lists is dimmed as 16 dims it. X45 and X52, trained
 # on 16, took the Coma cluster's compact galaxies, which the catalogue lists
-# and the runtime leaves unmarked, for stars.
-BANK_VERSION = 17
+# and the runtime leaves unmarked, for stars. 18: a bank may put a cluster
+# of galaxies in a share of its windows (`cut`'s `clusters`,
+# `cluster_galaxies`): X65, which sees twice as far as X63, took the Coma
+# cluster's crowded core for stars, and of version 15's windows only 5 in
+# 8008 held five galaxies or more. A bank cut without clusters is 17's.
+BANK_VERSION = 18
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -338,6 +342,32 @@ LARGE_BULGE_PEAK = (1.0, 100.0)
 LARGE_CORE = (0.5, 1.5)
 LARGE_REACH = 5.0
 LARGE_STAMP = 2047
+# Clusters of galaxies, as Coma's core packs dozens of compact galaxies,
+# most of them catalogued and unmarked, into a window's width: in the share
+# of a bank's windows it asks for (`cluster_places`), one, centred within
+# the window's middle `CLUSTER_MIDDLE` of its side. `CLUSTER_MEMBERS`
+# galaxies (evenly in the logarithm) about a core of `CLUSTER_CORE` px
+# (evenly in the logarithm), their surface density falling as (1 + (r /
+# core)²)⁻¹ out to `CLUSTER_REACH` core radii, at most `CLUSTER_MOST` px. Each
+# is compact, a disc of `CLUSTER_DISC` star widths (evenly in the
+# logarithm), and `CLUSTER_EARLY` of them early types, mostly bulge
+# (`CLUSTER_EARLY_BULGE` of the light, of `CLUSTER_EARLY_SIZE` of the disc's
+# radius) and round (`CLUSTER_EARLY_RATIO`); the rest are drawn as the
+# made galaxies are. Their light is the stack's stars' at a share of them
+# drawn evenly from `CLUSTER_BRIGHT` (0 the brightest), so most top the
+# noise. They are catalogued, listed and dimmed as the made galaxies are
+# (`placed_galaxy`).
+CLUSTER_MIDDLE = 0.5
+CLUSTER_MEMBERS = (12.0, 80.0)
+CLUSTER_CORE = (25.0, 150.0)
+CLUSTER_REACH = 4.0
+CLUSTER_MOST = 400.0
+CLUSTER_DISC = (0.4, 4.0)
+CLUSTER_EARLY = 0.7
+CLUSTER_EARLY_BULGE = (0.6, 1.0)
+CLUSTER_EARLY_SIZE = (0.3, 1.0)
+CLUSTER_EARLY_RATIO = (0.5, 1.0)
+CLUSTER_BRIGHT = (0.005, 0.6)
 
 
 def log_uniform(rng: np.random.Generator, bounds: tuple[float, float]) -> float:
@@ -546,7 +576,6 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
     ellipses: list[tuple[float, ...]] = []
     if GALAXY_DENSITY[1] <= 0.0 or not len(magnitudes):
         return light, np.zeros((0, 4)), np.zeros((0, len(starless_sky.GALAXY_COLUMNS)))
-    slope, zero = scale
     fwhm = telescope.fwhm
     count = int(round(height * width / 1e6 * log_uniform(rng, GALAXY_DENSITY)))
     for _ in range(count):
@@ -562,35 +591,127 @@ def made_galaxies(shape: tuple[int, int], finite: np.ndarray, magnitudes: np.nda
         core = magnitude + rng.uniform(*GALAXY_CORE)
         if not finite[int(round(y)), int(round(x))]:
             continue
-        half = min(WIDE_STAMP // 2, int(math.ceil(GALAXY_REACH * disc + GALAXY_BLUR * fwhm)))
-        size = 2 * max(half, 7) + 1
-        shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
-                                         oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
-        blur = blur_for(telescope, x, y)
-        blurred = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
-        blurred = blurred / blurred.sum()
-        flux = 10 ** (-0.4 * (slope * magnitude + zero))
-        peak = float(blurred.max())
-        sharp = peak >= GALAXY_POINT_SHARE * float(blur.max())
-        if catalogued_draw(x, y, GALAXY_CATALOGUED_SHARP if sharp else GALAXY_CATALOGUED):
-            ellipses.append(catalogue_ellipse(x, y, disc, ratio, shares[3], fwhm))
-        elif floor is not None and sharp and flux * peak > GALAXY_POINT_PEAK * floor:
-            # Listed nowhere, as sharp as a star and brighter than a compact
-            # galaxy shows: dimmed, so no bright point the fit marks is kept.
-            dimmer = GALAXY_POINT_PEAK * floor / (flux * peak)
-            flux *= dimmer
-            core += -2.5 * math.log10(dimmer) / slope
-        add_star(light, blurred, x, y, flux)
-        if is_listed:
-            listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
-            if rng.random() < GALAXY_MORE_SHARE:
-                for _ in range(int(rng.integers(GALAXY_MORE[0], GALAXY_MORE[1] + 1))):
-                    reach, angle = fwhm * rng.uniform(*GALAXY_MORE_SPREAD), rng.uniform(0.0, 2.0 * math.pi)
-                    more = core + rng.uniform(*GALAXY_MORE_FAINTER)
-                    listed.append((x + reach * math.cos(angle), y + reach * math.sin(angle), more,
-                                   10 ** (-0.4 * (slope * more + zero))))
+        placed_galaxy(light, listed, ellipses, (x, y), magnitude, disc, bulge, shares, is_listed, core, scale,
+                      telescope, rng, floor)
     return (light, np.array(listed, dtype=np.float64).reshape(-1, 4),
             np.array(ellipses, dtype=np.float64).reshape(-1, len(starless_sky.GALAXY_COLUMNS)))
+
+
+def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, float]],
+                  ellipses: list[tuple[float, ...]], at: tuple[float, float], magnitude: float, disc: float,
+                  bulge: float, shares: tuple[float, float, float, float], is_listed: bool, core: float,
+                  scale: tuple[float, float], telescope: Telescope, rng: np.random.Generator,
+                  floor: float | None) -> None:
+    """Put a made galaxy of `magnitude` at `at` into `light`: a disc of
+    half-light radius `disc` px and a bulge of `bulge` px, of `shares` (the
+    bulge's share of the light, the disc's axis ratio, the bulge's, the
+    angle in degrees, as `starless_stars.galaxy_stamp` takes them), blurred
+    by the telescope there. Its object catalogue ellipse goes into
+    `ellipses` where the catalogue lists it; listed nowhere and as sharp as
+    a star, it is dimmed to `GALAXY_POINT_PEAK` times the noise `floor`
+    (`made_galaxies`); and with `is_listed`, a catalogue source of magnitude
+    `core` at its middle goes into `listed`, with more about it for
+    `GALAXY_MORE_SHARE` of them."""
+    x, y = at
+    slope, zero = scale
+    fwhm = telescope.fwhm
+    ratio = shares[1]
+    half = min(WIDE_STAMP // 2, int(math.ceil(GALAXY_REACH * disc + GALAXY_BLUR * fwhm)))
+    size = 2 * max(half, 7) + 1
+    shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
+                                     oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
+    blur = blur_for(telescope, x, y)
+    blurred = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
+    blurred = blurred / blurred.sum()
+    flux = 10 ** (-0.4 * (slope * magnitude + zero))
+    peak = float(blurred.max())
+    sharp = peak >= GALAXY_POINT_SHARE * float(blur.max())
+    if catalogued_draw(x, y, GALAXY_CATALOGUED_SHARP if sharp else GALAXY_CATALOGUED):
+        ellipses.append(catalogue_ellipse(x, y, disc, ratio, shares[3], fwhm))
+    elif floor is not None and sharp and flux * peak > GALAXY_POINT_PEAK * floor:
+        # Listed nowhere, as sharp as a star and brighter than a compact
+        # galaxy shows: dimmed, so no bright point the fit marks is kept.
+        dimmer = GALAXY_POINT_PEAK * floor / (flux * peak)
+        flux *= dimmer
+        core += -2.5 * math.log10(dimmer) / slope
+    add_star(light, blurred, x, y, flux)
+    if is_listed:
+        listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
+        if rng.random() < GALAXY_MORE_SHARE:
+            for _ in range(int(rng.integers(GALAXY_MORE[0], GALAXY_MORE[1] + 1))):
+                reach, angle = fwhm * rng.uniform(*GALAXY_MORE_SPREAD), rng.uniform(0.0, 2.0 * math.pi)
+                more = core + rng.uniform(*GALAXY_MORE_FAINTER)
+                listed.append((x + reach * math.cos(angle), y + reach * math.sin(angle), more,
+                               10 ** (-0.4 * (slope * more + zero))))
+
+
+def cluster_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray, share: float,
+                   rng: np.random.Generator) -> list[tuple[float, float]]:
+    """Where a composite's clusters of galaxies go: in `share` of its
+    windows (top left `corners`, `side` across), one each, within the
+    window's middle `CLUSTER_MIDDLE`, where the sky is finite."""
+    margin = side * (1.0 - CLUSTER_MIDDLE) / 2.0
+    places = []
+    for top, left in corners:
+        if rng.random() >= share:
+            continue
+        x, y = left + rng.uniform(margin, side - margin), top + rng.uniform(margin, side - margin)
+        if finite[int(round(y)), int(round(x))]:
+            places.append((x, y))
+    return places
+
+
+def cluster_galaxies(shape: tuple[int, int], centres: list[tuple[float, float]], finite: np.ndarray,
+                     magnitudes: np.ndarray, scale: tuple[float, float], telescope: Telescope,
+                     rng: np.random.Generator, floor: float | None = None
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
+    """A cluster of galaxies about each of `centres` (the module's
+    `CLUSTER_*`) for a composite of `shape`, of the stack's stars'
+    `magnitudes`: their light, noise-free, the catalogue sources some carry,
+    as (x, y, magnitude, flux), the object catalogue's ellipses of those it
+    lists (as `made_galaxies`'), and each cluster's middle, the members put
+    and its core's radius."""
+    light = np.zeros(shape, dtype=np.float64)
+    listed: list[tuple[float, float, float, float]] = []
+    ellipses: list[tuple[float, ...]] = []
+    clusters: list[dict[str, Any]] = []
+    height, width = shape
+    fwhm = telescope.fwhm
+    for middle_x, middle_y in centres if len(magnitudes) else ():
+        members = int(round(log_uniform(rng, CLUSTER_MEMBERS)))
+        core_radius = log_uniform(rng, CLUSTER_CORE)
+        # Within r of the middle lies ln(1 + (r / core)²) of the members,
+        # up to the cluster's edge.
+        spread = math.log1p((min(CLUSTER_REACH * core_radius, CLUSTER_MOST) / core_radius) ** 2)
+        put = 0
+        for _ in range(members):
+            reach = core_radius * math.sqrt(math.expm1(rng.uniform(0.0, spread)))
+            angle = rng.uniform(0.0, 2.0 * math.pi)
+            x, y = middle_x + reach * math.cos(angle), middle_y + reach * math.sin(angle)
+            magnitude = float(np.quantile(magnitudes, rng.uniform(*CLUSTER_BRIGHT)))
+            disc = fwhm * log_uniform(rng, CLUSTER_DISC)
+            if rng.random() < CLUSTER_EARLY:
+                bulge = disc * rng.uniform(*CLUSTER_EARLY_SIZE)
+                shares = (rng.uniform(*CLUSTER_EARLY_BULGE), rng.uniform(*CLUSTER_EARLY_RATIO),
+                          rng.uniform(*CLUSTER_EARLY_RATIO), rng.uniform(0.0, 180.0))
+            else:
+                bulge = disc * rng.uniform(*GALAXY_BULGE)
+                thin = rng.random() < GALAXY_THIN
+                ratio = log_uniform(rng, GALAXY_THIN_RATIO) if thin else rng.uniform(*GALAXY_RATIO)
+                shares = (rng.uniform(0.0, GALAXY_THIN_BULGE if thin else 1.0), ratio,
+                          rng.uniform(*GALAXY_BULGE_RATIO), rng.uniform(0.0, 180.0))
+            is_listed = rng.random() < GALAXY_LISTED
+            core = magnitude + rng.uniform(*GALAXY_CORE)
+            row, column = int(round(y)), int(round(x))
+            if not (0 <= row < height and 0 <= column < width and finite[row, column]):
+                continue
+            placed_galaxy(light, listed, ellipses, (x, y), magnitude, disc, bulge, shares, is_listed, core, scale,
+                          telescope, rng, floor)
+            put += 1
+        clusters.append({"x": round(middle_x, 1), "y": round(middle_y, 1), "members": put,
+                         "core": round(core_radius, 1)})
+    return (light, np.array(listed, dtype=np.float64).reshape(-1, 4),
+            np.array(ellipses, dtype=np.float64).reshape(-1, len(starless_sky.GALAXY_COLUMNS)), clusters)
 
 
 def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], scale: tuple[float, float],
@@ -749,10 +870,12 @@ def add_star(light: np.ndarray, stamp: np.ndarray, x: float, y: float, flux: flo
 
 def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], telescope: Telescope,
               rng: np.random.Generator, noise: np.ndarray,
-              large_at: list[tuple[float, float]] | None = None, brightest: float | None = None
-              ) -> dict[str, Any]:
+              large_at: list[tuple[float, float]] | None = None, brightest: float | None = None,
+              clusters_at: list[tuple[float, float]] | None = None) -> dict[str, Any]:
     """`sky` with stars and galaxies put back (the module's list), a large
-    galaxy at each of `large_at` (`large_galaxies`), no star's peak past
+    galaxy at each of `large_at` (`large_galaxies`), a cluster of galaxies
+    about each of `clusters_at` (`cluster_galaxies`, listed in
+    `clusters`), no star's peak past
     `PEAK_OVER_CLIP` times the stack's clip level or, where it has none,
     past its `brightest` pixel (none, unbounded): the input,
     both truths, the stars' noise-free light and, of it, the halos' and
@@ -821,6 +944,12 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
                                                           floor, rng, most)
         galaxies, listed = galaxies + large, np.concatenate([listed, large_listed])
         known = np.concatenate([known, large_known])
+    clusters: list[dict[str, Any]] = []
+    if clusters_at:
+        crowd, crowd_listed, crowd_known, clusters = cluster_galaxies((height, width), clusters_at, finite, magnitudes,
+                                                                      (slope, zero), telescope, rng, floor)
+        galaxies, listed = galaxies + crowd, np.concatenate([listed, crowd_listed])
+        known = np.concatenate([known, crowd_known])
     photon = float(summary.get("photon_term") or 0.0)
     shot = rng.standard_normal((height, width)) * np.sqrt(photon * np.clip(light, 0, None))
     starless = sky.astype(np.float64)
@@ -836,7 +965,7 @@ def composite(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], teles
     return {"input": image, "starless": starless, "stars": (image - starless).astype(np.float32),
             "light": light.astype(np.float32), "halos": halo_light.astype(np.float32),
             "spikes": spike_light.astype(np.float32), "placed": np.array(placed, dtype=np.float64).reshape(-1, 4),
-            "galaxies": galaxies.astype(np.float32), "listed": listed, "catalogued": known}
+            "galaxies": galaxies.astype(np.float32), "listed": listed, "catalogued": known, "clusters": clusters}
 
 
 def drawn_track(rng: np.random.Generator) -> dict[str, Any]:
@@ -1097,11 +1226,12 @@ def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Gener
 
 
 def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, draws: int, windows: int,
-             side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",)
-             ) -> dict[str, Any]:
+             side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",),
+             clusters: float = 0.0) -> dict[str, Any]:
     """`draws` composites of one cleaned product, `share` of them sharpened
     by one of `sharpeners` (`sharpened`), each fitted, and up to `windows`
-    windows of each: their planes (`PLANES`) and records. In a process of
+    windows of each, `clusters` of them holding a cluster of galaxies
+    (`cluster_places`): their planes (`PLANES`) and records. In a process of
     its own; an error comes back as the product's record."""
     from . import psf_fields
     from .noise_model import image_sigma
@@ -1130,7 +1260,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
             # The windows first, so that large galaxies can be put in some.
             corners = window_corners(valid, side, windows, rng)
             telescope = source_telescope(store, product, rng, fwhm)
-            if not share and rng.random() < TRAILED_SHARE:
+            if not share and not clusters and rng.random() < TRAILED_SHARE:
                 # A comet stack's draw, a window at a time.
                 for top, left in corners:
                     window = trailed_window(sky, table, summary, telescope, rng, noise_sky, top, left, side,
@@ -1146,8 +1276,9 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                                                  "pupil" if telescope.field is None else "field",
                                              "sharpened": None, "trailed": window["track"]}})
                 continue
-            made = composite(sky, table, summary, telescope, rng, noise_sky,
-                             large_places(corners, side, np.isfinite(sky), rng), brightest)
+            large_at = large_places(corners, side, np.isfinite(sky), rng)
+            clusters_at = cluster_places(corners, side, np.isfinite(sky), clusters, rng) if clusters else None
+            made = composite(sky, table, summary, telescope, rng, noise_sky, large_at, brightest, clusters_at)
             sharpening = None
             if share and rng.random() < share:
                 sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
@@ -1167,7 +1298,10 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                                          "telescope": telescope.description, "fwhm_px": fwhm,
                                          "stars": int(len(made["placed"])), "telescope_kind":
                                              "pupil" if telescope.field is None else "field",
-                                         "sharpened": sharpening, "trailed": None}})
+                                         "sharpened": sharpening, "trailed": None,
+                                         "clusters": [cluster for cluster in made["clusters"]
+                                                      if top <= cluster["y"] < top + side
+                                                      and left <= cluster["x"] < left + side]}})
         return {"status": "cut", "product": product["id"], "windows": found}
     except Exception as error:  # noqa: BLE001 - reported in the summary
         return {"status": "dropped", "product": product["id"], "error": f"{type(error).__name__}: {error}",
@@ -1176,18 +1310,22 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
 
 def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int = 2, windows: int = 8,
         side: int = 512, seed: int = 0, workers: int = 2, sharpened: float = 0.0,
-        sharpeners: tuple[str, ...] = ("deconvolve",)) -> dict[str, Any]:
+        sharpeners: tuple[str, ...] = ("deconvolve",), clusters: float = 0.0) -> dict[str, Any]:
     """Cut a bank of composites of `products` (cleaned by the clean-sky
     pass) under `work`, named by a hash of what went into it: `draws`
     composites a product, up to `windows` windows of `side` a composite.
     Windows go into memory-mapped planes; `sources.json` names each
     window's product, draw, place, telescope and sharpening, and
     `done.json`, written last, the count. `sharpened` of the composites are
-    sharpened, each by one of `sharpeners` drawn (`sharpener`). A finished
-    bank is not cut again."""
+    sharpened, each by one of `sharpeners` drawn (`sharpener`), and
+    `clusters` of the windows hold a cluster of galaxies (`cluster_places`;
+    with clusters, no draw is a comet stack's). A finished bank is not cut
+    again."""
     parts = [BANK_VERSION, seed, draws, windows, side, [product["id"] for product in products]]
     if sharpened:
         parts += [sharpened, list(sharpeners)]
+    if clusters:
+        parts += ["clusters", clusters]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = work / name
     if (directory / "done.json").exists():
@@ -1199,7 +1337,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                                                shape=(capacity, side, side)) for plane in PLANES}
     records, dropped, count = [], [], 0
     task = functools.partial(prepared, str(store.root), str(store.scratch), draws=draws, windows=windows, side=side,
-                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners))
+                             seed=seed, share=sharpened, sharpeners=tuple(sharpeners), clusters=clusters)
     from .noise_model import in_order
 
     began = time.monotonic()
@@ -1223,6 +1361,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "sharpened_windows": sum(1 for record in records if record.get("sharpened")),
                "trailed_windows": sum(1 for record in records if record.get("trailed")),
                "comet_windows": sum(1 for record in records if (record.get("trailed") or {}).get("comet")),
+               "clusters": clusters, "cluster_windows": sum(1 for record in records if record.get("clusters")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
