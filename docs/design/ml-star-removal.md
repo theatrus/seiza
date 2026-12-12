@@ -3065,6 +3065,39 @@ banks before a model with it can ship: windows of real galaxy clusters
 where the corpus has them, and galaxies' light added into windows where it
 has not.
 
+#### Clusters of galaxies in the banks (2026-12-11)
+
+Bank version 18 can put a cluster of made galaxies in a share of its
+windows (`cut-starless --clusters`), centred in the window's middle half:
+
+| | |
+|---|---|
+| Members | 12 to 80 (evenly in the logarithm) |
+| Core radius | 25 to 150 px; surface density falls as (1 + (r / core)²)⁻¹ out to four cores, at most 400 px |
+| Size | discs of 0.4 to 4 star widths |
+| Kind | 70% early types: mostly bulge, round |
+| Brightness | each peaks, blurred, at 3 to 300 times the noise |
+| Catalogue | listed, catalogued and dimmed as the other made galaxies are, so most are catalogued and unmarked, as Coma's are |
+
+A trial cut on three stacks set the brightness. Drawn from the stack's
+own stars' magnitudes, even its brightest 30%, a window's cluster held
+only about 4 galaxies over ten times the noise, because on many stacks the
+stars' light is far from the noise. With peaks drawn in units of the noise
+it holds about 14; bank 15r holds 0.2. The tightest clusters, 30 or more
+galaxies within a 25 to 40 px core, merge into one blob.
+
+The trial also showed a defect in every bank since version 5. A bright
+made galaxy ends in a square edge where its stamp does: its light drops
+from 0.8 to 0.2 times the noise in one step at 114 px. Made galaxies'
+stamps are not faded to a circle, as the stars' are. It is left for now,
+so that the next run differs from X65 only by the clusters.
+
+X66 is that run: X65's run, on from X63's weights with the same seed and
+draws, with a bank of clusters drawn beside 15r and 13sr. The cluster bank
+has one composite of eight windows from each stack, every window holding a
+cluster, and half its composites are sharpened as 13s's are. It is
+relabelled as 15r and 13sr were, and makes about a fifth of the draws.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
