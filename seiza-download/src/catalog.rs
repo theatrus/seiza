@@ -283,6 +283,30 @@ pub struct CatalogManager {
     legacy: Option<Hosted>,
 }
 
+/// What a regional Gaia DR4 file holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Dr4RegionalKind {
+    /// A sky cell's science catalog: photometry and astrometry.
+    Science,
+    /// A sky cell's pack of XP spectra.
+    Xp,
+}
+
+/// A regional Gaia DR4 file the catalog inventory publishes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Dr4RegionalFile {
+    /// Order-3 NESTED pixel of the file's sky cell.
+    pub pixel: u16,
+    /// What the file holds.
+    pub kind: Dr4RegionalKind,
+    /// Artifact name, as [`CatalogSet::from_names`] takes it.
+    pub name: String,
+    /// Size of the installed file in bytes.
+    pub bytes: u64,
+    /// Faintest Gaia G magnitude the file holds, when the inventory gives it.
+    pub max_g: Option<u8>,
+}
+
 impl CatalogManager {
     pub fn builder() -> CatalogManagerBuilder {
         CatalogManagerBuilder::default()
@@ -299,15 +323,8 @@ impl CatalogManager {
         if brightest.is_empty() {
             return Ok(Vec::new());
         }
-        let endpoint;
-        let hosted = if self.legacy.is_some() {
-            let url = crate::DR4_G17_BUNDLE_BASE_URL;
-            endpoint = self.hosted.at_endpoint(url, manifest_cache_file_name(url));
-            &endpoint
-        } else {
-            &self.hosted
-        };
-        let manifest: BundleManifestDocument = hosted.load_manifest(&|_| {}).await?;
+        let (hosted, manifest) = self.dr4_manifest().await?;
+        let hosted = &hosted;
         let mut paths = Vec::new();
         for (&pixel, &magnitude) in brightest {
             let name = format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
@@ -332,6 +349,59 @@ impl CatalogManager {
             }
         }
         Ok(paths)
+    }
+
+    /// The endpoint that publishes regional Gaia DR4 files, with its
+    /// inventory. A default manager reads the DR4 inventory; a manager given
+    /// a base URL reads its own.
+    async fn dr4_manifest(&self) -> Result<(Hosted, BundleManifestDocument)> {
+        let hosted = if self.legacy.is_some() {
+            let url = crate::DR4_G17_BUNDLE_BASE_URL;
+            self.hosted.at_endpoint(url, manifest_cache_file_name(url))
+        } else {
+            self.hosted.clone()
+        };
+        let manifest = hosted.load_manifest(&|_| {}).await?;
+        Ok((hosted, manifest))
+    }
+
+    /// The published regional Gaia DR4 files for the given order-3 NESTED
+    /// pixels: each cell's science catalog and its XP pack, where the
+    /// inventory has them, by pixel and then by name. A host shows a field's
+    /// download size from this before it requests the files with
+    /// [`CatalogSet::from_names`]. A cell with nothing published contributes
+    /// no files.
+    pub async fn dr4_regional_files(&self, pixels: &[u16]) -> Result<Vec<Dr4RegionalFile>> {
+        if pixels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let manifest = self.dr4_manifest().await?.1;
+        let pixels: std::collections::BTreeSet<u16> = pixels.iter().copied().collect();
+        let mut files = Vec::new();
+        for pixel in pixels {
+            for (kind, prefix) in [
+                (Dr4RegionalKind::Science, "gaia-dr4-g20-science-pixel-"),
+                (Dr4RegionalKind::Xp, "gaia-dr4-xp-pixel-"),
+            ] {
+                let name = format!("{prefix}{pixel:08}.bin");
+                let Some(file) = manifest.manifest.files.iter().find(|f| f.name == name) else {
+                    continue;
+                };
+                let max_g = manifest
+                    .products
+                    .values()
+                    .find(|product| product.files.contains(&name))
+                    .and_then(|product| product.max_g);
+                files.push(Dr4RegionalFile {
+                    pixel,
+                    kind,
+                    name,
+                    bytes: file.bytes,
+                    max_g,
+                });
+            }
+        }
+        Ok(files)
     }
 
     pub async fn ensure(&self, set: &CatalogSet) -> Result<CatalogBundle> {
@@ -501,6 +571,20 @@ mod tests {
         // 169 has no XP, 304 is too faint, and the field never requested 450.
         let field = BTreeMap::from([(168, 17.0), (169, 12.0), (304, 19.0)]);
         assert_eq!(manager.ensure_dr4_xp(&field).await.unwrap(), expected);
+        // A host lists what is published for a field's cells, with sizes.
+        let listed = manager.dr4_regional_files(&[304, 169, 168, 304]).await;
+        let name = |pixel| format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
+        assert_eq!(
+            listed.unwrap(),
+            [168, 304].map(|pixel| Dr4RegionalFile {
+                pixel,
+                kind: Dr4RegionalKind::Xp,
+                name: name(pixel),
+                bytes: name(pixel).len() as u64,
+                max_g: Some(17),
+            })
+        );
+        assert!(manager.dr4_regional_files(&[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]
