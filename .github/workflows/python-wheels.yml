@@ -96,9 +96,14 @@ jobs:
             target: universal2-apple-darwin
           - os: windows-latest
             target: x64
-    runs-on: ${{ matrix.os }}
+    # macOS on our own Apple silicon runner (m6mini), as in ci.yml; pull
+    # requests from forks stay on GitHub's runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Self-hosted: keep target/ from earlier jobs (the runner's cleanup removes everything else).
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
