@@ -320,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
     relabels.add_argument("--work", type=Path, required=True, help="the directory the copy goes under, on the bank's "
                                                                    "own disk")
     relabels.add_argument("--workers", type=int, default=2, help="read this many windows at once")
+    relabels.add_argument("--unsure", choices=("stars", "ignore"), default="stars",
+                          help="the made galaxies only as small as a star, that the fit leaves: taken out with the "
+                               "stars (default), or kept and taken out of the loss")
 
     psf = commands.add_parser("psf-fields", help="measure each sharpening source's PSF field once and keep it in "
                                                  "the store, under psf/ (reads the manifest only)")
@@ -1036,7 +1039,8 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
     if arguments.command == "relabel-starless":
         from . import starless_bank
 
-        return starless_bank.relabelled(arguments.bank, arguments.work, workers=arguments.workers)
+        return starless_bank.relabelled(arguments.bank, arguments.work, workers=arguments.workers,
+                                        unsure=arguments.unsure)
     if arguments.command == "evaluate-starless":
         from . import starless_model
 

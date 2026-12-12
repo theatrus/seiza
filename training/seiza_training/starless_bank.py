@@ -341,6 +341,15 @@ STAR_LIKE_REACH = 16
 # `STAR_LIKE_BRIGHT` times the noise, out to `STAR_LIKE_PROFILE` px. Fainter
 # galaxies stay as they were, so that faint compact ones, as many of the
 # Coma cluster's, are not taught away.
+#
+# A bank that moves these with the stars teaches the opposite fault: in the
+# crowds about half of the made galaxies over 30 times the noise are this
+# small, none of the Coma cluster's catalogued ones are, and run X67 took
+# Coma's compact ellipticals out whole. So `relabelled` can leave their
+# truth alone and take them out of the loss instead (`UNSURE`): a network
+# is then taught neither way about them, and learns stars and galaxies
+# from those that can be told apart.
+UNSURE = ("stars", "ignore")
 STAR_LIKE_WIDE = 1.3
 STAR_LIKE_SHOWN = 10.0
 STAR_LIKE_BRIGHT = 20.0
@@ -1553,11 +1562,11 @@ def past_a_star(light: np.ndarray, at: tuple[np.ndarray, np.ndarray], profile: n
     return float(np.maximum(values - allowed, 0.0).sum())
 
 
-def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
+def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True) -> np.ndarray:
     """Where a window's made galaxies are ones nothing tells from a star:
     the patches of their light that the fit takes out whole, as a star's,
-    and those no wider than the window's stars, whether the fit takes them
-    or not (`STAR_LIKE_*`)."""
+    and with `sized` those no wider than the window's stars, whether the
+    fit takes them or not (`STAR_LIKE_*`)."""
     light = np.asarray(planes["galaxies"], dtype=np.float64)
     noise = np.asarray(planes["noise"], dtype=np.float64)
     shown = np.isfinite(light) & (light > noise)
@@ -1578,7 +1587,7 @@ def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
         taken = float(np.asarray(planes["fit_model"])[at].sum()) / whole
         star_like = (taken >= STAR_LIKE_TAKEN
                      and max(float(over[at].sum()), float(under[at].sum())) < STAR_LIKE_LEFT * whole)
-        if not star_like and stars is not None \
+        if sized and not star_like and stars is not None \
                 and float((light[at] / noise[at]).max()) >= STAR_LIKE_SHOWN:
             # As small as a star: under `STAR_LIKE_LEFT` of its light lies
             # past a star of its peak grown `STAR_LIKE_WIDE` times each
@@ -1604,48 +1613,68 @@ def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
     return out
 
 
-def _starred(directory: str, indices: np.ndarray) -> tuple[int, int]:
+def _starred(directory: str, indices: np.ndarray, unsure: str = "stars") -> tuple[int, int, int]:
     """`relabelled`'s work on the windows `indices` of the bank under
-    `directory`, in place: how many windows and pixels changed."""
+    `directory`, in place: how many windows changed, how many pixels were
+    taken out with the stars, and how many taken out of the loss."""
+    if unsure not in UNSURE:
+        raise ValueError(f"unsure must be one of {UNSURE}, not {unsure!r}")
+    changed = ("starless", "galaxies") + (("valid",) if unsure == "ignore" else ())
     read = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r")
-            for name in ("fit_starless", "fit_model", "noise", "valid")}
-    written = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r+") for name in ("starless", "galaxies")}
-    windows = pixels = 0
+            for name in ("fit_starless", "fit_model", "noise", "valid") if name not in changed}
+    written = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r+") for name in changed}
+    windows = moved = ignored = 0
     for index in indices:
         planes = {name: np.asarray(plane[index]) for name, plane in (*read.items(), *written.items())}
         where = star_like_galaxies(planes)
         if not where.any():
             continue
-        starless, galaxies = planes["starless"].copy(), planes["galaxies"].copy()
-        starless[where] -= galaxies[where]
-        galaxies[where] = 0.0
-        written["starless"][index], written["galaxies"][index] = starless, galaxies
+        if unsure == "ignore":
+            # The fit's own stand as before; the rest leave the loss.
+            taken = star_like_galaxies(planes, sized=False)
+            valid = planes["valid"].copy()
+            valid[where & ~taken] = 0
+            written["valid"][index] = valid
+            ignored += int((where & ~taken).sum())
+            where = taken
+        if where.any():
+            starless, galaxies = planes["starless"].copy(), planes["galaxies"].copy()
+            starless[where] -= galaxies[where]
+            galaxies[where] = 0.0
+            written["starless"][index], written["galaxies"][index] = starless, galaxies
         windows += 1
-        pixels += int(where.sum())
+        moved += int(where.sum())
     for plane in written.values():
         plane.flush()
-    return windows, pixels
+    return windows, moved, ignored
 
 
-def relabelled(bank: Path, work: Path, workers: int = 2) -> dict[str, Any]:
+def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars") -> dict[str, Any]:
     """A copy of the bank under `bank`, put under `work`, whose truth takes
     its star-like made galaxies (`star_like_galaxies`) out with the stars:
-    a bank made before they were known. The planes that do not change are
+    a bank made before they were known. With `unsure` "ignore", those only
+    as small as a star, that the fit leaves, keep their truth and are taken
+    out of the loss instead (`UNSURE`). The planes that do not change are
     linked, not copied. A finished copy is not made again."""
+    if unsure not in UNSURE:
+        raise ValueError(f"unsure must be one of {UNSURE}, not {unsure!r}")
     bank = Path(bank)
     summary = json.loads((bank / "done.json").read_text())
     parts = [summary["name"], "star-like", STAR_LIKE_TAKEN, STAR_LIKE_LEFT, STAR_LIKE_VALID, STAR_LIKE_FAINT,
              STAR_LIKE_REACH, STAR_LIKE_WIDE, STAR_LIKE_SHOWN, STAR_LIKE_BRIGHT, STAR_LIKE_STARS,
              STAR_LIKE_PROFILE]
+    if unsure != "stars":
+        parts.append(f"unsure-{unsure}")
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = Path(work) / name
     if (directory / "done.json").exists():
         return json.loads((directory / "done.json").read_text())
     directory.mkdir(parents=True, exist_ok=True)
+    copied = ("starless", "galaxies") + (("valid",) if unsure == "ignore" else ())
     for plane in summary["planes"]:
         target = directory / f"{plane}.npy"
         target.unlink(missing_ok=True)
-        if plane in ("starless", "galaxies"):
+        if plane in copied:
             shutil.copyfile(bank / f"{plane}.npy", target)
         else:
             os.link(bank / f"{plane}.npy", target)
@@ -1653,11 +1682,12 @@ def relabelled(bank: Path, work: Path, workers: int = 2) -> dict[str, Any]:
     shares = [share for share in np.array_split(np.arange(summary["windows"]), max(1, workers) * 8) if len(share)]
     if workers > 1:
         with multiprocessing.get_context("spawn").Pool(workers) as pool:
-            found = pool.starmap(_starred, [(str(directory), share) for share in shares])
+            found = pool.starmap(_starred, [(str(directory), share, unsure) for share in shares])
     else:
-        found = [_starred(str(directory), share) for share in shares]
-    summary = {**summary, "name": name, "relabelled": summary["name"],
-               "star_like_windows": sum(windows for windows, _ in found),
-               "star_like_pixels": sum(pixels for _, pixels in found)}
+        found = [_starred(str(directory), share, unsure) for share in shares]
+    summary = {**summary, "name": name, "relabelled": summary["name"], "unsure": unsure,
+               "star_like_windows": sum(windows for windows, _, _ in found),
+               "star_like_pixels": sum(moved for _, moved, _ in found),
+               "unsure_pixels": sum(ignored for _, _, ignored in found)}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
     return summary

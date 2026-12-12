@@ -999,3 +999,47 @@ def test_a_galaxy_no_larger_than_the_window_s_stars_goes_with_them_though_the_fi
     # With fewer stars than it needs to know their size, the rule waits.
     planes["fit_model"] = spot(size, 60, 60, 1500.0, 1.4) + spot(size, 196, 60, 1500.0, 1.4)
     assert not bank.star_like_galaxies(planes).any()
+
+
+def test_a_relabelled_bank_can_leave_the_galaxies_only_as_small_as_a_star_out_of_the_loss(tmp_path):
+    rng = np.random.default_rng(7)
+    size = 256
+    sky = rng.normal(10.0, 1.0, (size, size))
+    stars = sum(spot(size, x, y, 1500.0, 1.4 + 0.05 * k) for k, (x, y) in enumerate(((60, 60), (196, 60),
+                                                                                     (60, 196), (196, 196))))
+    # Unmarked and as narrow as the stars, which the fit leaves; as narrow,
+    # which the fit takes; and twice as wide, which stays a galaxy.
+    left, taken = spot(size, 128, 30, 600.0, 1.45), spot(size, 128, 200, 600.0, 1.45)
+    wide = spot(size, 128, 130, 2400.0, 2.9)
+    galaxies = left + taken + wide
+    starless = sky + galaxies
+    planes = {"galaxies": galaxies, "fit_model": stars + taken, "starless": starless, "noise": np.ones_like(sky),
+              "fit_starless": starless - taken, "input": starless + stars,
+              "valid": np.ones(sky.shape, dtype=np.uint8)}
+    source = tmp_path / "starless-source"
+    source.mkdir()
+    for name, plane in planes.items():
+        np.save(source / f"{name}.npy", plane[None].astype(np.uint8 if name == "valid" else np.float32))
+    (source / "sources.json").write_text("[{}]")
+    (source / "done.json").write_text(json.dumps({"name": source.name, "windows": 1, "planes": list(planes)}))
+
+    unsure = bank.relabelled(source, tmp_path, workers=1, unsure="ignore")
+    moved = bank.relabelled(source, tmp_path, workers=1)
+
+    assert unsure["name"] != moved["name"] and unsure["unsure_pixels"] > 0
+    there = tmp_path / unsure["name"]
+    new = {name: np.load(there / f"{name}.npy")[0] for name in planes}
+    # The galaxy the fit takes goes with the stars, as before.
+    assert new["galaxies"][195:206, 123:134].max() < 0.06
+    # The one it leaves keeps its truth, out of the loss; the wide one is a
+    # galaxy, in it.
+    np.testing.assert_allclose(new["galaxies"][20:41, 118:139], galaxies[20:41, 118:139], atol=1e-4)
+    np.testing.assert_allclose(new["starless"][20:41, 118:139], starless[20:41, 118:139], atol=1e-4)
+    assert new["valid"][30, 128] == 0 and new["valid"][130, 128] == 1 and new["valid"][200, 128] == 1
+    assert new["valid"].mean() > 0.95
+    np.testing.assert_array_equal(np.load(source / "valid.npy")[0], planes["valid"])
+    assert not (there / "valid.npy").samefile(source / "valid.npy")
+    assert (there / "input.npy").samefile(source / "input.npy")
+    # Taken out with the stars instead, both go.
+    old = np.load(tmp_path / moved["name"] / "galaxies.npy")[0]
+    assert old[20:41, 118:139].max() < 0.06 and old[195:206, 123:134].max() < 0.06
