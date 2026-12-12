@@ -3235,6 +3235,87 @@ X67 is X66's run, on from X63's weights with the same seed, on banks 15
 and 13s relabelled so, version 19's cluster bank relabelled so (about 19%
 of the draws), and the Hercules bank (about 5%).
 
+#### Thirty-sixth run: X67, star-sized galaxies with the stars (2026-12-12)
+
+| | X63 | X66 | X67 |
+|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.134 | 0.136 |
+| on version 18's cluster validation windows, as X66 learned them | 0.331 | 0.162 | 0.214 |
+| on version 19's, relabelled as X67 learned them | 0.372 | 0.232 | 0.210 |
+| `stars_rms` | 0.437 | 0.447 | 0.450 |
+| `structure_rms`, median and mean | 0.276, 1.04 | 0.297, 1.42 | 0.392, 2.24 |
+| `galaxies_kept`, relabelled bank 15r | 0.994 | 0.990 | 0.991 |
+| and version 18's cluster bank; version 19's relabelled as X67 learned it | 0.995; 0.997 | 0.999; 1.000 | 0.846; 0.972 |
+| `halos_rms` | 0.830 | 0.629 | 0.720 |
+| `spikes_rms` | 0.877 | 0.833 | 0.816 |
+| sharpened bank 13s, `cores_mean` median and mean | 0.066, −0.03 | 0.055, 0.32 | 0.039, 0.61 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 5, 2, 1 | 26, 21, 14 |
+| all their light lost | 0.7% | 2.9% | 6.7% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 309 | 287 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 176, 745 | 205, 894 |
+| and NGC 6820 Hα, R | 448, 358 | 211, 175 | 321, 285 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 4, 9, 15 | 3, 16, 24 | 3, 5, 7 |
+| dark pits over 8 times the noise, raw Coma | 74 | 43 | 26 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 58 | 5.9 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 160, 120, 99 | 78, 80, 58 |
+| the comet's light kept within 60 px | 96.3% | 96.7% | 99.4% |
+
+**X67 takes Coma's compact galaxies with the stars; X63 stays the
+default.** Every full image was looked at whole, all five outputs of the
+six stacks, raw and sharpened, then in crops beside X63's and X66's:
+
+- **On nebula the starless images are as clean as X66's**, and every
+  sharpened one too. Sh2 230's stars cut by the frame's top edge, which
+  X63 and X66 left, now mostly go. Sharpened M51's core stays out of the stars'
+  layer, at a third of X66's light.
+- **The bright cores X66 left are fewer but not gone.** The held stack's
+  bright star keeps 6 times the noise of its 1,680 (X66 58, X63 under
+  one); Coma's corner star, NGC 6820 R's and NGC 6820 Hα's keep about
+  half of X66's peaks, still several times X63's, and the corner star is
+  plain in a crop.
+- **Coma's compact ellipticals go with the stars.** Fourteen galaxies keep
+  under 70% of their light: NGC 4853, NGC 4875, NGC 4876, IC 4012, IC 4021
+  and others near the core, each 8 to 14 px across, peaking 50 to 230
+  times the noise, taken out nearly whole; the stars' layer holds them.
+  Coma's galaxies lose 6.7% of their light, where X66's lose 2.9%.
+
+The rule did not ask for this. Measured on Coma itself, with the
+galaxies' light from X66's layer and the star profile from X63's stars,
+not one of its catalogued galaxies peaking over ten times the noise has
+under 15% of its light past a star grown 1.3 times (NGC 4853 has 65%);
+none at 1.0 times. But in version 19's cluster bank about half of the made
+galaxies over 30 times the noise are that small (300 windows):
+
+| peak, times the noise | kept | moved | light past a star, kept (median) | moved |
+|---|---|---|---|---|
+| 10–30 | 923 | 1,391 | 0.19 | 0.05 |
+| 30–100 | 783 | 1,084 | 0.29 | 0.04 |
+| 100–300 | 184 | 182 | 0.42 | 0.04 |
+| over 300 | 24 | 18 | 0.49 | 0.08 |
+
+So in a crowd, a compact bright thing is a star about half the time, and
+X67 learned that more broadly than the rule draws it: on its own
+validation windows it keeps a median 97% of the galaxies the truth keeps,
+where X66 keeps all. Keeping these galaxies (X66) taught that bright round
+cores are galaxies; moving them (X67) taught that compact galaxies are
+stars.
+
+#### Neither way: the unsure galaxies out of the loss (2026-12-12)
+
+A galaxy no larger than a star cannot be told from one by the image; the
+network should not be taught either answer for it. `relabel-starless
+--unsure ignore` keeps the truth of the made galaxies that only the size
+test calls star-like and sets their pixels invalid, so the loss does not
+look at them; the galaxies the fit takes out as stars still go with the
+stars, as in the r banks. The network then learns stars from stars and
+galaxies from galaxies large enough to show it. On version 19's cluster
+validation bank this takes 2.4 million pixels out of the loss (1.6%) and
+moves 1.1 million with the stars.
+
+X68 is X67's run on the banks relabelled so: 15, 13s, version 19's
+clusters and Hercules, on from X63 with the same seed. It should keep
+Coma as X66 does and its bright stars as X63 does.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
