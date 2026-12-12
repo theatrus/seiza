@@ -664,8 +664,8 @@ def test_a_cluster_packs_compact_galaxies_about_its_middle_most_of_them_catalogu
     assert made["clusters"] == [{"x": 300.0, "y": 300.0, "members": 40, "core": 40.0}]
     galaxies = made["galaxies"].astype(np.float64)
     floor = float(np.median(noise))
-    # Many galaxies over the noise, each apart from the rest or nearly.
-    assert len(bank.patches(galaxies > floor)) >= 15
+    # Many galaxies well over the noise, most apart from the rest.
+    assert len(bank.patches(galaxies > 10.0 * floor)) >= 20
     # All within the cluster's edge (four core radii) and their stamps,
     # half of them within 1.8 core radii.
     yy, xx = np.nonzero(galaxies > 0.1 * floor)

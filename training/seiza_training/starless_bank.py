@@ -354,8 +354,10 @@ LARGE_STAMP = 2047
 # (`CLUSTER_EARLY_BULGE` of the light, of `CLUSTER_EARLY_SIZE` of the disc's
 # radius) and round (`CLUSTER_EARLY_RATIO`); the rest are drawn as the
 # made galaxies are. Their light is the stack's stars' at a share of them
-# drawn evenly from `CLUSTER_BRIGHT` (0 the brightest), so most top the
-# noise. They are catalogued, listed and dimmed as the made galaxies are
+# drawn evenly from `CLUSTER_BRIGHT` (0 the brightest), so most stand well
+# over the noise, as Coma's do: drawn from the brightest 60%, a window's
+# cluster held some 17 galaxies over twice the noise and only 4 over ten
+# times it. They are catalogued, listed and dimmed as the made galaxies are
 # (`placed_galaxy`).
 CLUSTER_MIDDLE = 0.5
 CLUSTER_MEMBERS = (12.0, 80.0)
@@ -367,7 +369,7 @@ CLUSTER_EARLY = 0.7
 CLUSTER_EARLY_BULGE = (0.6, 1.0)
 CLUSTER_EARLY_SIZE = (0.3, 1.0)
 CLUSTER_EARLY_RATIO = (0.5, 1.0)
-CLUSTER_BRIGHT = (0.005, 0.6)
+CLUSTER_BRIGHT = (0.001, 0.3)
 
 
 def log_uniform(rng: np.random.Generator, bounds: tuple[float, float]) -> float:
