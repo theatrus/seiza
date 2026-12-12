@@ -25,7 +25,7 @@ use crate::space::WorkingSpace;
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
 use seiza::catalog::gaia_dr4::{
-    GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4QueryError, GaiaDr4Spectrum, GaiaDr4Star,
+    GaiaDr4Catalog, GaiaDr4Cell, GaiaDr4Cone, GaiaDr4QueryError, GaiaDr4Spectrum, GaiaDr4Star,
 };
 use seiza_stats::{median_in_place, robust_sigma_in_place};
 use seiza_stretch::{ImageShape, StretchPlan, StretchStack};
@@ -1328,6 +1328,26 @@ fn image_field(wcs: &seiza::Wcs, width: usize, height: usize) -> ((f64, f64), f6
         })
         .fold(0.0_f64, f64::max);
     (center, radius * 1.02)
+}
+
+/// The published Gaia DR4 sky cells that a `width` × `height` image solved
+/// by `wcs` touches: the cells a calibration against
+/// [`GaiaColors::Dr4Catalog`] queries. One cell means that cell's catalog
+/// serves the image. More than one means the image crosses a cell edge, and
+/// only a catalog that covers all of them serves it. A calibration given an
+/// observation epoch widens its query for proper motion, so an image at a
+/// cell edge can then touch one more cell than this gives.
+pub fn gaia_dr4_cells(wcs: &seiza::Wcs, width: usize, height: usize) -> Vec<GaiaDr4Cell> {
+    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
+    GaiaDr4Cell::touching(
+        GaiaDr4Cell::PUBLISHED_ORDER,
+        GaiaDr4Cone {
+            ra,
+            dec,
+            radius_deg,
+            max_mag: 0.0,
+        },
+    )
 }
 
 /// The spectra a Gaia XP spectra catalog (`stars-gaia-spectra.bin`) holds

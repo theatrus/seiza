@@ -1112,6 +1112,17 @@ fn faint_stars_keep_their_spectral_color_calibration() {
         cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
         sip: None,
     };
+    // The image lies inside one published sky cell, and the same image at
+    // that cell's southern vertex, (0, 0), touches several.
+    let cells = seiza_compose::gaia_dr4_cells(&wcs, width, height);
+    assert_eq!(cells.len(), 1, "{cells:?}");
+    assert_eq!(cells[0].order, 3);
+    let at_a_vertex = seiza::Wcs {
+        crval: (0.0, 0.0),
+        ..wcs.clone()
+    };
+    let touched = seiza_compose::gaia_dr4_cells(&at_a_vertex, width, height);
+    assert!(touched.len() > 1, "{touched:?}");
     let model = SpectralModel::chroma_rgb_imx571();
     let wavelengths = (0..73).map(|i| 330.0 + i as f32 * 10.0).collect::<Vec<_>>();
     let mut pixels = [11.0_f32, 14.0, 16.0].repeat(width * height);
