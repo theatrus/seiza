@@ -114,7 +114,12 @@ from .store import Store
 # `cluster_galaxies`): X65, which sees twice as far as X63, took the Coma
 # cluster's crowded core for stars, and of version 15's windows only 5 in
 # 8008 held five galaxies or more. A bank cut without clusters is 17's.
-BANK_VERSION = 18
+# 19: a made galaxy, large ones too, is drawn as far as its light reaches
+# and fades out in a circle, as a star does (`galaxy_reach`): 18's ended in
+# a square where their stamps did, a bright one's light dropping from 0.8
+# to 0.2 times the noise in one step 114 px out, and a field's blur ended
+# with the field's own stamp.
+BANK_VERSION = 19
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -272,8 +277,15 @@ GALAXY_MORE_SHARE = 0.0
 GALAXY_MORE = (1, 2)
 GALAXY_MORE_SPREAD = (0.3, 1.5)
 GALAXY_MORE_FAINTER = (0.0, 3.0)
+# A made galaxy's stamp reaches `GALAXY_REACH` of its disc's half-light
+# radii and `GALAXY_BLUR` star widths past them, and further where its
+# light, blurred, reaches further: as far past `GALAXY_MIDDLE` of its
+# half-light radii as a star of its light stays over `FADE` of the noise
+# (`galaxy_reach`). It fades out in a circle from there to `FADE_BAND`
+# times as far, as a star's does.
 GALAXY_REACH = 6.0
 GALAXY_BLUR = 3.0
+GALAXY_MIDDLE = 2.0
 GALAXY_FINE = 2.0
 # A made galaxy no catalogue lists whose peak is at least
 # `GALAXY_POINT_SHARE` of a star's of the same light (as sharp as a star,
@@ -530,16 +542,37 @@ def pupil_telescope(rng: np.random.Generator, fwhm: float) -> Telescope:
                                  f"diffraction {diffraction:.2f} px seeing {seeing:.2f} px")
 
 
-def blur_for(telescope: Telescope, x: float, y: float) -> np.ndarray:
+def blur_for(telescope: Telescope, x: float, y: float, size: int | None = None) -> np.ndarray:
     """The telescope's blur at (x, y) for a galaxy, of unit light: a field's
-    stamp there, or a pupil's PSF without its vanes (a galaxy's spikes are
-    faint and not the spikes' plane's)."""
+    stamp there, carried on by the telescope's wing (`winged`) where a
+    stamp `size` across reaches past what the field trusts, as a star's is,
+    or a pupil's PSF without its vanes (a galaxy's spikes are faint and not
+    the spikes' plane's), faded out in a circle as the brightest star's is."""
     if telescope.field is not None:
         source = np.asarray(telescope.field.stamp_at(x, y), dtype=np.float64)
+        if size is not None and size // 2 > FIELD_TRUSTED * (source.shape[0] // 2):
+            source = winged(source, size, telescope.fwhm, telescope.wing_beta)
     else:
-        source = np.asarray(telescope.plain if telescope.plain is not None else telescope.stamp, dtype=np.float64)
+        source = rounded(np.asarray(telescope.plain if telescope.plain is not None else telescope.stamp,
+                                    dtype=np.float64))
     source = np.clip(source, 0.0, None)
     return source / source.sum()
+
+
+def galaxy_reach(telescope: Telescope, flux: float, floor: float | None, own: float, radius: float) -> float:
+    """How far out, in px, a made galaxy's light reaches over the noise
+    `floor`: its `own` reach, or further, as far past `GALAXY_MIDDLE` of its
+    half-light `radius` as a star of its light `flux` stays over `FADE` of
+    the noise."""
+    if floor is None or floor <= 0.0:
+        return own
+    return max(own, telescope.reach(flux, floor) + GALAXY_MIDDLE * radius)
+
+
+def galaxy_half(reach: float, most: int) -> int:
+    """A galaxy stamp's half side for its `reach`: `FADE_BAND` times as far,
+    to fade out in, at most `most`."""
+    return min(most, max(int(math.ceil(reach * FADE_BAND)), 7))
 
 
 def catalogued_draw(x: float, y: float, share: float) -> bool:
@@ -619,13 +652,18 @@ def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, flo
     slope, zero = scale
     fwhm = telescope.fwhm
     ratio = shares[1]
-    half = min(WIDE_STAMP // 2, int(math.ceil(GALAXY_REACH * disc + GALAXY_BLUR * fwhm)))
-    size = 2 * max(half, 7) + 1
-    shape_light = stars.galaxy_stamp(size, disc, bulge, *shares,
-                                     oversample=stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1)
-    blur = blur_for(telescope, x, y)
-    blurred = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
-    blurred = blurred / blurred.sum()
+    oversample = stars.OVERSAMPLE if disc * ratio < GALAXY_FINE else 1
+    own = GALAXY_REACH * disc + GALAXY_BLUR * fwhm
+
+    def drawn(half: int) -> tuple[np.ndarray, np.ndarray]:
+        size = 2 * half + 1
+        blur = blur_for(telescope, x, y, size)
+        shape_light = stars.galaxy_stamp(size, disc, bulge, *shares, oversample=oversample)
+        light_there = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
+        return light_there / light_there.sum(), blur
+
+    half = galaxy_half(own, WIDE_STAMP // 2)
+    blurred, blur = drawn(half)
     flux = 10 ** (-0.4 * (slope * magnitude + zero))
     highest = float(blurred.max())
     if peak is not None:
@@ -641,7 +679,12 @@ def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, flo
         dimmer = GALAXY_POINT_PEAK * floor / (flux * highest)
         flux *= dimmer
         core += -2.5 * math.log10(dimmer) / slope
-    add_star(light, blurred, x, y, flux)
+    # As far as its light reaches, faded out in a circle: no square edge
+    # however bright, its light the same.
+    wider = galaxy_half(galaxy_reach(telescope, flux, floor, own, disc), WIDE_STAMP // 2)
+    if wider > half:
+        blurred, _ = drawn(wider)
+    add_star(light, rounded(blurred), x, y, flux)
     if is_listed:
         listed.append((x, y, core, 10 ** (-0.4 * (slope * core + zero))))
         if rng.random() < GALAXY_MORE_SHARE:
@@ -748,17 +791,30 @@ def large_galaxies(shape: tuple[int, int], places: list[tuple[float, float]], sc
             middle, peak = min(middle, most), min(peak, most)
         is_listed = rng.random() < GALAXY_LISTED
         core = rng.uniform(*LARGE_CORE)
-        half = min(LARGE_STAMP // 2, int(math.ceil(LARGE_REACH * disc + GALAXY_BLUR * fwhm)))
+        own = LARGE_REACH * disc + GALAXY_BLUR * fwhm
+
+        def drawn(half: int) -> tuple[np.ndarray, float]:
+            size = 2 * half + 1
+            blur = cropped(blur_for(telescope, x, y, size), size)
+            disc_light, bulge_light = stars.large_galaxy_parts(size, disc, bulge, ratio, bulge_ratio, angle, arms,
+                                                               pitch, phase)
+            disc_light = rounded(disc_light, inner=0.8)
+            # The disc's middle before the blur (its arms fade in toward it).
+            disc_flux = middle / float(disc_light[half, half])
+            bulge_blurred = np.clip(stars.convolved(bulge_light, blur), 0.0, None)
+            bulge_flux = peak / float(bulge_blurred.max())
+            return (disc_flux * np.clip(stars.convolved(disc_light, blur), 0.0, None)
+                    + bulge_flux * bulge_blurred), bulge_flux
+
+        half = galaxy_half(own, LARGE_STAMP // 2)
+        blurred, bulge_flux = drawn(half)
+        # Its bright bulge's light reaches as far as a star's would.
+        wider = galaxy_half(galaxy_reach(telescope, bulge_flux, floor, own, bulge), LARGE_STAMP // 2)
+        if wider > half:
+            half = wider
+            blurred, _ = drawn(half)
         size = 2 * half + 1
-        blur = cropped(blur_for(telescope, x, y), size)
-        disc_light, bulge_light = stars.large_galaxy_parts(size, disc, bulge, ratio, bulge_ratio, angle, arms,
-                                                           pitch, phase)
-        disc_light = rounded(disc_light, inner=0.8)
-        # The disc's middle before the blur (its arms fade in toward it).
-        disc_flux = middle / float(disc_light[half, half])
-        bulge_blurred = np.clip(stars.convolved(bulge_light, blur), 0.0, None)
-        blurred = (disc_flux * np.clip(stars.convolved(disc_light, blur), 0.0, None)
-                   + peak / float(bulge_blurred.max()) * bulge_blurred)
+        blurred = rounded(blurred)
         flux = float(blurred.sum())
         add_star(light, blurred / flux, x, y, flux)
         if catalogued_draw(x, y, GALAXY_CATALOGUED):

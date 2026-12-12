@@ -645,6 +645,44 @@ def test_large_galaxies_go_in_a_share_of_the_windows_bright_to_their_peak(monkey
     assert 0.0 < made["listed"][0, 3] < galaxies.sum()
 
 
+def test_a_bright_made_galaxy_is_drawn_as_far_as_its_light_reaches_and_ends_round():
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 2.0), fwhm=4.0)
+    light = np.zeros((401, 401))
+    # A round galaxy two star widths across, its middle 10,000 times the
+    # noise: its blurred light reaches past its own stamp's 60 px.
+    bank.placed_galaxy(light, [], [], (200.0, 200.0), 12.0, 8.0, 1.6, (0.3, 1.0, 1.0, 0.0), False, 13.0,
+                       (1.0, -25.0), telescope, np.random.default_rng(1), 1.0, peak=1e4)
+    assert float(light.max()) == pytest.approx(1e4, rel=0.05)
+    distance = bank.radii(401)
+    along = light[200, 200:]
+    assert along[80] > bank.FADE
+    # It ends in a circle, nothing past it, and fades out smoothly: no step
+    # where a stamp ended.
+    assert float(light[distance >= bank.WIDE_STAMP // 2 + 1].max()) < 1e-9
+    assert float(np.abs(np.diff(along[60:])).max()) < 0.05
+    diagonal = np.array([light[200 + int(round(r / math.sqrt(2))), 200 + int(round(r / math.sqrt(2)))]
+                         for r in (40, 70, 100)])
+    np.testing.assert_allclose(diagonal, along[[40, 70, 100]], rtol=0.2)
+
+
+def test_a_large_galaxy_s_bright_bulge_is_drawn_as_far_as_its_light_reaches_and_ends_round(monkeypatch):
+    for name, value in (("LARGE_DISC", (15.0, 15.0)), ("LARGE_RATIO", (1.0, 1.0)), ("LARGE_BULGE", (2.0, 2.0)),
+                        ("LARGE_ARMED", 0.0), ("LARGE_LIGHT", (100.0, 100.0)),
+                        ("LARGE_BULGE_PEAK", (100.0, 100.0)), ("GALAXY_BULGE_RATIO", (1.0, 1.0))):
+        monkeypatch.setattr(bank, name, value)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 2.0), fwhm=4.0)
+    light, _, _ = bank.large_galaxies((601, 601), [(300.0, 300.0)], (1.0, -25.0), telescope, 1.0,
+                                      np.random.default_rng(2))
+    assert float(light.max()) == pytest.approx(1e4, rel=0.05)
+    along = light[300, 300:]
+    # Past its disc's own 87 px the bulge's light still tops the fade, and
+    # it ends in a circle with no step.
+    assert along[95] > bank.FADE
+    reach = int(np.nonzero(along > 1e-9)[0][-1])
+    assert float(light[bank.radii(601) >= reach + 3].max()) < 1e-9
+    assert float(np.abs(np.diff(along[75:])).max()) < 0.05
+
+
 def test_a_cluster_packs_compact_galaxies_about_its_middle_most_of_them_catalogued(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
     monkeypatch.setattr(bank, "CLUSTER_MEMBERS", (40.0, 40.0))
