@@ -16,11 +16,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # macOS jobs run on our self-hosted Apple silicon runner, except for pull
+    # requests from forks, which stay on GitHub's runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Self-hosted: keep target/ from earlier jobs (the runner's cleanup removes everything else).
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2.9.3
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
       - uses: taiki-e/install-action@v2.90.14
         with:
           tool: cargo-nextest
@@ -131,11 +138,18 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     name: model runtime (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # macOS jobs run on our self-hosted Apple silicon runner, except for pull
+    # requests from forks, which stay on GitHub's runners.
+    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Self-hosted: keep target/ from earlier jobs (the runner's cleanup removes everything else).
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2.9.3
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
       - name: Install ONNX Runtime through the shared host API
         shell: bash
         run: |
