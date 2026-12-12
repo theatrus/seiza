@@ -696,6 +696,22 @@ fn spectral_star_temperature(bp_rp: f64) -> f64 {
     seiza_compose::spectral::star_temperature(bp_rp)
 }
 
+/// Integrate a Gaia DR4 XP spectrum to CIE XYZ with an upper bound on the standard error.
+#[pyfunction]
+fn gaia_dr4_xp_color<'py>(
+    py: Python<'py>,
+    flux: Vec<Option<f32>>,
+    flux_error: Vec<Option<f32>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let spectrum = seiza::catalog::gaia_dr4::GaiaDr4Spectrum { flux, flux_error };
+    let color = seiza_compose::spectral::gaia_dr4_xp_color(&spectrum)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let value = PyDict::new(py);
+    value.set_item("xyz", color.xyz)?;
+    value.set_item("xyz_error_upper_bound", color.xyz_error_upper_bound)?;
+    Ok(value)
+}
+
 /// Fit photometric colour calibration for a linear `(height, width, 3)`
 /// image against Gaia DR3 star colours.
 ///
@@ -1048,6 +1064,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(calibrate_and_stretch, module)?)?;
     module.add_function(wrap_pyfunction!(neutralize_clipped, module)?)?;
     module.add_function(wrap_pyfunction!(spectral_star_temperature, module)?)?;
+    module.add_function(wrap_pyfunction!(gaia_dr4_xp_color, module)?)?;
     module.add("SOLAR_BP_RP", SOLAR_BP_RP)?;
     module.add(
         "SPECTRAL_CURVE_NAMES",

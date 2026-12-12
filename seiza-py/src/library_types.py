@@ -281,7 +281,12 @@ class SpectralModel(TypedDict):
     # Gaia XP spectra, matched to the gaia rows by their "source_id".
     xp_spectra: NotRequired[Sequence[XpSpectrum]]
 
+class GaiaXpColor(TypedDict):
+    xyz: list[float]
+    xyz_error_upper_bound: list[float] | None
+
 _calibration_exports = [
+    "GaiaXpColor",
     'SensorRegion',
     'Overscan',
     'CometPosition',

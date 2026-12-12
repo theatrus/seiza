@@ -4116,6 +4116,29 @@ pub unsafe extern "C" fn seiza_color_calibration_apply_matrix(
 }
 
 #[unsafe(no_mangle)]
+/// Integrate a Gaia DR4 cone row's `xp` object to CIE XYZ. The result holds
+/// `xyz` and the optional `xyzErrorUpperBound`. Free the result or error
+/// with [`seiza_string_free`].
+///
+/// # Safety
+/// `xp_json` must be a valid NUL-terminated UTF-8 JSON string. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_dr4_xp_color_json(
+    xp_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let json = required_str(xp_json, "Gaia DR4 XP spectrum")?;
+        let xp = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        let color =
+            seiza_compose::spectral::gaia_dr4_xp_color(&xp).map_err(|error| error.to_string())?;
+        owned_json(&color)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// The effective temperature in kelvins of a main sequence star of Gaia
 /// colour `bp_rp`: the black body a spectral colour calibration takes a
 /// star without an XP spectrum to be when the `spectral` options' `stars`

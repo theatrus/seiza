@@ -266,6 +266,15 @@ def publish_extras(args):
 
 def publish_products(args, paths, product_updates, expected=None):
     """Merge optional products into v6, using the previous ETag to preserve concurrent changes."""
+    for attempt in range(8):
+        if try_publish_products(args, paths, product_updates, expected):
+            return
+        print("DR4 manifest changed during publication; retrying with its latest revision", flush=True)
+        time.sleep(min(2 ** attempt, 15))
+    raise RuntimeError("Could not publish after eight concurrent DR4 manifest updates")
+
+
+def try_publish_products(args, paths, product_updates, expected):
     prefix = f"s3://{args.bucket}/data/v6"
     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
         stage = Path(tmp)
@@ -407,31 +416,38 @@ def publish_products(args, paths, product_updates, expected=None):
             original.get(k) == result.get(k)
             for k in ("files", "transports", "products")
         ):
-            return
+            return True
         # Keep each revision immutable, even if a concurrent publisher won.
         digest = sha(manifest)
         put(manifest, f"{prefix}/revisions/{version}-{digest}/manifest.json")
-        run(
-            "aws",
-            "s3api",
-            "put-object",
-            "--bucket",
-            args.bucket,
-            "--key",
-            "data/v6/manifest.json",
-            "--body",
-            manifest,
-            "--content-type",
-            "application/json",
-            "--cache-control",
-            "public,max-age=300",
-            "--checksum-algorithm",
-            "SHA256",
-            "--if-match",
-            json.loads(got)["ETag"],
+        publication = subprocess.run(
+            [
+                "aws",
+                "s3api",
+                "put-object",
+                "--bucket",
+                args.bucket,
+                "--key",
+                "data/v6/manifest.json",
+                "--body",
+                manifest,
+                "--content-type",
+                "application/json",
+                "--cache-control",
+                "public,max-age=300",
+                "--checksum-algorithm",
+                "SHA256",
+                "--if-match",
+                json.loads(got)["ETag"],
+            ],
+            capture_output=True,
         )
-        verify(f"{prefix}/manifest.json", digest)
+        if b"PreconditionFailed" in publication.stderr:
+            return False
+        if publication.returncode:
+            raise RuntimeError(publication.stderr.decode(errors="replace").strip())
         print(f"Published {sorted(names)} in the DR4 v6 manifest", flush=True)
+        return True
 
 
 def complete(args):

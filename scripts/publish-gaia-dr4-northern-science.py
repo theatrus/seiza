@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from gaia_dr4_source import hemisphere_pixels
+from gaia_dr4_source import healpix_center_ring, hemisphere_pixels
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -79,7 +79,7 @@ def publish(args, pixel, root, tmp):
         "extras", "--files", catalog, "--products", metadata)
     archive.replace(args.work / archive.name)
     catalog.replace(args.work / name)
-    print(f"Published northern science cell {pixel}: {count:,} sources", flush=True)
+    print(f"Published {args.hemisphere} science cell {pixel}: {count:,} sources", flush=True)
 
 
 def main():
@@ -88,24 +88,32 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--barium", required=True, help="Host and archive root for raw G20 science")
+    parser.add_argument(
+        "--hemisphere", choices=("northern", "southern"), default="northern",
+        help="Publish southern cells progressively from the equator toward the pole",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--pixels", type=int, nargs="+", help="Publish this explicit northern batch")
-    mode.add_argument("--solver-cells", type=Path, help="Follow already-built G20 extension cells across the north")
+    mode.add_argument("--pixels", type=int, nargs="+", help="Publish this explicit batch")
+    mode.add_argument("--solver-cells", type=Path, help="Follow already-built G20 extension cells in the selected hemisphere")
     parser.add_argument("--input", type=Path, help="Reuse an existing complete pull containing g20/")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
-    north = set(hemisphere_pixels(3, True))
-    if args.pixels and not set(args.pixels).issubset(north):
-        parser.error("selected cell falls outside the northern footprint")
-    pending = set(args.pixels or north)
+    northern = args.hemisphere == "northern"
+    footprint = set(hemisphere_pixels(3, northern))
+    if args.pixels and not set(args.pixels).issubset(footprint):
+        parser.error(f"selected cell falls outside the {args.hemisphere} footprint")
+    pending = set(args.pixels or footprint)
     known = inventory(args.bucket)
     pending = {p for p in pending if f"science-g20-{p}" not in known}
     while pending:
         if args.solver_cells:
             ready = {int(p.name.split("-")[1]) for p in args.solver_cells.glob("extension-*-*.bin")}
-            batch = sorted(pending & ready)
+            pending_ready = pending & ready
         else:
-            batch = sorted(pending)
+            pending_ready = pending
+        batch = sorted(pending_ready)
+        if not northern:
+            batch.sort(key=lambda pixel: healpix_center_ring(3, pixel))
         for pixel in batch:
             with tempfile.TemporaryDirectory(dir=args.work) as tmp:
                 tmp = Path(tmp)

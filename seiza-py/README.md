@@ -1037,6 +1037,10 @@ a pack contains that source. The default release remains the G13 bundle.
 `fetch_xp=True` to fill missing spectra from the published XP packs for the
 returned stars. The verified packs are cached for reuse. Sources outside XP
 coverage retain their astrometry and photometry.
+For a star with XP, `gaia_dr4_xp_color(**star["xp"])` returns its CIE XYZ
+flux and an upper bound on each axis's standard error. A missing visible flux
+sample raises `ValueError`. A missing uncertainty leaves the XYZ result
+available with `xyz_error_upper_bound=None`.
 The result contains `coverage` (the bounding cone), `healpix_cell` (an order and
 NESTED pixel for a shard, otherwise `None`), `epoch`, `wavelengths_nm`, and `stars`. Each
 star includes G, BP, RP, flux-to-error ratios, proper motions, and the

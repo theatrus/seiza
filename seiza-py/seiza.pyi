@@ -2853,6 +2853,13 @@ SOLAR_BP_RP: float
 SPECTRAL_CURVE_NAMES: list[str]
 
 def spectral_star_temperature(bp_rp: float) -> float: ...
+class GaiaXpColor(TypedDict):
+    xyz: list[float]
+    xyz_error_upper_bound: list[float] | None
+def gaia_dr4_xp_color(
+    flux: Sequence[float | None],
+    flux_error: Sequence[float | None],
+) -> GaiaXpColor: ...
 
 class SensorRegion(TypedDict):
     # A rectangle of a raw frame's photosites, zero-based, rows as stored.

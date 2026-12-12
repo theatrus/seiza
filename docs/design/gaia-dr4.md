@@ -459,3 +459,10 @@ The G20 solver downloads the 400 order-3 NESTED cells with positive-area coverag
 To build a science file alone, use `build-data gaia-dr4-bundle --compact --science-only --cell 3/PIXEL --input G20_RAW --output DIRECTORY`. The publisher archives the input partitions on S3 and Barium and updates the existing v6 inventory. The shared G17 blind index and optional G20 verification catalog serve solving across science regions.
 
 For spectra, add `--fetch-xp` to `seiza catalog gaia-dr4` or `fetch_xp=True` to Python's `gaia_dr4_catalog_cone`. Rust hosts call `GaiaDr4Catalog::cone_search_with_xp` with a `CatalogManager`. The query uses the source IDs and magnitudes of the returned stars to select matching XP packs from v6, including across cell boundaries in an all-sky catalog. An uncovered star keeps its science row with an absent spectrum. Downloaded packs stay in the verified catalog cache and the science file can be read-only. The default cone search reads local data. Installing a G20 science cell does not imply G20 spectral coverage.
+
+
+### Southern science and XP reference colors
+
+The regional science worker accepts `--hemisphere southern` and publishes complete cells from the equator toward the south pole. It uses the same v6 inventory and verifies each raw archive on S3 and Barium. Each region can gain an independently downloadable XP pack after its science data are ready.
+
+For a camera-independent stellar reference, `seiza_compose::spectral::gaia_dr4_xp_color` integrates the Gaia DR4 XP energy spectrum against the CIE 1931 2° observer over 380–780 nm. The result is XYZ on the input flux scale, with an optional upper bound on each axis's standard error that allows for correlated XP samples. The C ABI accepts the Gaia cone row's `xp` object through `seiza_gaia_dr4_xp_color_json`. In Python, pass the same row to `gaia_dr4_xp_color(**star["xp"])` when XP exists. The reference can be compared to XYZ predicted by the instrument passbands and the current camera matrix before fitting any refinement.

@@ -21,7 +21,7 @@
 mod cie;
 mod data;
 
-pub use cie::CameraMatrix;
+pub use cie::{CameraMatrix, GaiaXpColor, gaia_dr4_xp_color};
 
 use crate::space::WorkingSpace;
 use crate::{Error, Result};

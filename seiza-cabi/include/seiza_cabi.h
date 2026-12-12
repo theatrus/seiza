@@ -1470,6 +1470,17 @@ bool seiza_color_calibration_apply_matrix(float *data,
                                           char **error_out);
 
 /*
+ Integrate a Gaia DR4 cone row's `xp` object to CIE XYZ. The result holds
+ `xyz` and the optional `xyzErrorUpperBound`. Free the result or error
+ with [`seiza_string_free`].
+
+ # Safety
+ `xp_json` must be a valid NUL-terminated UTF-8 JSON string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_gaia_dr4_xp_color_json(const char *xp_json, char **error_out);
+
+/*
  The effective temperature in kelvins of a main sequence star of Gaia
  colour `bp_rp`: the black body a spectral colour calibration takes a
  star without an XP spectrum to be when the `spectral` options' `stars`
