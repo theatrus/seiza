@@ -353,12 +353,12 @@ LARGE_STAMP = 2047
 # logarithm), and `CLUSTER_EARLY` of them early types, mostly bulge
 # (`CLUSTER_EARLY_BULGE` of the light, of `CLUSTER_EARLY_SIZE` of the disc's
 # radius) and round (`CLUSTER_EARLY_RATIO`); the rest are drawn as the
-# made galaxies are. Their light is the stack's stars' at a share of them
-# drawn evenly from `CLUSTER_BRIGHT` (0 the brightest), so most stand well
-# over the noise, as Coma's do: drawn from the brightest 60%, a window's
-# cluster held some 17 galaxies over twice the noise and only 4 over ten
-# times it. They are catalogued, listed and dimmed as the made galaxies are
-# (`placed_galaxy`).
+# made galaxies are. Each peaks, blurred, at `CLUSTER_PEAK` times the noise
+# (evenly in the logarithm), so most stand well over it, as Coma's do: given
+# the light of the stack's brightest 30% of stars, a trial window's cluster
+# held only 4 galaxies over ten times the noise, the stars' light being so
+# far from it on many stacks. They are catalogued, listed and dimmed as the
+# made galaxies are (`placed_galaxy`).
 CLUSTER_MIDDLE = 0.5
 CLUSTER_MEMBERS = (12.0, 80.0)
 CLUSTER_CORE = (25.0, 150.0)
@@ -369,7 +369,7 @@ CLUSTER_EARLY = 0.7
 CLUSTER_EARLY_BULGE = (0.6, 1.0)
 CLUSTER_EARLY_SIZE = (0.3, 1.0)
 CLUSTER_EARLY_RATIO = (0.5, 1.0)
-CLUSTER_BRIGHT = (0.001, 0.3)
+CLUSTER_PEAK = (3.0, 300.0)
 
 
 def log_uniform(rng: np.random.Generator, bounds: tuple[float, float]) -> float:
@@ -603,7 +603,7 @@ def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, flo
                   ellipses: list[tuple[float, ...]], at: tuple[float, float], magnitude: float, disc: float,
                   bulge: float, shares: tuple[float, float, float, float], is_listed: bool, core: float,
                   scale: tuple[float, float], telescope: Telescope, rng: np.random.Generator,
-                  floor: float | None) -> None:
+                  floor: float | None, peak: float | None = None) -> None:
     """Put a made galaxy of `magnitude` at `at` into `light`: a disc of
     half-light radius `disc` px and a bulge of `bulge` px, of `shares` (the
     bulge's share of the light, the disc's axis ratio, the bulge's, the
@@ -613,7 +613,8 @@ def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, flo
     a star, it is dimmed to `GALAXY_POINT_PEAK` times the noise `floor`
     (`made_galaxies`); and with `is_listed`, a catalogue source of magnitude
     `core` at its middle goes into `listed`, with more about it for
-    `GALAXY_MORE_SHARE` of them."""
+    `GALAXY_MORE_SHARE` of them. Given a `peak`, its blurred light peaks
+    there instead, its magnitude and its source's moved alike."""
     x, y = at
     slope, zero = scale
     fwhm = telescope.fwhm
@@ -626,14 +627,18 @@ def placed_galaxy(light: np.ndarray, listed: list[tuple[float, float, float, flo
     blurred = np.clip(stars.convolved(shape_light, cropped(blur, size)), 0.0, None)
     blurred = blurred / blurred.sum()
     flux = 10 ** (-0.4 * (slope * magnitude + zero))
-    peak = float(blurred.max())
-    sharp = peak >= GALAXY_POINT_SHARE * float(blur.max())
+    highest = float(blurred.max())
+    if peak is not None:
+        brighter = peak / (flux * highest)
+        flux *= brighter
+        core += -2.5 * math.log10(brighter) / slope
+    sharp = highest >= GALAXY_POINT_SHARE * float(blur.max())
     if catalogued_draw(x, y, GALAXY_CATALOGUED_SHARP if sharp else GALAXY_CATALOGUED):
         ellipses.append(catalogue_ellipse(x, y, disc, ratio, shares[3], fwhm))
-    elif floor is not None and sharp and flux * peak > GALAXY_POINT_PEAK * floor:
+    elif floor is not None and sharp and flux * highest > GALAXY_POINT_PEAK * floor:
         # Listed nowhere, as sharp as a star and brighter than a compact
         # galaxy shows: dimmed, so no bright point the fit marks is kept.
-        dimmer = GALAXY_POINT_PEAK * floor / (flux * peak)
+        dimmer = GALAXY_POINT_PEAK * floor / (flux * highest)
         flux *= dimmer
         core += -2.5 * math.log10(dimmer) / slope
     add_star(light, blurred, x, y, flux)
@@ -665,11 +670,11 @@ def cluster_places(corners: list[tuple[int, int]], side: int, finite: np.ndarray
 
 def cluster_galaxies(shape: tuple[int, int], centres: list[tuple[float, float]], finite: np.ndarray,
                      magnitudes: np.ndarray, scale: tuple[float, float], telescope: Telescope,
-                     rng: np.random.Generator, floor: float | None = None
+                     rng: np.random.Generator, floor: float
                      ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
     """A cluster of galaxies about each of `centres` (the module's
-    `CLUSTER_*`) for a composite of `shape`, of the stack's stars'
-    `magnitudes`: their light, noise-free, the catalogue sources some carry,
+    `CLUSTER_*`) for a composite of `shape` whose noise is `floor`, of the
+    stack's stars' `magnitudes`: their light, noise-free, the catalogue sources some carry,
     as (x, y, magnitude, flux), the object catalogue's ellipses of those it
     lists (as `made_galaxies`'), and each cluster's middle, the members put
     and its core's radius."""
@@ -690,7 +695,8 @@ def cluster_galaxies(shape: tuple[int, int], centres: list[tuple[float, float]],
             reach = core_radius * math.sqrt(math.expm1(rng.uniform(0.0, spread)))
             angle = rng.uniform(0.0, 2.0 * math.pi)
             x, y = middle_x + reach * math.cos(angle), middle_y + reach * math.sin(angle)
-            magnitude = float(np.quantile(magnitudes, rng.uniform(*CLUSTER_BRIGHT)))
+            magnitude = float(np.median(magnitudes))
+            peak = log_uniform(rng, CLUSTER_PEAK) * floor
             disc = fwhm * log_uniform(rng, CLUSTER_DISC)
             if rng.random() < CLUSTER_EARLY:
                 bulge = disc * rng.uniform(*CLUSTER_EARLY_SIZE)
@@ -708,7 +714,7 @@ def cluster_galaxies(shape: tuple[int, int], centres: list[tuple[float, float]],
             if not (0 <= row < height and 0 <= column < width and finite[row, column]):
                 continue
             placed_galaxy(light, listed, ellipses, (x, y), magnitude, disc, bulge, shares, is_listed, core, scale,
-                          telescope, rng, floor)
+                          telescope, rng, floor, peak)
             put += 1
         clusters.append({"x": round(middle_x, 1), "y": round(middle_y, 1), "members": put,
                          "core": round(core_radius, 1)})
