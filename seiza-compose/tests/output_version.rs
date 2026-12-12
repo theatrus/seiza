@@ -1299,6 +1299,24 @@ fn faint_stars_keep_their_spectral_color_calibration() {
             .1,
         [1, 1]
     );
+    // The same stars in a catalog that has no spectrum for any of them.
+    let bare_rows: Vec<GaiaDr4Star> = dry_rows
+        .iter()
+        .cloned()
+        .map(|mut row| {
+            row.xp = None;
+            row
+        })
+        .collect();
+    // Their spectra as another release lists them: under other source IDs,
+    // with each star's position.
+    let positioned: seiza_compose::GaiaSpectra = spectra
+        .iter()
+        .zip(&sources)
+        .map(|((id, _, spectrum), source)| {
+            (id + 1000, Some((source.ra, source.dec)), spectrum.clone())
+        })
+        .collect();
     let mut file = tempfile::NamedTempFile::new().unwrap();
     GaiaDr4Catalog::write_regional(
         file.as_file_mut(),
@@ -1406,6 +1424,51 @@ fn faint_stars_keep_their_spectral_color_calibration() {
                 .all(|(a, b)| (a - b).abs() < 1e-3)
         );
     }
+    // A catalog with no spectra takes the spectra given with the options,
+    // by source ID or by position, and fits as it does from its own.
+    let mut bare_file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_regional(bare_file.as_file_mut(), catalog.coverage(), bare_rows).unwrap();
+    let bare = GaiaDr4Catalog::open(bare_file.path()).unwrap();
+    for given in [
+        std::sync::Arc::clone(&options.star_spectra),
+        std::sync::Arc::new(positioned),
+    ] {
+        let mut image = image.clone();
+        let options = ColorCalibrationOptions {
+            star_spectra: given,
+            ..options.clone()
+        };
+        let result = calibrate_color_image(
+            &mut image,
+            Some(&wcs),
+            GaiaColors::Dr4Catalog(&bare),
+            &options,
+        );
+        let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+        check(
+            "FAINT_SPECTRAL_COLOR",
+            &[
+                f64::from(fit.gains[0]),
+                f64::from(fit.gains[2]),
+                fit.stars_with_spectra as f64,
+            ],
+            &FAINT_SPECTRAL_COLOR[..3],
+        );
+    }
+    // With none given, every star is predicted from its color alone.
+    let mut image = image.clone();
+    let alone = ColorCalibrationOptions {
+        star_spectra: Default::default(),
+        ..options.clone()
+    };
+    let result = calibrate_color_image(
+        &mut image,
+        Some(&wcs),
+        GaiaColors::Dr4Catalog(&bare),
+        &alone,
+    );
+    let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+    assert_eq!(fit.stars_with_spectra, 0);
 }
 
 const FAINT_SPECTRAL_COLOR: &[f64] = &[

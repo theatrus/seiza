@@ -284,7 +284,9 @@ pub struct ColorCalibrationOptions {
     /// calibration; `None` fits lines against BP − RP with no curves.
     pub spectral: Option<crate::spectral::SpectralModel>,
     /// Gaia DR3 XP spectra, for a spectral calibration: a star with one is
-    /// predicted from it rather than from a black body.
+    /// predicted from it rather than from a black body. A Gaia DR4 catalog
+    /// has spectra of its own, and a star takes its spectrum from here only
+    /// when the catalog has no usable one for it.
     pub star_spectra: std::sync::Arc<GaiaSpectra>,
 }
 
@@ -1643,6 +1645,7 @@ fn dr4_color_input(
         ColorCalibrationSkip::new(ColorCalibrationSkipReason::NoCatalog, error.to_string())
     })?;
     let bands = options.spectral.as_ref().map(XpBands::new);
+    let given = std::sync::Arc::clone(&options.star_spectra);
     let mut uncertainties = CatalogErrors::new();
     let mut spectra = Vec::new();
     let mut sources = Vec::with_capacity(rows.len());
@@ -1671,12 +1674,33 @@ fn dr4_color_input(
                 spectra.push((id, None, spectrum));
                 error
             });
+        // A star the catalog has no usable spectrum for keeps the one the
+        // caller gave for it, such as its DR3 spectrum. That spectrum has
+        // no errors here, so the star is weighted by its BP − RP error.
+        if xp.is_none()
+            && bands.is_some()
+            && let Some(spectrum) = given_spectrum(&given, &row, id)
+        {
+            spectra.push((id, None, spectrum.clone()));
+        }
         if bp_rp.is_some() || xp.is_some() {
             uncertainties.insert(id, ColorError { bp_rp, xp });
         }
     }
     options.star_spectra = std::sync::Arc::new(spectra.into_iter().collect());
     Ok((sources, options, uncertainties))
+}
+
+/// The spectrum `given` holds for the DR4 star `row`: that of the star at
+/// its position, when the spectra have positions, else that of the same
+/// `source_id`. Most stars keep their `source_id` from DR3 to DR4, but not
+/// all, so a position is tried first.
+fn given_spectrum<'a>(
+    given: &'a GaiaSpectra,
+    row: &GaiaDr4Star,
+    id: i64,
+) -> Option<&'a crate::spectral::SampledSpectrum> {
+    given.get(given.identify(row.ra, row.dec).unwrap_or(id))
 }
 
 /// Colour calibrate a linear RGB image in place against Gaia: place the
