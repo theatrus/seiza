@@ -683,6 +683,31 @@ def test_a_large_galaxy_s_bright_bulge_is_drawn_as_far_as_its_light_reaches_and_
     assert float(np.abs(np.diff(along[75:])).max()) < 0.05
 
 
+def test_crowded_windows_lie_over_the_clean_sky_s_own_crowd_of_catalogued_galaxies():
+    valid = np.ones((2048, 2048), bool)
+    rng = np.random.default_rng(5)
+    # A crowd of 40 catalogued galaxies about (1500, 500), a few strewn.
+    crowd = np.column_stack([rng.normal(1500, 60, 40), rng.normal(500, 60, 40), np.full((40, 3), 5.0)])
+    strewn = np.column_stack([rng.uniform(0, 2048, (6, 2)), np.full((6, 3), 5.0)])
+    galaxies = np.vstack([crowd, strewn])
+    # Without `crowded` the windows are as they were drawn before.
+    assert (bank.window_corners(valid, 512, 8, np.random.default_rng(1), galaxies, 0.0)
+            == bank.window_corners(valid, 512, 8, np.random.default_rng(1)))
+    grid = [(top, left) for top in range(0, 1537, 256) for left in range(0, 1537, 256)]
+    dense = int((bank.catalogued_in(grid, 512, galaxies) >= bank.CROWD_LEAST).sum())
+    assert 2 < dense < len(grid) - 4
+    # Every window over the crowd while there are such windows, the rest
+    # drawn from the others.
+    for count, crowds in ((2, 2), (dense + 4, dense)):
+        for seed in range(10):
+            corners = bank.window_corners(valid, 512, count, np.random.default_rng(seed), galaxies, 1.0)
+            assert len(corners) == count and len(set(corners)) == count
+            assert int((bank.catalogued_in(corners, 512, galaxies) >= bank.CROWD_LEAST).sum()) == crowds
+    # A sky with no crowd draws as before.
+    assert (bank.window_corners(valid, 512, 8, np.random.default_rng(3), strewn, 1.0)
+            == bank.window_corners(valid, 512, 8, np.random.default_rng(3)))
+
+
 def test_a_cluster_packs_compact_galaxies_about_its_middle_most_of_them_catalogued(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
     monkeypatch.setattr(bank, "CLUSTER_MEMBERS", (40.0, 40.0))

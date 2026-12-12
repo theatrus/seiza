@@ -310,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
     starless.add_argument("--clusters", type=float, default=0.0,
                           help="put a cluster of galaxies in this share of the windows (default 0; with it, no "
                                "draw is a comet stack's)")
+    starless.add_argument("--crowded", type=float, default=0.0,
+                          help="put this share of the windows over a crowd of the stack's own catalogued galaxies, "
+                               "where it has one (default 0; with it, no draw is a comet stack's)")
 
     relabels = commands.add_parser("relabel-starless", help="copy a starless bank with its made galaxies that nothing "
                                                             "tells from stars taken out with the stars")
@@ -886,7 +889,7 @@ def run(arguments: argparse.Namespace, manifest: Manifest, store: Store, only: s
                                  windows=arguments.windows, side=arguments.side, seed=arguments.seed,
                                  workers=arguments.workers, sharpened=arguments.sharpened,
                                  sharpeners=tuple(arguments.sharpeners or ("deconvolve",)),
-                                 clusters=arguments.clusters)
+                                 clusters=arguments.clusters, crowded=arguments.crowded)
     if command == "clean-sky":
         from . import starless_sky
 
