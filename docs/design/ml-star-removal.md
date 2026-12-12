@@ -3122,6 +3122,68 @@ has one composite of eight windows from each stack, every window holding a
 cluster, and half its composites are sharpened as 13s's are. It is
 relabelled as 15r and 13sr were, and makes about a fifth of the draws.
 
+#### Thirty-fifth run: X66, crowds of made galaxies (2026-12-12)
+
+| | X63 | X65 | X66 |
+|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.133 | 0.134 |
+| and on the cluster bank's validation windows | 0.331 | 0.322 | 0.162 |
+| `stars_rms` | 0.437 | 0.433 | 0.447 |
+| `structure_rms`, median and mean | 0.276, 1.04 | 0.252, 1.26 | 0.297, 1.42 |
+| `galaxies_kept`, relabelled bank 15r | 0.994 | 0.996 | 0.990 |
+| and the cluster bank | 0.995 | 0.982 | 0.999 |
+| `galaxies_rms`, the cluster bank | 8.35 | 8.31 | 2.20 |
+| `halos_rms` | 0.830 | 0.714 | 0.629 |
+| `spikes_rms` | 0.877 | 0.820 | 0.833 |
+| sharpened bank 13s, `cores_mean` and `light_left`, means | −0.03, 0.015 | −0.08, 0.009 | 0.32, 0.034 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 34, 28, 24 | 5, 2, 1 |
+| all their light lost | 0.7% | 4.1% | 2.9% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 271 | 309 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 147, 707 | 176, 745 |
+| and NGC 6820 Hα, R | 448, 358 | 220, 191 | 211, 175 |
+| listed stars the galaxies' layer claims: Coma, Sh2 230, NGC 6820 Hα | 102, 14, 8 | 83, 24, 9 | 127, 36, 18 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 4, 9, 15 | 4, 11, 19 | 3, 16, 24 |
+| dark pits over 8 times the noise, raw Coma | 74 | 86 | 43 |
+| and sharpened | 7, 13 | 10, 17 | 6, 12 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 1.0 | 58 |
+| the comet's light kept within 60 px | 96.3% | 99.0% | 96.7% |
+
+**The crowd is solved; X63 stays the default.** Every full image was
+looked at whole beside X63's, all five outputs of the six stacks, raw and
+sharpened, then in crops beside X63's and X65's:
+
+- **Coma's crowded core is kept**, better than by any run before. One
+  galaxy keeps under 70% of its light, a faint one at 60%, where X63 has
+  two and X65 24. The galaxies' layer holds all but three of the 312
+  counted galaxies, and in a crop of the core every small galaxy around
+  NGC 4874 and NGC 4889 is in it; X63's and X65's layers miss many of the
+  smallest. Of the 127 listed stars it claims on Coma, the brightest twelve
+  are elongated, extended galaxies the star catalogue lists by their
+  nuclei and the galaxy catalogue misses: keeping them is right.
+- **On nebula it is as clean as X65.** The Trunk's and NGC 6820's
+  galaxies' layers are nearly empty, and the ring X63's layer drew round
+  M51's disc is gone. Sh2 230's two small bright-rimmed knots near
+  (6580, 5050) are claimed more strongly than before, with the stars in
+  them, though the starless image there is the same.
+- **It leaves some bright stars' cores.** A bright star in Coma's
+  vignetted corner keeps a dot in the starless image, and a dark pit in the
+  stars' layer; so does one in NGC 6820 R at the milder sharpening, and a
+  bright star of a held stack keeps 58 times the noise of its 1,680, where
+  X63 keeps under one. The sharpened banks' cores keep light on average,
+  where X63's and X65's do not. The cluster bank's galaxies are small,
+  round and bright in the middle, as a star is, and the network has
+  learned to spare some such things.
+- **Sharpened M51's core goes further into the stars' layer**, a third more
+  light than X65's at the stronger setting, though the galaxies' layer no
+  longer cuts its core in a hard square. `structure_rms` slips, most in its
+  mean.
+
+The next run keeps the crowds and asks for the cores back. Version 19's
+cluster banks and the Hercules bank put real stars beside real galaxies in
+a crowd, which the made clusters cannot, and draw galaxies with round
+edges; a smaller share of made clusters leaves more of the draws to the
+banks where a bright round core is a star's.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
