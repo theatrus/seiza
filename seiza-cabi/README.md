@@ -240,6 +240,8 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   catalog with photometry, parallaxes, GSP-Phot distances, and mean XP
   spectra. Pass `fetch_xp=true` to `seiza_gaia_dr4_catalog_cone_with_xp_json`
   to fetch and cache just the published XP packs matching the returned stars.
+  Pass a row's XP object to `seiza_gaia_dr4_xp_color_json` for CIE XYZ and
+  the optional upper bound on each axis's standard error.
   The same file can supply Gaia data to
   `seiza_color_calibrate_image_json` and
   `seiza_color_calibrate_and_stretch_json`.

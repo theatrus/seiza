@@ -5,8 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # Apache-2.0 for the code, OFL-1.1 for the embedded Inter font, and
-# CC-BY-4.0 for the constellation figures the binary carries from seiza.
-license = "Apache-2.0 AND OFL-1.1 AND CC-BY-4.0"
+# CC-BY-4.0 for the constellation figures and BSD-3-Clause for the GaiaXPy model.
+license = "Apache-2.0 AND OFL-1.1 AND CC-BY-4.0 AND BSD-3-Clause"
 repository.workspace = true
 authors.workspace = true
 readme = "README.md"
@@ -20,7 +20,7 @@ path = "src/main.rs"
 [dependencies]
 seiza-analysis.workspace = true
 ctrlc = { version = "3", features = ["termination"] }
-seiza = { workspace = true, features = ["downloads"] }
+seiza = { workspace = true, features = ["downloads", "live-xp"] }
 seiza-background.workspace = true
 seiza-calibration.workspace = true
 seiza-deconvolution.workspace = true
@@ -78,6 +78,7 @@ assets = [
     { source = "README.md", dest = "/usr/share/doc/seiza-cli/README.md", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/seiza-cli/LICENSE", mode = "644" },
     { source = "fonts/LICENSE-Inter.txt", dest = "/usr/share/licenses/seiza-cli/LICENSE-Inter.txt", mode = "644" },
+    { source = "../seiza/src/catalog/gaia_dr4/live/LICENSE-GaiaXPy", dest = "/usr/share/licenses/seiza-cli/LICENSE-GaiaXPy", mode = "644" },
     # ONNX Runtime, for `seiza model`, from packaging/fetch-onnxruntime.sh. Kept
     # private to Seiza, so it does not meet what a distribution carries.
     { source = "onnxruntime/libonnxruntime.so", dest = "/usr/lib/seiza/libonnxruntime.so", mode = "755" },
@@ -99,6 +100,8 @@ assets = [
     ["target/release/seiza", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/seiza-cli/", "644"],
     ["fonts/LICENSE-Inter.txt", "usr/share/doc/seiza-cli/", "644"],
+    ["../seiza/src/catalog/gaia_dr4/live/LICENSE-GaiaXPy", "usr/share/doc/seiza-cli/", "644"],
+    { source = "../seiza/src/catalog/gaia_dr4/live/LICENSE-GaiaXPy", dest = "/usr/share/licenses/seiza-cli/LICENSE-GaiaXPy", mode = "644" },
     # ONNX Runtime, for `seiza model`, from packaging/fetch-onnxruntime.sh.
     ["onnxruntime/libonnxruntime.so", "usr/lib/seiza/", "755"],
     ["onnxruntime/libonnxruntime_providers_shared.so", "usr/lib/seiza/", "755"],

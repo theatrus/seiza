@@ -3784,6 +3784,42 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_with_xp_json(
 }
 
 #[unsafe(no_mangle)]
+/// Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+/// Pass a JSON array of integer source IDs. The owned result contains
+/// `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
+/// omitted. Free the result or error with [`seiza_string_free`]. Run this
+/// synchronous call off the UI thread.
+///
+/// # Safety
+/// `source_ids_json` must be a valid NUL-terminated string. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_dr4_xp_live_json(
+    source_ids_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Spectrum, GaiaDr4XpClient};
+
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let source_ids: Vec<u64> =
+            serde_json::from_str(&required_str(source_ids_json, "Gaia DR4 source IDs")?)
+                .map_err(|error| error.to_string())?;
+        let client = GaiaDr4XpClient::new().map_err(|error| error.to_string())?;
+        let spectra = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?
+            .block_on(client.spectra(&source_ids))
+            .map_err(|error| error.to_string())?;
+        owned_json(&serde_json::json!({
+            "wavelengthsNm": GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
+            "spectra": spectra,
+        }))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// Read Gaia DR3 photometry within `radius_deg` of `(ra, dec)` (degrees)
 /// down to G `max_mag` from the local catalog [`seiza_catalog_setup`]
 /// installs (`stars-gaia-photometry.bin`), for
@@ -4113,6 +4149,29 @@ pub unsafe extern "C" fn seiza_color_calibration_apply_matrix(
         seiza_compose::apply_color_matrix(data, matrix, space).map_err(|error| error.to_string())
     })
     .is_some()
+}
+
+#[unsafe(no_mangle)]
+/// Integrate a Gaia DR4 cone row's `xp` object to CIE XYZ. The result holds
+/// `xyz` and the optional `xyzErrorUpperBound`. Free the result or error
+/// with [`seiza_string_free`].
+///
+/// # Safety
+/// `xp_json` must be a valid NUL-terminated UTF-8 JSON string. When non-null,
+/// `error_out` must point to writable storage for one pointer.
+pub unsafe extern "C" fn seiza_gaia_dr4_xp_color_json(
+    xp_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let json = required_str(xp_json, "Gaia DR4 XP spectrum")?;
+        let xp = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        let color =
+            seiza_compose::spectral::gaia_dr4_xp_color(&xp).map_err(|error| error.to_string())?;
+        owned_json(&color)
+    })
+    .unwrap_or(ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]

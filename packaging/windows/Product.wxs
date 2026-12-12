@@ -34,6 +34,7 @@
           <!-- The sky map embeds the Inter font, whose SIL Open Font
                License must ship with the program. -->
           <File Id="SeizaFontLicense" Source="$(var.RepoRoot)seiza-cli\fonts\LICENSE-Inter.txt" />
+          <File Id="SeizaGaiaXPyLicense" Source="$(var.RepoRoot)seiza\src\catalog\gaia_dr4\live\LICENSE-GaiaXPy" />
           <!-- ONNX Runtime, which `seiza model` loads from beside the
                executable, and the Visual C++ runtime it links. seiza.exe
                itself has a static CRT. Staged by

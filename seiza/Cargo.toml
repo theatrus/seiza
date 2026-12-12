@@ -5,8 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # Apache-2.0 for the code; the embedded constellation figures
-# (data/constellation-lines) are CC BY 4.0.
-license = "Apache-2.0 AND CC-BY-4.0"
+# are CC BY 4.0 and the optional GaiaXPy model is BSD-3-Clause.
+license = "Apache-2.0 AND CC-BY-4.0 AND BSD-3-Clause"
 repository.workspace = true
 authors.workspace = true
 readme = "README.md"
@@ -15,8 +15,15 @@ categories = ["science", "multimedia::images"]
 
 [features]
 downloads = ["dep:seiza-download"]
+live-xp = ["dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:tempfile", "dep:tokio"]
 
 [dependencies]
+bytes = { version = "1", optional = true }
+futures-util = { workspace = true, optional = true }
+parquet = { version = "57.3", default-features = false, features = ["snap", "zstd"], optional = true }
+reqwest = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+tokio = { workspace = true, optional = true }
 zstd.workspace = true
 healpix = "0.3.3"
 directories.workspace = true

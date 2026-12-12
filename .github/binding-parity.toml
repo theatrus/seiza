@@ -469,6 +469,7 @@ core = "seiza-satellites::PixelSegment"
 "seiza-stacking::measure_flat_stability" = { none = "C and Python offer both file and cached-image measurement; this native hybrid accepts a loaded master and streams file sources through the same algorithm" }
 objects = [
     "seiza::GaiaDr4Catalog",
+    "seiza::GaiaDr4XpClient",
     "seiza-download::OnnxRuntimeInstaller",
     "seiza-stacking::AperturePhotometry",
     "seiza-image-ser::SerReader",
@@ -519,6 +520,7 @@ objects = [
 "seiza::GaiaDr4Catalog::write_cell" = { none = "catalog acquisition uses the CLI builder; bindings open the resulting HEALPix file" }
 "seiza::GaiaDr4Catalog::write_regional" = { none = "catalog acquisition uses the CLI builder; bindings open its data for runtime lookups" }
 "seiza::GaiaDr4Catalog::validate_regional" = { none = "whole-file validation runs through the CLI; runtime queries check the file index and their selected tiles" }
+"seiza::GaiaDr4XpClient::with_cache_dir" = { none = "native hosts can provide an application cache directory; the C and Python functions use the standard Seiza cache" }
 "seiza::constellations::project_figures" = { none = "project, which both bindings call, wraps it with the attribution" }
 "seiza::constellations::line_stars" = { none = "dataset, which both bindings call, carries every line star" }
 "seiza::constellations::figure" = { none = "a lookup in the figures dataset carries" }
@@ -1052,6 +1054,8 @@ seiza_gaia_photometry_cone_json = "gaia_photometry_cone"
 seiza_gaia_photometry_catalog_cone_json = "gaia_photometry_catalog_cone"
 seiza_gaia_dr4_catalog_cone_json = "gaia_dr4_catalog_cone"
 seiza_gaia_dr4_catalog_cone_with_xp_json = "gaia_dr4_catalog_cone"
+seiza_gaia_dr4_xp_live_json = "gaia_dr4_xp_live"
+seiza_gaia_dr4_xp_color_json = "gaia_dr4_xp_color"
 seiza_gaia_spectra_catalog_json = "gaia_spectra_catalog"
 seiza_gaia_black_body_temperature = "gaia_black_body_temperature"
 seiza_color_calibrate_json = "calibrate_color"

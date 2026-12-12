@@ -14,6 +14,7 @@
 use super::{Passband, SPAN_NM};
 use crate::space::WorkingSpace;
 use crate::{Error, Result};
+use seiza::catalog::gaia_dr4::GaiaDr4Spectrum;
 use serde::{Deserialize, Serialize};
 
 /// The CIE 1931 2° standard colorimetric observer (CIE 018:2019, ISO/CIE
@@ -118,6 +119,74 @@ pub(crate) fn color_matching(nm: f64) -> [f64; 3] {
     let (x1, y1) = CIE_1931[above];
     let t = (nm - x0) / (x1 - x0);
     std::array::from_fn(|axis| y0[axis] + t * (y1[axis] - y0[axis]))
+}
+
+/// CIE 1931 color measured from a Gaia DR4 XP spectrum.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GaiaXpColor {
+    /// Flux integrated against the X, Y and Z functions, in W m⁻².
+    pub xyz: [f64; 3],
+    /// Upper bound on each axis's standard error in the same units, assuming
+    /// perfect correlation. Absent when a visible sample has no error estimate.
+    pub xyz_error_upper_bound: Option<[f64; 3]>,
+}
+
+/// Integrate the energy spectrum against Seiza's CIE 1931 2° observer
+/// over 380–780 nm. Retains negative flux samples, and requires complete
+/// visible fluxes. Samples outside that range do not contribute. The result
+/// has the source's measured chromaticity and flux scale.
+pub fn gaia_dr4_xp_color(spectrum: &GaiaDr4Spectrum) -> Result<GaiaXpColor> {
+    const FIRST_VISIBLE: usize = 5;
+    const LAST_VISIBLE: usize = 45;
+    let count = GaiaDr4Spectrum::WAVELENGTHS_NM.len();
+    if spectrum.flux.len() != count || spectrum.flux_error.len() != count {
+        return Err(Error::Color(format!(
+            "Gaia DR4 XP requires {count} flux and error samples"
+        )));
+    }
+    let flux = &spectrum.flux[FIRST_VISIBLE..=LAST_VISIBLE];
+    let errors = &spectrum.flux_error[FIRST_VISIBLE..=LAST_VISIBLE];
+    if flux
+        .iter()
+        .any(|sample| !sample.is_some_and(f32::is_finite))
+    {
+        return Err(Error::Color(
+            "Gaia DR4 XP requires finite flux samples over 380–780 nm".into(),
+        ));
+    }
+    if errors.iter().flatten().any(|e| !e.is_finite() || *e < 0.0) {
+        return Err(Error::Color(
+            "Gaia DR4 XP sample errors must be nonnegative and finite".into(),
+        ));
+    }
+    let estimate_error = errors.iter().all(Option::is_some);
+    let mut xyz = [0.0; 3];
+    let mut bound = [0.0; 3];
+    for (index, matching) in CIE_1931.windows(2).enumerate() {
+        // Integrate the product of two linear functions exactly over each
+        // 5 nm interval. An odd CIE knot is midway between two 10 nm XP samples.
+        let (left, right) = (index / 2, index.div_ceil(2));
+        let knots = |samples: &[Option<f32>]| {
+            let a = f64::from(samples[left].unwrap_or(0.0));
+            let b = f64::from(samples[right].unwrap_or(0.0));
+            let c = f64::from(samples[left + 1].unwrap_or(0.0));
+            [(a + b) / 2.0, (b + c) / 2.0]
+        };
+        let [flux0, flux1] = knots(flux);
+        let [error0, error1] = knots(errors);
+        for axis in 0..3 {
+            let (c0, c1) = (matching[0].1[axis], matching[1].1[axis]);
+            let w0 = (2.0 * c0 + c1) * (5.0 / 6.0);
+            let w1 = (c0 + 2.0 * c1) * (5.0 / 6.0);
+            xyz[axis] += w0 * flux0 + w1 * flux1;
+            bound[axis] += w0 * error0 + w1 * error1;
+        }
+    }
+    Ok(GaiaXpColor {
+        xyz,
+        xyz_error_upper_bound: estimate_error.then_some(bound),
+    })
 }
 
 /// The step of the fit's sums, in nanometres: the colour-matching

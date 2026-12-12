@@ -121,6 +121,28 @@ def test_gaia_photometry_catalog_cone_reports_a_missing_catalog(tmp_path):
         seiza.gaia_photometry_catalog_cone(tmp_path / "absent.bin", 56.75, 24.1, 1.0)
 
 
+def test_gaia_dr4_xp_color_returns_xyz_and_conservative_errors():
+    # A constant spectrum is close to the equal-energy white (X=Y=Z).
+    flux = [None] * 5 + [2e-15] * 41 + [None] * 27
+    flux_error = [None] * 5 + [1e-16] * 41 + [None] * 27
+    result = seiza.gaia_dr4_xp_color(flux, flux_error)
+    xyz = np.asarray(result["xyz"])
+    assert np.allclose(xyz / xyz[1], [1, 1, 1], atol=3e-4)
+    assert np.allclose(result["xyz_error_upper_bound"] / xyz, 0.05)
+    flux_error[22] = None
+    assert seiza.gaia_dr4_xp_color(flux, flux_error)["xyz_error_upper_bound"] is None
+    flux[22] = None
+    with pytest.raises(ValueError, match="finite flux samples"):
+        seiza.gaia_dr4_xp_color(flux, flux_error)
+
+
+def test_gaia_dr4_xp_live_empty_and_invalid_ids():
+    result = seiza.gaia_dr4_xp_live([])
+    assert result == {"wavelengths_nm": list(range(330, 1051, 10)), "spectra": {}}
+    with pytest.raises(ValueError, match="invalid Gaia DR4 source ID 0"):
+        seiza.gaia_dr4_xp_live([0])
+
+
 def test_gaia_dr4_catalog_cone_reports_the_selected_cell(tmp_path):
     import math
     import struct

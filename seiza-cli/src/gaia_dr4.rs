@@ -85,3 +85,22 @@ pub(crate) fn query(data: &Path, cone: GaiaDr4Cone, fetch_xp: bool) -> Result<()
     println!();
     Ok(())
 }
+
+pub(crate) fn live_xp(source_ids: &[u64]) -> Result<()> {
+    use seiza::catalog::gaia_dr4::{GaiaDr4Spectrum, GaiaDr4XpClient};
+
+    let client = GaiaDr4XpClient::new()?;
+    let spectra = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(client.spectra(source_ids))?;
+    serde_json::to_writer(
+        std::io::stdout().lock(),
+        &serde_json::json!({
+            "wavelengthsNm": GaiaDr4Spectrum::WAVELENGTHS_NM.as_slice(),
+            "spectra": spectra,
+        }),
+    )?;
+    println!();
+    Ok(())
+}
