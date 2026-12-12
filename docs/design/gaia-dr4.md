@@ -466,3 +466,15 @@ For spectra, add `--fetch-xp` to `seiza catalog gaia-dr4` or `fetch_xp=True` to 
 The regional science worker accepts `--hemisphere southern` and publishes complete cells from the equator toward the south pole. It uses the same v6 inventory and verifies each raw archive on S3 and Barium. Each region can gain an independently downloadable XP pack after its science data are ready.
 
 For a camera-independent stellar reference, `seiza_compose::spectral::gaia_dr4_xp_color` integrates the Gaia DR4 XP energy spectrum against the CIE 1931 2° observer over 380–780 nm. The result is XYZ on the input flux scale, with an optional upper bound on each axis's standard error that allows for correlated XP samples. The C ABI accepts the Gaia cone row's `xp` object through `seiza_gaia_dr4_xp_color_json`. In Python, pass the same row to `gaia_dr4_xp_color(**star["xp"])` when XP exists. The reference can be compared to XYZ predicted by the instrument passbands and the current camera matrix before fitting any refinement.
+
+### Live XP from the Gaia archive
+
+Fetch calibrated mean XP for one or more Gaia DR4 source IDs without waiting for a regional pack:
+
+```sh
+uv run scripts/query-gaia-dr4-xp.py 1522216674051228544
+```
+
+The utility locates the requested sources in the ESA XP inventory, reads the necessary Parquet row groups by HTTP range, and uses the same GaiaXPy release and 330–1050 nm grid as the offline publisher. The JSON result includes the grid and an XP object for each found source ID. In Python, pass a returned object as `gaia_dr4_xp_color(**result["spectra"][str(source_id)])`.
+
+Successful spectra are cached by source ID and GaiaXPy version. `--offline` reads that cache and reports uncached source IDs separately. A live query reports IDs absent from the completed archive lookup in `unavailable_source_ids`. HTTP or decoding errors stop the request with an error. The per-source cache and the region-wide offline packs use the same sampling settings and serve independently.

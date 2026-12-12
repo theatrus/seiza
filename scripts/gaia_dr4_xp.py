@@ -42,7 +42,7 @@ def region_code(source_id):
     return f"{pixel >> 24:X}" + "".join(str((pixel >> shift) & 3) for shift in range(22, -1, -2))
 
 
-def file_candidates(inventory, source_ids):
+def file_candidates(inventory, source_ids, *, allow_missing_regions=False):
     regions = {}
     for line in inventory.splitlines():
         relative, size = line.split()
@@ -54,6 +54,8 @@ def file_candidates(inventory, source_ids):
     for source_id in source_ids:
         code = region_code(source_id)
         matches = [code[:end] for end in range(1, len(code) + 1) if code[:end] in regions]
+        if not matches and allow_missing_regions:
+            continue
         if len(matches) != 1:
             raise ValueError(f"Could not identify one bulk region for source {source_id}")
         by_region.setdefault(matches[0], []).append(source_id)
@@ -93,8 +95,10 @@ def read_xp(file, cached):
     return table, transferred
 
 
-def add_spectra(rows, work, workers, *, incremental=False):
-    inventory = work / "xp-file-sizes.txt"
+def add_spectra(
+    rows, work, workers, *, incremental=False, inventory=None, allow_missing_regions=False
+):
+    inventory = inventory if inventory is not None else work / "xp-file-sizes.txt"
     if not inventory.exists():
         atomic_write(inventory, fetch(BULK + XP + "_data_file_sizes.txt"))
     cache = work / "xp-rows"
@@ -104,7 +108,9 @@ def add_spectra(rows, work, workers, *, incremental=False):
         ids = "\n".join(str(source_id) for source_id in sorted(rows))
         cache = cache / hashlib.sha256(ids.encode()).hexdigest()
     cache.mkdir(parents=True, exist_ok=True)
-    files = list(file_candidates(inventory.read_text(), rows))
+    files = list(file_candidates(
+        inventory.read_text(), rows, allow_missing_regions=allow_missing_regions
+    ))
     transferred = 0
     calibrated = 0
     conversion_seconds = 0.0

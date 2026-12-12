@@ -2,6 +2,8 @@
 
 import hashlib
 import math
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
 TAP = "https://gea.esac.esa.int/tap-server/tap/sync"
@@ -60,9 +62,14 @@ def fetch(url):
 
 
 def atomic_write(path, data):
-    staging = path.with_suffix(path.suffix + ".partial")
-    staging.write_bytes(data)
-    staging.replace(path)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        staging = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
 
 
 def finite(value):
