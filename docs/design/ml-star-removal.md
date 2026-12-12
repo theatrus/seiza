@@ -3092,6 +3092,18 @@ from 0.8 to 0.2 times the noise in one step at 114 px. Made galaxies'
 stamps are not faded to a circle, as the stars' are. It is left for now,
 so that the next run differs from X65 only by the clusters.
 
+Bank version 19 fixes it. A made galaxy, large ones too, is now drawn as
+far as a star of its light would stay over a twentieth of the noise,
+counted from two half-light radii out, and it fades out in a circle over
+a third as far again, as a star does. The stamp's own reach (six disc radii
+and three star widths) is still the least it reaches. The blur under a
+galaxy now goes as far as the galaxy's stamp: a field's stamp is carried
+on by the telescope's wing past what the field trusts, as a star's is, and
+a pupil's PSF fades out in a circle. Before, a field's blur ended at the
+field's own stamp, a second square. Stretched so that a fiftieth of the
+noise shows, version 18's bright galaxies are squares and version 19's are
+round. The windows, draws and galaxies are 18's, only drawn further out.
+
 X66 is that run: X65's run, on from X63's weights with the same seed and
 draws, with a bank of clusters drawn beside 15r and 13sr. The cluster bank
 has one composite of eight windows from each stack, every window holding a
