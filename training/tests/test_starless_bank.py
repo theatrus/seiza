@@ -971,3 +971,31 @@ def test_a_relabelled_bank_takes_out_the_galaxies_nothing_tells_from_stars_and_k
     assert (there / "input.npy").samefile(source / "input.npy")
     assert not (there / "starless.npy").samefile(source / "starless.npy")
     assert bank.relabelled(source, tmp_path) == made
+
+
+def test_a_galaxy_no_larger_than_the_window_s_stars_goes_with_them_though_the_fit_leaves_it():
+    rng = np.random.default_rng(6)
+    size = 256
+    sky = rng.normal(10.0, 1.0, (size, size))
+    # Four bright stars the fit has; five unmarked galaxies it leaves: one
+    # as narrow as the stars, one 1.4 times as wide, one twice as wide, a
+    # bulge as narrow as a star in a wide disc, and a faint one as narrow as
+    # the stars, which stays.
+    model = sum(spot(size, x, y, 1500.0, 1.4 + 0.05 * k) for k, (x, y) in enumerate(((60, 60), (196, 60),
+                                                                                     (60, 196), (196, 196))))
+    narrow, near, wide = spot(size, 128, 30, 600.0, 1.45), spot(size, 128, 80, 600.0, 2.1), \
+        spot(size, 128, 130, 2400.0, 2.9)
+    bulge = spot(size, 128, 200, 3000.0, 1.45) + spot(size, 128, 200, 3000.0, 12.0)
+    faint = spot(size, 40, 128, 60.0, 1.45)
+    galaxies = narrow + near + wide + bulge + faint
+    starless = sky + galaxies
+    planes = {"galaxies": galaxies, "fit_model": model, "starless": starless, "noise": np.ones_like(sky),
+              "fit_starless": starless.copy(), "valid": np.ones(sky.shape, dtype=np.uint8)}
+
+    where = bank.star_like_galaxies(planes)
+
+    assert where[30, 128] and not where[80, 128] and not where[130, 128] and not where[200, 128] \
+        and not where[128, 40]
+    # With fewer stars than it needs to know their size, the rule waits.
+    planes["fit_model"] = spot(size, 60, 60, 1500.0, 1.4) + spot(size, 196, 60, 1500.0, 1.4)
+    assert not bank.star_like_galaxies(planes).any()

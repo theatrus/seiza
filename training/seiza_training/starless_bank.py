@@ -329,6 +329,23 @@ STAR_LIKE_LEFT = 0.15
 STAR_LIKE_VALID = 0.9
 STAR_LIKE_FAINT = 0.05
 STAR_LIKE_REACH = 16
+# A made galaxy no larger than the window's stars, peaking over
+# `STAR_LIKE_SHOWN` times the noise, is one too, whether the fit takes it or
+# not: a catalogued one is left unmarked, and a bank that keeps it teaches
+# that a bright star missing from the list is a galaxy (version 18's
+# clusters held about six a window over twenty times the noise, banks 15
+# and 13s about a tenth). Under `STAR_LIKE_LEFT` of its light over the
+# noise lies past a star of its peak, centred on its brightest pixel and
+# grown `STAR_LIKE_WIDE` times each way: the stars' profile is the fit's
+# model's, the median of at least `STAR_LIKE_STARS` stars peaking over
+# `STAR_LIKE_BRIGHT` times the noise, out to `STAR_LIKE_PROFILE` px. Fainter
+# galaxies stay as they were, so that faint compact ones, as many of the
+# Coma cluster's, are not taught away.
+STAR_LIKE_WIDE = 1.3
+STAR_LIKE_SHOWN = 10.0
+STAR_LIKE_BRIGHT = 20.0
+STAR_LIKE_STARS = 3
+STAR_LIKE_PROFILE = 48
 # Large galaxies, as a near one fills a window and its bulge looks like a
 # bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
 # within the window's middle `LARGE_MIDDLE` of its side, its disc of
@@ -1498,15 +1515,57 @@ def patches(mask: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
     return found
 
 
+def star_profile(fit_model: np.ndarray, noise: np.ndarray) -> np.ndarray | None:
+    """The window's stars' light, as the fit has them, by whole pixels of
+    distance from their peak out to `STAR_LIKE_PROFILE`: each ring's light
+    over the peak, the median of the stars peaking over `STAR_LIKE_BRIGHT`
+    times the noise at least that far inside the window, and never rising
+    outwards; or None, with fewer than `STAR_LIKE_STARS` such stars."""
+    model = np.nan_to_num(np.asarray(fit_model, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    height, width = model.shape
+    reach = STAR_LIKE_PROFILE
+    rows, columns = np.mgrid[-reach:reach + 1, -reach:reach + 1]
+    rings = np.rint(np.hypot(rows, columns)).astype(int)
+    inside = rings <= reach
+    counts = np.bincount(rings[inside], minlength=reach + 1)
+    profiles = []
+    for at in patches(model > 0.5 * STAR_LIKE_BRIGHT * noise):
+        top = int(np.argmax(model[at]))
+        y, x = int(at[0][top]), int(at[1][top])
+        peak = model[y, x]
+        if peak < STAR_LIKE_BRIGHT * noise[y, x] or not (reach <= y < height - reach and reach <= x < width - reach):
+            continue
+        stamp = model[y - reach:y + reach + 1, x - reach:x + reach + 1] / peak
+        profiles.append(np.bincount(rings[inside], weights=stamp[inside], minlength=reach + 1) / counts)
+    if len(profiles) < STAR_LIKE_STARS:
+        return None
+    return np.minimum.accumulate(np.median(profiles, axis=0))
+
+
+def past_a_star(light: np.ndarray, at: tuple[np.ndarray, np.ndarray], profile: np.ndarray) -> float:
+    """How much of a patch's light, at `at` in `light`, lies past a star's
+    of the same peak and `STAR_LIKE_WIDE` times as wide, `profile` its
+    stars' (`star_profile`), centred on the patch's brightest pixel."""
+    values = light[at]
+    top = int(np.argmax(values))
+    distance = np.hypot(at[0] - at[0][top], at[1] - at[1][top]) / STAR_LIKE_WIDE
+    allowed = values[top] * np.interp(distance, np.arange(len(profile)), profile, right=0.0)
+    return float(np.maximum(values - allowed, 0.0).sum())
+
+
 def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
     """Where a window's made galaxies are ones nothing tells from a star:
-    the patches of their light that the fit takes out whole, as a star's
-    (`STAR_LIKE_*`)."""
+    the patches of their light that the fit takes out whole, as a star's,
+    and those no wider than the window's stars, whether the fit takes them
+    or not (`STAR_LIKE_*`)."""
     light = np.asarray(planes["galaxies"], dtype=np.float64)
     noise = np.asarray(planes["noise"], dtype=np.float64)
     shown = np.isfinite(light) & (light > noise)
     out = np.zeros(light.shape, dtype=bool)
-    if not (shown & (np.asarray(planes["fit_model"]) > noise)).any():
+    if not shown.any():
+        return out
+    stars = star_profile(planes["fit_model"], noise)
+    if stars is None and not (shown & (np.asarray(planes["fit_model"]) > noise)).any():
         return out
     left = np.asarray(planes["fit_starless"], dtype=np.float64) - (planes["starless"] - light)
     left = np.where(np.isfinite(left), left, 0.0)
@@ -1518,8 +1577,15 @@ def star_like_galaxies(planes: dict[str, np.ndarray]) -> np.ndarray:
         whole = float(light[at].sum())
         taken = float(np.asarray(planes["fit_model"])[at].sum()) / whole
         star_like = (taken >= STAR_LIKE_TAKEN
-                     and max(float(over[at].sum()), float(under[at].sum())) < STAR_LIKE_LEFT * whole
-                     and float(valid[at].mean()) >= STAR_LIKE_VALID)
+                     and max(float(over[at].sum()), float(under[at].sum())) < STAR_LIKE_LEFT * whole)
+        if not star_like and stars is not None \
+                and float((light[at] / noise[at]).max()) >= STAR_LIKE_SHOWN:
+            # As small as a star: under `STAR_LIKE_LEFT` of its light lies
+            # past a star of its peak grown `STAR_LIKE_WIDE` times each
+            # way. Light about a star-like core, as a bulge's disc, makes it
+            # a galaxy.
+            star_like = past_a_star(light, at, stars) < STAR_LIKE_LEFT * whole
+        star_like = star_like and float(valid[at].mean()) >= STAR_LIKE_VALID
         (out if star_like else others)[at] = True
     if not out.any():
         return out
@@ -1569,7 +1635,8 @@ def relabelled(bank: Path, work: Path, workers: int = 2) -> dict[str, Any]:
     bank = Path(bank)
     summary = json.loads((bank / "done.json").read_text())
     parts = [summary["name"], "star-like", STAR_LIKE_TAKEN, STAR_LIKE_LEFT, STAR_LIKE_VALID, STAR_LIKE_FAINT,
-             STAR_LIKE_REACH]
+             STAR_LIKE_REACH, STAR_LIKE_WIDE, STAR_LIKE_SHOWN, STAR_LIKE_BRIGHT, STAR_LIKE_STARS,
+             STAR_LIKE_PROFILE]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = Path(work) / name
     if (directory / "done.json").exists():
