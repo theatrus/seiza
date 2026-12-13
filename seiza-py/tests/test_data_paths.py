@@ -32,7 +32,7 @@ def test_blind_index_missing_file_raises(tmp_path):
 
 
 def test_catalog_download_rejects_an_unknown_release(tmp_path):
-    with pytest.raises(ValueError, match="expected dr4 or dr3"):
+    with pytest.raises(ValueError, match="expected dr4, dr4-g17 or dr3"):
         seiza.fetch_catalogs(cache_dir=tmp_path, gaia_release="dr2")
 
 

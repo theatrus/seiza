@@ -21,7 +21,7 @@ pub const REQUIRED_BUNDLE_FILES: &[&str] = &[
 /// do not need to change merely to read a legacy manifest.
 pub const REQUIRED_V2_FILES: &[&str] = REQUIRED_BUNDLE_FILES;
 
-const REQUIRED_V5_FILES: &[&str] = &[
+pub(crate) const REQUIRED_V5_FILES: &[&str] = &[
     "blind-gaia13.idx",
     "gaia-dr4.bin",
     "minor-bodies.bin",
@@ -271,6 +271,16 @@ impl CatalogSet {
         self.names.as_ref()
     }
 
+    /// Whether the set asks for a file that goes with the Gaia DR4 G≤17
+    /// stars: the G≤17 blind index, the G≤20 verifier, or a regional file.
+    pub(crate) fn requests_dr4_g17_data(&self) -> bool {
+        self.names.as_ref().is_some_and(|names| {
+            names.contains(Dataset::BlindGaia17.file_name())
+                || names.contains(Dataset::StarsDeepDr4Gaia20.file_name())
+                || names.iter().any(|name| is_dr4_regional_file(name))
+        })
+    }
+
     pub(crate) fn requests_dr3_data(&self) -> bool {
         [
             Dataset::BlindGaia16,
@@ -462,6 +472,21 @@ impl BundleManifest {
     }
 }
 
+/// The Gaia DR4 G≤13 files a v6 manifest carries beside its G≤17 files, as
+/// (install name, hosted name). v6 lists the G≤17 files under the names a
+/// catalog directory uses, so the G≤13 files that share those names are
+/// hosted under their own.
+const V6_G13_FILES: &[(&str, &str)] = &[
+    ("stars-gaia.bin", "stars-gaia13.bin"),
+    ("stars-gaia.pm.bin", "stars-gaia13.pm.bin"),
+    ("gaia-dr4.bin", "gaia-dr4-g13.bin"),
+    ("star-distances.bin", "star-distances-g13.bin"),
+];
+
+/// v6 files that go with its G≤17 stars and so have no place in its G≤13
+/// bundle.
+const V6_G17_ONLY_FILES: &[&str] = &["blind-gaia17.idx", "stars-deep-dr4-gaia20.bin"];
+
 /// An entry in the DR4 inventory. Local files resolve through the manifest's
 /// verified artifacts and transports. A URL identifies a previously published product.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -546,6 +571,107 @@ impl BundleManifestDocument {
     /// Best transport this version of the downloader understands.
     pub fn preferred_transport(&self, name: &str) -> Option<&ManifestTransport> {
         preferred_transport(&self.transports, name)
+    }
+
+    /// The files of `set` from the Gaia DR4 G≤13 bundle a v6 manifest
+    /// carries, chosen as a v5 manifest would choose them, each with its
+    /// best transport. Every file and transport keeps its hosted key and
+    /// takes the name it installs as: `stars-gaia13.bin` comes back as
+    /// `stars-gaia.bin`. The G≤17 files those names stand for in v6, and the
+    /// files that go only with them, are left out.
+    pub(crate) fn plan_g13(
+        &self,
+        set: &CatalogSet,
+    ) -> Result<Vec<(ManifestFile, Option<ManifestTransport>)>> {
+        let version = &self.manifest.version;
+        if !version.starts_with("catalog-bundle-v6-") {
+            return Err(Error::Manifest(format!(
+                "{version} is not a v6 catalog bundle, so it has no G≤13 bundle"
+            )));
+        }
+        let offered = self
+            .manifest
+            .files
+            .iter()
+            .filter_map(|file| {
+                let name = file.name.as_str();
+                match V6_G13_FILES.iter().find(|(_, hosted)| *hosted == name) {
+                    Some((install, _)) => Some((*install, file)),
+                    None if V6_G13_FILES.iter().any(|(install, _)| *install == name)
+                        || V6_G17_ONLY_FILES.contains(&name) =>
+                    {
+                        None
+                    }
+                    None => Some((name, file)),
+                }
+            })
+            .collect::<BTreeMap<_, _>>();
+        let missing = REQUIRED_V5_FILES
+            .iter()
+            .filter(|name| !offered.contains_key(**name))
+            .copied()
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(Error::Manifest(format!(
+                "{version} has no complete G≤13 bundle; missing: {}",
+                missing.join(", ")
+            )));
+        }
+
+        let names = match set.requested_names() {
+            Some(requested) => {
+                let missing = requested
+                    .iter()
+                    .filter(|name| !offered.contains_key(name.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    let (regional, bundle): (Vec<&str>, Vec<&str>) = offered
+                        .keys()
+                        .copied()
+                        .partition(|name| is_dr4_regional_file(name));
+                    let regional = match regional.len() {
+                        0 => String::new(),
+                        count => format!(", and {count} regional files"),
+                    };
+                    return Err(Error::Manifest(format!(
+                        "requested file(s) unavailable in the G≤13 bundle: {}; it offers: {}{regional}",
+                        missing.join(", "),
+                        bundle.join(", ")
+                    )));
+                }
+                let mut names = requested
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>();
+                // Proper motions always come with the G≤13 stars, as in v5.
+                if names.contains(Dataset::StarsGaia.file_name()) {
+                    names.insert(Dataset::GaiaProperMotions.file_name());
+                }
+                names
+            }
+            None => REQUIRED_V5_FILES.iter().copied().collect(),
+        };
+        if names.is_empty() {
+            return Err(Error::Manifest("nothing matched the requested set".into()));
+        }
+        Ok(names
+            .into_iter()
+            .map(|install| {
+                let file = offered[install];
+                let transport =
+                    self.preferred_transport(&file.name)
+                        .map(|transport| ManifestTransport {
+                            name: install.into(),
+                            ..transport.clone()
+                        });
+                let file = ManifestFile {
+                    name: install.into(),
+                    ..file.clone()
+                };
+                (file, transport)
+            })
+            .collect())
     }
 }
 

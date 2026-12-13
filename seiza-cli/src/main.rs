@@ -1790,10 +1790,10 @@ async fn download_prebuilt(
     let mut builder =
         seiza_download::CatalogManager::builder().policy(seiza_download::CachePolicy::ForceRefresh);
     if let Some(release) = release {
-        builder = builder.base_url(match release {
-            GaiaReleaseArg::Dr4G17 => seiza_download::DR4_G17_BUNDLE_BASE_URL,
-            GaiaReleaseArg::Dr4 => seiza_download::DEFAULT_BUNDLE_BASE_URL,
-            GaiaReleaseArg::Dr3 => seiza_download::DR3_BUNDLE_BASE_URL,
+        builder = builder.gaia_release(match release {
+            GaiaReleaseArg::Dr4G17 => seiza_download::GaiaRelease::Dr4G17,
+            GaiaReleaseArg::Dr4 => seiza_download::GaiaRelease::Dr4,
+            GaiaReleaseArg::Dr3 => seiza_download::GaiaRelease::Dr3,
         });
     }
     let manager = builder.build()?;

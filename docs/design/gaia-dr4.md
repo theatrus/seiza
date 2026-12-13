@@ -210,7 +210,9 @@ published parallaxes and 7,254,795 GSP-Phot distance estimates in the raw
 rows. The runtime bundle includes 117,955 Hipparcos stars and 122 sampled
 XP spectra. Gaia advertises XP for 7,263,141 of the Gaia sources. The five
 new Gaia files total 1.64 GB uncompressed or 1.42 GB over zstd transfers.
-[Published v5 manifest](https://downloads.seiza.fyi/data/v5/manifest.json)
+The [v6 manifest](https://downloads.seiza.fyi/data/v6/manifest.json) lists
+them as its `g13` product. Seiza 0.70 and 0.71 read them from the
+[v5 manifest](https://downloads.seiza.fyi/data/v5/manifest.json).
 
 The G ≤ 17 source pull is complete for nested HEALPix order-3 pixels 7, 304,
 and 450. The 60 raw shards contain 1,696,799 sources in 398 MB of CSV and
@@ -313,7 +315,8 @@ Select the published all-sky science bundle at `/data/v6/manifest.json`
 with `seiza setup --preset gaia-dr4-g17`, `download-data prebuilt
 --gaia-release dr4-g17`, Python `fetch_catalogs(gaia_release="dr4-g17")`,
 or C setup preset 6. Use the selected directory as `--data` or
-`SEIZA_CATALOG_DIR` when solving. The v5 G13 science bundle remains selectable.
+`SEIZA_CATALOG_DIR` when solving. The G13 bundle in the same manifest
+remains the default.
 Raw partitions are archived incrementally at
 `s3://downloads-seiza-fyi/raw/gaia-dr4/g17/` and
 `barium:/oldcesium/gaia-archive/gaia-dr4/g17/`. Full-precision XP pilot
@@ -437,7 +440,7 @@ photometric outlier. The caller chooses whether to apply a scale.
 
 ## The DR4 catalog inventory and solver depth
 
-The [DR4 v6 manifest](https://downloads.seiza.fyi/data/v6/manifest.json) lists the installed files and zstd transports by size and SHA-256. Its `products` entries associate filenames with a purpose, magnitude limit, source or spectrum count, and NESTED order-3 pixel where applicable. The inventory also links the previous G13 release, regional pilot archives, and G13 blind-index upgrade. DR3 uses its existing v4 manifest.
+The [DR4 v6 manifest](https://downloads.seiza.fyi/data/v6/manifest.json) lists the installed files and zstd transports by size and SHA-256. Its `products` entries associate filenames with a purpose, magnitude limit, source or spectrum count, and NESTED order-3 pixel where applicable. The inventory also lists the G13 bundle and links the regional pilot archives and G13 blind-index upgrade. DR3 uses its existing v4 manifest.
 
 | CLI setup preset | Blind pattern stars | Verification catalog | Science |
 | --- | --- | --- | --- |
