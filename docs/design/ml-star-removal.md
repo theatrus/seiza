@@ -3390,6 +3390,79 @@ bright compact thing is a galaxy unless its light reaches past a star's as
 Coma's do. X69 should leave bright stars' cores as X63 does and keep Coma
 as X68 does.
 
+#### Thirty-eighth run: X69, the size cut raised (2026-12-12)
+
+| | X63 | X68 | X69 |
+|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.135 | 0.135 |
+| on version 18's cluster validation windows, as X66 learned them | 0.331 | 0.164 | 0.166 |
+| on version 19's, relabelled as X68 learned them; as X69 learned them | 0.325; 0.319 | 0.159; 0.157 | 0.160; 0.157 |
+| `stars_rms` | 0.439 | 0.448 | 0.447 |
+| `structure_rms`, median and mean | 0.276, 1.04 | 0.332, 1.74 | 0.305, 1.86 |
+| `galaxies_kept`, relabelled bank 15r | 0.994 | 0.990 | 0.991 |
+| and version 18's cluster bank; version 19's relabelled as X69 learned it | 0.995; 0.996 | 0.997; 0.999 | 0.997; 0.999 |
+| `halos_rms` | 0.830 | 0.674 | 0.684 |
+| `spikes_rms` | 0.877 | 0.810 | 0.805 |
+| sharpened bank 13s, `cores_mean` median and mean | 0.064, −0.03 | 0.055, 0.31 | 0.049, 0.30 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 2, 2, 1 | 3, 2, 1 |
+| all their light lost | 0.7% | 1.9% | 1.7% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 303 | 300 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 206, 894 | 205, 954 |
+| and NGC 6820 Hα, R | 448, 358 | 286, 257 | 316, 244 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 3.5, 9.3, 14.7 | 2.9, 7.0, 10.5 | 2.7, 6.8, 9.7 |
+| dark pits in raw Coma over 8 and over 20 times the noise | 74, 9 | 29, 7 | 34, 3 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 33 | 1.3 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 44, 104, 88 | 6, 97, 124 |
+| the comet's light kept within 60 px | 96.3% | 99.1% | 98.6% |
+
+**X69 mends two of the four bright stars and keeps Coma as X68 does, but
+leaves NGC 6820's two; X63 stays the default.** All 18 full sheets were
+looked at whole first (the six stacks, raw and at both sharpenings, each
+with its stars' and galaxies' layers), then in crops beside X63's and
+X68's:
+
+- **The starless images are clean whole** on every stack, raw and
+  sharpened: the nebulas keep their structure, Coma's cluster and M51
+  keep their light, and no dark holes show.
+- **The held star and Coma's corner star are mended.** The held star
+  leaves 1.3 times the noise where X68 left 33 and X63 0.4; Coma's corner
+  star 6 where X68 left 44 and X63 4. In crops both look as X63's do.
+- **Coma stays as X68 keeps it.** Three galaxies keep under 95% of their
+  light, against X68's two and X63's ten, and a little less of their
+  light is lost than with X68; pits deeper than 20 times the noise fall
+  from 7 to 3. Sharpened M51's core keeps out of the stars' layer better
+  than with any run yet.
+- **NGC 6820 R's star at the milder sharpening keeps its core**, and it
+  shows in the whole image: averaged in rings, 5 times the noise within
+  4 px and 1 by 16 px, as X66 and X68 leave it, where X63 leaves under 1.
+- **NGC 6820 Hα's star is left worse**: 124 times the noise, against
+  X68's 88 and X63's 18. It is a Gaia star (magnitude 12.6, a PSF fit of
+  χ² 1.5) on a faint round glow, and the galaxies' layer takes half of
+  it, a bright point on a round glow read as a galaxy's nucleus.
+
+The peak left on the full images, run by run:
+
+| | X63 | X64 | X65 | X66 | X67 | X68 | X69 |
+|---|---|---|---|---|---|---|---|
+| NGC 6820 Hα's star | 18 | 11 | 48 | 99 | 58 | 88 | 124 |
+| NGC 6820 R's, at the milder sharpening | 16 | 16 | 27 | 93 | 78 | 103 | 96 |
+| Coma's corner star | 4 | 6 | 27 | 160 | 78 | 44 | 6 |
+
+X64, which trains X63 on, leaves them as X63 does. The context block
+alone (X65) raises each a little; the crowd banks with it (X66 and after)
+raise NGC 6820's two to about 100. The relabelling with the raised cut
+mends Coma's corner star but not those two, so what still teaches the
+network is the crowds, the block, or the two together.
+
+#### Without the context block (2026-12-12)
+
+X70 is X69's run without the context block (`--context` left out): the
+same relabelled banks, crowds and Hercules windows, on from X63 (which
+has no block), seed 17. If NGC 6820's stars stay near 100, the crowds
+teach it; if they fall to X63's level, the block, with the crowds, does,
+and X70 also tells whether Coma's galaxies need the wider view at all
+now that the relabelled banks keep them.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
