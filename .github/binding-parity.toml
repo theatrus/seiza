@@ -639,6 +639,7 @@ objects = [
 "seiza-parallax::Parallax::range" = { none = "the C ABI's scenes are SDR; an HDR picture comes from the compositor, which Rust hosts drive" }
 "seiza-parallax::Parallax::frame_display" = { none = "an HDR video's frames as floats; an HDR picture comes from the compositor, which Rust hosts drive" }
 "seiza-parallax::Parallax::render_display" = { none = "an HDR video's frames as floats; an HDR picture comes from the compositor, which Rust hosts drive" }
+"seiza-parallax::title_shares" = { none = "times the titles a Rust host draws over its own frames with Lettering; the C ABI's videos are parallax videos, which time and draw their own titles" }
 "seiza-parallax::unscreened" = { none = "the C ABI takes a picture's starless image and its stars, or splits it with StarXTerminator; a Rust host that keeps the stars on layers calls this" }
 
 # compose

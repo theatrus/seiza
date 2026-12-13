@@ -906,12 +906,18 @@ impl Overlay {
                 }
             }
         }
+        self.watermark(canvas);
+    }
+
+    /// The watermark: its image, and its text small along the frame's
+    /// edge.
+    fn watermark<C: Canvas>(&self, canvas: &mut C) {
         let opacity = self.decor.opacity;
         if let (Some(picture), Some(at)) = (&self.decor.watermark_image, self.watermark_image_at) {
             canvas.paste(picture, at, opacity);
         }
         if let (Some(text), Some(place)) = (&self.decor.watermark, self.watermark_text_at) {
-            let small = size * WATERMARK_SCALE;
+            let small = self.font_size * WATERMARK_SCALE;
             self.caption(canvas, place, small, text, WATERMARK, opacity);
         }
     }
@@ -1028,17 +1034,83 @@ impl Overlay {
     }
 }
 
+/// A video's titles and its text watermark for frames that are not a
+/// parallax video's own, such as a host's video of a picture as it is
+/// processed. They are drawn as a parallax video's are, so a host's videos
+/// share one look: a title low on the left under a short rule, and the
+/// watermark small in a corner.
+pub struct Lettering {
+    overlay: Overlay,
+}
+
+impl Lettering {
+    /// The lettering for frames of `size` pixels, width then height.
+    /// `watermark` is written in `corner` at `opacity`, from 0 to 1.
+    pub fn new(
+        size: (usize, usize),
+        watermark: Option<&str>,
+        corner: Corner,
+        opacity: f32,
+    ) -> Result<Self, Error> {
+        let decor = Decor {
+            watermark: watermark.map(str::to_string),
+            corner,
+            opacity: opacity.clamp(0.0, 1.0),
+            ..Decor::default()
+        };
+        Ok(Self {
+            overlay: Overlay::new(Vec::new(), Vec::new(), decor, 0.0, 1.0, size)?,
+        })
+    }
+
+    /// The characters of `text`, each once, that the typeface has no
+    /// glyph for: they would be drawn as blank space.
+    pub fn missing_glyphs(&self, text: &str) -> Vec<char> {
+        self.overlay.fonts.missing(text)
+    }
+
+    /// Draws each title of `titles` at its share, from 0 to 1, and then
+    /// the watermark, over a frame of 8 bits a channel.
+    pub fn draw(&self, frame: &mut RgbImage, titles: &[(&str, f32)]) {
+        self.lay(frame, titles);
+    }
+
+    /// [`Self::draw`] over a frame of display values as floats, where 1 is
+    /// SDR white. The lettering is laid at SDR white's level, and an HDR
+    /// frame keeps its highlights beside it.
+    pub fn draw_display(&self, frame: &mut Rgb32FImage, titles: &[(&str, f32)]) {
+        self.lay(frame, titles);
+    }
+
+    fn lay<C: Canvas>(&self, canvas: &mut C, titles: &[(&str, f32)]) {
+        for (text, share) in titles {
+            let share = share.clamp(0.0, 1.0);
+            if share > 0.0 && !text.is_empty() {
+                self.overlay.title(canvas, text, share);
+            }
+        }
+        self.overlay.watermark(canvas);
+    }
+}
+
 /// How much of each titled stop's title shows `now` seconds into a tour
 /// that reaches and leaves its stops at `times`: from a little before the
 /// camera reaches the stop to a little after it leaves, fading in and out.
 /// A looped tour's first and last stops are one, its title showing across
 /// the join without fading there.
-fn title_shares(
+///
+/// Each answer is a stop's place in `times` and the share of its title
+/// that shows, from 0 to 1. A host that titles a video of its own, with
+/// [`Lettering`], times its titles with this.
+pub fn title_shares(
     times: &[(f64, f64)],
     titled: &[bool],
     looped: bool,
     now: f64,
 ) -> Vec<(usize, f32)> {
+    if times.is_empty() || titled.len() < times.len() {
+        return Vec::new();
+    }
     let last = times.len() - 1;
     let total = times[last].1;
     let join = looped && last >= 1;
@@ -1567,6 +1639,52 @@ mod tests {
         let mut later = RgbImage::new(320, 240);
         overlay.draw(40, &shot.view(&scene, 40), &mut later);
         assert!(later.pixels().all(|pixel| pixel[0] == 0));
+    }
+
+    #[test]
+    fn lettering_titles_and_watermarks_a_host_s_own_frames() {
+        let lettering =
+            Lettering::new((320, 240), Some("Made here"), Corner::BottomRight, 1.0).unwrap();
+        assert!(lettering.missing_glyphs("Noise reduction").is_empty());
+        assert_eq!(lettering.missing_glyphs("雲"), ['雲']);
+        let lit = |canvas: &RgbImage| -> Vec<(u32, u32)> {
+            canvas
+                .enumerate_pixels()
+                .filter(|(_, _, pixel)| pixel[0] > 128)
+                .map(|(x, y, _)| (x, y))
+                .collect()
+        };
+        // The watermark alone is in its corner.
+        let mut bare = RgbImage::new(320, 240);
+        lettering.draw(&mut bare, &[]);
+        let watermark = lit(&bare);
+        assert!(!watermark.is_empty());
+        assert!(watermark.iter().all(|&(x, y)| x > 200 && y > 200));
+        // A title is low on the left, as a tour stop's is; one at no
+        // share and an empty one draw nothing.
+        let mut titled = RgbImage::new(320, 240);
+        lettering.draw(&mut titled, &[("Stretch", 1.0), ("Unseen", 0.0), ("", 1.0)]);
+        let title: Vec<_> = lit(&titled)
+            .into_iter()
+            .filter(|place| !watermark.contains(place))
+            .collect();
+        assert!(!title.is_empty());
+        assert!(title.iter().all(|&(x, y)| x < 200 && y > 150), "{title:?}");
+        // Over floats it is laid at SDR white, and an HDR highlight beside
+        // it stays.
+        let mut display = Rgb32FImage::from_pixel(320, 240, Rgb([3.0, 3.0, 3.0]));
+        lettering.draw_display(&mut display, &[("Stretch", 1.0)]);
+        assert_eq!(display.get_pixel(160, 20).0, [3.0, 3.0, 3.0]);
+        let (x, y) = title[title.len() / 2];
+        assert!(display.get_pixel(x, y)[0] < 3.0);
+    }
+
+    #[test]
+    fn title_shares_of_no_stops_are_none() {
+        assert!(title_shares(&[], &[], false, 1.0).is_empty());
+        // One stop's title shows while the video is at it.
+        assert_eq!(title_shares(&[(0.0, 4.0)], &[true], false, 2.0), [(0, 1.0)]);
+        assert!(title_shares(&[(0.0, 4.0)], &[false], false, 2.0).is_empty());
     }
 
     /// A `width` × `height` card of one colour and cover, placed at the
