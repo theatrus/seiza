@@ -672,6 +672,8 @@ fn scene_options(request: &SceneRequest) -> Result<SceneOptions, String> {
         crop: request
             .crop
             .map(|[x, y, width, height]| (x, y, width, height)),
+        // The image files a request names are SDR.
+        range: defaults.range,
     })
 }
 

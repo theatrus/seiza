@@ -9,7 +9,7 @@
 //! this crate).
 
 use ab_glyph::{Font, FontRef, InvalidFont, PxScale, ScaleFont, point};
-use image::{Rgb, RgbImage};
+use image::{Rgb, Rgb32FImage, RgbImage};
 use std::ops::RangeInclusive;
 
 const REGULAR_TTF: &[u8] = include_bytes!("../fonts/Inter-Regular.ttf");
@@ -213,6 +213,30 @@ impl Mask {
             }
         }
     }
+
+    /// [`Self::composite`] over a canvas of display values as floats, where
+    /// 1 is the white an 8-bit 255 stands for. A canvas that holds brighter
+    /// values, as an HDR frame does, keeps them where the mask does not
+    /// cover it, and the colour is laid at white's level, not the
+    /// brightest's.
+    pub fn composite_display(&self, canvas: &mut Rgb32FImage, color: Rgb<u8>, alpha: f32) {
+        let (canvas_width, canvas_height) = canvas.dimensions();
+        for (index, &value) in self.coverage.iter().enumerate() {
+            if value <= 0.0 {
+                continue;
+            }
+            let x = self.origin.0 + (index % self.width) as i64;
+            let y = self.origin.1 + (index / self.width) as i64;
+            if x < 0 || y < 0 || x >= canvas_width as i64 || y >= canvas_height as i64 {
+                continue;
+            }
+            let a = value * alpha;
+            let pixel = canvas.get_pixel_mut(x as u32, y as u32);
+            for channel in 0..3 {
+                pixel[channel] = pixel[channel] * (1.0 - a) + color[channel] as f32 / 255.0 * a;
+            }
+        }
+    }
 }
 
 pub struct Fonts<'a> {
@@ -349,6 +373,31 @@ mod tests {
         assert_eq!(fonts.missing("漢字 漢"), ['漢', '字']);
         // The embedded subset holds Latin and Greek, not Cyrillic.
         assert_eq!(fonts.missing("Ок").len(), 2);
+    }
+
+    #[test]
+    fn a_mask_is_laid_over_floats_at_white_s_level() {
+        let mut mask = Mask::new(4, 1);
+        mask.coverage = vec![1.0, 0.5, 0.0, 1.0];
+        // A dark pixel, a highlight above white, and two more highlights.
+        let mut canvas = Rgb32FImage::from_fn(4, 1, |x, _| {
+            image::Rgb(if x == 0 { [0.2; 3] } else { [3.0; 3] })
+        });
+        mask.composite_display(&mut canvas, Rgb([255, 0, 51]), 1.0);
+        // Covered whole, the colour replaces what was there: white is 1.
+        assert_eq!(canvas.get_pixel(0, 0).0, [1.0, 0.0, 0.2]);
+        // Half covered, half of each.
+        assert_eq!(canvas.get_pixel(1, 0).0, [2.0, 1.5, 1.6]);
+        // Not covered, the highlight stays above white.
+        assert_eq!(canvas.get_pixel(2, 0).0, [3.0; 3]);
+        // The same marks as an 8-bit canvas takes them.
+        let mut bytes = RgbImage::from_pixel(4, 1, Rgb([51, 51, 51]));
+        mask.composite(&mut bytes, Rgb([255, 0, 51]), 1.0);
+        assert_eq!(bytes.get_pixel(0, 0).0, [255, 0, 51]);
+        // At half alpha a mask covers half as much.
+        let mut faint = Rgb32FImage::from_pixel(4, 1, image::Rgb([0.0; 3]));
+        mask.composite_display(&mut faint, Rgb([255, 255, 255]), 0.5);
+        assert_eq!(faint.get_pixel(3, 0).0, [0.5; 3]);
     }
 
     #[test]

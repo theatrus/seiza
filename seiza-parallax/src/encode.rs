@@ -1,6 +1,8 @@
 //! Writing frames out as a video or as numbered images.
 
-use image::RgbImage;
+use crate::range::{DisplayRange, Primaries, SDR_WHITE_NITS, pq_signal, srgb_light};
+use image::{Rgb32FImage, RgbImage};
+use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -54,6 +56,38 @@ pub trait FrameSink {
     fn push(&mut self, frame: &RgbImage) -> Result<()>;
     /// Finish the output.
     fn finish(self: Box<Self>) -> Result<()>;
+}
+
+/// Where frames go as display values in floats
+/// ([`crate::Parallax::frame_display`]): 1 is SDR white, and an HDR video's
+/// highlights are above it. What an HDR encoder takes.
+pub trait DisplaySink {
+    /// Add the next frame.
+    fn push(&mut self, frame: &Rgb32FImage) -> Result<()>;
+    /// Finish the output.
+    fn finish(self: Box<Self>) -> Result<()>;
+}
+
+/// A [`DisplaySink`] that hands each frame to a function, as [`FrameFn`]
+/// does 8-bit frames. An error from the function stops the video.
+pub struct DisplayFn<F> {
+    frame: F,
+}
+
+impl<F: FnMut(&Rgb32FImage) -> std::result::Result<(), String>> DisplayFn<F> {
+    pub fn new(frame: F) -> Self {
+        Self { frame }
+    }
+}
+
+impl<F: FnMut(&Rgb32FImage) -> std::result::Result<(), String>> DisplaySink for DisplayFn<F> {
+    fn push(&mut self, frame: &Rgb32FImage) -> Result<()> {
+        (self.frame)(frame).map_err(Error::Sink)
+    }
+
+    fn finish(self: Box<Self>) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// A sink that hands each frame to a function: the way to feed frames to
@@ -190,8 +224,7 @@ pub struct VideoSettings {
     pub bitrate: u32,
 }
 
-fn check_size(frame: &RgbImage, settings: &VideoSettings) -> Result<()> {
-    let got = frame.dimensions();
+fn check_size(got: (u32, u32), settings: &VideoSettings) -> Result<()> {
     let expected = (settings.width, settings.height);
     if got != expected {
         return Err(Error::FrameSize { got, expected });
@@ -334,28 +367,62 @@ impl FfmpegSink {
         settings: VideoSettings,
         codec: Codec,
     ) -> Result<Self> {
+        let codec = Self::encoder(executable, codec, settings.bitrate)?;
+        Self::spawn(
+            executable,
+            output,
+            settings,
+            &codec,
+            &Signal {
+                frames: "rgb24",
+                matrix: "bt709",
+                primaries: "bt709",
+                transfer: "bt709",
+                written: "yuv420p",
+            },
+        )
+    }
+
+    /// Start ffmpeg writing `output` with the encoder arguments `codec`,
+    /// fed raw frames on its standard input and converting and tagging
+    /// them as `signal` says.
+    fn spawn(
+        executable: &Path,
+        output: &Path,
+        settings: VideoSettings,
+        codec: &[String],
+        signal: &Signal,
+    ) -> Result<Self> {
         if !settings.width.is_multiple_of(2) || !settings.height.is_multiple_of(2) {
             return Err(Error::OddSize(settings.width, settings.height));
         }
         let format = container(output)?;
-        let codec = Self::encoder(executable, codec, settings.bitrate)?;
+        let Signal {
+            frames,
+            matrix,
+            primaries,
+            transfer,
+            written,
+        } = signal;
         // `file:` keeps a name with a colon or a leading dash a file name.
         let mut target = std::ffi::OsString::from("file:");
         target.push(output);
         let mut child = Command::new(executable)
             .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
+            .args(["-f", "rawvideo", "-pix_fmt", frames])
             .args(["-s", &format!("{}x{}", settings.width, settings.height)])
             .args(["-r", &settings.fps.to_string(), "-i", "-"])
-            .args(&codec)
+            .args(codec)
             .args([
                 "-vf",
-                "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:\
-                 color_primaries=bt709:color_trc=bt709:range=tv",
+                &format!(
+                    "scale=out_color_matrix={matrix}:out_range=tv,setparams=colorspace={matrix}:\
+                     color_primaries={primaries}:color_trc={transfer}:range=tv"
+                ),
             ])
-            .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
-            .args(["-color_trc", "bt709", "-color_range", "tv"])
-            .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .args(["-colorspace", matrix, "-color_primaries", primaries])
+            .args(["-color_trc", transfer, "-color_range", "tv"])
+            .args(["-pix_fmt", written, "-movflags", "+faststart"])
             .args(["-f", format])
             .arg(target)
             .stdin(Stdio::piped())
@@ -373,24 +440,12 @@ impl FfmpegSink {
         })
     }
 
-    /// Whether `executable` runs as ffmpeg.
-    pub fn available(executable: &Path) -> bool {
-        Command::new(executable)
-            .arg("-version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-}
-
-impl FrameSink for FfmpegSink {
-    fn push(&mut self, frame: &RgbImage) -> Result<()> {
-        check_size(frame, &self.settings)?;
+    /// Hand ffmpeg the bytes of a frame.
+    fn write(&mut self, frame: &[u8]) -> Result<()> {
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(Error::Ffmpeg("ffmpeg has already stopped".into()));
         };
-        if let Err(error) = stdin.write_all(frame.as_raw()) {
+        if let Err(error) = stdin.write_all(frame) {
             // ffmpeg quit; its own message says why.
             drop(self.stdin.take());
             let mut message = String::new();
@@ -404,6 +459,23 @@ impl FrameSink for FfmpegSink {
             )));
         }
         Ok(())
+    }
+
+    /// Whether `executable` runs as ffmpeg.
+    pub fn available(executable: &Path) -> bool {
+        Command::new(executable)
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+}
+
+impl FrameSink for FfmpegSink {
+    fn push(&mut self, frame: &RgbImage) -> Result<()> {
+        check_size(frame.dimensions(), &self.settings)?;
+        self.write(frame.as_raw())
     }
 
     fn finish(mut self: Box<Self>) -> Result<()> {
@@ -437,6 +509,138 @@ impl Drop for FfmpegSink {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.output);
+    }
+}
+
+/// How ffmpeg reads the frames it is fed and writes the video's colours.
+struct Signal {
+    /// The pixel format of the raw frames.
+    frames: &'static str,
+    matrix: &'static str,
+    primaries: &'static str,
+    transfer: &'static str,
+    /// The pixel format written.
+    written: &'static str,
+}
+
+/// An HDR10 video through an `ffmpeg` executable: HEVC with libx265, 10
+/// bits a channel, BT.2020 colours on the PQ curve (SMPTE ST 2084), with
+/// SDR white at [`SDR_WHITE_NITS`], in an MP4, MOV or Matroska file by its
+/// extension. It takes a video's frames as display values
+/// ([`crate::Parallax::render_display`]) on the sRGB curve carried on above
+/// white. Dropped before [`DisplaySink::finish`], it stops ffmpeg and
+/// removes the unfinished file, as [`FfmpegSink`] does.
+pub struct FfmpegHdrSink {
+    ffmpeg: FfmpegSink,
+    to_rec2020: [[f32; 3]; 3],
+    /// A frame as ffmpeg takes it: 16 bits a channel, little-endian.
+    frame: Vec<u8>,
+}
+
+impl FfmpegHdrSink {
+    /// Whether `ffmpeg` (or `executable`) can write `output` as HDR10: it
+    /// runs, its libx265 encodes 10 bits, the name is a video's, and its
+    /// folder is there.
+    pub fn check(executable: &Path, output: &Path) -> Result<()> {
+        FfmpegSink::check(executable, output, Codec::Hevc)?;
+        let encoder = Command::new(executable)
+            .args(["-hide_banner", "-h", "encoder=libx265"])
+            .stderr(Stdio::null())
+            .output()
+            .map_err(Error::FfmpegMissing)?;
+        if String::from_utf8_lossy(&encoder.stdout).contains("yuv420p10le") {
+            Ok(())
+        } else {
+            Err(Error::Ffmpeg(
+                "this ffmpeg's libx265 encodes 8 bits only; HDR needs 10".into(),
+            ))
+        }
+    }
+
+    /// Start `ffmpeg` (or the program `executable` names) writing `output`
+    /// as HDR10. The frames' red, green and blue are `primaries`'; the
+    /// brightest value they hold is `range`'s peak, which the video names
+    /// as its brightest light.
+    pub fn start(
+        executable: &Path,
+        output: &Path,
+        settings: VideoSettings,
+        primaries: Primaries,
+        range: DisplayRange,
+    ) -> Result<Self> {
+        // The brightest light in the video, for a screen that maps it.
+        let brightest = (SDR_WHITE_NITS * srgb_light(range.peak()))
+            .round()
+            .clamp(SDR_WHITE_NITS, 10_000.0);
+        // A P3 mastering screen with a D65 white, as bright as the video.
+        let mastering = (brightest.max(1_000.0) * 10_000.0) as u32;
+        let codec = [
+            "-c:v",
+            "libx265",
+            "-preset",
+            "slow",
+            "-crf",
+            "16",
+            "-tag:v",
+            "hvc1",
+            "-x265-params",
+            &format!(
+                "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:\
+                 range=limited:hdr10=1:repeat-headers=1:\
+                 master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)\
+                 L({mastering},1):max-cll={brightest},0"
+            ),
+        ]
+        .map(String::from);
+        let ffmpeg = FfmpegSink::spawn(
+            executable,
+            output,
+            settings,
+            &codec,
+            &Signal {
+                frames: "rgb48le",
+                matrix: "bt2020nc",
+                primaries: "bt2020",
+                transfer: "smpte2084",
+                written: "yuv420p10le",
+            },
+        )?;
+        Ok(Self {
+            ffmpeg,
+            to_rec2020: primaries.to_rec2020(),
+            frame: vec![0; settings.width as usize * settings.height as usize * 6],
+        })
+    }
+}
+
+/// The PQ signal, in 16 bits, of each channel of a display pixel whose
+/// linear light `to_rec2020` takes to BT.2020.
+fn pq_pixel(display: [f32; 3], to_rec2020: &[[f32; 3]; 3]) -> [u16; 3] {
+    let light = display.map(srgb_light);
+    to_rec2020.map(|row| {
+        let light = row[0] * light[0] + row[1] * light[1] + row[2] * light[2];
+        (pq_signal(light * SDR_WHITE_NITS) * 65_535.0 + 0.5) as u16
+    })
+}
+
+impl DisplaySink for FfmpegHdrSink {
+    fn push(&mut self, frame: &Rgb32FImage) -> Result<()> {
+        check_size(frame.dimensions(), &self.ffmpeg.settings)?;
+        let to_rec2020 = self.to_rec2020;
+        self.frame
+            .par_chunks_exact_mut(6)
+            .zip(frame.as_raw().par_chunks_exact(3))
+            .for_each(|(out, display)| {
+                let signal = pq_pixel([display[0], display[1], display[2]], &to_rec2020);
+                for (bytes, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(signal) {
+                    *bytes = value.to_le_bytes();
+                }
+            });
+        self.ffmpeg.write(&self.frame)
+    }
+
+    fn finish(self: Box<Self>) -> Result<()> {
+        Box::new(self.ffmpeg).finish()
     }
 }
 
@@ -483,7 +687,7 @@ impl PngSequence {
 
 impl FrameSink for PngSequence {
     fn push(&mut self, frame: &RgbImage) -> Result<()> {
-        check_size(frame, &self.settings)?;
+        check_size(frame.dimensions(), &self.settings)?;
         let path = self.directory.join(format!("frame-{:05}.png", self.next));
         frame
             .save(&path)
@@ -588,7 +792,7 @@ mod openh264_sink {
 
     impl FrameSink for OpenH264Sink {
         fn push(&mut self, frame: &RgbImage) -> Result<()> {
-            check_size(frame, &self.settings)?;
+            check_size(frame.dimensions(), &self.settings)?;
             let (width, height) = (self.settings.width as usize, self.settings.height as usize);
             let rgb = RgbSliceU8::new(frame.as_raw(), (width, height));
             let yuv = YUVBuffer::from_rgb_source(rgb);
@@ -732,6 +936,105 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("no-such-folder").join("out.mp4");
         assert!(FfmpegSink::check(Path::new("ffmpeg"), &missing, Codec::H264).is_err());
+    }
+
+    #[test]
+    fn an_hdr_pixel_is_pq_light_in_bt2020() {
+        let signal = |nits: f32| (pq_signal(nits) * 65_535.0 + 0.5) as u16;
+        // SDR white is 203 nits whatever its primaries, and black is black.
+        for primaries in [Primaries::Srgb, Primaries::DisplayP3, Primaries::Rec2020] {
+            let white = pq_pixel([1.0; 3], &primaries.to_rec2020());
+            for channel in white {
+                assert!(channel.abs_diff(signal(SDR_WHITE_NITS)) <= 8, "{white:?}");
+            }
+            assert_eq!(pq_pixel([0.0; 3], &primaries.to_rec2020()), [0; 3]);
+        }
+        // A highlight above white is brighter: twice the display value on
+        // the sRGB curve is about five times the light.
+        let bright = pq_pixel([2.0; 3], &Primaries::Rec2020.to_rec2020());
+        assert!(bright[0].abs_diff(signal(SDR_WHITE_NITS * srgb_light(2.0))) <= 1);
+        assert!(bright[0] > signal(1_000.0));
+        // sRGB's red sits inside BT.2020: mostly red, some green, a little
+        // blue.
+        let red = pq_pixel([1.0, 0.0, 0.0], &Primaries::Srgb.to_rec2020());
+        assert!(red[0] > red[1] && red[1] > red[2] && red[2] > 0, "{red:?}");
+        // A colour the frames' primaries cannot make is not below black.
+        let green = pq_pixel([0.0, 1.0, 0.0], &Primaries::DisplayP3.to_rec2020());
+        assert!(green[1] > green[0], "{green:?}");
+    }
+
+    #[test]
+    fn ffmpeg_writes_an_hdr10_video_and_cleans_up_one_it_did_not_finish() {
+        let ffmpeg = Path::new("ffmpeg");
+        if !FfmpegSink::available(ffmpeg)
+            || FfmpegHdrSink::check(ffmpeg, Path::new("probe.mp4")).is_err()
+        {
+            eprintln!("no ffmpeg with a 10-bit libx265; skipped");
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hdr.mp4");
+        let range = DisplayRange::hdr(2.0);
+        let mut sink = Box::new(
+            FfmpegHdrSink::start(ffmpeg, &path, small(), Primaries::Rec2020, range).unwrap(),
+        );
+        // A frame of the wrong size is refused.
+        assert!(matches!(
+            sink.push(&Rgb32FImage::new(2, 2)),
+            Err(Error::FrameSize { .. })
+        ));
+        let white = Rgb32FImage::from_pixel(64, 48, image::Rgb([1.0; 3]));
+        for _ in 0..5 {
+            sink.push(&white).unwrap();
+        }
+        sink.finish().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+        // Ten bits, tagged BT.2020 on the PQ curve, where ffprobe can say.
+        if let Ok(probe) = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-show_entries"])
+            .arg("stream=pix_fmt,color_space,color_primaries,color_transfer")
+            .args(["-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+        {
+            let tags = String::from_utf8_lossy(&probe.stdout);
+            // ffprobe gives the matrix, then the curve, then the primaries.
+            assert_eq!(tags.trim(), "yuv420p10le,bt2020nc,smpte2084,bt2020");
+        }
+        // Read back, SDR white is PQ's signal for 203 nits.
+        let read = Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb48le",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(read.stdout.len(), 64 * 48 * 6);
+        let mean = read
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| f64::from(u16::from_le_bytes(*bytes)))
+            .sum::<f64>()
+            / (64.0 * 48.0 * 3.0)
+            / 65_535.0;
+        let expected = f64::from(pq_signal(SDR_WHITE_NITS));
+        assert!((mean - expected).abs() < 0.01, "{mean} for {expected}");
+        // Stopped early: no partial file.
+        let stopped = directory.path().join("stopped.mp4");
+        let mut sink =
+            FfmpegHdrSink::start(ffmpeg, &stopped, small(), Primaries::Srgb, range).unwrap();
+        sink.push(&white).unwrap();
+        drop(sink);
+        assert!(!stopped.exists());
     }
 
     #[test]

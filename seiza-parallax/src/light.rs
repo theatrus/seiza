@@ -14,7 +14,7 @@
 //! the channels keep the star's hue. Where two layers of different hue
 //! overlap, the blend is then close to a screen blend rather than exact.
 
-use image::{Rgb, Rgb32FImage, RgbImage};
+use image::{Rgb32FImage, RgbImage};
 use rayon::prelude::*;
 
 /// The brightest display value kept, so white maps to a finite light.
@@ -116,9 +116,10 @@ impl LightImage {
     /// The image as display values.
     pub fn to_display(&self) -> Rgb32FImage {
         let mut out = Rgb32FImage::new(self.width as u32, self.height as u32);
-        for (pixel, light) in out.pixels_mut().zip(&self.pixels) {
-            *pixel = Rgb(pixel_display(*light));
-        }
+        out.as_mut()
+            .par_chunks_exact_mut(3)
+            .zip(self.pixels.par_iter())
+            .for_each(|(out, light)| out.copy_from_slice(&pixel_display(*light)));
         out
     }
 

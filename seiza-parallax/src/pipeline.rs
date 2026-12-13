@@ -18,8 +18,9 @@ use crate::plane::{DepthPlane, Region};
 use crate::render::{Easing, Framing, Quality, Shot, Start, Stop};
 use crate::scene::{CutOptions, Scene, SmallStars, Star};
 use crate::tour::{self, AutoTour, PlannedStop};
-use crate::{FrameSink, LightImage, VideoSettings};
+use crate::{DisplayRange, DisplaySink, FrameSink, LightImage, VideoSettings};
 use image::{Rgb, Rgb32FImage, RgbImage};
+use rayon::prelude::*;
 use seiza::Wcs;
 use seiza::catalog::{DistanceBasis, ObjectDistance};
 use seiza::objects::{GeometryData, SkyObject};
@@ -392,6 +393,13 @@ pub struct SceneOptions {
     /// anything else, so every image point the other options give, such as
     /// focus points and tour stops, counts in the cropped image.
     pub crop: Option<(usize, usize, usize, usize)>,
+    /// The range of the starless image's display values: SDR, 0 to 1, or
+    /// HDR, with 1 as SDR white and highlights above it up to a peak. The
+    /// stars image runs 0 to 1 in either: [`crate::unscreened`] makes it
+    /// from a picture and its starless image. An HDR video's frames come
+    /// with their highlights from [`Parallax::frame_display`], and
+    /// compressed below white from [`Parallax::frame`].
+    pub range: DisplayRange,
 }
 
 impl Default for SceneOptions {
@@ -416,6 +424,7 @@ impl Default for SceneOptions {
             auto_planes: false,
             distance_overrides: Vec::new(),
             crop: None,
+            range: DisplayRange::SDR,
         }
     }
 }
@@ -943,6 +952,8 @@ struct Prepared {
     /// Galaxies lifted onto the far field.
     lifted: Vec<overlay::Lifted>,
     objects: Option<PathBuf>,
+    /// The range of the display values the scene was made from.
+    range: DisplayRange,
     summary: Summary,
     /// The catalogued objects' labels, read on first need and kept for
     /// every video of the scene.
@@ -1023,6 +1034,17 @@ impl Parallax {
                 (&cropped.0, &cropped.1, &cropped.2, &cropped.3)
             }
             None => (starless, stars, wcs, options),
+        };
+        // The light the scene is made of is a screen blend's, defined from
+        // 0 to 1: an HDR image is brought into that range here, and each
+        // frame is brought back out of it.
+        let range = options.scene.range;
+        let compressed;
+        let starless = if range.is_hdr() {
+            compressed = range.compressed_image(starless);
+            &compressed
+        } else {
+            starless
         };
         let sized;
         let options = match options.video.image_shaped_size {
@@ -1469,6 +1491,7 @@ impl Parallax {
             image_size: (width, height),
             lifted,
             objects: scene_options.objects.clone(),
+            range,
             summary,
             catalog_marks: OnceLock::new(),
         });
@@ -1532,6 +1555,7 @@ impl Parallax {
             image_size: prepared.image_size,
             lifted: prepared.lifted.clone(),
             objects: prepared.objects.clone(),
+            range: prepared.range,
             summary,
             catalog_marks,
         });
@@ -1853,7 +1877,9 @@ impl Parallax {
         }
     }
 
-    /// Frame `index`, with its labels, as display RGB.
+    /// Frame `index`, with its labels, as display RGB. An HDR video's is
+    /// the frame as an SDR screen shows it: its highlights compressed
+    /// below white.
     pub fn frame(&self, index: usize) -> RgbImage {
         let scene = self.scene();
         let mut image = self.shot.render(scene, index).to_display_rgb8();
@@ -1861,6 +1887,30 @@ impl Parallax {
             overlay.draw(index, &self.shot.view(scene, index), &mut image);
         }
         image
+    }
+
+    /// Frame `index`, with its labels, as display values in floats: 1 is
+    /// SDR white, and an HDR video's highlights rise above it, up to its
+    /// range's peak. The labels are laid at SDR white.
+    pub fn frame_display(&self, index: usize) -> Rgb32FImage {
+        let scene = self.scene();
+        let mut image = self.shot.render(scene, index).to_display();
+        let range = self.prepared.range;
+        if range.is_hdr() {
+            image
+                .par_iter_mut()
+                .for_each(|value| *value = range.expanded(*value));
+        }
+        if let Some(overlay) = &self.overlay {
+            overlay.draw(index, &self.shot.view(scene, index), &mut image);
+        }
+        image
+    }
+
+    /// The range of the display values the video is made from, and that
+    /// [`Self::frame_display`] gives.
+    pub fn range(&self) -> DisplayRange {
+        self.prepared.range
     }
 
     /// Render every frame in turn into `sink` and finish it. `stop` is
@@ -1878,6 +1928,29 @@ impl Parallax {
                 return Err(Error::Stopped);
             }
             sink.push(&self.frame(index))?;
+            report(Event::Frame {
+                done: index + 1,
+                total,
+            });
+        }
+        sink.finish()?;
+        Ok(())
+    }
+
+    /// [`Self::render`] with each frame as display values in floats
+    /// ([`Self::frame_display`]), as an HDR encoder takes them.
+    pub fn render_display(
+        &self,
+        mut sink: Box<dyn DisplaySink + '_>,
+        report: &mut dyn FnMut(Event),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        let total = self.frames();
+        for index in 0..total {
+            if stop() {
+                return Err(Error::Stopped);
+            }
+            sink.push(&self.frame_display(index))?;
             report(Event::Frame {
                 done: index + 1,
                 total,
@@ -4119,6 +4192,83 @@ mod tests {
         assert_eq!(frames_reported, 6);
         // A frame on request is the one the sink saw.
         assert_eq!(parallax.frame(0).dimensions(), (160, 120));
+    }
+
+    #[test]
+    fn an_hdr_video_keeps_its_highlights_above_white() {
+        let directory = tempfile::tempdir().unwrap();
+        let (starless, stars, wcs, distances) = field(directory.path());
+        let options = options(distances, directory.path());
+        // An SDR video's frames are the same as floats and in 8 bits.
+        let sdr =
+            Parallax::prepare(&starless, &stars, &wcs, &options, &mut |_| {}, &|| false).unwrap();
+        assert!(!sdr.range().is_hdr());
+        let (deep, shallow) = (sdr.frame_display(0), sdr.frame(0));
+        assert_eq!(deep.dimensions(), shallow.dimensions());
+        // Within the rounding of an 8-bit frame and of each mark laid
+        // over it.
+        for (deep, shallow) in deep.as_raw().iter().zip(shallow.as_raw()) {
+            assert!((deep * 255.0 - f32::from(*shallow)).abs() <= 1.5);
+        }
+
+        // The same field with a patch of nebula at twice SDR white.
+        let peak = 2.0;
+        let mut bright = starless.clone();
+        for y in 150..210 {
+            for x in 20..80 {
+                bright.put_pixel(x, y, image::Rgb([peak; 3]));
+            }
+        }
+        let options = ParallaxOptions {
+            scene: SceneOptions {
+                range: DisplayRange::hdr(peak),
+                ..options.scene
+            },
+            ..options
+        };
+        let hdr =
+            Parallax::prepare(&bright, &stars, &wcs, &options, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(hdr.range(), DisplayRange::hdr(peak));
+        let (deep, shallow) = (hdr.frame_display(0), hdr.frame(0));
+        let brightest = deep.as_raw().iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            brightest > 1.9 && brightest <= peak + 1e-3,
+            "brightest {brightest}"
+        );
+        // The patch is at the peak in floats and at white in 8 bits; the
+        // sky around it, below the knee, is as it is in the SDR video.
+        let most = |x: u32, y: u32| deep.get_pixel(x, y).0.into_iter().fold(0.0_f32, f32::max);
+        let (in_patch, in_sky) = ((25, 90), (130, 20));
+        assert!(most(in_patch.0, in_patch.1) > 1.9, "{deep:?}");
+        assert!(shallow.get_pixel(in_patch.0, in_patch.1)[0] >= 250);
+        let sky = sdr.frame_display(0).get_pixel(in_sky.0, in_sky.1).0;
+        let sky_hdr = deep.get_pixel(in_sky.0, in_sky.1).0;
+        for channel in 0..3 {
+            assert!((sky[channel] - sky_hdr[channel]).abs() < 0.01);
+        }
+        // The label and the watermark are laid at SDR white, not the peak.
+        let label = most(50, 50);
+        assert!(label <= 1.0 + 1e-3, "{label}");
+
+        // Every frame goes to a sink of floats, and a stop ends it.
+        let pushed = std::cell::Cell::new(0);
+        hdr.render_display(
+            Box::new(crate::DisplayFn::new(|frame: &Rgb32FImage| {
+                assert_eq!(frame.dimensions(), (160, 120));
+                pushed.set(pushed.get() + 1);
+                Ok(())
+            })),
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(pushed.get(), hdr.frames());
+        let stopped = hdr.render_display(
+            Box::new(crate::DisplayFn::new(|_: &Rgb32FImage| Ok(()))),
+            &mut |_| {},
+            &|| true,
+        );
+        assert!(matches!(stopped, Err(Error::Stopped)), "{stopped:?}");
     }
 
     #[test]

@@ -4,12 +4,13 @@
 //! An image is read once, when a video is set up, multiplied by its alpha
 //! (premultiplied) and scaled to the size it is drawn at, so drawing it is
 //! one blend a pixel. Scaling premultiplied light keeps dark and light
-//! fringes out of soft edges. It is blended over the finished 8-bit frame
-//! in sRGB, as the labels are, so it looks as it does in the program that
-//! made it.
+//! fringes out of soft edges. It is blended over the finished frame in
+//! sRGB, as the labels are, so it looks as it does in the program that
+//! made it: over an 8-bit frame, or over a frame of display values as
+//! floats, where the image's white is laid at SDR white.
 
 use image::imageops::{self, FilterType};
-use image::{RgbImage, Rgba32FImage, RgbaImage};
+use image::{Rgb32FImage, RgbImage, Rgba32FImage, RgbaImage};
 use rayon::prelude::*;
 use std::path::Path;
 
@@ -131,6 +132,49 @@ impl Picture {
                 }
             });
     }
+
+    /// [`Self::draw`] over a canvas of display values as floats, where 1 is
+    /// the white the image's 255 stands for. Brighter values under a clear
+    /// part of the image stay as they are.
+    pub(crate) fn draw_display(
+        &self,
+        canvas: &mut Rgb32FImage,
+        (left, top): (i64, i64),
+        opacity: f32,
+    ) {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.0 {
+            return;
+        }
+        let (width, height) = (canvas.width() as i64, canvas.height() as i64);
+        let (own_width, own_height) = (self.pixels.width() as i64, self.pixels.height() as i64);
+        let (first_x, last_x) = (left.max(0), (left + own_width).min(width));
+        let (first_y, last_y) = (top.max(0), (top + own_height).min(height));
+        if first_x >= last_x || first_y >= last_y {
+            return;
+        }
+        let row_samples = width as usize * 3;
+        canvas
+            .par_chunks_mut(row_samples)
+            .enumerate()
+            .skip(first_y as usize)
+            .take((last_y - first_y) as usize)
+            .for_each(|(y, row)| {
+                let own_y = (y as i64 - top) as u32;
+                for x in first_x..last_x {
+                    let pixel = self.pixels.get_pixel((x - left) as u32, own_y);
+                    if pixel[3] == 0 {
+                        continue;
+                    }
+                    let keep = 1.0 - pixel[3] as f32 / 255.0 * opacity;
+                    let under = &mut row[x as usize * 3..x as usize * 3 + 3];
+                    for channel in 0..3 {
+                        under[channel] =
+                            pixel[channel] as f32 / 255.0 * opacity + under[channel] * keep;
+                    }
+                }
+            });
+    }
 }
 
 /// The largest size an image of shape `aspect` (width over height) takes
@@ -180,6 +224,20 @@ mod tests {
         Picture::new(&artwork(4, 3, [200, 200, 200, 128]), (4, 3)).draw(&mut frame, (0, 0), 0.5);
         let value = frame.get_pixel(0, 0)[0];
         assert!((124..=126).contains(&value), "{value}");
+        // Over a frame of floats the image's white is laid at 1, and a
+        // highlight under a clear part stays above it.
+        let mut deep = Rgb32FImage::from_pixel(4, 3, Rgb([3.0; 3]));
+        Picture::new(&artwork(4, 3, [255, 0, 0, 0]), (4, 3)).draw_display(&mut deep, (0, 0), 1.0);
+        assert_eq!(deep.get_pixel(1, 1), &Rgb([3.0; 3]));
+        Picture::new(&artwork(2, 2, [255, 255, 255, 255]), (2, 2)).draw_display(
+            &mut deep,
+            (0, 0),
+            1.0,
+        );
+        assert_eq!(deep.get_pixel(1, 1), &Rgb([1.0; 3]));
+        assert_eq!(deep.get_pixel(2, 2), &Rgb([3.0; 3]));
+        Picture::new(&artwork(4, 3, [0, 0, 0, 255]), (4, 3)).draw_display(&mut deep, (0, 0), 0.5);
+        assert_eq!(deep.get_pixel(3, 2), &Rgb([1.5; 3]));
         // Placed partly off the frame, only what lands on it is drawn.
         let mut frame = canvas();
         Picture::new(&artwork(2, 2, [0, 0, 0, 255]), (2, 2)).draw(&mut frame, (3, 2), 1.0);

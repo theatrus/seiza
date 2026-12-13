@@ -12,11 +12,51 @@ use crate::picture::Picture;
 use crate::pipeline::Error;
 use crate::{Scene, Shot, View};
 use ab_glyph::{Font, PxScale, ScaleFont};
-use image::{Rgb, RgbImage};
+use image::{Rgb, Rgb32FImage, RgbImage};
 use seiza::Wcs;
 use seiza::objects::{GeometryData, ObjectCatalog, ObjectKind, SkyObject};
 use seiza_draw::{Fonts, Mask, draw_text, measure};
 use std::sync::Arc;
+
+/// A frame the marks are drawn over: 8 bits a channel, or display values
+/// as floats, where 1 is SDR white and an HDR frame's highlights are above
+/// it. Marks are laid at SDR white's level on either.
+pub(crate) trait Canvas {
+    /// The frame's width and height in pixels.
+    fn size(&self) -> (u32, u32);
+    /// Lay `mask` over the frame in `color` at `alpha`.
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32);
+    /// Lay `picture` over the frame with its top-left pixel at `at`.
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32);
+}
+
+impl Canvas for RgbImage {
+    fn size(&self) -> (u32, u32) {
+        self.dimensions()
+    }
+
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32) {
+        mask.composite(self, color, alpha);
+    }
+
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32) {
+        picture.draw(self, at, opacity);
+    }
+}
+
+impl Canvas for Rgb32FImage {
+    fn size(&self) -> (u32, u32) {
+        self.dimensions()
+    }
+
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32) {
+        mask.composite_display(self, color, alpha);
+    }
+
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32) {
+        picture.draw_display(self, at, opacity);
+    }
+}
 
 /// A galaxy lifted onto the far field: its catalogued ellipse, where its
 /// sprite was put, and the sprite's distance.
@@ -754,8 +794,9 @@ impl Overlay {
     }
 
     /// Draw frame `frame`'s marks, as `view` sees them, over `canvas`.
-    pub(crate) fn draw(&self, frame: usize, view: &View, canvas: &mut RgbImage) {
-        let (width, height) = (canvas.width() as f64, canvas.height() as f64);
+    pub(crate) fn draw<C: Canvas>(&self, frame: usize, view: &View, canvas: &mut C) {
+        let (width, height) = canvas.size();
+        let (width, height) = (width as f64, height as f64);
         let size = self.font_size;
         if let Some(shown) = self.shown.get(frame) {
             for (index, mark) in self.marks.iter().enumerate() {
@@ -853,7 +894,7 @@ impl Overlay {
         }
         for &(index, alpha) in self.titled.get(frame).map_or(&[][..], Vec::as_slice) {
             if let Some(Some(card)) = self.decor.cards.get(index) {
-                card.picture.draw(canvas, card.at, alpha);
+                canvas.paste(&card.picture, card.at, alpha);
             } else if let Some(Some(title)) = self.titles.get(index) {
                 self.title(canvas, title, alpha);
             }
@@ -861,13 +902,13 @@ impl Overlay {
         if let Some(&(intro, outro)) = self.carded.get(frame) {
             for (card, alpha) in [(&self.decor.outro, outro), (&self.decor.intro, intro)] {
                 if let Some(card) = card {
-                    card.picture.draw(canvas, card.at, alpha);
+                    canvas.paste(&card.picture, card.at, alpha);
                 }
             }
         }
         let opacity = self.decor.opacity;
         if let (Some(picture), Some(at)) = (&self.decor.watermark_image, self.watermark_image_at) {
-            picture.draw(canvas, at, opacity);
+            canvas.paste(picture, at, opacity);
         }
         if let (Some(text), Some(place)) = (&self.decor.watermark, self.watermark_text_at) {
             let small = size * WATERMARK_SCALE;
@@ -877,8 +918,9 @@ impl Overlay {
 
     /// A tour stop's title, low on the left of the frame under a short
     /// rule, at `alpha`; it rises a little into place as it fades in.
-    fn title(&self, canvas: &mut RgbImage, text: &str, alpha: f32) {
-        let (width, height) = (canvas.width() as f64, canvas.height() as f64);
+    fn title<C: Canvas>(&self, canvas: &mut C, text: &str, alpha: f32) {
+        let (width, height) = canvas.size();
+        let (width, height) = (width as f64, height as f64);
         let size = (width.min(height) / 20.0).max(20.0);
         let x = (width.min(height) * 0.07).round();
         let baseline = height * 0.86 + (1.0 - alpha as f64) * size * 0.25;
@@ -913,16 +955,16 @@ impl Overlay {
             text,
         );
         for (mask, color) in [(&underline, ENCOMPASSING), (&lettering, WATERMARK)] {
-            mask.dilated(halo).composite(canvas, HALO, 0.6 * alpha);
-            mask.composite(canvas, color, alpha);
+            canvas.lay(&mask.dilated(halo), HALO, 0.6 * alpha);
+            canvas.lay(mask, color, alpha);
         }
     }
 
     /// One line of `text` at `size` from `(x, baseline)`, in `color` at
     /// `alpha`.
-    fn caption(
+    fn caption<C: Canvas>(
         &self,
-        canvas: &mut RgbImage,
+        canvas: &mut C,
         (x, baseline): (f64, f64),
         size: f64,
         text: &str,
@@ -942,12 +984,13 @@ impl Overlay {
 
     /// A mask over `bounds` with room for strokes and the halo, cut to the
     /// canvas, or `None` when nothing of it lands there.
-    fn mask(&self, bounds: Bounds, canvas: &RgbImage) -> Option<Mask> {
+    fn mask<C: Canvas>(&self, bounds: Bounds, canvas: &C) -> Option<Mask> {
+        let (width, height) = canvas.size();
         let pad = self.halo() + self.line + 2.0;
         let left = ((bounds.low.0 - pad).floor() as i64).max(0);
         let top = ((bounds.low.1 - pad).floor() as i64).max(0);
-        let right = ((bounds.high.0 + pad).ceil() as i64).min(canvas.width() as i64);
-        let bottom = ((bounds.high.1 + pad).ceil() as i64).min(canvas.height() as i64);
+        let right = ((bounds.high.0 + pad).ceil() as i64).min(width as i64);
+        let bottom = ((bounds.high.1 + pad).ceil() as i64).min(height as i64);
         (left < right && top < bottom).then(|| {
             Mask::at(
                 (left, top),
@@ -979,10 +1022,9 @@ impl Overlay {
     }
 
     /// Lay `mask` over `canvas` in `color` at `alpha`, on a dark halo.
-    fn composite(&self, mask: &Mask, canvas: &mut RgbImage, color: Rgb<u8>, alpha: f32) {
-        mask.dilated(self.halo())
-            .composite(canvas, HALO, 0.75 * alpha);
-        mask.composite(canvas, color, alpha);
+    fn composite<C: Canvas>(&self, mask: &Mask, canvas: &mut C, color: Rgb<u8>, alpha: f32) {
+        canvas.lay(&mask.dilated(self.halo()), HALO, 0.75 * alpha);
+        canvas.lay(mask, color, alpha);
     }
 }
 
