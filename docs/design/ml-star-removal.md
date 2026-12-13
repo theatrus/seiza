@@ -3955,6 +3955,46 @@ star field with the run's own. A change to the fit or the reading is a
 change to what models were trained on: the trainer makes it too, the
 fixtures are recorded from its Python, and `OUTPUT_VERSION` moves.
 
+### Run time (2026-12-13)
+
+X63 on NGC 6820 Hα (9576 × 6388, 989,000 catalogue stars on it, 344,000
+taken out), the network on Core ML's GPU, the old and new builds run in
+turn on a Mac shared with other work:
+
+| Step | Before | Now |
+|---|---|---|
+| Detector and PSF field | 27.5 s | 4.8 s |
+| Catalogue fit (positions fixed) | 14.3 s | 9.6 s |
+| Sky fit (refined, then fixed), miss, wings, halos | 24.8 s | 12.2 s |
+| Network (104 tiles of 1024) | 4.0 s | 4.0 s |
+| Whole run | 72.4 s | 31.7 s |
+
+The same run with the network on the CPU, at tiles of 512, took 150 s
+before, 87 s of it in the network.
+
+The starless, star, spike and galaxy images are byte-identical to before
+every change (#593 for the detector and star fit, and the wings laid down
+by bands of rows here). What changed:
+
+- The detector measured its candidates one at a time; it now measures them
+  in parallel.
+- The star fit summed whole rows of zeros into both triangles of each
+  group's normal matrix. It now sums only nonzero terms and only the
+  lower triangle, which is all the Cholesky factor reads.
+- Its stamp cache, too small for 989,000 stamps, kept none, so each stamp
+  was placed about seven times. It now keeps as many as its 1 GiB holds.
+
+Most of what is left is the star fit's own arithmetic, inherent in its
+least squares, and the elliptical Moffat each candidate wing fits to its
+stamp.
+
+**Run the network on the GPU.** Bundles so far list only `cpu` under
+parity, so the runtime picks the CPU unasked, and the network alone then
+takes three times the rest of the run. Core ML on the GPU, at its 1024 px
+tile, matches the CPU's 512 px run to 0.0002 of the noise in the starless
+image and 0.0014 in the stars, at most. The next bundle should name
+`coreml-gpu` as well.
+
 ### Open questions
 
 - **Colour.** The trainer is mono; the runtime runs each channel alone,
@@ -3966,9 +4006,9 @@ fixtures are recorded from its Python, and `OUTPUT_VERSION` moves.
   `StarlessModel.remove_stars_file`), as the other two models have, once
   hosts want them; and whether the catalogue and object listing moves into
   a core crate so both bindings list stars as the CLI does.
-- **The detector's cost.** Most of a run's fit is the detector's two passes
-  over the image (17 of 20 s on a 6388 × 9576 stack), which also set its
-  peak memory (5.2 GB, against 2.5 to 3.2 GB while the network runs).
-  Running the two passes at once halves the time and adds 2 GB.
+- **The detector's memory.** The detector's two passes set a run's peak
+  memory (5.2 GB, against 2.5 to 3.2 GB while the network runs). Since its
+  candidates are measured in parallel, the passes take 5 s on NGC 6820's
+  stack, and running them at once would save less than the 2 GB it adds.
 - **Image-alone lists.** With no catalogue, the detector's stars are listed
   by their instrumental magnitudes; the trainer has never seen such a list.
