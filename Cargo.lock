@@ -3414,7 +3414,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.71.0"
+version = "0.71.1"
 dependencies = [
  "bytes",
  "directories",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cabi"
-version = "0.71.0"
+version = "0.71.1"
 dependencies = [
  "boon",
  "cbindgen",
@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cli"
-version = "0.71.0"
+version = "0.71.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3626,7 +3626,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-draw"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "ab_glyph",
  "image",
