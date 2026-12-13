@@ -3629,6 +3629,70 @@ leaves.
 X72 runs X69's command on banks relabelled so (the z banks), with only
 the relabel changed.
 
+#### X72 on the z banks (2026-12-13)
+
+| | X63 | X69 | X71 | X72 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.135 | 0.136 | 0.135 |
+| on version 18's cluster validation windows | 0.331 | 0.166 | 0.168 | 0.167 |
+| on version 19's, as X68, X69 and X72 learned them | 0.325, 0.319, 0.315 | 0.160, 0.157, 0.157 | 0.162, 0.158, 0.158 | 0.161, 0.157, 0.157 |
+| `structure_rms` on bank 15r, median and mean | 0.276, 1.04 | 0.305, 1.86 | 0.344, 1.76 | 0.315, 2.01 |
+| `sky_rms` on bank 15r, median and mean | 0.072, 0.54 | 0.066, 0.64 | 0.065, 0.61 | 0.078, 0.92 |
+| `galaxies_kept` on bank 15r, median and mean | 0.994, 0.917 | 0.991, 0.910 | 0.990, 0.911 | 0.986, 0.870 |
+| and on version 19's crowd bank as X72 learned it | 0.996, 0.980 | 0.999, 0.996 | | 0.998, 0.993 |
+| `halos_rms`, `spikes_rms` on bank 15r | 0.830, 0.877 | 0.684, 0.805 | 0.764, 0.854 | 0.674, 0.829 |
+| sharpened bank 13sr, `cores_mean` median and mean | 0.064, −0.03 | 0.049, 0.30 | 0.050, 0.50 | 0.048, −0.04 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 3, 2, 1 | 4, 1, 1 | 5, 1, 1 |
+| all their light lost | 0.7% | 1.7% | 1.05% | 1.5% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 300 | 307 | 298 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 205, 954 | 390, 1,052 | 197, 947 |
+| and NGC 6820 Hα, R | 448, 358 | 316, 244 | 390, 339 | 304, 245 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 3.5, 9.3, 14.7 | 2.7, 6.8, 9.7 | 3.3, 5.1, 6.0 | 3.2, 5.0, 6.7 |
+| dark pits in raw Coma over 8 and over 20 times the noise | 74, 9 | 34, 3 | 37, 5 | 32, 4 |
+| Sh2 230's deepest pit, in noise | −210 | −224 | −246 | −58 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 1.3 | 1.7 | 1.1 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 6, 97, 124 | 4, 13, 54 | 4, 11, 32 |
+| the comet's light kept within 60 px | 96.3% | 98.6% | 98.3% | 98.9% |
+
+**X72 undoes most of what the y banks taught about cores and keeps
+X69's gains, but takes too much of a bright galaxy core in one bank
+window. X63 stays the default until X73, X72 at another seed, says
+which of the two is the banks'.** All 18 full sheets were looked at whole
+first, then crops beside X63's, X69's and X71's:
+
+- **The starless images are clean whole** on every stack and both
+  sharpenings, the nebulae healed and the stars' layers holding stars
+  alone. The bright strip at the left edge of Coma's sharpened galaxies'
+  layer, on the vignetted edge, is in every run (X63's blocky, X72's
+  smooth). A star the frame cuts at NGC 6820 R's left edge leaves the same
+  remnant in all four.
+- **NGC 6820 Hα's star leaves 32 times the noise at its peak**, against
+  X69's 124 and X71's 54 (X63 18); within 9 px, 27 is in the starless
+  image and 26 of that in the galaxies' layer. Raw Hα has no pits, as
+  X63's has none. Sh2 230's deepest pit is a quarter of every other run's.
+- **The galaxies' layer claims the least nebula of any run on all four
+  stacks.** M51's sharpened core keeps out of the stars' layer as X71's
+  does (half X63's), and Coma's galaxies are kept as X69's: five under 95%
+  of their light, one under 90%, 1.5% of all their light lost, NGC 4789
+  91% (X69 89%, X71 94%).
+- **The losses are X69's** to the third place, on every bank, and level
+  with X69's on version 19's crowd bank as X72 learned it.
+- **The mean sky error on the older banks is 40 to 70% above X69's**
+  (bank 15r 0.92 against 0.64), with the medians level. Five of the 128
+  windows carry 70% of it in each run. In three, X72's extra error is the
+  relabel at work: a point as narrow as the window's stars on a galaxy's
+  disc, which X72 gives the stars (two thirds of its light within 4 px,
+  what is left still peaked where it was) and those banks' truth keeps as
+  the galaxy's. The same moves lower `galaxies_kept` there (0.870 against
+  0.910 on bank 15r). The fourth is a fault: bank 15 window 286, a bright
+  galaxy core with no star, 5,479 times the noise and 8 px across, loses
+  61% of its light within 4 px and peaks 4 px off its middle. X69 takes
+  17% of it, X63 none, and all three leave it lumpy.
+
+X73 (`--seed 29`, X72's command otherwise) runs next. If it digs window
+286 as X72 does, the cores relabel or what the network learns from it
+reaches cores wider than the stars; if not, the dig is X72's seed.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
