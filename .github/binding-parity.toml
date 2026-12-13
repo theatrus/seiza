@@ -28,6 +28,7 @@ ignore = ["starless", "stars", "wcs", "progress", "cancel"]
 # parallax
 [rust.SceneRequest]
 core = "seiza-parallax::SceneOptions"
+range = { none = "the images the C ABI takes are SDR; an HDR picture comes from the compositor, which Rust hosts drive" }
 
 [rust.AnalysisRequest]
 core = "seiza-analysis::AnalysisOptions"
@@ -635,6 +636,10 @@ objects = [
 "seiza-parallax::parse_stop" = { none = "the CLI's text form of a stop; the C ABI takes stops as JSON" }
 "seiza-parallax::parse_label" = { none = "the CLI's text form of a label; the C ABI takes labels as JSON" }
 "seiza-parallax::parse_frame_size" = { none = "the C ABI reads sizes through parse_frame_size_or_shape" }
+"seiza-parallax::Parallax::range" = { none = "the C ABI's scenes are SDR; an HDR picture comes from the compositor, which Rust hosts drive" }
+"seiza-parallax::Parallax::frame_display" = { none = "an HDR video's frames as floats; an HDR picture comes from the compositor, which Rust hosts drive" }
+"seiza-parallax::Parallax::render_display" = { none = "an HDR video's frames as floats; an HDR picture comes from the compositor, which Rust hosts drive" }
+"seiza-parallax::unscreened" = { none = "the C ABI takes a picture's starless image and its stars, or splits it with StarXTerminator; a Rust host that keeps the stars on layers calls this" }
 
 # compose
 "seiza-compose::ColorCalibration::apply" = { none = "C hosts keep only the calibration's JSON, so seiza_color_calibration_apply and seiza_color_calibration_apply_matrix call apply_color_gains and apply_color_matrix, which apply uses, on the caller's buffer" }

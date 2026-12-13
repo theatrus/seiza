@@ -224,6 +224,15 @@ pub struct VideoSettings {
     pub bitrate: u32,
 }
 
+/// The encoders' 4:2:0 frames have even sides.
+fn even_sides(settings: &VideoSettings) -> Result<()> {
+    if settings.width.is_multiple_of(2) && settings.height.is_multiple_of(2) {
+        Ok(())
+    } else {
+        Err(Error::OddSize(settings.width, settings.height))
+    }
+}
+
 fn check_size(got: (u32, u32), settings: &VideoSettings) -> Result<()> {
     let expected = (settings.width, settings.height);
     if got != expected {
@@ -367,6 +376,9 @@ impl FfmpegSink {
         settings: VideoSettings,
         codec: Codec,
     ) -> Result<Self> {
+        // Refused before ffmpeg is asked for its encoders, so the answer
+        // is the same with no ffmpeg on the computer.
+        even_sides(&settings)?;
         let codec = Self::encoder(executable, codec, settings.bitrate)?;
         Self::spawn(
             executable,
@@ -393,9 +405,7 @@ impl FfmpegSink {
         codec: &[String],
         signal: &Signal,
     ) -> Result<Self> {
-        if !settings.width.is_multiple_of(2) || !settings.height.is_multiple_of(2) {
-            return Err(Error::OddSize(settings.width, settings.height));
-        }
+        even_sides(&settings)?;
         let format = container(output)?;
         let Signal {
             frames,
@@ -1135,6 +1145,16 @@ mod tests {
                 Path::new("out.mp4"),
                 settings,
                 Codec::Hevc
+            ),
+            Err(Error::OddSize(3, 2))
+        ));
+        assert!(matches!(
+            FfmpegHdrSink::start(
+                Path::new("ffmpeg"),
+                Path::new("out.mp4"),
+                settings,
+                Primaries::Srgb,
+                DisplayRange::hdr(2.0)
             ),
             Err(Error::OddSize(3, 2))
         ));
