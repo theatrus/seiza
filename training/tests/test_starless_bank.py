@@ -1043,3 +1043,35 @@ def test_a_relabelled_bank_can_leave_the_galaxies_only_as_small_as_a_star_out_of
     # Taken out with the stars instead, both go.
     old = np.load(tmp_path / moved["name"] / "galaxies.npy")[0]
     assert old[20:41, 118:139].max() < 0.06 and old[195:206, 123:134].max() < 0.06
+
+
+def test_a_relabelled_bank_can_raise_the_size_tests_cut(tmp_path):
+    rng = np.random.default_rng(11)
+    size = 256
+    sky = rng.normal(10.0, 1.0, (size, size))
+    stars = sum(spot(size, x, y, 1500.0, 1.4 + 0.05 * k) for k, (x, y) in enumerate(((60, 60), (196, 60),
+                                                                                     (60, 196), (196, 196))))
+    # A little wider than the stars, about 0.3 of its light past the grown
+    # star; and twice as wide, about 0.55.
+    near, wide = spot(size, 30, 128, 1500.0, 2.3), spot(size, 128, 130, 2400.0, 2.9)
+    galaxies = near + wide
+    starless = sky + galaxies
+    planes = {"galaxies": galaxies, "fit_model": stars, "starless": starless, "noise": np.ones_like(sky),
+              "fit_starless": starless, "input": starless + stars, "valid": np.ones(sky.shape, dtype=np.uint8)}
+    source = tmp_path / "starless-source"
+    source.mkdir()
+    for name, plane in planes.items():
+        np.save(source / f"{name}.npy", plane[None].astype(np.uint8 if name == "valid" else np.float32))
+    (source / "sources.json").write_text("[{}]")
+    (source / "done.json").write_text(json.dumps({"name": source.name, "windows": 1, "planes": list(planes)}))
+
+    default = bank.relabelled(source, tmp_path, workers=1, unsure="ignore")
+    same = bank.relabelled(source, tmp_path / "again", workers=1, unsure="ignore", past=bank.STAR_LIKE_LEFT)
+    raised = bank.relabelled(source, tmp_path, workers=1, unsure="ignore", past=0.4)
+
+    # The default cut names the copy as before it could be raised.
+    assert same["name"] == default["name"] != raised["name"]
+    assert default["unsure_pixels"] == 0 and raised["unsure_pixels"] > 0 and raised["past"] == 0.4
+    valid = np.load(tmp_path / raised["name"] / "valid.npy")[0]
+    assert valid[128, 30] == 0 and valid[130, 128] == 1
+    np.testing.assert_allclose(np.load(tmp_path / raised["name"] / "galaxies.npy")[0], galaxies, atol=1e-4)

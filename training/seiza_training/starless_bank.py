@@ -349,6 +349,15 @@ STAR_LIKE_REACH = 16
 # truth alone and take them out of the loss instead (`UNSURE`): a network
 # is then taught neither way about them, and learns stars and galaxies
 # from those that can be told apart.
+#
+# Run X68, trained so, kept Coma's galaxies better than any run before it,
+# but left a quarter to a half of a bright star's core that X63 took: in the
+# crowds most of the bright made galaxies that stay lie just past the cut,
+# compact with a little more wing than a star, as a bright star's is (of
+# those over 100 times the noise 54% have under 15% of their light past the
+# grown star, 74% under 42%; the Coma cluster's least has 42%). So the cut,
+# the share of light past it, can be raised for the size test alone
+# (`relabelled`'s `past`, `STAR_LIKE_LEFT` by default).
 UNSURE = ("stars", "ignore")
 STAR_LIKE_WIDE = 1.3
 STAR_LIKE_SHOWN = 10.0
@@ -1562,11 +1571,13 @@ def past_a_star(light: np.ndarray, at: tuple[np.ndarray, np.ndarray], profile: n
     return float(np.maximum(values - allowed, 0.0).sum())
 
 
-def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True) -> np.ndarray:
+def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True,
+                       past: float = STAR_LIKE_LEFT) -> np.ndarray:
     """Where a window's made galaxies are ones nothing tells from a star:
     the patches of their light that the fit takes out whole, as a star's,
     and with `sized` those no wider than the window's stars, whether the
-    fit takes them or not (`STAR_LIKE_*`)."""
+    fit takes them or not: under `past` of their light lies past a grown
+    star (`STAR_LIKE_*`)."""
     light = np.asarray(planes["galaxies"], dtype=np.float64)
     noise = np.asarray(planes["noise"], dtype=np.float64)
     shown = np.isfinite(light) & (light > noise)
@@ -1589,11 +1600,10 @@ def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True) -> np.
                      and max(float(over[at].sum()), float(under[at].sum())) < STAR_LIKE_LEFT * whole)
         if sized and not star_like and stars is not None \
                 and float((light[at] / noise[at]).max()) >= STAR_LIKE_SHOWN:
-            # As small as a star: under `STAR_LIKE_LEFT` of its light lies
-            # past a star of its peak grown `STAR_LIKE_WIDE` times each
-            # way. Light about a star-like core, as a bulge's disc, makes it
-            # a galaxy.
-            star_like = past_a_star(light, at, stars) < STAR_LIKE_LEFT * whole
+            # As small as a star: under `past` of its light lies past a
+            # star of its peak grown `STAR_LIKE_WIDE` times each way. Light
+            # about a star-like core, as a bulge's disc, makes it a galaxy.
+            star_like = past_a_star(light, at, stars) < past * whole
         star_like = star_like and float(valid[at].mean()) >= STAR_LIKE_VALID
         (out if star_like else others)[at] = True
     if not out.any():
@@ -1613,7 +1623,8 @@ def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True) -> np.
     return out
 
 
-def _starred(directory: str, indices: np.ndarray, unsure: str = "stars") -> tuple[int, int, int]:
+def _starred(directory: str, indices: np.ndarray, unsure: str = "stars",
+             past: float = STAR_LIKE_LEFT) -> tuple[int, int, int]:
     """`relabelled`'s work on the windows `indices` of the bank under
     `directory`, in place: how many windows changed, how many pixels were
     taken out with the stars, and how many taken out of the loss."""
@@ -1626,7 +1637,7 @@ def _starred(directory: str, indices: np.ndarray, unsure: str = "stars") -> tupl
     windows = moved = ignored = 0
     for index in indices:
         planes = {name: np.asarray(plane[index]) for name, plane in (*read.items(), *written.items())}
-        where = star_like_galaxies(planes)
+        where = star_like_galaxies(planes, past=past)
         if not where.any():
             continue
         if unsure == "ignore":
@@ -1649,13 +1660,16 @@ def _starred(directory: str, indices: np.ndarray, unsure: str = "stars") -> tupl
     return windows, moved, ignored
 
 
-def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars") -> dict[str, Any]:
+def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars",
+               past: float = STAR_LIKE_LEFT) -> dict[str, Any]:
     """A copy of the bank under `bank`, put under `work`, whose truth takes
     its star-like made galaxies (`star_like_galaxies`) out with the stars:
     a bank made before they were known. With `unsure` "ignore", those only
     as small as a star, that the fit leaves, keep their truth and are taken
-    out of the loss instead (`UNSURE`). The planes that do not change are
-    linked, not copied. A finished copy is not made again."""
+    out of the loss instead (`UNSURE`). `past` is the size test's cut: the
+    share of a galaxy's light past a grown star under which it is as small
+    as one. The planes that do not change are linked, not copied. A
+    finished copy is not made again."""
     if unsure not in UNSURE:
         raise ValueError(f"unsure must be one of {UNSURE}, not {unsure!r}")
     bank = Path(bank)
@@ -1665,6 +1679,8 @@ def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars") 
              STAR_LIKE_PROFILE]
     if unsure != "stars":
         parts.append(f"unsure-{unsure}")
+    if past != STAR_LIKE_LEFT:
+        parts.append(f"past-{past}")
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = Path(work) / name
     if (directory / "done.json").exists():
@@ -1682,10 +1698,10 @@ def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars") 
     shares = [share for share in np.array_split(np.arange(summary["windows"]), max(1, workers) * 8) if len(share)]
     if workers > 1:
         with multiprocessing.get_context("spawn").Pool(workers) as pool:
-            found = pool.starmap(_starred, [(str(directory), share, unsure) for share in shares])
+            found = pool.starmap(_starred, [(str(directory), share, unsure, past) for share in shares])
     else:
-        found = [_starred(str(directory), share, unsure) for share in shares]
-    summary = {**summary, "name": name, "relabelled": summary["name"], "unsure": unsure,
+        found = [_starred(str(directory), share, unsure, past) for share in shares]
+    summary = {**summary, "name": name, "relabelled": summary["name"], "unsure": unsure, "past": past,
                "star_like_windows": sum(windows for windows, _, _ in found),
                "star_like_pixels": sum(moved for _, moved, _ in found),
                "unsure_pixels": sum(ignored for _, _, ignored in found)}
