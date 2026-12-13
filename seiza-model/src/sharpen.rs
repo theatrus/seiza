@@ -19,18 +19,18 @@
 //! full-size change ([`ScaledCard::stars`]): brought up from the binned grid,
 //! a star comes out square, with a dark moat.
 
-use crate::backend::{Backend, BackendOptions, CoreMlUnits, Precision, runtime};
+use crate::backend::{Backend, BackendOptions, Precision, runtime};
 use crate::bundle::{
     InputPlane, ModelBundle, ModelCard, ResidualMode, ScaledCard, SharpenCard, Task,
 };
 use crate::error::ModelError;
-use crate::model::{ImageView, Progress, compile_cache};
+use crate::model::{ImageView, Progress, compile_cache, engine_graph};
 use crate::noise::{image_map, noise_input};
 use crate::psf::{Field, Point, detections, field_point_map, stamp_planes};
 use crate::session::{OrtGraph, TensorShape};
 use crate::sky::{network_input, scales};
 use crate::stats::median_f32;
-use crate::tiles::{Tiling, infer_at};
+use crate::tiles::{Sessions, Tiling, infer_at};
 use rayon::prelude::*;
 
 /// The fine part of a sharpening's change is what a Gaussian of this many
@@ -198,7 +198,7 @@ pub struct SharpenModel {
     precision: Precision,
     tiling: Tiling,
     encoder: OrtGraph,
-    body: OrtGraph,
+    body: Sessions<OrtGraph>,
 }
 
 impl SharpenModel {
@@ -227,7 +227,7 @@ impl SharpenModel {
             return Err(ModelError::BackendUnavailable { backend, reason });
         }
         let precision = options.precision.unwrap_or(backend.default_precision());
-        if backend == Backend::CoreMl(CoreMlUnits::NeuralEngine) && precision != Precision::F16 {
+        if backend.needs_f16() && precision != Precision::F16 {
             return Err(ModelError::ModelContract(
                 "the Neural Engine runs only an f16 graph: an f32 one would run on the CPU \
                  without saying so"
@@ -243,17 +243,6 @@ impl SharpenModel {
         let tiling = card.tiling.tiling(options.tile.or(backend.default_tile()));
         tiling.tiles(tiling.tile, tiling.tile)?;
         let (tile, cells) = (tiling.tile, tiling.tile / tiling.multiple);
-        let cache = compile_cache(
-            options,
-            &graph.sha256,
-            tile,
-            precision,
-            backend,
-            &runtime.info.version,
-        );
-        if let Some(cache) = &cache {
-            std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
-        }
         let side = sharpen.encoder.side;
         let encoder = OrtGraph::open(
             runtime,
@@ -288,35 +277,63 @@ impl SharpenModel {
                     .map(|dimension| (dimension.as_str(), cells)),
             )
             .collect();
-        let body = OrtGraph::open(
-            runtime,
-            &bundle.path_of(graph),
-            &card.name,
-            backend,
-            &dimensions,
-            &[
-                TensorShape {
-                    name: card.inputs[0].tensor.clone(),
-                    planes: card.inputs[0].planes.len(),
-                    height: tile,
-                    width: tile,
-                },
-                TensorShape {
-                    name: sharpen.vector.tensor.clone(),
-                    planes: sharpen.encoder.features,
-                    height: cells,
-                    width: cells,
-                },
-            ],
-            &TensorShape {
-                name: card.output.clone(),
-                planes: 1,
+        let inputs = [
+            TensorShape {
+                name: card.inputs[0].tensor.clone(),
+                planes: card.inputs[0].planes.len(),
                 height: tile,
                 width: tile,
             },
-            cache.as_deref(),
-            options.device_id,
-        )?;
+            TensorShape {
+                name: sharpen.vector.tensor.clone(),
+                planes: sharpen.encoder.features,
+                height: cells,
+                width: cells,
+            },
+        ];
+        let output = TensorShape {
+            name: card.output.clone(),
+            planes: 1,
+            height: tile,
+            width: tile,
+        };
+        let mut opened = Vec::new();
+        for (engine, own) in backend.engines(precision) {
+            let graph = engine_graph(bundle, graph, precision, own)?;
+            let cache = compile_cache(
+                options,
+                &graph.sha256,
+                tile,
+                own,
+                engine,
+                &runtime.info.version,
+            );
+            if let Some(cache) = &cache {
+                std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
+            }
+            opened.push(OrtGraph::open(
+                runtime,
+                &bundle.path_of(graph),
+                &card.name,
+                engine,
+                &dimensions,
+                &inputs,
+                &output,
+                cache.as_deref(),
+                options.device_id,
+            )?);
+        }
+        let (planes, features) = (inputs[0].planes, inputs[1].planes);
+        let body = Sessions::of(opened, &|body: &mut OrtGraph| {
+            let mut residual = vec![0.0; tile * tile];
+            body.run(
+                &[
+                    &vec![0.0; planes * tile * tile],
+                    &vec![0.0; features * cells * cells],
+                ],
+                &mut residual,
+            )
+        })?;
         Ok(Self {
             sha256: graph.sha256.clone(),
             card_sha256: bundle.card_sha256().to_string(),
@@ -370,10 +387,10 @@ impl SharpenModel {
                     });
                 }
             };
-            let (encoder, body) = (&mut self.encoder, &mut self.body);
+            let encoder = &mut self.encoder;
             let (found, read) = sharpen_plane(
                 &mut |stamp, vector| encoder.run(&[stamp], vector),
-                &mut |planes, vectors, residual| body.run(&[planes, vectors], residual),
+                &mut self.body,
                 &plane,
                 image.width,
                 image.height,
@@ -500,8 +517,6 @@ impl Asked {
 
 /// Fills a vector from a stamp's planes.
 type Encode<'a> = dyn FnMut(&[f32], &mut [f32]) -> Result<(), ModelError> + 'a;
-/// Fills a tile's residual from its planes and its vector map.
-type Body<'a> = dyn FnMut(&[f32], &[f32], &mut [f32]) -> Result<(), ModelError> + 'a;
 
 /// One plane sharpened, and what it was read by. `encode` fills a vector from
 /// a stamp's planes, and `body` a tile's residual from its planes and its
@@ -509,7 +524,7 @@ type Body<'a> = dyn FnMut(&[f32], &[f32], &mut [f32]) -> Result<(), ModelError> 
 #[allow(clippy::too_many_arguments)]
 fn sharpen_plane(
     encode: &mut Encode<'_>,
-    body: &mut Body<'_>,
+    body: &mut Sessions<OrtGraph>,
     plane: &[f32],
     width: usize,
     height: usize,
@@ -751,7 +766,7 @@ enum Ratio<'a> {
 #[allow(clippy::too_many_arguments)]
 fn network_output(
     encode: &mut Encode<'_>,
-    body: &mut Body<'_>,
+    body: &mut Sessions<OrtGraph>,
     plane: &[f32],
     width: usize,
     height: usize,
@@ -813,9 +828,10 @@ fn network_output(
         encode(&stamp_planes(stamp, &sharpen.encoder), vector)?;
     }
     let cells = tiling.tile / tiling.multiple;
-    let mut map = vec![0.0_f32; features * cells * cells];
-    let residual = infer_at(
-        &mut |tile, corner, residual| {
+    let residual = body.runs(
+        &|body, tile, corner, residual| {
+            // Every value of the map is written for each tile.
+            let mut map = vec![0.0_f32; features * cells * cells];
             field.sampled_features(
                 &vectors,
                 features,
@@ -824,16 +840,21 @@ fn network_output(
                 tiling.multiple,
                 &mut map,
             );
-            body(tile, &map, residual)
+            body.run(&[tile, &map], residual)
         },
-        &planes,
-        inputs.len(),
-        width,
-        height,
-        tiling,
-        1.0,
-        stop,
-        &mut |tile, _| report(tile),
+        |runs| {
+            infer_at(
+                runs,
+                &planes,
+                inputs.len(),
+                width,
+                height,
+                tiling,
+                1.0,
+                stop,
+                &mut |tile, _| report(tile),
+            )
+        },
     )?;
     drop(planes);
 
