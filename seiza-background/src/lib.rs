@@ -922,7 +922,9 @@ impl BackgroundFit {
                     return Err(Error::InvalidReference { channel });
                 }
             }
-            (0..height).into_par_iter().try_for_each_init(
+            // Report the first bad divisor in row order, whichever thread
+            // finds one first.
+            let first_bad = (0..height).into_par_iter().map_init(
                 || rows.buffer(),
                 |buffer, row| -> Result<()> {
                     let y = top + row;
@@ -946,7 +948,10 @@ impl BackgroundFit {
                     }
                     Ok(())
                 },
-            )?;
+            );
+            if let Some(error) = first_bad.find_first(Result::is_err) {
+                return error;
+            }
         }
         data.par_chunks_mut(width * self.channels)
             .enumerate()
