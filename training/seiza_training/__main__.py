@@ -326,6 +326,10 @@ def main(argv: list[str] | None = None) -> int:
     relabels.add_argument("--past", type=float, default=None,
                           help="a made galaxy with under this share of its light past a star of its peak grown "
                                "1.3 times is as small as a star (default 0.15)")
+    relabels.add_argument("--cores", action="store_true",
+                          help="take out with the stars, too, the star-like share of the made galaxies' cores "
+                               "that the fit takes as stars and that fit as stars; with --unsure ignore, those "
+                               "under half a star leave the loss")
 
     psf = commands.add_parser("psf-fields", help="measure each sharpening source's PSF field once and keep it in "
                                                  "the store, under psf/ (reads the manifest only)")
@@ -1044,7 +1048,7 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
 
         cut = {} if arguments.past is None else {"past": arguments.past}
         return starless_bank.relabelled(arguments.bank, arguments.work, workers=arguments.workers,
-                                        unsure=arguments.unsure, **cut)
+                                        unsure=arguments.unsure, cores=arguments.cores, **cut)
     if arguments.command == "evaluate-starless":
         from . import starless_model
 

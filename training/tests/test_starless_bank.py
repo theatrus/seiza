@@ -1075,3 +1075,144 @@ def test_a_relabelled_bank_can_raise_the_size_tests_cut(tmp_path):
     valid = np.load(tmp_path / raised["name"] / "valid.npy")[0]
     assert valid[128, 30] == 0 and valid[130, 128] == 1
     np.testing.assert_allclose(np.load(tmp_path / raised["name"] / "galaxies.npy")[0], galaxies, atol=1e-4)
+
+
+def cored_window(rng):
+    """Four bright stars the fit has, and three galaxies on wide discs whose
+    middles it takes as stars: a core as narrow as the stars; a bulge twice
+    as wide, of which it takes a star of the bulge's peak; and the narrow
+    core again in a catalogued galaxy."""
+    size = 256
+    sky = rng.normal(10.0, 1.0, (size, size))
+    stars = sum(spot(size, x, y, 1500.0, 1.4 + 0.05 * k) for k, (x, y) in enumerate(((60, 60), (196, 60),
+                                                                                     (60, 196), (196, 196))))
+    narrow, bulge, listed = spot(size, 128, 60, 3000.0, 1.45), spot(size, 128, 128, 3000.0, 3.0), \
+        spot(size, 128, 196, 3000.0, 1.45)
+    discs = sum(spot(size, 128, y, 6000.0, 12.0) for y in (60, 128, 196))
+    galaxies = narrow + bulge + listed + discs
+    # A star at the bulge's peak (3000 / 2π 3²), as wide as the stars.
+    fitted = narrow + spot(size, 128, 128, 3000.0 / 9.0 * 1.45**2, 1.45) + listed
+    starless = sky + galaxies
+    mask = np.zeros((size, size), dtype=np.uint8)
+    mask[176:217, 108:149] = 1
+    planes = {"galaxies": galaxies, "fit_model": stars + fitted, "starless": starless,
+              "noise": np.ones_like(sky), "fit_starless": starless - fitted, "input": starless + stars,
+              "valid": np.ones(sky.shape, dtype=np.uint8), "galaxy_mask": mask}
+    return planes, narrow, discs
+
+
+def test_a_galaxy_s_core_the_fit_takes_as_a_star_and_that_fits_as_one_is_the_stars_share():
+    planes, narrow, discs = cored_window(np.random.default_rng(12))
+
+    share, unsure = bank.star_like_cores(planes)
+
+    # The narrow core goes, near whole, and no more than the galaxy holds;
+    # the disc under it stays the galaxy's.
+    np.testing.assert_allclose(share[50:71, 118:139].sum(), narrow.sum(), rtol=0.1)
+    assert (share <= planes["galaxies"] + 1e-9).all()
+    assert (planes["galaxies"] - share)[60, 128] > 0.8 * discs[60, 128]
+    # The wider bulge, which the fit misses, and the catalogued galaxy's core
+    # stay given back; the stars on no galaxy are no galaxy's.
+    assert not share[110:147, 110:147].any() and not share[176:217, 108:149].any()
+    assert not share[50:71, 50:71].any()
+    assert not unsure.any()
+    # With fewer stars than it needs to know their size (the cores it takes
+    # count among them), the rule waits.
+    planes["fit_model"] = narrow + spot(256, 60, 60, 1500.0, 1.4)
+    assert not any(found.any() for found in bank.star_like_cores(planes))
+
+
+def knotted_window(rng):
+    """`cored_window`, with a sharp knot of the galaxy's beside its narrow
+    core, that the fit leaves: what is left of the galaxy when the core
+    goes would peak at the knot."""
+    planes, narrow, discs = cored_window(rng)
+    knot = spot(256, 131, 60, 1.0, 0.8)
+    planes["galaxies"] = planes["galaxies"] + knot * 0.6 * narrow.max() / knot.max()
+    planes["starless"] = planes["starless"] + knot * 0.6 * narrow.max() / knot.max()
+    planes["input"] = planes["input"] + knot * 0.6 * narrow.max() / knot.max()
+    return planes
+
+
+def test_of_a_galaxy_the_fit_takes_whole_only_the_star_like_part_goes_and_no_hole_is_left():
+    planes, _, _ = cored_window(np.random.default_rng(14))
+    stars = planes["input"] - planes["starless"]
+    # A galaxy of a core as narrow as the stars on a wider part, on a large
+    # neighbour's light, that the fit takes as a star of all its light.
+    narrow, wide = spot(256, 128, 128, 2400.0, 1.5), spot(256, 128, 128, 1200.0, 4.0)
+    neighbour = spot(256, 150, 128, 20000.0, 20.0)
+    planes["galaxies"] = narrow + wide + neighbour
+    planes["fit_model"] = stars + spot(256, 128, 128, 3600.0, 1.45)
+    planes["galaxy_mask"] = np.zeros_like(planes["galaxy_mask"])
+
+    share, _ = bank.star_like_cores(planes)
+    around = (slice(110, 147), slice(110, 147))
+    # The core goes, near whole; the wider part stays the galaxy's, peaked
+    # where it was, and nothing under it goes.
+    assert 0.8 * narrow.sum() < share[around].sum() < narrow.sum()
+    left = (planes["galaxies"] - share - neighbour)[around]
+    assert np.unravel_index(int(np.argmax(left)), left.shape) == (18, 18)
+    assert left.min() > -1e-9
+    assert (left >= 0.9 * wide[around]).all()
+
+
+def test_a_core_that_fits_as_a_star_but_is_no_star_s_share_is_unsure():
+    planes = knotted_window(np.random.default_rng(15))
+
+    share, unsure = bank.star_like_cores(planes)
+
+    # Under half the fit's peak can go and leave the galaxy peaked where it
+    # was: nothing goes, and the core is neither surely a star nor the
+    # galaxy's. Only it.
+    assert not share[40:81, 108:149].any()
+    assert unsure[60, 128] and unsure[60, 131]
+    assert not unsure[:, :100].any() and not unsure[90:].any()
+
+
+def test_a_relabelled_bank_can_take_the_star_like_cores_out_with_the_stars(tmp_path):
+    planes, narrow, _ = cored_window(np.random.default_rng(13))
+    source = tmp_path / "starless-source"
+    source.mkdir()
+    for name, plane in planes.items():
+        np.save(source / f"{name}.npy", plane[None].astype(np.uint8 if name in ("valid", "galaxy_mask")
+                                                           else np.float32))
+    (source / "sources.json").write_text("[{}]")
+    (source / "done.json").write_text(json.dumps({"name": source.name, "windows": 1, "planes": list(planes)}))
+
+    plain = bank.relabelled(source, tmp_path, workers=1, unsure="ignore", past=0.35)
+    cored = bank.relabelled(source, tmp_path, workers=1, unsure="ignore", past=0.35, cores=True)
+
+    assert plain["name"] != cored["name"] and "cores" not in plain
+    assert cored["cores"] and cored["core_pixels"] > 0 and cored["star_like_windows"] == 1
+    old = {name: np.load(tmp_path / plain["name"] / f"{name}.npy")[0] for name in ("starless", "galaxies")}
+    new = {name: np.load(tmp_path / cored["name"] / f"{name}.npy")[0] for name in ("starless", "galaxies")}
+    moved = old["galaxies"] - new["galaxies"]
+    # The core's light leaves the starless truth and the galaxies' alike, so
+    # the stars (the input less the starless) take it; nothing else moves.
+    np.testing.assert_allclose(old["starless"] - new["starless"], moved, atol=1e-3)
+    np.testing.assert_allclose(moved[50:71, 118:139].sum(), narrow.sum(), rtol=0.1)
+    np.testing.assert_allclose(moved[80:, :], 0.0, atol=1e-6)
+    assert (tmp_path / cored["name"] / "galaxy_mask.npy").samefile(source / "galaxy_mask.npy")
+
+
+def test_a_relabelled_bank_takes_the_unsure_cores_out_of_the_loss_when_it_ignores_the_unsure(tmp_path):
+    planes = knotted_window(np.random.default_rng(16))
+    source = tmp_path / "starless-source"
+    source.mkdir()
+    for name, plane in planes.items():
+        np.save(source / f"{name}.npy", plane[None].astype(np.uint8 if name in ("valid", "galaxy_mask")
+                                                           else np.float32))
+    (source / "sources.json").write_text("[{}]")
+    (source / "done.json").write_text(json.dumps({"name": source.name, "windows": 1, "planes": list(planes)}))
+
+    ignored = bank.relabelled(source, tmp_path, workers=1, unsure="ignore", past=0.35, cores=True)
+    kept = bank.relabelled(source, tmp_path, workers=1, cores=True)
+
+    valid = np.load(tmp_path / ignored["name"] / "valid.npy")[0]
+    galaxies = np.load(tmp_path / ignored["name"] / "galaxies.npy")[0]
+    # The unsure core leaves the loss, its truth unchanged; nothing else does.
+    assert valid[60, 128] == 0 and valid[60, 131] == 0 and ignored["unsure_pixels"] > 0
+    assert valid[:, :100].all() and valid[90:].all()
+    np.testing.assert_allclose(galaxies[40:81, 108:149], planes["galaxies"][40:81, 108:149], rtol=1e-6)
+    # Kept as before when the unsure go with the stars.
+    assert (tmp_path / kept["name"] / "valid.npy").samefile(source / "valid.npy")

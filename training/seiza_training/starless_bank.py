@@ -364,6 +364,49 @@ STAR_LIKE_SHOWN = 10.0
 STAR_LIKE_BRIGHT = 20.0
 STAR_LIKE_STARS = 3
 STAR_LIKE_PROFILE = 48
+# A made galaxy that is no star as a whole may still hold a core nothing
+# tells from one: a catalogue source at its middle (`GALAXY_LISTED`), or a
+# star the detector finds there, that the fit takes as a star and that
+# fits as one, on the galaxy's disc. The truth gives the fit's light back
+# as the galaxy's, so a network learns that a bright point the fit takes,
+# on a round glow, is a galaxy's nucleus, and keeps a real star on a
+# nebula's glow (NGC 6820 Hα's, a Gaia star of magnitude 12.6 that the fit
+# takes with a star's χ²). In version 19's crowd banks about half the
+# fitted points the truth gives back fit so (`star_like_cores`): over
+# `CORE_BRIGHT` times the noise, where the galaxy holds at least
+# `CORE_GIVEN` of the fit's peak, in no catalogued galaxy (whose sources
+# the fit leaves, at runtime as here), where what the fit leaves of the
+# galaxy (its light less the fit's model) is its disc: within `CORE_REACH`
+# of the stars' FWHM of the peak it differs from the disc's level (its
+# median `CORE_REACH` to `CORE_RING` FWHM out) by under `CORE_MISFIT` of
+# what the fit takes there, and the level is at least `CORE_DISC` times the
+# noise. A wider bulge leaves its excess about the peak, and stays the
+# galaxy's, given back. `relabelled` can take the star-like share of those
+# out with the stars (`cores`): the fit's star, as the fit has it about its
+# peak and no wider than `CORE_LEEWAY` times the star as the window's stars
+# have it a pixel further in (`star_profile`, scaled to the fit's peak; its
+# rings, by whole pixels, fall short of a star near its peak, and the fit's
+# peak sits up to half a pixel off), so that no neighbour's fitted light
+# goes, nor more of a core the fit splits into several, and fading to
+# nothing over `CORE_FADE` FWHM past the ring; scaled down to the most
+# that leaves what is left of the galaxy over its disc (a plane through its
+# light on the ring) peaked where the galaxy is, within a pixel of the
+# fit's, and, where the star is over `CORE_FLOOR` of its peak, not under the
+# disc. A fit that takes all a compact galaxy's middle, a little wider than
+# the stars, so leaves no hole, and a core on a wider part goes without it.
+# Less than `CORE_SHARE` of the fit's peak, as where the fit sits off the
+# galaxy's peak, is no star, nor surely the galaxy's: the core stays the
+# galaxy's, and with `unsure` "ignore" leaves the loss.
+CORE_BRIGHT = 20.0
+CORE_GIVEN = 0.5
+CORE_REACH = 1.5
+CORE_RING = 2.5
+CORE_MISFIT = 0.35
+CORE_DISC = 0.5
+CORE_LEEWAY = 1.5
+CORE_FADE = 1.0
+CORE_FLOOR = 0.1
+CORE_SHARE = 0.5
 # Large galaxies, as a near one fills a window and its bulge looks like a
 # bright star with a halo: `LARGE_SHARE` of the windows hold one, centred
 # within the window's middle `LARGE_MIDDLE` of its side, its disc of
@@ -1623,53 +1666,157 @@ def star_like_galaxies(planes: dict[str, np.ndarray], sized: bool = True,
     return out
 
 
+def star_like_cores(planes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """The light of a window's made galaxies' cores that the fit takes as
+    stars and that fit as stars (`CORE_*`), to go with the stars: at each,
+    the fit's star, no wider than `CORE_LEEWAY` times the star as the
+    window's stars have it, scaled down to the most that leaves the galaxy
+    over its disc peaked where it is and not under the disc. And where
+    those stand (within `CORE_REACH` of the stars' FWHM) of which less than
+    `CORE_SHARE` is a star: unsure. Nothing where there are none, or with
+    too few stars to know their profile."""
+    light = np.nan_to_num(np.asarray(planes["galaxies"], dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    model = np.nan_to_num(np.asarray(planes["fit_model"], dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    noise = np.asarray(planes["noise"], dtype=np.float64)
+    out, unsure = np.zeros(light.shape), np.zeros(light.shape, dtype=bool)
+    free = np.asarray(planes["valid"]) > 0
+    if "galaxy_mask" in planes:
+        free &= np.asarray(planes["galaxy_mask"]) == 0
+    given = free & (model > CORE_BRIGHT * noise) & (light >= CORE_GIVEN * model)
+    if not given.any():
+        return out, unsure
+    profile = star_profile(model, noise)
+    if profile is None:
+        return out, unsure
+    below = np.nonzero(profile < 0.5)[0]
+    if not len(below) or below[0] == 0:
+        return out, unsure
+    # The half maximum's radius, between the last ring over half and the first under.
+    first = int(below[0])
+    half = first - 1 + (profile[first - 1] - 0.5) / max(profile[first - 1] - profile[first], 1e-12)
+    fwhm = 2.0 * half
+    reach = len(profile) - 1
+    rows, columns = np.mgrid[-reach:reach + 1, -reach:reach + 1]
+    distance = np.hypot(rows, columns)
+    core, ring = distance <= CORE_REACH * fwhm, (distance > CORE_REACH * fwhm) & (distance <= CORE_RING * fwhm)
+    plane = np.column_stack([np.ones(distance.size), rows.ravel(), columns.ravel()]).reshape(*distance.shape, 3)
+    # The window's stars' light, a pixel further in: whole-pixel rings fall
+    # short of a star near its peak, and a fit's peak sits up to half a pixel off.
+    shape = np.interp(np.maximum(distance - 1.0, 0.0), np.arange(len(profile)), profile, right=0.0)
+    # The star's share reaches past the ring, fading over `CORE_FADE` FWHM.
+    fade = np.clip((CORE_RING + CORE_FADE - distance / fwhm) / CORE_FADE, 0.0, 1.0)
+    height, width = light.shape
+    padded = np.pad(model, 1, constant_values=-np.inf)
+    peak = given.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy or dx:
+                peak &= model >= padded[1 + dy:1 + dy + height, 1 + dx:1 + dx + width]
+    for y, x in zip(*np.nonzero(peak)):
+        top, bottom, left, right = y - reach, y + reach + 1, x - reach, x + reach + 1
+        if top < 0 or left < 0 or bottom > height or right > width:
+            continue
+        g, f = light[top:bottom, left:right], model[top:bottom, left:right]
+        left_of = g - f
+        disc = float(np.median(left_of[ring]))
+        taken = float(np.minimum(f, g)[core].clip(min=0.0).sum())
+        if disc < CORE_DISC * noise[y, x] or taken <= 0.0 \
+                or float(np.abs(left_of - disc)[core].sum()) >= CORE_MISFIT * taken:
+            continue
+        # The galaxy's light over its disc: less a plane through it on the ring.
+        fitted, *_ = np.linalg.lstsq(plane[ring], g[ring], rcond=None)
+        above = g - (plane @ fitted).reshape(g.shape)
+        # The fit's star, as the fit has it about its peak, no wider than the window's stars.
+        star = np.minimum(f / model[y, x], CORE_LEEWAY * shape).clip(min=0.0) * fade
+        # What is left keeps its peak where the galaxy's is, within a pixel of the fit's.
+        near = above[reach - 1:reach + 2, reach - 1:reach + 2]
+        q = np.unravel_index(int(np.argmax(near)), near.shape)
+        qy, qx = reach - 1 + q[0], reach - 1 + q[1]
+        lower = core & (star < star[qy, qx])
+        scale = float(model[y, x])
+        if lower.any():
+            scale = min(scale, float(((above[qy, qx] - above[lower]) / (star[qy, qx] - star[lower])).min()))
+        # And nowhere the star shows does it go under the disc.
+        shown = core & (star > CORE_FLOOR)
+        scale = min(scale, float((above[shown] / star[shown]).min()))
+        if scale < CORE_SHARE * model[y, x]:
+            unsure[top:bottom, left:right] |= core
+            continue
+        share = np.minimum(scale * star, g).clip(min=0.0)
+        out[top:bottom, left:right] = np.maximum(out[top:bottom, left:right], share)
+    return out, unsure & (out == 0.0)
+
+
 def _starred(directory: str, indices: np.ndarray, unsure: str = "stars",
-             past: float = STAR_LIKE_LEFT) -> tuple[int, int, int]:
+             past: float = STAR_LIKE_LEFT, cores: bool = False) -> tuple[int, int, int, int]:
     """`relabelled`'s work on the windows `indices` of the bank under
     `directory`, in place: how many windows changed, how many pixels were
-    taken out with the stars, and how many taken out of the loss."""
+    taken out with the stars, how many taken out of the loss, and with
+    `cores` how many of star-like cores' (`star_like_cores`) went with the
+    stars. With `cores` and `unsure` "ignore", the unsure cores leave the
+    loss too."""
     if unsure not in UNSURE:
         raise ValueError(f"unsure must be one of {UNSURE}, not {unsure!r}")
     changed = ("starless", "galaxies") + (("valid",) if unsure == "ignore" else ())
+    names = ("fit_starless", "fit_model", "noise", "valid") + (("galaxy_mask",) if cores else ())
     read = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r")
-            for name in ("fit_starless", "fit_model", "noise", "valid") if name not in changed}
+            for name in names if name not in changed and (Path(directory) / f"{name}.npy").exists()}
     written = {name: np.load(Path(directory) / f"{name}.npy", mmap_mode="r+") for name in changed}
-    windows = moved = ignored = 0
+    windows = moved = ignored = cored = 0
     for index in indices:
         planes = {name: np.asarray(plane[index]) for name, plane in (*read.items(), *written.items())}
+        starless, galaxies = planes["starless"], planes["galaxies"]
         where = star_like_galaxies(planes, past=past)
-        if not where.any():
-            continue
-        if unsure == "ignore":
-            # The fit's own stand as before; the rest leave the loss.
-            taken = star_like_galaxies(planes, sized=False)
-            valid = planes["valid"].copy()
-            valid[where & ~taken] = 0
-            written["valid"][index] = valid
-            ignored += int((where & ~taken).sum())
-            where = taken
-        if where.any():
-            starless, galaxies = planes["starless"].copy(), planes["galaxies"].copy()
-            starless[where] -= galaxies[where]
-            galaxies[where] = 0.0
+        touched = bool(where.any())
+        if touched:
+            if unsure == "ignore":
+                # The fit's own stand as before; the rest leave the loss.
+                taken = star_like_galaxies(planes, sized=False)
+                valid = planes["valid"].copy()
+                valid[where & ~taken] = 0
+                written["valid"][index] = valid
+                planes["valid"] = valid
+                ignored += int((where & ~taken).sum())
+                where = taken
+            if where.any():
+                starless, galaxies = starless.copy(), galaxies.copy()
+                starless[where] -= galaxies[where]
+                galaxies[where] = 0.0
+            moved += int(where.sum())
+        if cores:
+            share, doubt = star_like_cores({**planes, "galaxies": galaxies})
+            if unsure == "ignore" and doubt.any():
+                valid = planes["valid"].copy()
+                ignored += int((doubt & (valid > 0)).sum())
+                valid[doubt] = 0
+                written["valid"][index] = valid
+                touched = True
+            if share.any():
+                starless = (starless - share).astype(planes["starless"].dtype)
+                galaxies = (galaxies - share).astype(planes["galaxies"].dtype)
+                cored += int((share > 0).sum())
+                touched = True
+        if touched:
             written["starless"][index], written["galaxies"][index] = starless, galaxies
-        windows += 1
-        moved += int(where.sum())
+            windows += 1
     for plane in written.values():
         plane.flush()
-    return windows, moved, ignored
+    return windows, moved, ignored, cored
 
 
 def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars",
-               past: float = STAR_LIKE_LEFT) -> dict[str, Any]:
+               past: float = STAR_LIKE_LEFT, cores: bool = False) -> dict[str, Any]:
     """A copy of the bank under `bank`, put under `work`, whose truth takes
     its star-like made galaxies (`star_like_galaxies`) out with the stars:
     a bank made before they were known. With `unsure` "ignore", those only
     as small as a star, that the fit leaves, keep their truth and are taken
     out of the loss instead (`UNSURE`). `past` is the size test's cut: the
     share of a galaxy's light past a grown star under which it is as small
-    as one. The planes that do not change are linked, not copied. A
-    finished copy is not made again."""
+    as one. With `cores`, the fit's share of the galaxies' cores that it
+    takes as stars and that fit as stars goes with the stars too
+    (`star_like_cores`), and with `unsure` "ignore" those that are not
+    surely stars nor the galaxy's leave the loss. The planes that do not
+    change are linked, not copied. A finished copy is not made again."""
     if unsure not in UNSURE:
         raise ValueError(f"unsure must be one of {UNSURE}, not {unsure!r}")
     bank = Path(bank)
@@ -1681,6 +1828,9 @@ def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars",
         parts.append(f"unsure-{unsure}")
     if past != STAR_LIKE_LEFT:
         parts.append(f"past-{past}")
+    if cores:
+        parts += ["cores", CORE_BRIGHT, CORE_GIVEN, CORE_REACH, CORE_RING, CORE_MISFIT, CORE_DISC,
+                  CORE_LEEWAY, CORE_FADE, CORE_FLOOR, CORE_SHARE]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = Path(work) / name
     if (directory / "done.json").exists():
@@ -1698,12 +1848,14 @@ def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars",
     shares = [share for share in np.array_split(np.arange(summary["windows"]), max(1, workers) * 8) if len(share)]
     if workers > 1:
         with multiprocessing.get_context("spawn").Pool(workers) as pool:
-            found = pool.starmap(_starred, [(str(directory), share, unsure, past) for share in shares])
+            found = pool.starmap(_starred, [(str(directory), share, unsure, past, cores) for share in shares])
     else:
-        found = [_starred(str(directory), share, unsure, past) for share in shares]
+        found = [_starred(str(directory), share, unsure, past, cores) for share in shares]
     summary = {**summary, "name": name, "relabelled": summary["name"], "unsure": unsure, "past": past,
-               "star_like_windows": sum(windows for windows, _, _ in found),
-               "star_like_pixels": sum(moved for _, moved, _ in found),
-               "unsure_pixels": sum(ignored for _, _, ignored in found)}
+               "star_like_windows": sum(windows for windows, _, _, _ in found),
+               "star_like_pixels": sum(moved for _, moved, _, _ in found),
+               "unsure_pixels": sum(ignored for _, _, ignored, _ in found)}
+    if cores:
+        summary.update({"cores": True, "core_pixels": sum(cored for _, _, _, cored in found)})
     (directory / "done.json").write_text(json.dumps(summary, indent=2))
     return summary

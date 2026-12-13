@@ -3576,6 +3576,59 @@ star as a nucleus. The block raises it (X64 11, X65 48) and so do the
 crowd banks (X70, with none, 62): on those banks no reach brings it back
 to X63's.
 
+#### Galaxies' cores that fit as stars (2026-12-13)
+
+The banks teach that reading. A made galaxy may hold a core nothing tells
+from a star: a catalogue source at its middle, or a point the detector
+finds there, that the fit takes as a star and that fits as one, on the
+galaxy's disc. The truth gives the fit's light back as the galaxy's. In
+version 19's crowd validation bank 0.72 fitted points a window over 20
+times the noise are given back so (0.23 in bank 15, 0.18 in 13s, 0.12 in
+the cluster bank), and about half of them fit as stars: within 1.5 FWHM
+what the fit leaves differs from the disc's level by under 35% of what it
+takes. The size test of the relabel (`star_like_galaxies`) looks at whole
+galaxies, so it keeps a star-like core on a disc as the galaxy's by design.
+
+`relabel-starless --cores` (`star_like_cores`) gives those cores' star-like
+share to the stars:
+
+- **The share is a star no wider than the window's stars**, as the fit has
+  it about its peak, no wider than 1.5 times the window's stars' profile a
+  pixel further in, and fading to nothing between 2.5 and 3.5 FWHM. Then
+  no neighbour's fitted light goes with it, nor the rest of a core the fit
+  splits into several.
+- **It is scaled down to the most that leaves the galaxy whole.** What is
+  left over its disc (a plane through its light 1.5 to 2.5 FWHM out) must
+  still peak where the galaxy does, within a pixel of the fit's peak. And
+  where the star is over a tenth of its peak, what is left must not fall
+  under the disc. So a core on a wider part goes and the wider part stays,
+  peaked where it was.
+- **A core of which under half the fit's peak is a star is unsure**: the
+  fit sits off the galaxy's peak, or the galaxy's light rises again within
+  the core. Its truth stays the galaxy's, and with `--unsure ignore` it
+  leaves the loss.
+
+The first try took the fit's whole share. It left holes ringed by the
+galaxies' wings: in the crowd banks most of what passes is a compact
+galaxy a little wider than the stars under a wide blur, and the fit takes
+all its middle. A test of what the fit leaves for dips then refused
+nearly every core, because a fit on a glow takes a little too much near
+its peak, as it does of NGC 6820 Hα's star. So the share was changed
+instead. Sheets of the largest moves in 200 windows of each bank show no
+holes. A few lopsided galaxies keep a crescent of what a round star
+leaves.
+
+| 200 windows of | cores that move | unsure |
+|---|---|---|
+| version 19's crowd validation bank | 34 | 20 |
+| version 19's crowd training bank | 40 | 10 |
+| bank 15 | 9 | 1 |
+| bank 13s | 7 | 3 |
+| the cluster bank | 2 | 0 |
+
+X72 runs X69's command on banks relabelled so (the z banks), with only
+the relabel changed.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
