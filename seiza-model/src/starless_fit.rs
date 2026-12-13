@@ -894,48 +894,67 @@ pub(crate) fn winged(
         })
         .collect();
     let half = half as isize;
-    for wing in &wings {
-        let span = (wing.reach.ceil() as isize).max(half);
-        let top = (wing.row - span).max(0);
-        let bottom = (wing.row + span + 1).min(height as isize);
-        let left = (wing.column - span).max(0);
-        let right = (wing.column + span + 1).min(width as isize);
-        if top >= bottom || left >= right {
-            continue;
+    // Each wing's rows and columns on the image, top, bottom, left and
+    // right, the bottom and right past the last.
+    let boxes: Vec<Option<(isize, isize, isize, isize)>> = wings
+        .iter()
+        .map(|wing| {
+            let span = (wing.reach.ceil() as isize).max(half);
+            let top = (wing.row - span).max(0);
+            let bottom = (wing.row + span + 1).min(height as isize);
+            let left = (wing.column - span).max(0);
+            let right = (wing.column + span + 1).min(width as isize);
+            (top < bottom && left < right).then_some((top, bottom, left, right))
+        })
+        .collect();
+    // Bands of rows take their wings in parallel, each wing in the order the
+    // wings were found, which is the order every pixel takes them in.
+    const BAND: usize = 32;
+    let mut in_band: Vec<Vec<usize>> = vec![Vec::new(); height.div_ceil(BAND)];
+    for (index, place) in boxes.iter().enumerate() {
+        if let Some((top, bottom, _, _)) = *place {
+            for listed in &mut in_band[top as usize / BAND..=(bottom as usize - 1) / BAND] {
+                listed.push(index);
+            }
         }
-        let start_row = top as usize * width;
-        let rows = (bottom - top) as usize;
-        let (sky_rows, model_rows) = (
-            &mut sky[start_row..start_row + rows * width],
-            &mut model[start_row..start_row + rows * width],
-        );
-        sky_rows
-            .par_chunks_mut(width)
-            .zip(model_rows.par_chunks_mut(width))
-            .enumerate()
-            .for_each(|(line, (sky_line, model_line))| {
-                let y = top + line as isize;
-                for x in left..right {
-                    let distance = (x as f64 - wing.x).hypot(y as f64 - wing.y);
-                    let fade = ((wing.reach - distance) / (0.25 * wing.reach)).clamp(0.0, 1.0);
-                    let light = wing.level
-                        * (1.0 + distance.powi(2) / wing.alpha.powi(2)).powf(-wing.beta)
-                        * (0.5 - 0.5 * (std::f64::consts::PI * fade).cos());
-                    let blend = ((distance - start) / (end - start)).clamp(0.0, 1.0);
-                    let keep = 0.5 * (1.0 + (std::f64::consts::PI * blend).cos());
-                    let (u, v) = (x - wing.column + half, y - wing.row + half);
-                    let drawn = if (0..=2 * half).contains(&u) && (0..=2 * half).contains(&v) {
-                        wing.stamp[v as usize * size + u as usize]
-                    } else {
-                        0.0
-                    };
-                    let change = wing.flux * ((keep * drawn + (1.0 - keep) * light) - drawn);
-                    let at = x as usize;
-                    sky_line[at] = (f64::from(sky_line[at]) - change) as f32;
-                    model_line[at] = (f64::from(model_line[at]) + change) as f32;
-                }
-            });
     }
+    sky.par_chunks_mut(BAND * width)
+        .zip(model.par_chunks_mut(BAND * width))
+        .zip(&in_band)
+        .enumerate()
+        .for_each(|(band, ((sky_band, model_band), listed))| {
+            let band_top = (band * BAND) as isize;
+            let band_bottom = band_top + (sky_band.len() / width) as isize;
+            for &index in listed {
+                let (wing, Some((top, bottom, left, right))) = (&wings[index], boxes[index]) else {
+                    continue;
+                };
+                for y in top.max(band_top)..bottom.min(band_bottom) {
+                    let line = (y - band_top) as usize * width;
+                    let sky_line = &mut sky_band[line..line + width];
+                    let model_line = &mut model_band[line..line + width];
+                    for x in left..right {
+                        let distance = (x as f64 - wing.x).hypot(y as f64 - wing.y);
+                        let fade = ((wing.reach - distance) / (0.25 * wing.reach)).clamp(0.0, 1.0);
+                        let light = wing.level
+                            * (1.0 + distance.powi(2) / wing.alpha.powi(2)).powf(-wing.beta)
+                            * (0.5 - 0.5 * (std::f64::consts::PI * fade).cos());
+                        let blend = ((distance - start) / (end - start)).clamp(0.0, 1.0);
+                        let keep = 0.5 * (1.0 + (std::f64::consts::PI * blend).cos());
+                        let (u, v) = (x - wing.column + half, y - wing.row + half);
+                        let drawn = if (0..=2 * half).contains(&u) && (0..=2 * half).contains(&v) {
+                            wing.stamp[v as usize * size + u as usize]
+                        } else {
+                            0.0
+                        };
+                        let change = wing.flux * ((keep * drawn + (1.0 - keep) * light) - drawn);
+                        let at = x as usize;
+                        sky_line[at] = (f64::from(sky_line[at]) - change) as f32;
+                        model_line[at] = (f64::from(model_line[at]) + change) as f32;
+                    }
+                }
+            }
+        });
     wings.len()
 }
 
