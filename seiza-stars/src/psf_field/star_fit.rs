@@ -28,9 +28,9 @@ const GROUP_LIMIT: usize = 48;
 /// into its neighbours' windows is accounted for.
 const PASSES: usize = 3;
 
-/// The most memory the fit keeps each star's placed stamp in, in bytes.
-/// Beyond it, as for a very deep catalogue, stamps are placed again when
-/// they are needed.
+/// The most memory the fit keeps stars' placed stamps in, in bytes. Beyond
+/// it, as for a very deep catalogue, the stamps of the stars past those it
+/// holds are placed again when they are needed.
 const PLACED_CACHE_BYTES: usize = 1 << 30;
 
 /// How the stars' positions enter the fit.
@@ -213,23 +213,27 @@ fn shifted(stamp: &[f32], size: usize, dx: f64, dy: f64) -> Vec<f32> {
     let (offset_x, tx) = if dx > 0.0 { (-1, 1.0 - dx) } else { (0, -dx) };
     let (offset_y, ty) = if dy > 0.0 { (-1, 1.0 - dy) } else { (0, -dy) };
     let (wx, wy) = (lanczos_weights(tx), lanczos_weights(ty));
-    let at = |x: isize, y: isize| -> f64 {
-        if x < 0 || y < 0 || x >= size as isize || y >= size as isize {
-            0.0
-        } else {
-            f64::from(stamp[y as usize * size + x as usize])
+    // The stamp in a border of three zeros, which is what it is beyond its
+    // edge, so that no tap reaches past the samples held.
+    let padded_size = size + 6;
+    let mut padded = vec![0.0_f64; padded_size * padded_size];
+    for (line, values) in padded[3 * padded_size..]
+        .chunks_exact_mut(padded_size)
+        .zip(stamp.chunks_exact(size))
+    {
+        for (sample, &value) in line[3..3 + size].iter_mut().zip(values) {
+            *sample = f64::from(value);
         }
-    };
-    let mut rows = vec![0.0; size * (size + 6)];
+    }
+    // Tap k of output sample u reads the stamp at x0 + k − 2, x0 = u +
+    // offset_x, which is the padded row's sample u + offset_x + 1 + k.
+    let first_tap = (offset_x + 1) as usize;
+    let mut rows = vec![0.0; size * padded_size];
     // Rows y0 − 2 ..= y0 + 3 for every output row, interpolated along x.
-    for (row_index, y) in (-3_isize..size as isize + 3).enumerate() {
-        for u in 0..size as isize {
-            let x0 = u + offset_x;
-            rows[row_index * size + u as usize] = wx
-                .iter()
-                .enumerate()
-                .map(|(k, w)| w * at(x0 + k as isize - 2, y))
-                .sum();
+    for (row_index, line) in padded.chunks_exact(padded_size).enumerate() {
+        for u in 0..size {
+            let taps = &line[u + first_tap..u + first_tap + 6];
+            rows[row_index * size + u] = wx.iter().zip(taps).map(|(w, value)| w * value).sum();
         }
     }
     let mut out = vec![0.0; size * size];
@@ -294,6 +298,18 @@ impl StarFit {
         noise: Option<&[f32]>,
         options: &StarFitOptions,
     ) -> Result<Self, StarFitError> {
+        Self::fit_keeping(data, field, stars, noise, options, PLACED_CACHE_BYTES)
+    }
+
+    /// [`StarFit::fit`], keeping placed stamps in at most `cache_bytes`.
+    fn fit_keeping(
+        data: &[f32],
+        field: &PsfField,
+        stars: &[CatalogueStar],
+        noise: Option<&[f32]>,
+        options: &StarFitOptions,
+        cache_bytes: usize,
+    ) -> Result<Self, StarFitError> {
         options.validate()?;
         let (width, height, channels) = (field.width(), field.height(), field.channels());
         let expected = width * height * channels;
@@ -353,18 +369,21 @@ impl StarFit {
             model: Vec::new(),
         };
         // Each star's stamp is placed once, and again only when refinement
-        // moves it, unless that would hold too much memory.
-        let keep = inside.len() * size * size * channels * std::mem::size_of::<f32>()
-            <= PLACED_CACHE_BYTES;
+        // moves it, for as many stars as the cache holds; the others' are
+        // placed each time they are used.
+        let stamp_bytes = (size * size * channels * std::mem::size_of::<f32>()).max(1);
+        let kept = &inside[..(cache_bytes / stamp_bytes).min(inside.len())];
         let place = |fit: &Self, stars: &[FittedStar], cache: &mut PlacedCache| {
-            if keep {
-                let placed: Vec<(usize, Placed)> = inside
-                    .par_iter()
-                    .map(|&i| (i, fit.placed(stars[i].x, stars[i].y)))
-                    .collect();
-                for (i, stamp) in placed {
-                    cache[i] = Some(stamp);
-                }
+            // The old stamps go first, so the cache never holds two sets.
+            for &i in kept {
+                cache[i] = None;
+            }
+            let placed: Vec<(usize, Placed)> = kept
+                .par_iter()
+                .map(|&i| (i, fit.placed(stars[i].x, stars[i].y)))
+                .collect();
+            for (i, stamp) in placed {
+                cache[i] = Some(stamp);
             }
         };
         let mut cache: PlacedCache = vec![None; stars.len()];
@@ -545,20 +564,36 @@ impl StarFit {
             (self.width, self.height, self.channels, self.stamp_size);
         let half = (size / 2) as isize;
         const BAND: usize = 256;
+        let band_count = height.div_ceil(BAND);
+        // The stars each band of rows takes, in their order, which is the
+        // order every pixel adds them in.
+        let mut in_band: Vec<Vec<usize>> = vec![Vec::new(); band_count];
+        for (index, (star, amplitude)) in stars.iter().zip(amplitudes).enumerate() {
+            if !amplitude.iter().any(|a| a.is_finite() && *a != 0.0) {
+                continue;
+            }
+            let cy = star.y.round() as isize;
+            if cy + half < 0 || cy - half >= height as isize {
+                continue;
+            }
+            let first = (cy - half).max(0) as usize / BAND;
+            let last = ((cy + half) as usize / BAND).min(band_count.saturating_sub(1));
+            for (band, list) in in_band.iter_mut().enumerate().take(last + 1).skip(first) {
+                let (top, bottom) = (band * BAND, ((band + 1) * BAND).min(height));
+                if cy + half >= top as isize && cy - half < bottom as isize {
+                    list.push(index);
+                }
+            }
+        }
         let mut output = vec![0.0_f32; width * height * channels];
         output
             .par_chunks_mut(BAND * width * channels)
+            .zip(&in_band)
             .enumerate()
-            .for_each(|(band, chunk)| {
+            .for_each(|(band, (chunk, listed))| {
                 let (top, bottom) = (band * BAND, ((band + 1) * BAND).min(height));
-                for (index, (star, amplitude)) in stars.iter().zip(amplitudes).enumerate() {
-                    if !amplitude.iter().any(|a| a.is_finite() && *a != 0.0) {
-                        continue;
-                    }
-                    let cy = star.y.round() as isize;
-                    if cy + half < top as isize || cy - half >= bottom as isize {
-                        continue;
-                    }
+                for &index in listed {
+                    let (star, amplitude) = (&stars[index], &amplitudes[index]);
                     let placed = self.placed_of(cache, index, star);
                     for v in 0..size as isize {
                         let y = placed.centre_y + v - half;
@@ -625,14 +660,23 @@ impl StarFit {
         let mut pixels: Vec<(isize, isize, Vec<usize>)> = Vec::new();
         if x0 <= x1 && y0 <= y1 {
             for y in y0..=y1 {
+                // A star within `radius` of a pixel is within it along each
+                // axis, so only the row's stars are measured.
+                let row: Vec<usize> = (0..group.len())
+                    .filter(|&k| (y as f64 - stars[group[k]].y).abs() <= radius)
+                    .collect();
+                if row.is_empty() {
+                    continue;
+                }
                 for x in x0..=x1 {
-                    let owners: Vec<usize> = group
+                    let owners: Vec<usize> = row
                         .iter()
-                        .enumerate()
-                        .filter(|&(_, &i)| {
-                            (x as f64 - stars[i].x).hypot(y as f64 - stars[i].y) <= radius
+                        .copied()
+                        .filter(|&k| {
+                            let star = &stars[group[k]];
+                            let across = x as f64 - star.x;
+                            across.abs() <= radius && across.hypot(y as f64 - star.y) <= radius
                         })
-                        .map(|(k, _)| k)
                         .collect();
                     if !owners.is_empty() {
                         pixels.push((x, y, owners));
@@ -660,6 +704,7 @@ impl StarFit {
         };
         let mut results: Vec<Solution> = (0..count).map(|_| Solution::empty(channels)).collect();
         let mut shift_sums = vec![(0.0, 0.0, 0.0); count];
+        let mut nonzero: Vec<usize> = Vec::with_capacity(unknowns);
         for channel in 0..channels {
             // The PSF model is good to its relative residual, so a bright
             // core's samples are worth less than their photon noise says:
@@ -728,17 +773,21 @@ impl StarFit {
                 basis[unknowns - 3] = 1.0;
                 basis[unknowns - 2] = *x as f64 - cx;
                 basis[unknowns - 1] = *y as f64 - cy;
-                for a in 0..unknowns {
-                    if basis[a] == 0.0 {
-                        continue;
-                    }
-                    right[a] += weight * basis[a] * target;
-                    for b in 0..unknowns {
-                        normal[(a, b)] += weight * basis[a] * basis[b];
+                // Only a sample's nonzero terms add to the sums, and only the
+                // lower triangle is summed: the Cholesky factor reads no more,
+                // and the upper is filled from it below.
+                nonzero.clear();
+                nonzero.extend((0..unknowns).filter(|&a| basis[a] != 0.0));
+                for (n, &a) in nonzero.iter().enumerate() {
+                    let weighted = weight * basis[a];
+                    right[a] += weighted * target;
+                    for &b in &nonzero[..=n] {
+                        normal[(a, b)] += weighted * basis[b];
                     }
                 }
                 used.push((pixel, target, weight, basis));
             }
+            normal.fill_upper_triangle_with_lower_triangle();
             // Unknowns no sample constrains are pinned to zero.
             let mut free: Vec<usize> = (0..unknowns).filter(|&a| normal[(a, a)] > 0.0).collect();
             if free.len() < 4 || used.len() <= free.len() {

@@ -470,3 +470,50 @@ fn the_kept_model_follows_refined_positions() {
             .all(|((r, i), m)| (r - (i - m)).abs() < 1e-2)
     );
 }
+
+/// A cache that holds every stamp, some of them, or none gives the same fit
+/// to the last bit: the stamps it does not hold are placed again, where the
+/// refined stars then are.
+#[test]
+fn a_cache_of_some_stamps_or_none_fits_as_one_of_all() {
+    let scene = scene(240, 210, 23, &[]);
+    let field = field_of(&scene);
+    let shifted: Vec<(f64, f64, f64)> = scene
+        .stars
+        .iter()
+        .map(|&(x, y, flux)| (x + 0.3, y - 0.2, flux))
+        .collect();
+    let stars = catalogue(&shifted);
+    let size = field.stamp_size();
+    let stamp = size * size * std::mem::size_of::<f32>();
+    for positions in [StarPositions::Fixed, StarPositions::Refined] {
+        let options = StarFitOptions {
+            positions,
+            ..StarFitOptions::default()
+        };
+        let fit = |bytes: usize| {
+            StarFit::fit_keeping(
+                &scene.image,
+                &field,
+                &stars,
+                Some(&scene.noise),
+                &options,
+                bytes,
+            )
+            .unwrap()
+        };
+        let all = fit(stars.len() * stamp);
+        assert!(all.stars().iter().any(|star| star.flux[0].is_finite()));
+        for bytes in [0, stars.len() / 2 * stamp] {
+            let some = fit(bytes);
+            assert_eq!(some.stars(), all.stars(), "{positions:?}, {bytes} bytes");
+            assert!(
+                some.model()
+                    .iter()
+                    .zip(all.model())
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{positions:?}, {bytes} bytes"
+            );
+        }
+    }
+}
