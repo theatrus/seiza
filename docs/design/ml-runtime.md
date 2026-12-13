@@ -124,6 +124,26 @@ large beside that but does not depend on where a tile falls.
 Engine at 0.32 s per 1024 tile and on the GPU at f16 at 0.86 s, which puts a
 61 MP frame near 38 seconds.
 
+**The GPU is the limit, and the Neural Engine is a second one beside it**
+(2026-12-13, noise D33 and sharpening S102 on a 9576 × 6388 stack, 117
+tiles of 1024). Through the tiles the GPU reports 97 to 99% busy, against 8%
+before the run, and the calling thread spends 93% of the loop waiting on it.
+Preparing and blending tiles is the rest, so running it beside the network
+would save about 1%. Run at once in two processes, each engine kept most of
+its own speed:
+
+| Model | GPU alone | GPU beside the Neural Engine | Neural Engine alone | Neural Engine beside the GPU |
+|---|---|---|---|---|
+| Noise | 323 ms a tile | 338 ms | 335 ms | 385 ms |
+| Sharpening | 558 ms | 606 ms | 959 ms | 1026 ms |
+
+Tiles shared between the two would take about 180 ms each for noise and
+380 ms for sharpening, 44% and 31% less than the GPU alone. The Neural
+Engine runs at f16, so such a run mixes precisions. For a host to key a
+result on it, the tiles each engine takes must be fixed in advance, never
+handed to whichever is free, and the pair needs a backend name of its own.
+A 1536 tile on the GPU alone saves 26 to 29% for 4.6 to 7.3 GB more memory.
+
 **Core ML's model cache ignores the dimension override.** With
 `ModelCacheDirectory` set, a session opened at 1024 loaded the cached 512
 graph in no time, then failed at its first run with "Error executing model".
