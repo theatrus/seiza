@@ -1,6 +1,6 @@
 [package]
 name = "seiza-draw"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 # Apache-2.0 for the code, OFL-1.1 for the embedded Inter font.
