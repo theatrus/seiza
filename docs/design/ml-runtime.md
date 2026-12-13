@@ -138,11 +138,38 @@ its own speed:
 | Sharpening | 558 ms | 606 ms | 959 ms | 1026 ms |
 
 Tiles shared between the two would take about 180 ms each for noise and
-380 ms for sharpening, 44% and 31% less than the GPU alone. The Neural
-Engine runs at f16, so such a run mixes precisions. For a host to key a
-result on it, the tiles each engine takes must be fixed in advance, never
-handed to whichever is free, and the pair needs a backend name of its own.
-A 1536 tile on the GPU alone saves 26 to 29% for 4.6 to 7.3 GB more memory.
+380 ms for sharpening, 44% and 31% less than the GPU alone. A 1536 tile on
+the GPU alone saves 26 to 29% for 4.6 to 7.3 GB more memory.
+
+**`coreml-gpu+neural-engine` shares the tiles** (#594). How it works:
+
+- **Fixed split.** The GPU takes so many of every sixteen tiles, spread
+  evenly through the run, never whichever tile is free.
+- **Share measured at open.** Each engine runs one tile untimed, then two
+  timed, both at once. The share then holds while the model is open, so a
+  run of an open model repeats to the bit.
+- **Blending.** Tiles are blended in the order one runner would have run
+  them, so the sums are the same as its.
+- **Precision.** The GPU runs the f32 graph and the Neural Engine the f16
+  one, and a run reports f16. The GPU at f16 overflows on the sharpening
+  model: it gave a non-finite tile on NGC 6820, which
+  `--backend coreml-gpu --precision f16` also does.
+- **Opt-in.** It runs only when asked for.
+
+On NGC 6820:
+
+| Model | Network on the GPU | Network on both | Difference from the GPU's own output |
+|---|---|---|---|
+| Noise | 36.5 s | 18.5 to 21.2 s | 0.011σ̄ RMS |
+| Sharpening | 66.8 s | about 50 s | about 1% at bright star cores, in the Neural Engine's tiles, as on the Neural Engine alone |
+
+Opening takes 3 to 4 s more. Sharpening measured its split at 0.50 and
+0.95 s a tile, and ran at 0.65 and 1.12 s. Both engines slow by about the
+same share once a run is under way, so they still finished within 2% of
+each other. The denoised image shows no tile pattern, whole or at 1:1 with
+a hard sky stretch. Only a difference map at ±0.02σ̄ shows the Neural
+Engine's tiles. A starless bundle has no f16 graph, so the pair refuses it.
+Its network takes 4 s on the GPU anyway.
 
 **Core ML's model cache ignores the dimension override.** With
 `ModelCacheDirectory` set, a session opened at 1024 loaded the cached 512
