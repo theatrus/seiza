@@ -12,11 +12,51 @@ use crate::picture::Picture;
 use crate::pipeline::Error;
 use crate::{Scene, Shot, View};
 use ab_glyph::{Font, PxScale, ScaleFont};
-use image::{Rgb, RgbImage};
+use image::{Rgb, Rgb32FImage, RgbImage};
 use seiza::Wcs;
 use seiza::objects::{GeometryData, ObjectCatalog, ObjectKind, SkyObject};
 use seiza_draw::{Fonts, Mask, draw_text, measure};
 use std::sync::Arc;
+
+/// A frame the marks are drawn over: 8 bits a channel, or display values
+/// as floats, where 1 is SDR white and an HDR frame's highlights are above
+/// it. Marks are laid at SDR white's level on either.
+pub(crate) trait Canvas {
+    /// The frame's width and height in pixels.
+    fn size(&self) -> (u32, u32);
+    /// Lay `mask` over the frame in `color` at `alpha`.
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32);
+    /// Lay `picture` over the frame with its top-left pixel at `at`.
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32);
+}
+
+impl Canvas for RgbImage {
+    fn size(&self) -> (u32, u32) {
+        self.dimensions()
+    }
+
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32) {
+        mask.composite(self, color, alpha);
+    }
+
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32) {
+        picture.draw(self, at, opacity);
+    }
+}
+
+impl Canvas for Rgb32FImage {
+    fn size(&self) -> (u32, u32) {
+        self.dimensions()
+    }
+
+    fn lay(&mut self, mask: &Mask, color: Rgb<u8>, alpha: f32) {
+        mask.composite_display(self, color, alpha);
+    }
+
+    fn paste(&mut self, picture: &Picture, at: (i64, i64), opacity: f32) {
+        picture.draw_display(self, at, opacity);
+    }
+}
 
 /// A galaxy lifted onto the far field: its catalogued ellipse, where its
 /// sprite was put, and the sprite's distance.
@@ -754,8 +794,9 @@ impl Overlay {
     }
 
     /// Draw frame `frame`'s marks, as `view` sees them, over `canvas`.
-    pub(crate) fn draw(&self, frame: usize, view: &View, canvas: &mut RgbImage) {
-        let (width, height) = (canvas.width() as f64, canvas.height() as f64);
+    pub(crate) fn draw<C: Canvas>(&self, frame: usize, view: &View, canvas: &mut C) {
+        let (width, height) = canvas.size();
+        let (width, height) = (width as f64, height as f64);
         let size = self.font_size;
         if let Some(shown) = self.shown.get(frame) {
             for (index, mark) in self.marks.iter().enumerate() {
@@ -853,7 +894,7 @@ impl Overlay {
         }
         for &(index, alpha) in self.titled.get(frame).map_or(&[][..], Vec::as_slice) {
             if let Some(Some(card)) = self.decor.cards.get(index) {
-                card.picture.draw(canvas, card.at, alpha);
+                canvas.paste(&card.picture, card.at, alpha);
             } else if let Some(Some(title)) = self.titles.get(index) {
                 self.title(canvas, title, alpha);
             }
@@ -861,24 +902,31 @@ impl Overlay {
         if let Some(&(intro, outro)) = self.carded.get(frame) {
             for (card, alpha) in [(&self.decor.outro, outro), (&self.decor.intro, intro)] {
                 if let Some(card) = card {
-                    card.picture.draw(canvas, card.at, alpha);
+                    canvas.paste(&card.picture, card.at, alpha);
                 }
             }
         }
+        self.watermark(canvas);
+    }
+
+    /// The watermark: its image, and its text small along the frame's
+    /// edge.
+    fn watermark<C: Canvas>(&self, canvas: &mut C) {
         let opacity = self.decor.opacity;
         if let (Some(picture), Some(at)) = (&self.decor.watermark_image, self.watermark_image_at) {
-            picture.draw(canvas, at, opacity);
+            canvas.paste(picture, at, opacity);
         }
         if let (Some(text), Some(place)) = (&self.decor.watermark, self.watermark_text_at) {
-            let small = size * WATERMARK_SCALE;
+            let small = self.font_size * WATERMARK_SCALE;
             self.caption(canvas, place, small, text, WATERMARK, opacity);
         }
     }
 
     /// A tour stop's title, low on the left of the frame under a short
     /// rule, at `alpha`; it rises a little into place as it fades in.
-    fn title(&self, canvas: &mut RgbImage, text: &str, alpha: f32) {
-        let (width, height) = (canvas.width() as f64, canvas.height() as f64);
+    fn title<C: Canvas>(&self, canvas: &mut C, text: &str, alpha: f32) {
+        let (width, height) = canvas.size();
+        let (width, height) = (width as f64, height as f64);
         let size = (width.min(height) / 20.0).max(20.0);
         let x = (width.min(height) * 0.07).round();
         let baseline = height * 0.86 + (1.0 - alpha as f64) * size * 0.25;
@@ -913,16 +961,16 @@ impl Overlay {
             text,
         );
         for (mask, color) in [(&underline, ENCOMPASSING), (&lettering, WATERMARK)] {
-            mask.dilated(halo).composite(canvas, HALO, 0.6 * alpha);
-            mask.composite(canvas, color, alpha);
+            canvas.lay(&mask.dilated(halo), HALO, 0.6 * alpha);
+            canvas.lay(mask, color, alpha);
         }
     }
 
     /// One line of `text` at `size` from `(x, baseline)`, in `color` at
     /// `alpha`.
-    fn caption(
+    fn caption<C: Canvas>(
         &self,
-        canvas: &mut RgbImage,
+        canvas: &mut C,
         (x, baseline): (f64, f64),
         size: f64,
         text: &str,
@@ -942,12 +990,13 @@ impl Overlay {
 
     /// A mask over `bounds` with room for strokes and the halo, cut to the
     /// canvas, or `None` when nothing of it lands there.
-    fn mask(&self, bounds: Bounds, canvas: &RgbImage) -> Option<Mask> {
+    fn mask<C: Canvas>(&self, bounds: Bounds, canvas: &C) -> Option<Mask> {
+        let (width, height) = canvas.size();
         let pad = self.halo() + self.line + 2.0;
         let left = ((bounds.low.0 - pad).floor() as i64).max(0);
         let top = ((bounds.low.1 - pad).floor() as i64).max(0);
-        let right = ((bounds.high.0 + pad).ceil() as i64).min(canvas.width() as i64);
-        let bottom = ((bounds.high.1 + pad).ceil() as i64).min(canvas.height() as i64);
+        let right = ((bounds.high.0 + pad).ceil() as i64).min(width as i64);
+        let bottom = ((bounds.high.1 + pad).ceil() as i64).min(height as i64);
         (left < right && top < bottom).then(|| {
             Mask::at(
                 (left, top),
@@ -979,10 +1028,68 @@ impl Overlay {
     }
 
     /// Lay `mask` over `canvas` in `color` at `alpha`, on a dark halo.
-    fn composite(&self, mask: &Mask, canvas: &mut RgbImage, color: Rgb<u8>, alpha: f32) {
-        mask.dilated(self.halo())
-            .composite(canvas, HALO, 0.75 * alpha);
-        mask.composite(canvas, color, alpha);
+    fn composite<C: Canvas>(&self, mask: &Mask, canvas: &mut C, color: Rgb<u8>, alpha: f32) {
+        canvas.lay(&mask.dilated(self.halo()), HALO, 0.75 * alpha);
+        canvas.lay(mask, color, alpha);
+    }
+}
+
+/// A video's titles and its text watermark for frames that are not a
+/// parallax video's own, such as a host's video of a picture as it is
+/// processed. They are drawn as a parallax video's are, so a host's videos
+/// share one look: a title low on the left under a short rule, and the
+/// watermark small in a corner.
+pub struct Lettering {
+    overlay: Overlay,
+}
+
+impl Lettering {
+    /// The lettering for frames of `size` pixels, width then height.
+    /// `watermark` is written in `corner` at `opacity`, from 0 to 1.
+    pub fn new(
+        size: (usize, usize),
+        watermark: Option<&str>,
+        corner: Corner,
+        opacity: f32,
+    ) -> Result<Self, Error> {
+        let decor = Decor {
+            watermark: watermark.map(str::to_string),
+            corner,
+            opacity: opacity.clamp(0.0, 1.0),
+            ..Decor::default()
+        };
+        Ok(Self {
+            overlay: Overlay::new(Vec::new(), Vec::new(), decor, 0.0, 1.0, size)?,
+        })
+    }
+
+    /// The characters of `text`, each once, that the typeface has no
+    /// glyph for: they would be drawn as blank space.
+    pub fn missing_glyphs(&self, text: &str) -> Vec<char> {
+        self.overlay.fonts.missing(text)
+    }
+
+    /// Draws each title of `titles` at its share, from 0 to 1, and then
+    /// the watermark, over a frame of 8 bits a channel.
+    pub fn draw(&self, frame: &mut RgbImage, titles: &[(&str, f32)]) {
+        self.lay(frame, titles);
+    }
+
+    /// [`Self::draw`] over a frame of display values as floats, where 1 is
+    /// SDR white. The lettering is laid at SDR white's level, and an HDR
+    /// frame keeps its highlights beside it.
+    pub fn draw_display(&self, frame: &mut Rgb32FImage, titles: &[(&str, f32)]) {
+        self.lay(frame, titles);
+    }
+
+    fn lay<C: Canvas>(&self, canvas: &mut C, titles: &[(&str, f32)]) {
+        for (text, share) in titles {
+            let share = share.clamp(0.0, 1.0);
+            if share > 0.0 && !text.is_empty() {
+                self.overlay.title(canvas, text, share);
+            }
+        }
+        self.overlay.watermark(canvas);
     }
 }
 
@@ -991,12 +1098,19 @@ impl Overlay {
 /// camera reaches the stop to a little after it leaves, fading in and out.
 /// A looped tour's first and last stops are one, its title showing across
 /// the join without fading there.
-fn title_shares(
+///
+/// Each answer is a stop's place in `times` and the share of its title
+/// that shows, from 0 to 1. A host that titles a video of its own, with
+/// [`Lettering`], times its titles with this.
+pub fn title_shares(
     times: &[(f64, f64)],
     titled: &[bool],
     looped: bool,
     now: f64,
 ) -> Vec<(usize, f32)> {
+    if times.is_empty() || titled.len() < times.len() {
+        return Vec::new();
+    }
     let last = times.len() - 1;
     let total = times[last].1;
     let join = looped && last >= 1;
@@ -1525,6 +1639,52 @@ mod tests {
         let mut later = RgbImage::new(320, 240);
         overlay.draw(40, &shot.view(&scene, 40), &mut later);
         assert!(later.pixels().all(|pixel| pixel[0] == 0));
+    }
+
+    #[test]
+    fn lettering_titles_and_watermarks_a_host_s_own_frames() {
+        let lettering =
+            Lettering::new((320, 240), Some("Made here"), Corner::BottomRight, 1.0).unwrap();
+        assert!(lettering.missing_glyphs("Noise reduction").is_empty());
+        assert_eq!(lettering.missing_glyphs("雲"), ['雲']);
+        let lit = |canvas: &RgbImage| -> Vec<(u32, u32)> {
+            canvas
+                .enumerate_pixels()
+                .filter(|(_, _, pixel)| pixel[0] > 128)
+                .map(|(x, y, _)| (x, y))
+                .collect()
+        };
+        // The watermark alone is in its corner.
+        let mut bare = RgbImage::new(320, 240);
+        lettering.draw(&mut bare, &[]);
+        let watermark = lit(&bare);
+        assert!(!watermark.is_empty());
+        assert!(watermark.iter().all(|&(x, y)| x > 200 && y > 200));
+        // A title is low on the left, as a tour stop's is; one at no
+        // share and an empty one draw nothing.
+        let mut titled = RgbImage::new(320, 240);
+        lettering.draw(&mut titled, &[("Stretch", 1.0), ("Unseen", 0.0), ("", 1.0)]);
+        let title: Vec<_> = lit(&titled)
+            .into_iter()
+            .filter(|place| !watermark.contains(place))
+            .collect();
+        assert!(!title.is_empty());
+        assert!(title.iter().all(|&(x, y)| x < 200 && y > 150), "{title:?}");
+        // Over floats it is laid at SDR white, and an HDR highlight beside
+        // it stays.
+        let mut display = Rgb32FImage::from_pixel(320, 240, Rgb([3.0, 3.0, 3.0]));
+        lettering.draw_display(&mut display, &[("Stretch", 1.0)]);
+        assert_eq!(display.get_pixel(160, 20).0, [3.0, 3.0, 3.0]);
+        let (x, y) = title[title.len() / 2];
+        assert!(display.get_pixel(x, y)[0] < 3.0);
+    }
+
+    #[test]
+    fn title_shares_of_no_stops_are_none() {
+        assert!(title_shares(&[], &[], false, 1.0).is_empty());
+        // One stop's title shows while the video is at it.
+        assert_eq!(title_shares(&[(0.0, 4.0)], &[true], false, 2.0), [(0, 1.0)]);
+        assert!(title_shares(&[(0.0, 4.0)], &[false], false, 2.0).is_empty());
     }
 
     /// A `width` × `height` card of one colour and cover, placed at the

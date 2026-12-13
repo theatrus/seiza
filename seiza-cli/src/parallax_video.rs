@@ -1027,6 +1027,8 @@ fn options(args: &ParallaxVideoArgs, file: Option<TourFile>) -> ParallaxOptions 
             auto_planes: args.auto_planes,
             distance_overrides: args.object_distances.clone(),
             crop: args.crop,
+            // The images the command reads are SDR.
+            range: seiza_parallax::DisplayRange::SDR,
         },
         video: VideoOptions {
             focus: args.focus,

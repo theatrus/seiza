@@ -37,6 +37,7 @@ pub mod overlay;
 mod picture;
 pub mod pipeline;
 pub mod plane;
+pub mod range;
 pub mod render;
 pub mod scene;
 pub mod tour;
@@ -45,19 +46,23 @@ pub use dust::{Dust, DustMap};
 #[cfg(feature = "openh264")]
 pub use encode::OpenH264Sink;
 pub use encode::{
-    Codec, FRAME_SIZES, FfmpegSink, FrameFn, FrameSink, FrameSize, PngSequence, VideoSettings,
-    parse_frame_size, parse_frame_size_or_shape,
+    Codec, DisplayFn, DisplaySink, FRAME_SIZES, FfmpegHdrSink, FfmpegSink, FrameFn, FrameSink,
+    FrameSize, Hdr10Signal, PngSequence, VideoSettings, parse_frame_size,
+    parse_frame_size_or_shape,
 };
 pub use field::default_gaia_cache;
 pub use lift::{Extent, lift_object};
 pub use light::{LightImage, Pyramid};
-pub use overlay::{Corner, CustomLabel, DEFAULT_WATERMARK, parse_color, parse_label};
+pub use overlay::{
+    Corner, CustomLabel, DEFAULT_WATERMARK, Lettering, parse_color, parse_label, title_shares,
+};
 pub use pipeline::{
     AUTO_PLANE_COVERAGE, AUTO_PLANE_DEPTH, DistanceOverride, Event, FitSummary, Parallax,
     ParallaxOptions, PlaneSummary, PlannedTour, SceneOptions, StopFit, Summary, TourStop,
     VideoOptions, crop_wcs, format_stop, parse_stop, plan_tour,
 };
 pub use plane::{DepthPlane, Plane, PlaneMask, Region, lift_region};
+pub use range::{DisplayRange, Primaries, SDR_WHITE_NITS, unscreened};
 pub use render::{Easing, Framing, Quality, Shot, Start, Stop, View};
 pub use scene::{CutOptions, Scene, SmallStars, Sprite, Star};
 pub use seiza_stars::PeakStar;

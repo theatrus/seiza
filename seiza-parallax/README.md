@@ -78,6 +78,18 @@ both, matching stars to Gaia DR3 for their Bailer-Jones distances.
   Matroska by the file's extension, with BT.709 color; to numbered PNG
   files; or, with the `openh264` feature, to an in-process OpenH264 encoder
   and MP4 muxer. A video stopped or failed partway leaves no file.
+- **HDR:** a starless image whose highlights rise above SDR white (1) is
+  given with its `DisplayRange` in `SceneOptions::range`. `unscreened`
+  makes the stars image from the picture and its starless image.
+  `Parallax::frame_display` then gives each frame as floats with its
+  highlights, and the labels at SDR white; `Parallax::frame` gives the
+  frame as an SDR screen shows it. `Parallax::render_display` feeds a
+  `DisplaySink`, and `FfmpegHdrSink` writes HDR10: HEVC with a 10-bit
+  libx265, BT.2020 color on the PQ curve, with SDR white at 203 nits. The
+  frames' values are on the sRGB curve carried on above white, in the
+  `Primaries` the sink is told. A host with an encoder of its own, such
+  as a platform's video encoder, makes the same signal with
+  `Hdr10Signal` inside a `DisplayFn`.
 
 ## License
 
