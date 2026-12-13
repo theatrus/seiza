@@ -3525,6 +3525,57 @@ network's reach widened half as far, the same banks, on from X63, seed
 reach keeps the galaxies' layer off nebula, and the loss low, without
 reading NGC 6820's bright stars as nuclei.
 
+#### Fortieth run: X71, half the context block (2026-12-13)
+
+| | X63 | X69 | X70 | X71 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.135 | 0.139 | 0.136 |
+| on version 18's cluster validation windows, as X66 learned them | 0.331 | 0.166 | 0.172 | 0.168 |
+| on version 19's, relabelled as X68 learned them; as X69 learned them | 0.325; 0.319 | 0.160; 0.157 | 0.164; 0.161 | 0.162; 0.158 |
+| `stars_rms` | 0.439 | 0.447 | 0.447 | 0.447 |
+| `structure_rms`, median and mean | 0.276, 1.04 | 0.305, 1.86 | 0.316, 1.75 | 0.344, 1.76 |
+| `galaxies_kept`, relabelled bank 15r | 0.994 | 0.991 | 0.990 | 0.990 |
+| and version 18's cluster bank; version 19's relabelled as X69 learned it | 0.995; 0.996 | 0.997; 0.999 | 0.996; 0.998 | 0.996; 0.998 |
+| `halos_rms` | 0.830 | 0.684 | 0.815 | 0.764 |
+| `spikes_rms` | 0.877 | 0.805 | 0.858 | 0.854 |
+| sharpened bank 13s, `cores_mean` median and mean | 0.064, −0.03 | 0.049, 0.30 | 0.045, 0.72 | 0.046, 0.50 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 3, 2, 1 | 4, 2, 1 | 4, 1, 1 |
+| all their light lost | 0.7% | 1.7% | 2.3% | 1.05% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 300 | 308 | 307 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 205, 954 | 658, 1,520 | 390, 1,052 |
+| and NGC 6820 Hα, R | 448, 358 | 316, 244 | 501, 402 | 390, 339 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 3.5, 9.3, 14.7 | 2.7, 6.8, 9.7 | 3.1, 4.9, 6.0 | 3.3, 5.1, 6.0 |
+| dark pits in raw Coma over 8 and over 20 times the noise | 74, 9 | 34, 3 | 36, 6 | 37, 5 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 1.3 | 1.3 | 1.7 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 6, 97, 124 | 4, 6, 62 | 4, 13, 54 |
+| the comet's light kept within 60 px | 96.3% | 98.6% | 98.4% | 98.3% |
+
+**Half the block lands half way on nearly every count, and NGC 6820
+Hα's star stays. X63 stays the default.** All 18 full sheets were looked
+at whole first, then the star in crops beside X63's and X70's:
+
+- **The starless images are clean whole** on every stack. NGC 6820 R's
+  star at the milder sharpening leaves 13 times the noise, as X63's 16;
+  Coma's corner star 4, as X63's.
+- **NGC 6820 Hα's star leaves 54**, X70's level and three times X63's.
+  What is left is all in the galaxies' layer, in every run (X63 holds 14
+  of its 16 there, X71 46 of 47). It is a Gaia star of magnitude 12.6
+  that the fit takes with a star's χ² (1.5), on a round glow, in no
+  catalogued galaxy: the network gives the fit's light back as a
+  galaxy's nucleus.
+- **Coma is kept best of the relabelled runs**: four galaxies under 95%
+  of their light, one under 90%, and 1.05% of all their light lost (X69
+  1.7%, X70 2.3%); NGC 4789 keeps 94% (X69 89%, X70 85%). Sharpened
+  M51's core keeps out of the stars' layer as X70's does.
+- **The nebula the galaxies' layer claims, the halos and the loss lie
+  between X69's and X70's.** `structure_rms`'s median is the highest of
+  any run (0.344), its mean X69's and X70's.
+
+So no reach keeps the galaxies' layer off nebula without reading that
+star as a nucleus. The block raises it (X64 11, X65 48) and so do the
+crowd banks (X70, with none, 62): on those banks no reach brings it back
+to X63's.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
