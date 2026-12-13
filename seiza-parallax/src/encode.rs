@@ -542,7 +542,7 @@ struct Signal {
 /// removes the unfinished file, as [`FfmpegSink`] does.
 pub struct FfmpegHdrSink {
     ffmpeg: FfmpegSink,
-    to_rec2020: [[f32; 3]; 3],
+    signal: Hdr10Signal,
     /// A frame as ffmpeg takes it: 16 bits a channel, little-endian.
     frame: Vec<u8>,
 }
@@ -578,12 +578,11 @@ impl FfmpegHdrSink {
         primaries: Primaries,
         range: DisplayRange,
     ) -> Result<Self> {
-        // The brightest light in the video, for a screen that maps it.
-        let brightest = (SDR_WHITE_NITS * srgb_light(range.peak()))
-            .round()
-            .clamp(SDR_WHITE_NITS, 10_000.0);
-        // A P3 mastering screen with a D65 white, as bright as the video.
-        let mastering = (brightest.max(1_000.0) * 10_000.0) as u32;
+        let signal = Hdr10Signal::new(primaries, range);
+        let brightest = signal.brightest_nits();
+        // A P3 mastering screen with a D65 white, in units of 0.0001
+        // candelas a square metre.
+        let mastering = (signal.mastering_nits() * 10_000.0) as u32;
         let codec = [
             "-c:v",
             "libx265",
@@ -617,32 +616,90 @@ impl FfmpegHdrSink {
         )?;
         Ok(Self {
             ffmpeg,
-            to_rec2020: primaries.to_rec2020(),
+            signal,
             frame: vec![0; settings.width as usize * settings.height as usize * 6],
         })
     }
 }
 
-/// The PQ signal, in 16 bits, of each channel of a display pixel whose
-/// linear light `to_rec2020` takes to BT.2020.
-fn pq_pixel(display: [f32; 3], to_rec2020: &[[f32; 3]; 3]) -> [u16; 3] {
-    let light = display.map(srgb_light);
-    to_rec2020.map(|row| {
-        let light = row[0] * light[0] + row[1] * light[1] + row[2] * light[2];
-        (pq_signal(light * SDR_WHITE_NITS) * 65_535.0 + 0.5) as u16
-    })
+/// A video's frames as an HDR10 signal: BT.2020 red, green and blue on
+/// the PQ curve (SMPTE ST 2084), with SDR white at [`SDR_WHITE_NITS`]. It
+/// takes frames as display values ([`crate::Parallax::render_display`]) on
+/// the sRGB curve carried on above white.
+///
+/// [`FfmpegHdrSink`] writes this signal. A host that feeds an encoder of
+/// its own, such as a platform's video encoder, makes each frame's signal
+/// here inside a [`DisplayFn`], and gives the encoder the light levels
+/// below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hdr10Signal {
+    to_rec2020: [[f32; 3]; 3],
+    brightest: f32,
+}
+
+impl Hdr10Signal {
+    /// The signal of frames whose red, green and blue are `primaries`'
+    /// and whose brightest value is `range`'s peak.
+    pub fn new(primaries: Primaries, range: DisplayRange) -> Self {
+        Self {
+            to_rec2020: primaries.to_rec2020(),
+            brightest: (SDR_WHITE_NITS * srgb_light(range.peak()))
+                .round()
+                .clamp(SDR_WHITE_NITS, 10_000.0),
+        }
+    }
+
+    /// The brightest light the video holds, in candelas a square metre:
+    /// its maximum content light level, for a screen that maps it.
+    pub fn brightest_nits(&self) -> f32 {
+        self.brightest
+    }
+
+    /// The brightest light of the screen the video is said to be mastered
+    /// on, in candelas a square metre: as bright as the video, and 1,000
+    /// at least.
+    pub fn mastering_nits(&self) -> f32 {
+        self.brightest.max(1_000.0)
+    }
+
+    /// The signal of one display pixel: red, green and blue, each in 16
+    /// bits.
+    pub fn pixel(&self, display: [f32; 3]) -> [u16; 3] {
+        let light = display.map(srgb_light);
+        self.to_rec2020.map(|row| {
+            let light = row[0] * light[0] + row[1] * light[1] + row[2] * light[2];
+            (pq_signal(light * SDR_WHITE_NITS) * 65_535.0 + 0.5) as u16
+        })
+    }
+
+    /// The signal of `frame` into `signal`: red, green and blue
+    /// interleaved, three values a pixel. `signal` must hold as many
+    /// values as the frame.
+    pub fn frame(&self, frame: &Rgb32FImage, signal: &mut [u16]) {
+        assert_eq!(
+            signal.len(),
+            frame.as_raw().len(),
+            "the signal has three values for each pixel of the frame"
+        );
+        signal
+            .par_chunks_exact_mut(3)
+            .zip(frame.as_raw().par_chunks_exact(3))
+            .for_each(|(out, display)| {
+                out.copy_from_slice(&self.pixel([display[0], display[1], display[2]]));
+            });
+    }
 }
 
 impl DisplaySink for FfmpegHdrSink {
     fn push(&mut self, frame: &Rgb32FImage) -> Result<()> {
         check_size(frame.dimensions(), &self.ffmpeg.settings)?;
-        let to_rec2020 = self.to_rec2020;
+        let signal = self.signal;
         self.frame
             .par_chunks_exact_mut(6)
             .zip(frame.as_raw().par_chunks_exact(3))
             .for_each(|(out, display)| {
-                let signal = pq_pixel([display[0], display[1], display[2]], &to_rec2020);
-                for (bytes, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(signal) {
+                let pixel = signal.pixel([display[0], display[1], display[2]]);
+                for (bytes, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(pixel) {
                     *bytes = value.to_le_bytes();
                 }
             });
@@ -953,24 +1010,42 @@ mod tests {
         let signal = |nits: f32| (pq_signal(nits) * 65_535.0 + 0.5) as u16;
         // SDR white is 203 nits whatever its primaries, and black is black.
         for primaries in [Primaries::Srgb, Primaries::DisplayP3, Primaries::Rec2020] {
-            let white = pq_pixel([1.0; 3], &primaries.to_rec2020());
+            let white = Hdr10Signal::new(primaries, DisplayRange::hdr(2.0)).pixel([1.0; 3]);
             for channel in white {
                 assert!(channel.abs_diff(signal(SDR_WHITE_NITS)) <= 8, "{white:?}");
             }
-            assert_eq!(pq_pixel([0.0; 3], &primaries.to_rec2020()), [0; 3]);
+            assert_eq!(
+                Hdr10Signal::new(primaries, DisplayRange::hdr(2.0)).pixel([0.0; 3]),
+                [0; 3]
+            );
         }
         // A highlight above white is brighter: twice the display value on
         // the sRGB curve is about five times the light.
-        let bright = pq_pixel([2.0; 3], &Primaries::Rec2020.to_rec2020());
+        let bright = Hdr10Signal::new(Primaries::Rec2020, DisplayRange::hdr(2.0)).pixel([2.0; 3]);
         assert!(bright[0].abs_diff(signal(SDR_WHITE_NITS * srgb_light(2.0))) <= 1);
         assert!(bright[0] > signal(1_000.0));
         // sRGB's red sits inside BT.2020: mostly red, some green, a little
         // blue.
-        let red = pq_pixel([1.0, 0.0, 0.0], &Primaries::Srgb.to_rec2020());
+        let red = Hdr10Signal::new(Primaries::Srgb, DisplayRange::hdr(2.0)).pixel([1.0, 0.0, 0.0]);
         assert!(red[0] > red[1] && red[1] > red[2] && red[2] > 0, "{red:?}");
         // A colour the frames' primaries cannot make is not below black.
-        let green = pq_pixel([0.0, 1.0, 0.0], &Primaries::DisplayP3.to_rec2020());
+        let green =
+            Hdr10Signal::new(Primaries::DisplayP3, DisplayRange::hdr(2.0)).pixel([0.0, 1.0, 0.0]);
         assert!(green[1] > green[0], "{green:?}");
+        // A frame's signal is each pixel's, and the light levels are the
+        // video's brightest and a mastering screen of 1,000 at least.
+        let signal = Hdr10Signal::new(Primaries::Rec2020, DisplayRange::hdr(2.0));
+        let frame = Rgb32FImage::from_fn(2, 1, |x, _| image::Rgb([x as f32 * 2.0; 3]));
+        let mut values = [1_u16; 6];
+        signal.frame(&frame, &mut values);
+        assert_eq!(values[..3], [0; 3]);
+        assert_eq!(values[3..], signal.pixel([2.0; 3]));
+        let brightest = (SDR_WHITE_NITS * srgb_light(2.0)).round();
+        assert_eq!(signal.brightest_nits(), brightest);
+        assert_eq!(signal.mastering_nits(), brightest);
+        let sdr = Hdr10Signal::new(Primaries::Srgb, DisplayRange::SDR);
+        assert_eq!(sdr.brightest_nits(), SDR_WHITE_NITS);
+        assert_eq!(sdr.mastering_nits(), 1_000.0);
     }
 
     #[test]

@@ -87,7 +87,9 @@ both, matching stars to Gaia DR3 for their Bailer-Jones distances.
   `DisplaySink`, and `FfmpegHdrSink` writes HDR10: HEVC with a 10-bit
   libx265, BT.2020 color on the PQ curve, with SDR white at 203 nits. The
   frames' values are on the sRGB curve carried on above white, in the
-  `Primaries` the sink is told.
+  `Primaries` the sink is told. A host with an encoder of its own, such
+  as a platform's video encoder, makes the same signal with
+  `Hdr10Signal` inside a `DisplayFn`.
 
 ## License
 

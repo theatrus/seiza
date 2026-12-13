@@ -47,7 +47,8 @@ pub use dust::{Dust, DustMap};
 pub use encode::OpenH264Sink;
 pub use encode::{
     Codec, DisplayFn, DisplaySink, FRAME_SIZES, FfmpegHdrSink, FfmpegSink, FrameFn, FrameSink,
-    FrameSize, PngSequence, VideoSettings, parse_frame_size, parse_frame_size_or_shape,
+    FrameSize, Hdr10Signal, PngSequence, VideoSettings, parse_frame_size,
+    parse_frame_size_or_shape,
 };
 pub use field::default_gaia_cache;
 pub use lift::{Extent, lift_object};
