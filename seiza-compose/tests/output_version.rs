@@ -1098,6 +1098,54 @@ const SPECTRAL_CALIBRATION: &[f64] = &[
 ];
 
 #[test]
+fn dr4_catalog_selection_uses_the_observation_epoch() {
+    use seiza::catalog::gaia_dr4::GaiaDr4Catalog;
+    use seiza_compose::{
+        ColorCalibrationOptions, ColorCalibrationOutcome, ColorCalibrationSkipReason, GaiaColors,
+        calibrate_color_image, gaia_dr4_cells,
+    };
+
+    let (width, height) = (144, 112);
+    let wcs = seiza::Wcs {
+        crval: (0.0, 0.075),
+        crpix: (71.5, 55.5),
+        cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
+        sip: None,
+    };
+    let nominal = gaia_dr4_cells(&wcs, width, height, None);
+    let [cell] = nominal.as_slice() else {
+        panic!("expected one sky cell, found {nominal:?}");
+    };
+    let padded = gaia_dr4_cells(&wcs, width, height, Some(2026.0));
+    assert!(padded.len() > 1 && padded.contains(cell), "{padded:?}");
+    assert!(gaia_dr4_cells(&wcs, width, height, Some(f64::NAN)).is_empty());
+
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_cell(file.as_file_mut(), *cell, 20.0, Vec::new()).unwrap();
+    let catalog = GaiaDr4Catalog::open(file.path()).unwrap();
+    let mut image = LinearImage::new(width, height, 3, vec![0.0; width * height * 3]).unwrap();
+    for (observation_epoch, reason) in [
+        (None, ColorCalibrationSkipReason::NoStars),
+        (Some(2026.0), ColorCalibrationSkipReason::NoCatalog),
+    ] {
+        let options = ColorCalibrationOptions {
+            observation_epoch,
+            ..Default::default()
+        };
+        let outcome = calibrate_color_image(
+            &mut image,
+            Some(&wcs),
+            GaiaColors::Dr4Catalog(&catalog),
+            &options,
+        );
+        let ColorCalibrationOutcome::Skipped(skip) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(skip.reason, reason, "{}", skip.detail);
+    }
+}
+
+#[test]
 fn faint_stars_keep_their_spectral_color_calibration() {
     use seiza::catalog::gaia_dr4::{GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4Spectrum, GaiaDr4Star};
     use seiza_compose::spectral::{SampledSpectrum, SpectralModel};
@@ -1112,6 +1160,17 @@ fn faint_stars_keep_their_spectral_color_calibration() {
         cd: [[-1.0 / 3600.0, 0.0], [0.0, 1.0 / 3600.0]],
         sip: None,
     };
+    // The image lies inside one published sky cell, and the same image at
+    // that cell's southern vertex, (0, 0), touches several.
+    let cells = seiza_compose::gaia_dr4_cells(&wcs, width, height, None);
+    assert_eq!(cells.len(), 1, "{cells:?}");
+    assert_eq!(cells[0].order, 3);
+    let at_a_vertex = seiza::Wcs {
+        crval: (0.0, 0.0),
+        ..wcs.clone()
+    };
+    let touched = seiza_compose::gaia_dr4_cells(&at_a_vertex, width, height, None);
+    assert!(touched.len() > 1, "{touched:?}");
     let model = SpectralModel::chroma_rgb_imx571();
     let wavelengths = (0..73).map(|i| 330.0 + i as f32 * 10.0).collect::<Vec<_>>();
     let mut pixels = [11.0_f32, 14.0, 16.0].repeat(width * height);
@@ -1299,6 +1358,26 @@ fn faint_stars_keep_their_spectral_color_calibration() {
             .1,
         [1, 1]
     );
+    // Give the stars motion large enough to move their positions outside the
+    // match radius between the DR3 and DR4 reference epochs.
+    const PM_DEC: f64 = 1_500.0;
+    let bare_rows: Vec<GaiaDr4Star> = dry_rows
+        .iter()
+        .cloned()
+        .map(|mut row| {
+            row.pmdec = Some(PM_DEC);
+            row.xp = None;
+            row
+        })
+        .collect();
+    let positioned: seiza_compose::GaiaSpectra = spectra
+        .iter()
+        .zip(&bare_rows)
+        .map(|((id, _, spectrum), row)| {
+            let dr3_dec = row.dec - (GaiaDr4Star::EPOCH - 2016.0) * PM_DEC / 3.6e6;
+            (id + 1000, Some((row.ra, dr3_dec)), spectrum.clone())
+        })
+        .collect();
     let mut file = tempfile::NamedTempFile::new().unwrap();
     GaiaDr4Catalog::write_regional(
         file.as_file_mut(),
@@ -1406,6 +1485,51 @@ fn faint_stars_keep_their_spectral_color_calibration() {
                 .all(|(a, b)| (a - b).abs() < 1e-3)
         );
     }
+    // A catalog with no spectra takes the spectra given with the options,
+    // by source ID or by position, and fits as it does from its own.
+    let mut bare_file = tempfile::NamedTempFile::new().unwrap();
+    GaiaDr4Catalog::write_regional(bare_file.as_file_mut(), catalog.coverage(), bare_rows).unwrap();
+    let bare = GaiaDr4Catalog::open(bare_file.path()).unwrap();
+    for given in [
+        std::sync::Arc::clone(&options.star_spectra),
+        std::sync::Arc::new(positioned),
+    ] {
+        let mut image = image.clone();
+        let options = ColorCalibrationOptions {
+            star_spectra: given,
+            ..options.clone()
+        };
+        let result = calibrate_color_image(
+            &mut image,
+            Some(&wcs),
+            GaiaColors::Dr4Catalog(&bare),
+            &options,
+        );
+        let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+        check(
+            "FAINT_SPECTRAL_COLOR",
+            &[
+                f64::from(fit.gains[0]),
+                f64::from(fit.gains[2]),
+                fit.stars_with_spectra as f64,
+            ],
+            &FAINT_SPECTRAL_COLOR[..3],
+        );
+    }
+    // With none given, every star is predicted from its color alone.
+    let mut image = image.clone();
+    let alone = ColorCalibrationOptions {
+        star_spectra: Default::default(),
+        ..options.clone()
+    };
+    let result = calibrate_color_image(
+        &mut image,
+        Some(&wcs),
+        GaiaColors::Dr4Catalog(&bare),
+        &alone,
+    );
+    let fit = result.calibration().unwrap_or_else(|| panic!("{result:?}"));
+    assert_eq!(fit.stars_with_spectra, 0);
 }
 
 const FAINT_SPECTRAL_COLOR: &[f64] = &[

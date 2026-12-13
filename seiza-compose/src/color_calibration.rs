@@ -25,7 +25,7 @@ use crate::space::WorkingSpace;
 use crate::{AffineTransform, Error, LinearImage, Result};
 use rayon::prelude::*;
 use seiza::catalog::gaia_dr4::{
-    GaiaDr4Catalog, GaiaDr4Cone, GaiaDr4QueryError, GaiaDr4Spectrum, GaiaDr4Star,
+    GaiaDr4Catalog, GaiaDr4Cell, GaiaDr4Cone, GaiaDr4QueryError, GaiaDr4Spectrum, GaiaDr4Star,
 };
 use seiza_stats::{median_in_place, robust_sigma_in_place};
 use seiza_stretch::{ImageShape, StretchPlan, StretchStack};
@@ -35,6 +35,8 @@ use std::path::Path;
 /// The Gaia BP − RP colour of the Sun, a G2V star (Casagrande &
 /// VandenBerg 2018): the default white reference.
 pub const SOLAR_BP_RP: f32 = 0.82;
+
+const GAIA_DR3_EPOCH: f64 = 2016.0;
 
 /// A catalogue star placed on the image.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,7 +70,7 @@ impl ColorReferenceStar {
         g: f32,
         bp_rp: Option<f32>,
     ) -> Option<Self> {
-        let years = epoch.map_or(0.0, |epoch| epoch - 2016.0);
+        let years = epoch.map_or(0.0, |epoch| epoch - GAIA_DR3_EPOCH);
         let (ra, dec) = seiza::catalog::propagate_proper_motion(
             ra,
             dec,
@@ -284,7 +286,9 @@ pub struct ColorCalibrationOptions {
     /// calibration; `None` fits lines against BP − RP with no curves.
     pub spectral: Option<crate::spectral::SpectralModel>,
     /// Gaia DR3 XP spectra, for a spectral calibration: a star with one is
-    /// predicted from it rather than from a black body.
+    /// predicted from it rather than from a black body. A Gaia DR4 catalog
+    /// has spectra of its own, and a star takes its spectrum from here only
+    /// when the catalog has no usable one for it.
     pub star_spectra: std::sync::Arc<GaiaSpectra>,
 }
 
@@ -1328,6 +1332,47 @@ fn image_field(wcs: &seiza::Wcs, width: usize, height: usize) -> ((f64, f64), f6
     (center, radius * 1.02)
 }
 
+fn dr4_image_cone(
+    (ra, dec): (f64, f64),
+    radius_deg: f64,
+    max_mag: f32,
+    epoch: Option<f64>,
+) -> GaiaDr4Cone {
+    // Include stars that moved into the image. Twelve arcseconds per Julian
+    // year covers the fastest known stellar proper motions.
+    let margin = epoch.map_or(0.0, |year| {
+        (year - GaiaDr4Star::EPOCH).abs() * (12.0 / 3600.0)
+    });
+    GaiaDr4Cone {
+        ra,
+        dec,
+        radius_deg: (radius_deg + margin).min(180.0).max(radius_deg),
+        max_mag,
+    }
+}
+
+/// The published Gaia DR4 sky cells needed to calibrate an image solved by
+/// `wcs`. Pass the same Julian year as
+/// [`ColorCalibrationOptions::observation_epoch`] to include the proper-motion
+/// margin. One cell means that cell's catalog serves the query. Several
+/// cells require a catalog covering the entire query. An invalid field or
+/// observation epoch returns no cells.
+pub fn gaia_dr4_cells(
+    wcs: &seiza::Wcs,
+    width: usize,
+    height: usize,
+    observation_epoch: Option<f64>,
+) -> Vec<GaiaDr4Cell> {
+    if observation_epoch.is_some_and(|epoch| !epoch.is_finite()) {
+        return Vec::new();
+    }
+    let (center, radius_deg) = image_field(wcs, width, height);
+    GaiaDr4Cell::touching(
+        GaiaDr4Cell::PUBLISHED_ORDER,
+        dr4_image_cone(center, radius_deg, 0.0, observation_epoch),
+    )
+}
+
 /// The spectra a Gaia XP spectra catalog (`stars-gaia-spectra.bin`) holds
 /// for the stars on a `width` × `height` image solved by `wcs`, for
 /// [`ColorCalibrationOptions::star_spectra`]. Positions are at the
@@ -1405,34 +1450,21 @@ pub(crate) fn dr4_image_rows(
     max_mag: f32,
     epoch: Option<f64>,
 ) -> std::result::Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
-    let ((ra, dec), radius_deg) = image_field(wcs, width, height);
-    // Include stars that moved into the footprint. Twelve arcseconds/year
-    // covers the fastest known stellar proper motions. Limit the margin to
-    // the available tile; a footprint outside the catalog still fails.
+    let (center, radius_deg) = image_field(wcs, width, height);
+    let mut cone = dr4_image_cone(center, radius_deg, max_mag, epoch);
     let scope = catalog.coverage();
-    let available = if scope.radius_deg == 180.0 {
-        180.0
-    } else {
-        scope.radius_deg - seiza::catalog::angular_separation_deg(ra, dec, scope.ra, scope.dec)
-    };
-    let margin = epoch.map_or(0.0, |year| {
-        (year - GaiaDr4Star::EPOCH).abs() * 12.0 / 3600.0
-    });
-    let radius_deg = (radius_deg + margin).min(available).max(radius_deg);
-    catalog.cone_search(GaiaDr4Cone {
-        ra,
-        dec,
-        radius_deg,
-        max_mag,
-    })
+    // A custom cone catalog can only offer the proper-motion margin its
+    // coverage contains. The image itself must still fit.
+    if catalog.cell().is_none() && scope.radius_deg < 180.0 {
+        let available = scope.radius_deg
+            - seiza::catalog::angular_separation_deg(cone.ra, cone.dec, scope.ra, scope.dec);
+        cone.radius_deg = cone.radius_deg.min(available).max(radius_deg);
+    }
+    catalog.cone_search(cone)
 }
 
-pub(crate) fn dr4_source(
-    row: &GaiaDr4Star,
-    colors: GaiaColorUse,
-    epoch: Option<f64>,
-) -> GaiaColorSource {
-    let (ra, dec) = match epoch {
+fn dr4_position(row: &GaiaDr4Star, epoch: Option<f64>) -> (f64, f64) {
+    match epoch {
         Some(epoch) if row.pmra.is_some() || row.pmdec.is_some() => {
             seiza::catalog::propagate_proper_motion(
                 row.ra,
@@ -1443,7 +1475,15 @@ pub(crate) fn dr4_source(
             )
         }
         _ => (row.ra, row.dec),
-    };
+    }
+}
+
+pub(crate) fn dr4_source(
+    row: &GaiaDr4Star,
+    colors: GaiaColorUse,
+    epoch: Option<f64>,
+) -> GaiaColorSource {
+    let (ra, dec) = dr4_position(row, epoch);
     GaiaColorSource {
         ra,
         dec,
@@ -1643,6 +1683,7 @@ fn dr4_color_input(
         ColorCalibrationSkip::new(ColorCalibrationSkipReason::NoCatalog, error.to_string())
     })?;
     let bands = options.spectral.as_ref().map(XpBands::new);
+    let given = std::sync::Arc::clone(&options.star_spectra);
     let mut uncertainties = CatalogErrors::new();
     let mut spectra = Vec::new();
     let mut sources = Vec::with_capacity(rows.len());
@@ -1671,12 +1712,38 @@ fn dr4_color_input(
                 spectra.push((id, None, spectrum));
                 error
             });
+        // A star the catalog has no usable spectrum for keeps the one the
+        // caller gave for it, such as its DR3 spectrum. That spectrum has
+        // no errors here, so the star is weighted by its BP − RP error.
+        if xp.is_none()
+            && bands.is_some()
+            && let Some(spectrum) = given_spectrum(&given, &row, id)
+        {
+            spectra.push((id, None, spectrum.clone()));
+        }
         if bp_rp.is_some() || xp.is_some() {
             uncertainties.insert(id, ColorError { bp_rp, xp });
         }
     }
     options.star_spectra = std::sync::Arc::new(spectra.into_iter().collect());
     Ok((sources, options, uncertainties))
+}
+
+/// The spectrum `given` holds for the DR4 star `row`: that of the star at
+/// its position, when the spectra have positions, else that of the same
+/// `source_id`. Most stars keep their `source_id` from DR3 to DR4, but not
+/// all, so a position is tried first.
+fn given_spectrum<'a>(
+    given: &'a GaiaSpectra,
+    row: &GaiaDr4Star,
+    id: i64,
+) -> Option<&'a crate::spectral::SampledSpectrum> {
+    if given.positions.is_empty() {
+        return given.get(id);
+    }
+    // GaiaSpectra indexes the supplied positions at the DR3 reference epoch.
+    let (ra, dec) = dr4_position(row, Some(GAIA_DR3_EPOCH));
+    given.get(given.identify(ra, dec).unwrap_or(id))
 }
 
 /// Colour calibrate a linear RGB image in place against Gaia: place the

@@ -67,6 +67,40 @@ pub struct GaiaDr4Cell {
 }
 
 impl GaiaDr4Cell {
+    /// The order of the sky cells Seiza publishes regional science catalogs
+    /// and XP packs for.
+    pub const PUBLISHED_ORDER: u8 = 3;
+
+    /// The cells at `order` that `cone` touches, by pixel number. A cell
+    /// catalog answers a cone search only for a cone that touches no other
+    /// cell, so a host can tell which cell catalog serves a field, or that
+    /// none can because the field crosses a cell edge. Empty for an invalid
+    /// cone or an order above 12. The cone's magnitude limit is not used.
+    pub fn touching(order: u8, cone: GaiaDr4Cone) -> Vec<Self> {
+        if order > 12 || !cone.is_valid() {
+            return Vec::new();
+        }
+        let layer = healpix::get(order);
+        let center = [
+            cone.ra.rem_euclid(360.0).to_radians(),
+            cone.dec.to_radians(),
+        ];
+        let mut pixels = vec![layer.hash(center)];
+        if cone.radius_deg > 0.0 {
+            pixels.extend(
+                layer
+                    .cone_coverage_approx_custom(5, center, cone.radius_deg.to_radians())
+                    .into_flat_iter(),
+            );
+        }
+        pixels.sort_unstable();
+        pixels.dedup();
+        pixels
+            .into_iter()
+            .map(|pixel| Self { order, pixel })
+            .collect()
+    }
+
     /// Source-ID interval selected by the Gaia archive, or None for an invalid cell.
     pub fn source_ids(self) -> Option<std::ops::Range<u64>> {
         if self.order > 12 || self.pixel >= (12 << (2 * self.order)) {
@@ -91,19 +125,7 @@ impl GaiaDr4Cell {
     }
 
     fn covers(self, query: GaiaDr4Cone) -> bool {
-        let layer = healpix::get(self.order);
-        let center = [
-            query.ra.rem_euclid(360.0).to_radians(),
-            query.dec.to_radians(),
-        ];
-        if layer.hash(center) != self.pixel {
-            return false;
-        }
-        query.radius_deg == 0.0
-            || layer
-                .cone_coverage_approx_custom(5, center, query.radius_deg.to_radians())
-                .into_flat_iter()
-                .all(|pixel| pixel == self.pixel)
+        Self::touching(self.order, query) == [self]
     }
 }
 
@@ -615,6 +637,40 @@ mod tests {
             }),
             Err(GaiaDr4QueryError::OutsideCoverage)
         ));
+        // A host asks which cells a field touches before it fetches one.
+        let inside = GaiaDr4Cone {
+            radius_deg: 0.1,
+            ..bounds
+        };
+        assert_eq!(
+            GaiaDr4Cell::touching(GaiaDr4Cell::PUBLISHED_ORDER, inside),
+            [cell]
+        );
+        let crossing = GaiaDr4Cell::touching(
+            GaiaDr4Cell::PUBLISHED_ORDER,
+            GaiaDr4Cone {
+                ra: 0.0,
+                dec: 0.05,
+                radius_deg: 0.1,
+                ..bounds
+            },
+        );
+        assert!(
+            crossing.len() > 1 && crossing.contains(&cell),
+            "{crossing:?}"
+        );
+        assert!(crossing.is_sorted_by_key(|cell| cell.pixel));
+        assert!(GaiaDr4Cell::touching(13, inside).is_empty());
+        assert!(
+            GaiaDr4Cell::touching(
+                3,
+                GaiaDr4Cone {
+                    dec: 91.0,
+                    ..inside
+                }
+            )
+            .is_empty()
+        );
         source.source_id = cell.source_ids().unwrap().end;
         assert!(GaiaDr4Catalog::write_cell(Vec::new(), cell, 17.0, vec![source]).is_err());
         assert!(

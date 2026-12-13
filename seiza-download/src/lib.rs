@@ -18,7 +18,7 @@ pub use onnxruntime::{InstalledOnnxRuntime, OnnxRuntimeInstaller};
 
 pub use catalog::{
     CachePolicy, CatalogArtifact, CatalogBundle, CatalogManager, CatalogManagerBuilder,
-    DownloadEvent,
+    DownloadEvent, Dr4RegionalFile, Dr4RegionalKind,
 };
 pub use error::{Error, Result};
 pub use manifest::{
