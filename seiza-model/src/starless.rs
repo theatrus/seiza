@@ -33,18 +33,18 @@
 //! galaxy's, or makes more, then leaves the star where it was instead of
 //! drawing a brighter blob there.
 
-use crate::backend::{Backend, BackendOptions, CoreMlUnits, Precision, runtime};
+use crate::backend::{Backend, BackendOptions, Precision, runtime};
 use crate::bundle::{
     InputPlane, KeptShares, ModelBundle, ModelCard, NoisePlane, StarlessCard, StarlessLayer, Task,
 };
 use crate::error::ModelError;
-use crate::model::{ImageView, Progress, compile_cache};
+use crate::model::{ImageView, Progress, compile_cache, engine_graph};
 use crate::noise::{image_map, noise_input};
 use crate::session::{OrtGraph, TensorShape};
 use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
 use crate::starless_galaxies::{Galaxies, moved_galaxies};
 use crate::stats::median_f32;
-use crate::tiles::{RunAt, TilePlanes, Tiling, infer_planes};
+use crate::tiles::{Runs, Sessions, TilePlanes, Tiling, infer_planes};
 use rayon::prelude::*;
 use seiza_stars::CatalogueStar;
 use std::sync::OnceLock;
@@ -827,7 +827,7 @@ pub struct StarlessModel {
     backend: Backend,
     precision: Precision,
     tiling: Tiling,
-    graph: OrtGraph,
+    graph: Sessions<OrtGraph>,
 }
 
 impl StarlessModel {
@@ -859,7 +859,7 @@ impl StarlessModel {
             return Err(ModelError::BackendUnavailable { backend, reason });
         }
         let precision = options.precision.unwrap_or(backend.default_precision());
-        if backend == Backend::CoreMl(CoreMlUnits::NeuralEngine) && precision != Precision::F16 {
+        if backend.needs_f16() && precision != Precision::F16 {
             return Err(ModelError::ModelContract(
                 "the Neural Engine runs only an f16 graph: an f32 one would run on the CPU \
                  without saying so"
@@ -874,43 +874,54 @@ impl StarlessModel {
         let tiling = card.tiling.tiling(options.tile.or(backend.default_tile()));
         tiling.tiles(tiling.tile, tiling.tile)?;
         let tile = tiling.tile;
-        let cache = compile_cache(
-            options,
-            &graph.sha256,
-            tile,
-            precision,
-            backend,
-            &runtime.info.version,
-        );
-        if let Some(cache) = &cache {
-            std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
-        }
         let dimensions: Vec<(&str, usize)> = card
             .dimensions
             .iter()
             .map(|dimension| (dimension.as_str(), tile))
             .collect();
-        let opened = OrtGraph::open(
-            runtime,
-            &bundle.path_of(graph),
-            &card.name,
-            backend,
-            &dimensions,
-            &[TensorShape {
-                name: card.inputs[0].tensor.clone(),
-                planes: card.inputs[0].planes.len(),
-                height: tile,
-                width: tile,
-            }],
-            &TensorShape {
-                name: card.output.clone(),
-                planes: starless.outputs(),
-                height: tile,
-                width: tile,
-            },
-            cache.as_deref(),
-            options.device_id,
-        )?;
+        let input = TensorShape {
+            name: card.inputs[0].tensor.clone(),
+            planes: card.inputs[0].planes.len(),
+            height: tile,
+            width: tile,
+        };
+        let output = TensorShape {
+            name: card.output.clone(),
+            planes: starless.outputs(),
+            height: tile,
+            width: tile,
+        };
+        let mut opened = Vec::new();
+        for (engine, own) in backend.engines(precision) {
+            let graph = engine_graph(bundle, graph, precision, own)?;
+            let cache = compile_cache(
+                options,
+                &graph.sha256,
+                tile,
+                own,
+                engine,
+                &runtime.info.version,
+            );
+            if let Some(cache) = &cache {
+                std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
+            }
+            opened.push(OrtGraph::open(
+                runtime,
+                &bundle.path_of(graph),
+                &card.name,
+                engine,
+                &dimensions,
+                std::slice::from_ref(&input),
+                &output,
+                cache.as_deref(),
+                options.device_id,
+            )?);
+        }
+        let (planes, outputs) = (input.planes, output.planes);
+        let opened = Sessions::of(opened, &|graph: &mut OrtGraph| {
+            let mut residual = vec![0.0; outputs * tile * tile];
+            graph.run(&[&vec![0.0; planes * tile * tile]], &mut residual)
+        })?;
         Ok(Self {
             sha256: graph.sha256.clone(),
             card_sha256: bundle.card_sha256().to_string(),
@@ -982,22 +993,26 @@ impl StarlessModel {
                     });
                 }
             };
-            let graph = &mut self.graph;
-            let (layers, channel_read) = starless_plane(
-                &mut |planes, _, out| graph.run(&[planes], out),
-                &plane,
-                image.width,
-                image.height,
-                &self.card,
-                &self.starless,
-                &self.tiling,
-                stars,
-                options.galaxies,
-                options.fit.map(|fit| &fit[channel]),
-                options.track.as_ref(),
-                &|| options.cancel.is_some_and(|cancel| cancel()),
-                &report,
-            )?;
+            let (card, starless, tiling) = (&self.card, &self.starless, &self.tiling);
+            let (layers, channel_read) =
+                self.graph
+                    .runs(&|graph, planes, _, out| graph.run(&[planes], out), |runs| {
+                        starless_plane(
+                            runs,
+                            &plane,
+                            image.width,
+                            image.height,
+                            card,
+                            starless,
+                            tiling,
+                            stars,
+                            options.galaxies,
+                            options.fit.map(|fit| &fit[channel]),
+                            options.track.as_ref(),
+                            &|| options.cancel.is_some_and(|cancel| cancel()),
+                            &report,
+                        )
+                    })?;
             channels.push(layers);
             read.push(channel_read);
         }
@@ -1029,7 +1044,7 @@ impl StarlessModel {
 /// the image's units.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn starless_plane(
-    run: &mut RunAt<'_>,
+    runs: Runs<'_, '_>,
     plane: &[f32],
     width: usize,
     height: usize,
@@ -1112,7 +1127,7 @@ pub(crate) fn starless_plane(
             width,
         )?;
         infer_planes(
-            run,
+            runs,
             &input,
             starless.outputs(),
             width,
@@ -1344,10 +1359,10 @@ mod tests {
         network: &mut dyn FnMut(&[f32], &mut [f32]),
     ) -> Result<(Layers, StarlessChannel), ModelError> {
         starless_plane(
-            &mut |planes, _, out| {
+            Runs::One(&mut |planes, _, out| {
                 network(planes, out);
                 Ok(())
-            },
+            }),
             plane,
             width,
             height,
@@ -1552,11 +1567,11 @@ mod tests {
         let side = 64 * 64;
         let mut seen = Vec::new();
         let (layers, read) = starless_plane(
-            &mut |planes, _, out| {
+            Runs::One(&mut |planes, _, out| {
                 seen.push(planes.to_vec());
                 out.fill(0.0);
                 Ok(())
-            },
+            }),
             &plane,
             width,
             height,

@@ -171,6 +171,7 @@ impl Tiling {
 /// `width` × `height` one after the other, and blend the results, each scaled
 /// by `scale`, into one plane. `stop` is asked before each tile, and `report`
 /// told after it.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn infer(
     runner: &mut dyn TileRunner,
@@ -185,7 +186,7 @@ pub(crate) fn infer(
 ) -> Result<Vec<f32>, ModelError> {
     let tile = tiling.tile;
     infer_at(
-        &mut |planes, _, residual| runner.run(planes, tile, residual),
+        Runs::One(&mut |planes, _, residual| runner.run(planes, tile, residual)),
         planes,
         channels,
         width,
@@ -201,11 +202,65 @@ pub(crate) fn infer(
 pub(crate) type RunAt<'a> =
     dyn FnMut(&[f32], (usize, usize), &mut [f32]) -> Result<(), ModelError> + 'a;
 
+/// [`RunAt`], for one of two engines that run their tiles at once, each on a
+/// thread of its own.
+pub(crate) type SharedRunAt<'a> =
+    dyn FnMut(&[f32], (usize, usize), &mut [f32]) -> Result<(), ModelError> + Send + 'a;
+
+/// What runs a run's tiles: one runner, or two at once that each take the
+/// tiles `split` gives them.
+pub(crate) enum Runs<'r, 'a> {
+    /// One runner takes every tile, one after the other.
+    One(&'r mut RunAt<'a>),
+    /// Two runners take their own tiles at once.
+    Two([&'r mut SharedRunAt<'a>; 2], Split),
+}
+
+/// Which of two engines takes each tile: the first takes `sixteenths` of
+/// every sixteen, spread evenly through the run. The tiles each engine takes
+/// depend on nothing else, so a run with the same split gives the same
+/// output to the bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Split {
+    sixteenths: usize,
+}
+
+impl Split {
+    /// A split where the first engine takes `sixteenths` of the tiles, from 1
+    /// to 15, so that each takes some.
+    pub(crate) fn new(sixteenths: usize) -> Result<Self, ModelError> {
+        if !(1..16).contains(&sixteenths) {
+            return Err(ModelError::InvalidOption(format!(
+                "two engines share tiles from 1 to 15 in 16, not {sixteenths}"
+            )));
+        }
+        Ok(Self { sixteenths })
+    }
+
+    /// The split that finishes two engines together, when the first takes
+    /// `first` seconds a tile and the second `second`, both running at once.
+    pub(crate) fn balancing(first: f64, second: f64) -> Result<Self, ModelError> {
+        if !(first > 0.0 && second > 0.0 && first.is_finite() && second.is_finite()) {
+            return Err(ModelError::Runtime(format!(
+                "two engines measured {first} s and {second} s a tile"
+            )));
+        }
+        let share = second / (first + second);
+        Self::new(((share * 16.0).round() as usize).clamp(1, 15))
+    }
+
+    /// The engine, 0 or 1, that takes tile `index` of a run.
+    pub(crate) fn owner(self, index: usize) -> usize {
+        let taken = |count: usize| count * self.sixteenths / 16;
+        usize::from(taken(index + 1) == taken(index))
+    }
+}
+
 /// [`infer`], for a runner that reads what belongs to a tile alone: `run` is
 /// also given the tile's corner, (left, top), in the image's pixels.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn infer_at(
-    run: &mut RunAt<'_>,
+    runs: Runs<'_, '_>,
     planes: &[f32],
     channels: usize,
     width: usize,
@@ -221,7 +276,99 @@ pub(crate) fn infer_at(
         width,
         height,
     };
-    infer_planes(run, &planes, 1, width, height, tiling, scale, stop, report)
+    infer_planes(runs, &planes, 1, width, height, tiling, scale, stop, report)
+}
+
+/// A model's sessions: one, or one on each of two engines with the tiles
+/// each takes.
+pub(crate) enum Sessions<T> {
+    /// One session runs every tile.
+    One(T),
+    /// Two sessions run their own tiles at once.
+    Two([T; 2], Split),
+}
+
+/// A tile of a session: `run` fills a tile's residual from its planes and
+/// corner.
+pub(crate) type SessionRun<'a, T> =
+    dyn Fn(&mut T, &[f32], (usize, usize), &mut [f32]) -> Result<(), ModelError> + Sync + 'a;
+
+impl<T: Send> Sessions<T> {
+    /// The one session opened, or the two, split as `tile`, which runs one
+    /// tile of nothing on a session, shows each engine's speed when both run
+    /// at once.
+    pub(crate) fn of(
+        mut opened: Vec<T>,
+        tile: &(dyn Fn(&mut T) -> Result<(), ModelError> + Sync),
+    ) -> Result<Self, ModelError> {
+        match opened.len() {
+            1 => Ok(Self::One(opened.remove(0))),
+            2 => {
+                let second = opened.remove(1);
+                let first = opened.remove(0);
+                let mut pair = [first, second];
+                let [one, two] = &mut pair;
+                let split = measured_split([&mut || tile(one), &mut || tile(two)])?;
+                Ok(Self::Two(pair, split))
+            }
+            count => Err(ModelError::ModelContract(format!(
+                "a model runs on one engine or two, not {count}"
+            ))),
+        }
+    }
+
+    /// Call `with` on runs of these sessions, each tile run by `run`.
+    pub(crate) fn runs<R>(
+        &mut self,
+        run: &SessionRun<'_, T>,
+        with: impl FnOnce(Runs<'_, '_>) -> R,
+    ) -> R {
+        match self {
+            Self::One(session) => with(Runs::One(&mut |planes, corner, residual| {
+                run(session, planes, corner, residual)
+            })),
+            Self::Two([first, second], split) => with(Runs::Two(
+                [
+                    &mut |planes, corner, residual| run(first, planes, corner, residual),
+                    &mut |planes, corner, residual| run(second, planes, corner, residual),
+                ],
+                *split,
+            )),
+        }
+    }
+}
+
+/// How many tiles each engine runs, untimed, before it is timed: the first
+/// run of a session is slower than the rest.
+const WARMING: u32 = 1;
+
+/// How many tiles each engine is timed over.
+const TIMED: u32 = 2;
+
+/// The split that finishes two engines together, from how long each takes a
+/// tile while the other runs too.
+fn measured_split(
+    runs: [&mut (dyn FnMut() -> Result<(), ModelError> + Send); 2],
+) -> Result<Split, ModelError> {
+    let time = |run: &mut (dyn FnMut() -> Result<(), ModelError> + Send)| {
+        for _ in 0..WARMING {
+            run()?;
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..TIMED {
+            run()?;
+        }
+        Ok::<f64, ModelError>(start.elapsed().as_secs_f64() / f64::from(TIMED))
+    };
+    let [first, second] = runs;
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| time(first));
+        let second = time(second);
+        (first.join(), second)
+    });
+    let first =
+        first.map_err(|_| ModelError::Runtime("an engine failed as it was timed".into()))?;
+    Split::balancing(first?, second?)
 }
 
 /// Where a run's tiles read the planes the network takes, a row of one plane
@@ -262,7 +409,7 @@ impl TilePlanes for StackedPlanes<'_> {
 /// `height`. Every output plane of a tile takes the same weights.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn infer_planes(
-    run: &mut RunAt<'_>,
+    runs: Runs<'_, '_>,
     planes: &dyn TilePlanes,
     outputs: usize,
     width: usize,
@@ -277,101 +424,258 @@ pub(crate) fn infer_planes(
             "a network gives at least one plane".to_string(),
         ));
     }
-    let tile = tiling.tile;
-    let overlap = tiling.grid_overlap()?;
-    let count = tiling.tiles(width, height)?;
-    let full_width = padded_length(width, tile, tiling.multiple)?;
-    let full_height = padded_length(height, tile, tiling.multiple)?;
-    let rows = origins(full_height, tile, overlap);
-    let columns = origins(full_width, tile, overlap);
-    let row_windows = windows(&rows, tile, overlap, tiling.margin);
-    let column_windows = windows(&columns, tile, overlap, tiling.margin);
+    let grid = Grid::new(width, height, tiling)?;
+    match runs {
+        Runs::One(run) => {
+            let mut input = vec![0.0_f32; planes.count() * grid.tile * grid.tile];
+            grid.blend(outputs, scale, stop, report, &mut |corner, residual| {
+                grid.fill(planes, corner, &mut input);
+                run(&input, corner, residual)
+            })
+        }
+        Runs::Two(runs, split) => {
+            infer_shared(runs, split, &grid, planes, outputs, scale, stop, report)
+        }
+    }
+}
 
-    // Tiles lie on a product grid, so the weights they lay down are the product
-    // of each axis's sum, and no plane of them need be kept.
-    let row_weight = weight_sums(&rows, &row_windows, tile, full_height);
-    let column_weight = weight_sums(&columns, &column_windows, tile, full_width);
-    // The sums are kept for one band of rows, a tile tall, from the top of
-    // the row of tiles being run: the rows above it take nothing more, so
-    // they are blended and let go before the band moves down.
-    let band = tile * full_width;
-    let mut total = vec![0.0_f64; outputs * band];
-    let mut band_top = 0;
-    let mut blended = vec![0.0_f32; outputs * width * height];
-    let finish = |total: &[f64], band_top: usize, until: usize, blended: &mut [f32]| {
-        let until = until.min(height);
-        if until <= band_top {
-            return;
-        }
-        for (output, plane) in blended.chunks_mut(width * height).enumerate() {
-            let sums = &total[output * band..(output + 1) * band];
-            plane[band_top * width..until * width]
-                .par_chunks_mut(width)
-                .enumerate()
-                .for_each(|(line, out)| {
-                    let y = band_top + line;
-                    let sums = &sums[line * full_width..(line + 1) * full_width];
-                    for (x, out) in out.iter_mut().enumerate() {
-                        let weight = (row_weight[y] * column_weight[x]).max(1e-12);
-                        *out = (sums[x] / weight) as f32;
-                    }
-                });
-        }
-    };
+/// How many tiles an engine may finish before the blend reaches them.
+const AHEAD: usize = 8;
 
-    let source_x: Vec<usize> = (0..full_width).map(|x| reflected(x, width)).collect();
-    let source_y: Vec<usize> = (0..full_height).map(|y| reflected(y, height)).collect();
-    let mut input = vec![0.0_f32; planes.count() * tile * tile];
-    let mut residual = vec![0.0_f32; outputs * tile * tile];
-    let mut done = 0;
-    for (row, &top) in rows.iter().enumerate() {
-        if top > band_top {
-            finish(&total, band_top, top, &mut blended);
-            // The rows from `top` on move to the band's head.
-            let moved = (top - band_top).min(tile) * full_width;
-            for sums in total.chunks_mut(band) {
-                sums.copy_within(moved.., 0);
-                sums[band - moved..].fill(0.0);
-            }
-            band_top = top;
-        }
-        for (column, &left) in columns.iter().enumerate() {
-            if stop() {
-                return Err(ModelError::Cancelled);
-            }
-            input
-                .par_chunks_mut(tile)
-                .enumerate()
-                .for_each(|(line, out)| {
-                    let (plane, y) = (line / tile, line % tile);
-                    planes.fill(plane, source_y[top + y], &source_x[left..left + tile], out);
-                });
-            run(&input, (left, top), &mut residual)?;
-            if residual.iter().any(|value| !value.is_finite()) {
-                return Err(ModelError::NonFiniteOutput { x: left, y: top });
-            }
-            let (down, across) = (&row_windows[row], &column_windows[column]);
-            for (sums, made) in total.chunks_mut(band).zip(residual.chunks(tile * tile)) {
-                sums.par_chunks_mut(full_width)
+/// [`infer_planes`] for two runners at once, each on a thread of its own
+/// taking the tiles `split` gives it. The tiles are blended in the order one
+/// runner would have run them, so the sums are the same as its, to the bit.
+#[allow(clippy::too_many_arguments)]
+fn infer_shared(
+    runs: [&mut SharedRunAt<'_>; 2],
+    split: Split,
+    grid: &Grid,
+    planes: &dyn TilePlanes,
+    outputs: usize,
+    scale: f32,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<f32>, ModelError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::sync_channel;
+
+    let corners = grid.corners();
+    let quit = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut made = Vec::with_capacity(runs.len());
+        for (engine, run) in runs.into_iter().enumerate() {
+            let (send, receive) = sync_channel::<Result<Vec<f32>, ModelError>>(AHEAD);
+            made.push(receive);
+            let (corners, quit) = (&corners, &quit);
+            scope.spawn(move || {
+                let mut input = vec![0.0_f32; planes.count() * grid.tile * grid.tile];
+                let own = corners
+                    .iter()
                     .enumerate()
-                    .for_each(|(y, line)| {
-                        if down[y] == 0.0 {
-                            return;
-                        }
-                        let out = &mut line[left..left + tile];
-                        let result = &made[y * tile..(y + 1) * tile];
-                        for ((sum, &value), &weight) in out.iter_mut().zip(result).zip(across) {
-                            *sum += f64::from(value * scale * (down[y] * weight));
+                    .filter(|&(index, _)| split.owner(index) == engine);
+                for (_, &corner) in own {
+                    if quit.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    grid.fill(planes, corner, &mut input);
+                    let mut residual = vec![0.0_f32; outputs * grid.tile * grid.tile];
+                    let result = run(&input, corner, &mut residual).map(|()| residual);
+                    let failed = result.is_err();
+                    // A closed channel means the blend has stopped.
+                    if send.send(result).is_err() || failed {
+                        return;
+                    }
+                }
+            });
+        }
+        let mut next = 0;
+        let blended = grid.blend(outputs, scale, stop, report, &mut |_, residual| {
+            let engine = split.owner(next);
+            next += 1;
+            let tile = made[engine].recv().map_err(|_| {
+                ModelError::Runtime(format!(
+                    "engine {engine} stopped before its tiles were done"
+                ))
+            })??;
+            residual.copy_from_slice(&tile);
+            Ok(())
+        });
+        // The engines stop at their next tile, or as they find the blend gone.
+        quit.store(true, Ordering::Relaxed);
+        drop(made);
+        blended
+    })
+}
+
+/// Fills the residual of the tile at a corner, (left, top), as a blend asks
+/// for it.
+type NextTile<'a> = dyn FnMut((usize, usize), &mut [f32]) -> Result<(), ModelError> + 'a;
+
+/// The tiles of a run over an image, and the weights they blend with.
+struct Grid {
+    tile: usize,
+    width: usize,
+    height: usize,
+    full_width: usize,
+    count: usize,
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+    row_windows: Vec<Vec<f32>>,
+    column_windows: Vec<Vec<f32>>,
+    row_weight: Vec<f64>,
+    column_weight: Vec<f64>,
+    source_x: Vec<usize>,
+    source_y: Vec<usize>,
+}
+
+impl Grid {
+    fn new(width: usize, height: usize, tiling: &Tiling) -> Result<Self, ModelError> {
+        let tile = tiling.tile;
+        let overlap = tiling.grid_overlap()?;
+        let count = tiling.tiles(width, height)?;
+        let full_width = padded_length(width, tile, tiling.multiple)?;
+        let full_height = padded_length(height, tile, tiling.multiple)?;
+        let rows = origins(full_height, tile, overlap);
+        let columns = origins(full_width, tile, overlap);
+        let row_windows = windows(&rows, tile, overlap, tiling.margin);
+        let column_windows = windows(&columns, tile, overlap, tiling.margin);
+        // Tiles lie on a product grid, so the weights they lay down are the
+        // product of each axis's sum, and no plane of them need be kept.
+        let row_weight = weight_sums(&rows, &row_windows, tile, full_height);
+        let column_weight = weight_sums(&columns, &column_windows, tile, full_width);
+        Ok(Self {
+            tile,
+            width,
+            height,
+            full_width,
+            count,
+            source_x: (0..full_width).map(|x| reflected(x, width)).collect(),
+            source_y: (0..full_height).map(|y| reflected(y, height)).collect(),
+            rows,
+            columns,
+            row_windows,
+            column_windows,
+            row_weight,
+            column_weight,
+        })
+    }
+
+    /// Every tile's corner, (left, top), in the order the tiles run.
+    fn corners(&self) -> Vec<(usize, usize)> {
+        self.rows
+            .iter()
+            .flat_map(|&top| self.columns.iter().map(move |&left| (left, top)))
+            .collect()
+    }
+
+    /// Fill `input` with the tile at `corner` of each of `planes`.
+    fn fill(&self, planes: &dyn TilePlanes, (left, top): (usize, usize), input: &mut [f32]) {
+        let tile = self.tile;
+        input
+            .par_chunks_mut(tile)
+            .enumerate()
+            .for_each(|(line, out)| {
+                let (plane, y) = (line / tile, line % tile);
+                planes.fill(
+                    plane,
+                    self.source_y[top + y],
+                    &self.source_x[left..left + tile],
+                    out,
+                );
+            });
+    }
+
+    /// Blend the tiles `next` gives, each asked for by its corner in the
+    /// order they run, into `outputs` planes of the image's size.
+    fn blend(
+        &self,
+        outputs: usize,
+        scale: f32,
+        stop: &dyn Fn() -> bool,
+        report: &mut dyn FnMut(usize, usize),
+        next: &mut NextTile<'_>,
+    ) -> Result<Vec<f32>, ModelError> {
+        let Self {
+            tile,
+            width,
+            height,
+            full_width,
+            count,
+            ..
+        } = *self;
+        let (row_weight, column_weight) = (&self.row_weight, &self.column_weight);
+        // The sums are kept for one band of rows, a tile tall, from the top
+        // of the row of tiles being run: the rows above it take nothing more,
+        // so they are blended and let go before the band moves down.
+        let band = tile * full_width;
+        let mut total = vec![0.0_f64; outputs * band];
+        let mut band_top = 0;
+        let mut blended = vec![0.0_f32; outputs * width * height];
+        let finish = |total: &[f64], band_top: usize, until: usize, blended: &mut [f32]| {
+            let until = until.min(height);
+            if until <= band_top {
+                return;
+            }
+            for (output, plane) in blended.chunks_mut(width * height).enumerate() {
+                let sums = &total[output * band..(output + 1) * band];
+                plane[band_top * width..until * width]
+                    .par_chunks_mut(width)
+                    .enumerate()
+                    .for_each(|(line, out)| {
+                        let y = band_top + line;
+                        let sums = &sums[line * full_width..(line + 1) * full_width];
+                        for (x, out) in out.iter_mut().enumerate() {
+                            let weight = (row_weight[y] * column_weight[x]).max(1e-12);
+                            *out = (sums[x] / weight) as f32;
                         }
                     });
             }
-            done += 1;
-            report(done, count);
-        }
-    }
+        };
 
-    finish(&total, band_top, band_top + tile, &mut blended);
-    Ok(blended)
+        let mut residual = vec![0.0_f32; outputs * tile * tile];
+        let mut done = 0;
+        for (row, &top) in self.rows.iter().enumerate() {
+            if top > band_top {
+                finish(&total, band_top, top, &mut blended);
+                // The rows from `top` on move to the band's head.
+                let moved = (top - band_top).min(tile) * full_width;
+                for sums in total.chunks_mut(band) {
+                    sums.copy_within(moved.., 0);
+                    sums[band - moved..].fill(0.0);
+                }
+                band_top = top;
+            }
+            for (column, &left) in self.columns.iter().enumerate() {
+                if stop() {
+                    return Err(ModelError::Cancelled);
+                }
+                next((left, top), &mut residual)?;
+                if residual.iter().any(|value| !value.is_finite()) {
+                    return Err(ModelError::NonFiniteOutput { x: left, y: top });
+                }
+                let (down, across) = (&self.row_windows[row], &self.column_windows[column]);
+                for (sums, made) in total.chunks_mut(band).zip(residual.chunks(tile * tile)) {
+                    sums.par_chunks_mut(full_width)
+                        .enumerate()
+                        .for_each(|(y, line)| {
+                            if down[y] == 0.0 {
+                                return;
+                            }
+                            let out = &mut line[left..left + tile];
+                            let result = &made[y * tile..(y + 1) * tile];
+                            for ((sum, &value), &weight) in out.iter_mut().zip(result).zip(across) {
+                                *sum += f64::from(value * scale * (down[y] * weight));
+                            }
+                        });
+                }
+                done += 1;
+                report(done, count);
+            }
+        }
+
+        finish(&total, band_top, band_top + tile, &mut blended);
+        Ok(blended)
+    }
 }
 
 fn windows(starts: &[usize], tile: usize, overlap: usize, margin: usize) -> Vec<Vec<f32>> {
@@ -660,7 +964,7 @@ mod tests {
             Ok(())
         };
         let blended = infer_planes(
-            &mut three,
+            Runs::One(&mut three),
             &StackedPlanes {
                 data: &image,
                 count: 1,
@@ -700,5 +1004,252 @@ mod tests {
         };
         run(&mut zero, &image, 200, 130, &TILING);
         assert_eq!(TILING.tiles(200, 130).unwrap(), visits);
+    }
+
+    #[test]
+    fn a_split_gives_the_first_engine_its_share_of_every_sixteen_tiles() {
+        for sixteenths in 1..16 {
+            let split = Split::new(sixteenths).unwrap();
+            for start in 0..40 {
+                let first = (start..start + 16)
+                    .filter(|&index| split.owner(index) == 0)
+                    .count();
+                assert_eq!(first, sixteenths, "{sixteenths} from {start}");
+            }
+        }
+        assert!(Split::new(0).is_err());
+        assert!(Split::new(16).is_err());
+    }
+
+    #[test]
+    fn a_balancing_split_gives_the_faster_engine_more_tiles() {
+        assert_eq!(Split::balancing(1.0, 1.0).unwrap(), Split::new(8).unwrap());
+        // The GPU's and the Neural Engine's times for a noise tile, at once.
+        assert_eq!(
+            Split::balancing(0.338, 0.385).unwrap(),
+            Split::new(9).unwrap()
+        );
+        assert_eq!(
+            Split::balancing(0.606, 1.026).unwrap(),
+            Split::new(10).unwrap()
+        );
+        assert_eq!(Split::balancing(1.0, 1e-6).unwrap(), Split::new(1).unwrap());
+        assert_eq!(
+            Split::balancing(1e-6, 1.0).unwrap(),
+            Split::new(15).unwrap()
+        );
+        for (first, second) in [
+            (0.0, 1.0),
+            (1.0, f64::NAN),
+            (-1.0, 1.0),
+            (f64::INFINITY, 1.0),
+        ] {
+            assert!(Split::balancing(first, second).is_err());
+        }
+    }
+
+    /// Two runs of `outputs` planes over `image`: by two engines, the second
+    /// adding `offset` to what the first gives, and by one that does what
+    /// the split's owner of each tile would.
+    fn shared_and_alone(
+        image: &[f32],
+        width: usize,
+        height: usize,
+        split: Split,
+        offset: f32,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let planes = StackedPlanes {
+            data: image,
+            count: 1,
+            width,
+            height,
+        };
+        let engine = |offset: f32| {
+            move |planes: &[f32], (left, top): (usize, usize), out: &mut [f32]| {
+                let side = TILING.tile * TILING.tile;
+                for (index, &value) in planes.iter().enumerate() {
+                    out[index] = value + offset;
+                    out[side + index] = (left + 2 * top) as f32 - value;
+                }
+                Ok(())
+            }
+        };
+        let (mut first, mut second) = (engine(0.0), engine(offset));
+        let shared = infer_planes(
+            Runs::Two([&mut first, &mut second], split),
+            &planes,
+            2,
+            width,
+            height,
+            &TILING,
+            0.5,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let mut index = 0;
+        let mut alone = |planes: &[f32], corner: (usize, usize), out: &mut [f32]| {
+            let owner = split.owner(index);
+            index += 1;
+            engine(if owner == 0 { 0.0 } else { offset })(planes, corner, out)
+        };
+        let alone = infer_planes(
+            Runs::One(&mut alone),
+            &planes,
+            2,
+            width,
+            height,
+            &TILING,
+            0.5,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        (shared, alone)
+    }
+
+    #[test]
+    fn two_engines_blend_to_the_bit_what_one_running_each_tile_as_its_owner_would() {
+        let (width, height) = (300, 190);
+        let image: Vec<f32> = (0..width * height)
+            .map(|index| ((index * 7919) % 977) as f32 * 0.37)
+            .collect();
+        for sixteenths in [1, 5, 8, 15] {
+            let split = Split::new(sixteenths).unwrap();
+            let (shared, alone) = shared_and_alone(&image, width, height, split, 0.25);
+            assert_eq!(shared.len(), 2 * width * height);
+            assert!(
+                shared
+                    .iter()
+                    .zip(&alone)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{sixteenths} in 16"
+            );
+            // The second engine's tiles did reach the blend.
+            let (unmoved, _) = shared_and_alone(&image, width, height, split, 0.0);
+            assert_ne!(shared, unmoved, "{sixteenths} in 16");
+        }
+    }
+
+    /// Run two engines over a 300 × 190 image, `first` and `second` each
+    /// filling tiles with zeros unless they say otherwise.
+    fn shared_run(
+        first: &mut SharedRunAt<'_>,
+        second: &mut SharedRunAt<'_>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, ModelError> {
+        let (width, height) = (300, 190);
+        let image = vec![1.0_f32; width * height];
+        infer_planes(
+            Runs::Two([first, second], Split::new(8).unwrap()),
+            &StackedPlanes {
+                data: &image,
+                count: 1,
+                width,
+                height,
+            },
+            1,
+            width,
+            height,
+            &TILING,
+            1.0,
+            stop,
+            &mut |_, _| {},
+        )
+    }
+
+    #[test]
+    fn an_engine_s_failure_ends_a_shared_run_with_its_error() {
+        let mut first = |_: &[f32], _: (usize, usize), out: &mut [f32]| {
+            out.fill(0.0);
+            Ok(())
+        };
+        let mut runs = 0;
+        let mut second = |_: &[f32], _: (usize, usize), out: &mut [f32]| {
+            runs += 1;
+            if runs == 3 {
+                return Err(ModelError::Runtime("the engine went away".to_string()));
+            }
+            out.fill(0.0);
+            Ok(())
+        };
+        let result = shared_run(&mut first, &mut second, &|| false);
+        assert!(
+            matches!(&result, Err(ModelError::Runtime(message)) if message == "the engine went away"),
+            "{result:?}"
+        );
+        let mut broken = |_: &[f32], _: (usize, usize), out: &mut [f32]| {
+            out.fill(f32::NAN);
+            Ok(())
+        };
+        let result = shared_run(&mut first, &mut broken, &|| false);
+        assert!(
+            matches!(result, Err(ModelError::NonFiniteOutput { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_stops_a_shared_run_and_both_engines() {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let stop = || asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 5;
+        let tiles = std::sync::atomic::AtomicUsize::new(0);
+        let engine = || {
+            |_: &[f32], _: (usize, usize), out: &mut [f32]| {
+                tiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                out.fill(0.0);
+                Ok(())
+            }
+        };
+        let (mut first, mut second) = (engine(), engine());
+        let result = shared_run(&mut first, &mut second, &stop);
+        assert!(matches!(result, Err(ModelError::Cancelled)), "{result:?}");
+        // Each engine may have run up to its queue's length past the blend.
+        let run = tiles.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(run < TILING.tiles(300, 190).unwrap(), "{run} tiles ran");
+    }
+
+    #[test]
+    fn sessions_of_two_engines_measure_a_split_and_run_both() {
+        let mut sessions = Sessions::of(vec![0.01_f64, 0.03], &|seconds: &mut f64| {
+            std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
+            Ok(())
+        })
+        .unwrap();
+        let Sessions::Two(_, split) = &sessions else {
+            panic!("two sessions open as two");
+        };
+        // The first is three times as fast, so takes three tiles in four,
+        // give or take two sixteenths for the timing.
+        let first = (0..16).filter(|&index| split.owner(index) == 0).count();
+        assert!((10..=14).contains(&first), "{first} in 16");
+        let (width, height) = (300, 190);
+        let image = vec![1.0_f32; width * height];
+        let blended = sessions.runs(
+            &|seconds, planes, _, out| {
+                out.copy_from_slice(planes);
+                out.iter_mut().for_each(|value| *value += *seconds as f32);
+                Ok(())
+            },
+            |runs| {
+                infer_at(
+                    runs,
+                    &image,
+                    1,
+                    width,
+                    height,
+                    &TILING,
+                    1.0,
+                    &|| false,
+                    &mut |_, _| {},
+                )
+            },
+        );
+        assert!(blended.unwrap().iter().all(|&value| value > 1.0));
+        assert!(Sessions::of(vec![1.0_f64; 3], &|_: &mut f64| Ok(())).is_err());
+        assert!(matches!(
+            Sessions::of(vec![1.0_f64], &|_: &mut f64| Ok(())),
+            Ok(Sessions::One(_))
+        ));
     }
 }

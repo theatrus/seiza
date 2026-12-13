@@ -50,6 +50,15 @@ pub enum CoreMlUnits {
     Gpu,
     /// Core ML's own CPU path.
     Cpu,
+    /// The GPU and the Neural Engine at once, each over a share of the
+    /// tiles: the GPU runs the f32 graph, since a model's f16 graph can
+    /// overflow on it, and the Neural Engine the f16 one, so a run reports
+    /// f16. The share is measured as the model opens, so that both finish
+    /// together, and stays fixed while it is open: runs of one open model
+    /// give the same output to the bit, but two opens may share the tiles
+    /// differently, and their outputs then differ where a tile changed
+    /// engine, by the Neural Engine's f16 rounding.
+    GpuAndNeuralEngine,
 }
 
 /// What runs a model's tiles.
@@ -82,6 +91,7 @@ impl fmt::Display for Backend {
             Self::CoreMl(CoreMlUnits::NeuralEngine) => "neural-engine",
             Self::CoreMl(CoreMlUnits::Gpu) => "coreml-gpu",
             Self::CoreMl(CoreMlUnits::Cpu) => "coreml-cpu",
+            Self::CoreMl(CoreMlUnits::GpuAndNeuralEngine) => "coreml-gpu+neural-engine",
             Self::TensorRt => "tensorrt",
             Self::TensorRtRtx => "tensorrt-rtx",
             Self::Cuda => "cuda",
@@ -335,10 +345,13 @@ fn usable(path: &Path, source: &str) -> Result<PathBuf, String> {
 
 impl Backend {
     /// Every backend, best first. Apple's GPU comes before its Neural Engine:
-    /// on an otherwise idle M4 Max it was faster, at f32 as well as f16.
-    pub const ALL: [Backend; 9] = [
+    /// on an otherwise idle M4 Max it was faster, at f32 as well as f16. The
+    /// two at once are faster again, but run only when asked for, so they
+    /// come after both.
+    pub const ALL: [Backend; 10] = [
         Self::CoreMl(CoreMlUnits::Gpu),
         Self::CoreMl(CoreMlUnits::NeuralEngine),
+        Self::CoreMl(CoreMlUnits::GpuAndNeuralEngine),
         Self::CoreMl(CoreMlUnits::Cpu),
         Self::TensorRtRtx,
         Self::TensorRt,
@@ -352,9 +365,33 @@ impl Backend {
     /// Engine needs f16: on Apple's GPU it saved 8% of the time, for about 800
     /// times the error on the sky.
     pub fn default_precision(self) -> Precision {
+        if self.needs_f16() {
+            Precision::F16
+        } else {
+            Precision::F32
+        }
+    }
+
+    /// Whether this backend runs only an f16 graph: the Neural Engine, alone
+    /// or beside the GPU, runs an f32 one on the CPU without saying so.
+    pub(crate) fn needs_f16(self) -> bool {
+        matches!(
+            self,
+            Self::CoreMl(CoreMlUnits::NeuralEngine | CoreMlUnits::GpuAndNeuralEngine)
+        )
+    }
+
+    /// The backends that each open a session of their own for this one, at
+    /// a run at `precision`, each with the precision of the graph it runs:
+    /// the GPU at f32 and the Neural Engine at f16 for the two at once,
+    /// otherwise itself at `precision`.
+    pub(crate) fn engines(self, precision: Precision) -> Vec<(Backend, Precision)> {
         match self {
-            Self::CoreMl(CoreMlUnits::NeuralEngine) => Precision::F16,
-            _ => Precision::F32,
+            Self::CoreMl(CoreMlUnits::GpuAndNeuralEngine) => vec![
+                (Self::CoreMl(CoreMlUnits::Gpu), Precision::F32),
+                (Self::CoreMl(CoreMlUnits::NeuralEngine), Precision::F16),
+            ],
+            _ => vec![(self, precision)],
         }
     }
 
@@ -374,7 +411,7 @@ impl Backend {
             Self::CoreMl(CoreMlUnits::NeuralEngine | CoreMlUnits::Gpu)
             | Self::DirectMl
             | Self::Cpu => true,
-            Self::CoreMl(CoreMlUnits::Cpu)
+            Self::CoreMl(CoreMlUnits::Cpu | CoreMlUnits::GpuAndNeuralEngine)
             | Self::TensorRt
             | Self::TensorRtRtx
             | Self::Cuda
@@ -384,9 +421,7 @@ impl Backend {
 
     /// Why this backend cannot run here, once ONNX Runtime is loaded.
     fn unavailable(self) -> Option<String> {
-        if self == Self::CoreMl(CoreMlUnits::NeuralEngine)
-            && !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        {
+        if self.needs_f16() && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return Some("needs Apple silicon".to_string());
         }
         let (built, provider) = match self {
@@ -479,6 +514,28 @@ mod tests {
                 .position(|&backend| backend == Backend::CoreMl(units))
         };
         assert!(place(CoreMlUnits::Gpu) < place(CoreMlUnits::NeuralEngine));
+    }
+
+    #[test]
+    fn the_gpu_and_neural_engine_at_once_run_f16_on_both_and_only_when_asked_for() {
+        let both = Backend::CoreMl(CoreMlUnits::GpuAndNeuralEngine);
+        assert_eq!(both.to_string(), "coreml-gpu+neural-engine");
+        assert_eq!(both.default_precision(), Precision::F16);
+        assert_eq!(both.default_tile(), Some(1024));
+        assert!(both.needs_f16());
+        assert!(!both.automatic());
+        assert_eq!(
+            both.engines(Precision::F16),
+            [
+                (Backend::CoreMl(CoreMlUnits::Gpu), Precision::F32),
+                (Backend::CoreMl(CoreMlUnits::NeuralEngine), Precision::F16)
+            ]
+        );
+        assert_eq!(
+            Backend::Cpu.engines(Precision::F32),
+            [(Backend::Cpu, Precision::F32)]
+        );
+        assert!(!Backend::CoreMl(CoreMlUnits::Gpu).needs_f16());
     }
 
     #[test]

@@ -332,3 +332,73 @@ fn an_f32_graph_is_refused_on_the_neural_engine() {
         Err(ModelError::ModelContract(_))
     ));
 }
+
+#[test]
+fn the_gpu_and_neural_engine_at_once_share_the_tiles_and_repeat_to_the_bit() {
+    if !runtime_present() || !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    let cache = tempfile::tempdir().unwrap();
+    // Tiles of 64 cut the 300 × 230 image into many, so both engines run.
+    let options = BackendOptions {
+        cache_dir: Some(cache.path().to_path_buf()),
+        tile: Some(64),
+        ..Default::default()
+    };
+    let Expected { width, height, .. } = expected();
+    let pixels = image();
+    let view = ImageView::new(&pixels, width, height, 1).unwrap();
+    let residual = |model: &mut NoiseModel| {
+        let result = model.denoise(view, &DenoiseOptions::default()).unwrap();
+        (result.residual(0).unwrap().to_vec(), result.report)
+    };
+    let both = Backend::CoreMl(CoreMlUnits::GpuAndNeuralEngine);
+    let mut shared = open(both, &options).unwrap();
+    assert_eq!(shared.backend(), both);
+    let (first, report) = residual(&mut shared);
+    assert_eq!(report.backend, both);
+    assert_eq!(report.precision, Precision::F16);
+    let (again, _) = residual(&mut shared);
+    assert!(
+        first
+            .iter()
+            .zip(&again)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "a second run of the open model repeats the first"
+    );
+    // The GPU's compiled f32 graph and the Neural Engine's f16 one.
+    let held = std::fs::read_dir(cache.path().join("models")).unwrap();
+    assert_eq!(held.count(), 2);
+
+    let (gpu, _) = residual(&mut open(Backend::CoreMl(CoreMlUnits::Gpu), &options).unwrap());
+    let (engine, _) =
+        residual(&mut open(Backend::CoreMl(CoreMlUnits::NeuralEngine), &options).unwrap());
+    let worst = |other: &[f32]| {
+        first
+            .iter()
+            .zip(other)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max)
+    };
+    let noise = expected().noise;
+    assert!(
+        worst(&gpu) < 0.05 * noise,
+        "{} against the GPU",
+        worst(&gpu)
+    );
+    assert!(
+        worst(&engine) < 0.05 * noise,
+        "{} against the Neural Engine",
+        worst(&engine)
+    );
+    // Each engine's tiles reached the blend: the run is neither alone.
+    assert!(first != gpu && first != engine);
+    let f32_asked = BackendOptions {
+        precision: Some(Precision::F32),
+        ..options.clone()
+    };
+    assert!(matches!(
+        open(both, &f32_asked),
+        Err(ModelError::ModelContract(_))
+    ));
+}
