@@ -12,8 +12,8 @@ wire format.
 | `/data/v3/` | reserved historical standalone object-v3 rollout URL; may be absent | v0.4.0 falls back to `/data/` |
 | `/data/v2/` | frozen complete bundle with `SEIZAOB3` objects | v0.4.1 and v0.5 |
 | `/data/v4/` | Gaia DR3 with sectioned `SEIZAOB\0` objects | DR3 and v4-capable clients |
-| `/data/v5/` | standard Gaia DR4 all-sky G≤13 bundle with the same object format | v5-capable clients |
-| `/data/v6/` | opt-in Gaia DR4 all-sky G≤17 once the complete manifest is published | compact G17 readers |
+| `/data/v5/` | Gaia DR4 all-sky G≤13 bundle with the same object format | seiza 0.70 and 0.71 |
+| `/data/v6/` | Gaia DR4: the G≤17 and G≤13 bundles, the G≤20 verifier, regional science and XP files, and their inventory | seiza 0.72 and later; 0.70 and 0.71 for G≤17 |
 
 The complete bundle generation deliberately skips v3 because that path was
 already released for the standalone object-v3 transition. Bundle generations
@@ -27,11 +27,21 @@ v4 file from a URL they already know.
 
 ## Gaia release selection
 
-V5 uses the SHA-256 keys and optional zstd transports from v4. It carries
-`stars-gaia.bin`, `stars-gaia.pm.bin`, `blind-gaia13.idx`, `gaia-dr4.bin`,
-`star-distances.bin`, and the shared Tycho-2 and annotation catalogs.
-`gaia-dr4.bin` contains photometry, parallaxes, GSP-Phot distances and
-available XP pilot spectra. The deeper DR3 catalogs are at v4.
+V5 and v6 use the SHA-256 keys and optional zstd transports from v4. V5
+carries the G≤13 `stars-gaia.bin`, `stars-gaia.pm.bin`, `blind-gaia13.idx`,
+`gaia-dr4.bin`, `star-distances.bin`, and the shared Tycho-2 and annotation
+catalogs. `gaia-dr4.bin` contains photometry, parallaxes, GSP-Phot distances
+and available XP pilot spectra. The deeper DR3 catalogs are at v4.
+
+V6 lists its G≤17 files under the names a catalog directory uses:
+`stars-gaia.bin`, `stars-gaia.pm.bin`, `gaia-dr4.bin`, `star-distances.bin`
+and `blind-gaia17.idx`. It also carries every v5 file. Those whose names the
+G≤17 files take are hosted as `stars-gaia13.bin`, `stars-gaia13.pm.bin`,
+`gaia-dr4-g13.bin` and `star-distances-g13.bin`, and its `g13` product lists
+the bundle. Seiza 0.72 reads only v6 for Gaia DR4. Its standard download
+installs the G≤13 files under the usual names and keeps the cache objects a v5
+download made, since they have the same SHA-256 and install name. Seiza 0.70
+and 0.71 still read v5, which stays published.
 
 `seiza setup` defaults to DR4 G≤13 and offers DR3 deep packages. Setup
 installs DR4 in a `gaia-dr4` subdirectory of the platform directory and
@@ -45,11 +55,13 @@ seiza download-data prebuilt --gaia-release dr3 --output ./catalogs/dr3
 SEIZA_CATALOG_DIR=./catalogs/dr3 seiza solve-blind image.fits
 ```
 
-Rust hosts can select the v4 URL through the existing manager builder.
-Python accepts `gaia_release="dr3"` in `fetch_catalogs()`. C hosts use setup
-preset `0` for DR4 G≤13 or `5` for the previous DR3 G≤17 package. For a
-hosted rollback to a previous v5 revision, restore its versioned manifest
-as the current v5 pointer.
+Rust hosts choose with `CatalogManagerBuilder::gaia_release`
+(`GaiaRelease::Dr4`, `Dr4G17` or `Dr3`). Without one, a manager installs the
+G≤13 bundle, the G≤17 files when a request needs them, and DR3 for a file only
+DR3 has. Python accepts `gaia_release="dr3"` in `fetch_catalogs()`. C hosts
+use setup preset `0` for DR4 G≤13 or `5` for the previous DR3 G≤17 package.
+For a hosted rollback, restore a previous revision's manifest from
+`/data/v6/revisions/` as the current v6 pointer.
 
 ## Content-addressed manifests
 

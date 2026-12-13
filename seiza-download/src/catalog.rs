@@ -25,6 +25,56 @@ pub enum CachePolicy {
     ForceRefresh,
 }
 
+/// Which Gaia catalog a [`CatalogManager`] installs.
+///
+/// Spelled `dr4`, `dr4-g17` and `dr3`, as [`FromStr`](std::str::FromStr)
+/// reads it and [`Display`](std::fmt::Display) writes it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GaiaRelease {
+    /// The standard Gaia DR4 bundle, to G≤13.
+    Dr4,
+    /// The Gaia DR4 bundle to G≤17, with its deep blind index.
+    Dr4G17,
+    /// The Gaia DR3 bundle, with its deeper solver and XP catalogs.
+    Dr3,
+}
+
+impl GaiaRelease {
+    /// Every release, in the order a host lists them.
+    pub const ALL: [Self; 3] = [Self::Dr4, Self::Dr4G17, Self::Dr3];
+
+    /// The word for the release.
+    pub const fn as_word(self) -> &'static str {
+        match self {
+            Self::Dr4 => "dr4",
+            Self::Dr4G17 => "dr4-g17",
+            Self::Dr3 => "dr3",
+        }
+    }
+}
+
+impl std::fmt::Display for GaiaRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_word())
+    }
+}
+
+/// A word that is not a [`GaiaRelease`].
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("unknown Gaia release {0:?}; expected dr4, dr4-g17 or dr3")]
+pub struct UnknownGaiaRelease(pub String);
+
+impl std::str::FromStr for GaiaRelease {
+    type Err = UnknownGaiaRelease;
+
+    fn from_str(word: &str) -> std::result::Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|release| release.as_word() == word)
+            .ok_or_else(|| UnknownGaiaRelease(word.into()))
+    }
+}
+
 impl Default for CachePolicy {
     fn default() -> Self {
         Self::RefreshIfOlderThan(Duration::from_secs(24 * 60 * 60))
@@ -234,6 +284,7 @@ impl CatalogBundle {
 pub struct CatalogManagerBuilder {
     cache_dir: Option<PathBuf>,
     base_url: Option<String>,
+    gaia_release: Option<GaiaRelease>,
     policy: CachePolicy,
 }
 
@@ -243,8 +294,21 @@ impl CatalogManagerBuilder {
         self
     }
 
+    /// Read the manifest at `base_url` in place of the hosted one. Its files
+    /// install as it lists them, unless it is a v6 manifest and
+    /// [`gaia_release`](Self::gaia_release) asks for the Gaia DR4 G≤13
+    /// bundle it carries.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    /// Install only from `release`. Without one, a manager installs the
+    /// standard Gaia DR4 G≤13 bundle, the G≤17 files when a request needs
+    /// them (the G≤17 blind index, the G≤20 verifier or a regional file),
+    /// and Gaia DR3 for a file only DR3 has.
+    pub fn gaia_release(mut self, release: GaiaRelease) -> Self {
+        self.gaia_release = Some(release);
         self
     }
 
@@ -255,9 +319,13 @@ impl CatalogManagerBuilder {
 
     pub fn build(self) -> Result<CatalogManager> {
         let use_default = self.base_url.is_none();
-        let base_url = self
-            .base_url
-            .unwrap_or_else(|| DEFAULT_BUNDLE_BASE_URL.into());
+        let base_url = self.base_url.unwrap_or_else(|| {
+            match self.gaia_release {
+                Some(GaiaRelease::Dr3) => DR3_BUNDLE_BASE_URL,
+                _ => DEFAULT_BUNDLE_BASE_URL,
+            }
+            .into()
+        });
         let manifest_file = manifest_cache_file_name(&base_url);
         let hosted = Hosted::new(
             self.cache_dir,
@@ -266,13 +334,18 @@ impl CatalogManagerBuilder {
             self.policy,
             manifest_file,
         )?;
-        let legacy = use_default.then(|| {
-            hosted.at_endpoint(
-                DR3_BUNDLE_BASE_URL,
-                manifest_cache_file_name(DR3_BUNDLE_BASE_URL),
-            )
-        });
-        Ok(CatalogManager { hosted, legacy })
+        let route = match self.gaia_release {
+            Some(GaiaRelease::Dr4) => Route::G13,
+            Some(GaiaRelease::Dr4G17 | GaiaRelease::Dr3) => Route::AsListed,
+            None if use_default => Route::Default {
+                dr3: hosted.at_endpoint(
+                    DR3_BUNDLE_BASE_URL,
+                    manifest_cache_file_name(DR3_BUNDLE_BASE_URL),
+                ),
+            },
+            None => Route::AsListed,
+        };
+        Ok(CatalogManager { hosted, route })
     }
 }
 
@@ -280,7 +353,19 @@ impl CatalogManagerBuilder {
 #[derive(Clone, Debug)]
 pub struct CatalogManager {
     hosted: Hosted,
-    legacy: Option<Hosted>,
+    route: Route,
+}
+
+/// How a manager chooses a request's files.
+#[derive(Clone, Debug)]
+enum Route {
+    /// Every file as the manifest lists it.
+    AsListed,
+    /// The Gaia DR4 G≤13 bundle a v6 manifest carries.
+    G13,
+    /// The G≤13 bundle, G≤17 files as a request needs them, and Gaia DR3,
+    /// from `dr3`, for a file only DR3 has.
+    Default { dr3: Hosted },
 }
 
 /// What a regional Gaia DR4 file holds.
@@ -352,17 +437,10 @@ impl CatalogManager {
     }
 
     /// The endpoint that publishes regional Gaia DR4 files, with its
-    /// inventory. A default manager reads the DR4 inventory; a manager given
-    /// a base URL reads its own.
+    /// inventory: the manager's own.
     async fn dr4_manifest(&self) -> Result<(Hosted, BundleManifestDocument)> {
-        let hosted = if self.legacy.is_some() {
-            let url = crate::DR4_G17_BUNDLE_BASE_URL;
-            self.hosted.at_endpoint(url, manifest_cache_file_name(url))
-        } else {
-            self.hosted.clone()
-        };
-        let manifest = hosted.load_manifest(&|_| {}).await?;
-        Ok((hosted, manifest))
+        let manifest = self.hosted.load_manifest(&|_| {}).await?;
+        Ok((self.hosted.clone(), manifest))
     }
 
     /// The published regional Gaia DR4 files for the given order-3 NESTED
@@ -412,30 +490,37 @@ impl CatalogManager {
     where
         F: Fn(DownloadEvent) + Send + Sync,
     {
-        let deep;
-        let hosted = match &self.legacy {
-            Some(_)
-                if set.requested_names().is_some()
-                    && (set.contains(Dataset::BlindGaia17.file_name())
-                        || set.contains(Dataset::StarsDeepDr4Gaia20.file_name())
-                        || set.requested_names().is_some_and(|names| {
-                            names.iter().any(|name| crate::is_dr4_regional_file(name))
-                        })) =>
-            {
-                let url = crate::DR4_G17_BUNDLE_BASE_URL;
-                deep = self.hosted.at_endpoint(url, manifest_cache_file_name(url));
-                &deep
-            }
-            Some(legacy) if set.requests_dr3_data() => legacy,
-            _ => &self.hosted,
+        let (hosted, g13) = match &self.route {
+            Route::AsListed => (&self.hosted, false),
+            Route::G13 => (&self.hosted, true),
+            Route::Default { .. } if set.requests_dr4_g17_data() => (&self.hosted, false),
+            Route::Default { dr3 } if set.requests_dr3_data() => (dr3, false),
+            Route::Default { .. } => (&self.hosted, true),
         };
         let manifest: BundleManifestDocument = hosted.load_manifest(&report).await?;
-        let plan = manifest.manifest.plan(set)?;
+        // Only v6 carries the G≤13 bundle beside another; any other manifest
+        // is one bundle, planned as listed.
+        let plan = if g13 && manifest.manifest.version.starts_with("catalog-bundle-v6-") {
+            manifest.plan_g13(set)?
+        } else {
+            manifest
+                .manifest
+                .plan(set)?
+                .into_iter()
+                .map(|file| {
+                    let transport = manifest.preferred_transport(&file.name).cloned();
+                    (file, transport)
+                })
+                .collect()
+        };
         let mut artifacts = BTreeMap::new();
 
-        for file in plan {
-            let transport = manifest.preferred_transport(&file.name);
-            let path = hosted.ensure_file(&file, transport, &report).await?;
+        for (file, transport) in plan {
+            // A G≤13 file keeps its hosted key but carries its install name,
+            // so its cache object is the one a v5 download made.
+            let path = hosted
+                .ensure_file(&file, transport.as_ref(), &report)
+                .await?;
             artifacts.insert(
                 file.name.clone(),
                 CatalogArtifact {
@@ -466,7 +551,7 @@ impl HostedManifest for BundleManifestDocument {
 
 fn manifest_cache_file_name(base_url: &str) -> String {
     if base_url == DEFAULT_BUNDLE_BASE_URL {
-        return "catalog-bundle-v5.json".into();
+        return "catalog-bundle-v6.json".into();
     }
     if base_url == DR3_BUNDLE_BASE_URL {
         return "catalog-bundle-v4.json".into();
@@ -1128,11 +1213,205 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// A v6 manifest with both depths: each G≤17 file holds `g17 <name>`,
+    /// each G≤13 file `g13 <name>`, under the names v6 hosts them by.
+    fn two_depth_v6_manifest() -> BundleManifestDocument {
+        let mut names = vec![
+            "blind-gaia13.idx",
+            "blind-gaia17.idx",
+            "gaia-dr4.bin",
+            "gaia-dr4-g13.bin",
+            "minor-bodies.bin",
+            "objects.bin",
+            "star-distances.bin",
+            "star-distances-g13.bin",
+            "stars-gaia.bin",
+            "stars-gaia13.bin",
+            "stars-gaia.pm.bin",
+            "stars-gaia13.pm.bin",
+            "stars-lite-tycho2.bin",
+            "stars-lite-tycho2.ids.bin",
+            "transients.bin",
+        ];
+        names.sort();
+        let files = names
+            .into_iter()
+            .map(|name| {
+                let depth = if name.contains("13") { "g13" } else { "g17" };
+                let bytes = format!("{depth} {name}").into_bytes();
+                let sha256 = sha256(&bytes);
+                ManifestFile {
+                    name: name.into(),
+                    key: Some(format!("artifacts/{sha256}/{name}")),
+                    bytes: bytes.len() as u64,
+                    sha256,
+                }
+            })
+            .collect();
+        let document = BundleManifestDocument {
+            products: Default::default(),
+            manifest: crate::BundleManifest {
+                version: "catalog-bundle-v6-test".into(),
+                files,
+            },
+            transports: Vec::new(),
+        };
+        document.validate().unwrap();
+        document
+    }
+
+    #[test]
+    fn gaia_releases_read_and_write_as_words() {
+        for release in GaiaRelease::ALL {
+            assert_eq!(release.to_string().parse::<GaiaRelease>(), Ok(release));
+        }
+        assert_eq!("dr4-g17".parse(), Ok(GaiaRelease::Dr4G17));
+        assert_eq!(
+            "dr5".parse::<GaiaRelease>(),
+            Err(UnknownGaiaRelease("dr5".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_dr4_release_installs_the_g13_files_under_their_usual_names() {
+        let manifest = two_depth_v6_manifest();
+        let hosted = manifest
+            .manifest
+            .files
+            .iter()
+            .map(|file| {
+                let body = std::str::from_utf8(&manifest_body(file))
+                    .unwrap()
+                    .to_owned();
+                (format!("GET /{} ", file.artifact_key()), body)
+            })
+            .collect::<Vec<_>>();
+        let manifest_json = serde_json::to_vec(&manifest).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        let server = std::thread::spawn(move || {
+            // The manifest, then the G≤13 stars and their proper motions.
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                let body = if request.starts_with("GET /manifest.json ") {
+                    manifest_json.clone()
+                } else {
+                    let (_, body) = hosted
+                        .iter()
+                        .find(|(line, _)| request.starts_with(line.as_str()))
+                        .unwrap_or_else(|| panic!("unexpected request: {request}"));
+                    seen.lock().unwrap().push(body.clone());
+                    body.clone().into_bytes()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+
+        let cache = tempfile::tempdir().unwrap();
+        let manager = CatalogManager::builder()
+            .cache_dir(cache.path())
+            .base_url(format!("http://{address}"))
+            .gaia_release(GaiaRelease::Dr4)
+            .policy(CachePolicy::ForceRefresh)
+            .build()
+            .unwrap();
+        let bundle = manager
+            .ensure(&CatalogSet::dataset(Dataset::StarsGaia))
+            .await
+            .unwrap();
+        bundle.verify().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            bundle
+                .artifacts
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["stars-gaia.bin", "stars-gaia.pm.bin"]
+        );
+        let output = tempfile::tempdir().unwrap();
+        bundle.materialize(output.path()).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(output.path().join("stars-gaia.bin")).unwrap(),
+            "g13 stars-gaia13.bin"
+        );
+        assert_eq!(
+            std::fs::read_to_string(output.path().join("stars-gaia.pm.bin")).unwrap(),
+            "g13 stars-gaia13.pm.bin"
+        );
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    fn manifest_body(file: &ManifestFile) -> Vec<u8> {
+        let depth = if file.name.contains("13") {
+            "g13"
+        } else {
+            "g17"
+        };
+        format!("{depth} {}", file.name).into_bytes()
+    }
+
+    #[test]
+    fn the_g13_plan_mirrors_v5_and_leaves_out_the_g17_files() {
+        let manifest = two_depth_v6_manifest();
+        let plan = |set: &CatalogSet| {
+            manifest
+                .plan_g13(set)
+                .unwrap()
+                .into_iter()
+                .map(|(file, _)| {
+                    let hosted = file.key.unwrap().rsplit('/').next().unwrap().to_owned();
+                    (file.name, hosted)
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = plan(&CatalogSet::all());
+        assert_eq!(
+            all.iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            crate::manifest::REQUIRED_V5_FILES
+        );
+        assert!(all.contains(&("gaia-dr4.bin".into(), "gaia-dr4-g13.bin".into())));
+        assert!(all.contains(&("star-distances.bin".into(), "star-distances-g13.bin".into())));
+        assert!(all.contains(&("objects.bin".into(), "objects.bin".into())));
+        let error = manifest
+            .plan_g13(&CatalogSet::dataset(Dataset::BlindGaia17))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unavailable in the G≤13 bundle: blind-gaia17.idx"),
+            "{error}"
+        );
+
+        let mut v5 = manifest.clone();
+        v5.manifest.version = "catalog-bundle-v5-test".into();
+        assert!(v5.plan_g13(&CatalogSet::all()).is_err());
+        let mut older = manifest;
+        older
+            .manifest
+            .files
+            .retain(|file| file.name != "gaia-dr4-g13.bin");
+        let error = older.plan_g13(&CatalogSet::all()).unwrap_err().to_string();
+        assert!(error.contains("missing: gaia-dr4.bin"), "{error}");
+    }
+
     #[test]
     fn manifest_caches_are_scoped_without_discarding_the_legacy_v2_path() {
         assert_eq!(
             manifest_cache_file_name(DEFAULT_BUNDLE_BASE_URL),
-            "catalog-bundle-v5.json"
+            "catalog-bundle-v6.json"
         );
         assert_eq!(
             manifest_cache_file_name(DR3_BUNDLE_BASE_URL),

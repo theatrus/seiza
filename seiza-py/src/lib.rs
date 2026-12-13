@@ -1056,28 +1056,19 @@ fn fetch_catalogs(
     cache_dir: Option<PathBuf>,
     gaia_release: Option<&str>,
 ) -> PyResult<std::collections::BTreeMap<String, PathBuf>> {
-    use seiza::downloads::{
-        CatalogManager, CatalogSet, DEFAULT_BUNDLE_BASE_URL, DR3_BUNDLE_BASE_URL,
-    };
+    use seiza::downloads::{CatalogManager, CatalogSet, GaiaRelease};
 
-    let base_url = match gaia_release {
-        None => None,
-        Some("dr4-g17") => Some(seiza::downloads::DR4_G17_BUNDLE_BASE_URL),
-        Some("dr4") => Some(DEFAULT_BUNDLE_BASE_URL),
-        Some("dr3") => Some(DR3_BUNDLE_BASE_URL),
-        Some(value) => {
-            return Err(PyValueError::new_err(format!(
-                "unknown Gaia release {value:?}; expected dr4 or dr3 or dr4-g17"
-            )));
-        }
-    };
+    let release = gaia_release
+        .map(str::parse::<GaiaRelease>)
+        .transpose()
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
     let set = match datasets {
         None => CatalogSet::all(),
         Some(any) => {
             if let Ok(keyword) = any.extract::<String>() {
                 if matches!(keyword.as_str(), "gaia-dr4-solver" | "gaia-dr4-solver-g20") {
-                    if gaia_release.is_some_and(|release| release != "dr4-g17") {
+                    if release.is_some_and(|release| release != GaiaRelease::Dr4G17) {
                         return Err(PyValueError::new_err(
                             "gaia-dr4-solver requires Gaia DR4 G17",
                         ));
@@ -1124,8 +1115,8 @@ fn fetch_catalogs(
         if let Some(cache_dir) = cache_dir {
             builder = builder.cache_dir(cache_dir);
         }
-        if let Some(base_url) = base_url {
-            builder = builder.base_url(base_url);
+        if let Some(release) = release {
+            builder = builder.gaia_release(release);
         }
         let manager = builder
             .build()

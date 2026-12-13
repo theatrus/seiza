@@ -18,7 +18,7 @@ pub use onnxruntime::{InstalledOnnxRuntime, OnnxRuntimeInstaller};
 
 pub use catalog::{
     CachePolicy, CatalogArtifact, CatalogBundle, CatalogManager, CatalogManagerBuilder,
-    DownloadEvent, Dr4RegionalFile, Dr4RegionalKind,
+    DownloadEvent, Dr4RegionalFile, Dr4RegionalKind, GaiaRelease, UnknownGaiaRelease,
 };
 pub use error::{Error, Result};
 pub use manifest::{
@@ -29,15 +29,16 @@ pub use models::{
     HostedModel, MODEL_CARD_FILE, ModelFiles, ModelManager, ModelManagerBuilder, ModelManifest,
 };
 
-/// Current complete hosted catalog bundle.
+/// The hosted Gaia DR4 catalog bundle: the G≤17 bundle, the G≤13 bundle
+/// under its own file names, the G≤20 verifier, and the regional science
+/// and XP files, with an inventory of them.
 ///
 /// `/data` and `/data/v2` remain frozen compatibility surfaces for v1 and the
 /// complete v2 bundle. The historical `/data/v3` probe URL remains reserved
-/// and may be absent. New clients never replace artifacts under those URLs.
-pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v5";
-
-/// Opt-in Gaia DR4 all-sky G≤17 compact bundle.
-pub const DR4_G17_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v6";
+/// and may be absent. `/data/v5`, the G≤13 bundle that seiza 0.70 and 0.71
+/// read, stays published for them. New clients never replace artifacts under
+/// those URLs.
+pub const DEFAULT_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v6";
 
 /// The Gaia DR3 bundle, including the original deeper solver and XP catalogs.
 pub const DR3_BUNDLE_BASE_URL: &str = "https://downloads.seiza.fyi/data/v4";
