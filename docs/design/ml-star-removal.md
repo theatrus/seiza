@@ -3316,6 +3316,80 @@ X68 is X67's run on the banks relabelled so: 15, 13s, version 19's
 clusters and Hercules, on from X63 with the same seed. It should keep
 Coma as X66 does and its bright stars as X63 does.
 
+#### Thirty-seventh run: X68, the unsure galaxies out of the loss (2026-12-12)
+
+| | X63 | X66 | X67 | X68 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.134 | 0.136 | 0.135 |
+| on version 18's cluster validation windows, as X66 learned them | 0.331 | 0.162 | 0.214 | 0.164 |
+| on version 19's, relabelled as X68 learned them | 0.325 | 0.159 | 0.178 | 0.159 |
+| `stars_rms` | 0.439 | 0.447 | 0.450 | 0.448 |
+| `structure_rms`, median and mean | 0.276, 1.04 | 0.297, 1.42 | 0.392, 2.24 | 0.332, 1.74 |
+| `galaxies_kept`, relabelled bank 15r | 0.994 | 0.990 | 0.991 | 0.990 |
+| and version 18's cluster bank; version 19's relabelled as X68 learned it | 0.995; 0.997 | 0.999; 1.000 | 0.846; 0.972 | 0.997; 0.999 |
+| `halos_rms` | 0.830 | 0.629 | 0.720 | 0.674 |
+| `spikes_rms` | 0.877 | 0.833 | 0.816 | 0.810 |
+| sharpened bank 13s, `cores_mean` median and mean | 0.064, −0.03 | 0.061, 0.32 | 0.043, 0.61 | 0.055, 0.31 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 5, 2, 1 | 26, 21, 14 | 2, 2, 1 |
+| all their light lost | 0.7% | 2.9% | 6.7% | 1.9% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 309 | 287 | 303 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 176, 745 | 205, 894 | 206, 894 |
+| and NGC 6820 Hα, R | 448, 358 | 211, 175 | 321, 285 | 286, 257 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 4, 9, 15 | 3, 16, 24 | 3, 5, 7 | 3, 7, 10 |
+| dark pits over 8 times the noise, raw Coma | 74 | 43 | 26 | 29 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 58 | 5.9 | 33 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 160, 120, 99 | 78, 80, 58 | 44, 104, 88 |
+| the comet's light kept within 60 px | 96.3% | 96.7% | 99.4% | 99.1% |
+
+**X68 keeps Coma best of all the runs but leaves part of bright stars'
+cores; X63 stays the default.** Every full image was looked at whole, all
+five outputs of the six stacks, raw and sharpened, then in crops beside
+X63's, X66's and X67's:
+
+- **On nebula the starless images are as clean as X66's**, raw and
+  sharpened, and the Trunk's bright knot at the globule's head stays in
+  the starless image, as X66 keeps it (X67 put two thirds of it in the
+  stars).
+- **Coma's galaxies stay.** Two keep under 95% of their light, where X63
+  leaves ten and X66 five; the compact ellipticals X67 took (NGC 4853,
+  NGC 4875, NGC 4876, IC 4012, IC 4021) all keep all of theirs, and the
+  core in a crop matches X63's and X66's. Sharpened M51's core keeps out
+  of the stars' layer better than X63's.
+- **Bright stars' cores are halfway mended.** Each of the four is left
+  fainter than X66 leaves it, Coma's corner star fainter than X67 leaves
+  it too, but still 5 to 80 times X63's peak: a faint dot in a crop, and
+  NGC 6820 R's at the milder sharpening shows in the whole image.
+
+So leaving the star-sized galaxies out of the loss stops the network
+learning that compact galaxies are stars, but not all of what X66 learned,
+that bright compact things are galaxies. What still teaches it is the
+crowds' galaxies just past the cut. Measured on version 19's cluster bank
+(300 windows), the share of the bright made galaxies with under a given
+share of their light past a star of their peak grown 1.3 times:
+
+| peak, times the noise | galaxies | under 15% | under 25% | under 35% | under 42% |
+|---|---|---|---|---|---|
+| 10–30 | 2,314 | 74% | 85% | 90% | 92% |
+| 30–100 | 1,867 | 65% | 76% | 83% | 87% |
+| over 100 | 408 | 54% | 63% | 70% | 74% |
+
+Of the brightest, a fifth lie between X68's cut at 15% and 42%, the least
+any of Coma's catalogued galaxies has. They are compact with a little
+more wing than the window's stars, as a bright star's own wings are
+beside the median star's, and they stay in the loss as galaxies.
+
+#### The size cut raised (2026-12-12)
+
+`relabel-starless --past` sets the size test's cut, the share of a made
+galaxy's light past the grown star under which it counts as star-sized;
+its default, 15%, names the banks as before. X69 is X68's run on the banks
+relabelled with `--unsure ignore --past 0.35`: the made galaxies with
+under 35% of their light past the grown star keep their truth, out of the
+loss, which leaves a margin under Coma's 42%. Nothing then teaches that a
+bright compact thing is a galaxy unless its light reaches past a star's as
+Coma's do. X69 should leave bright stars' cores as X63 does and keep Coma
+as X68 does.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
