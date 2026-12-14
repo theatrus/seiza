@@ -143,7 +143,11 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   planning, checking a `SeizaCancelSignal` before each, and starts empty, so
   every light is then pushed, the anchor included.
   `seiza_live_stacker_expanded_lens_json` gives the lens distortion planning
-  undid, or `null`, and `..._expansion_planning_notes_json` what planning
+  undid, or `null`. Its `sensorRegions` gives nine cells in sensor row order,
+  or `null` on resume. Each supported cell gives the count of `panels` with
+  at least 12 retained pairs, the highest `rmsPixels` in native anchor pixels
+  and its `pairs` count. Unsupported cells are `null`.
+  `..._expansion_planning_notes_json` reports what planning
   noted along the way, starting with how many lights did not join, if any,
   and how close they came to `minimum_overlap_fraction`. Unless the options
   set that, a light joins sharing 0.05 of its footprint with the canvas, as

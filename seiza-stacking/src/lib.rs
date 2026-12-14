@@ -66,7 +66,7 @@ mod fits;
 mod fusion;
 mod image;
 mod lens;
-pub use lens::ExpandedLens;
+pub use lens::{ExpandedLens, LensResidualCell};
 mod ensemble;
 #[cfg(feature = "gpu")]
 mod gpu;

@@ -6215,6 +6215,13 @@ fn wide_mosaic_keeps_its_output() {
         .expanded_lens()
         .expect("wide field needs lens correction");
     assert!(lens.overlap_rms_pixels.unwrap() < 0.1);
+    let grid = lens.sensor_regions.unwrap();
+    assert!(grid.iter().any(Option::is_some));
+    assert!(
+        grid.iter()
+            .flatten()
+            .all(|cell| cell.pairs >= 12 && cell.panels > 0)
+    );
     let notes = stacker.expansion_planning_notes();
     assert!(
         notes

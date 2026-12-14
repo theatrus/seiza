@@ -1406,7 +1406,11 @@ channels; a run peaks at about 40 bytes per sample. When the panels' overlaps
 show one lens distortion bending them all, planning undoes it and
 `stacker.expanded_lens` describes it as a dict (its axis, coefficients,
 largest shift in pixels, and the overlaps' residual with and without it);
-otherwise it is `None`. `stacker.expansion_planning_notes` lists what planning
+otherwise it is `None`. The dict's `sensor_regions` holds nine cells in
+sensor row order, or `None` after resume. Each cell gives `panels` with at
+least 12 inlier pairs, the largest local `rms_pixels` in native anchor
+pixels and its `pairs` count. Unsupported cells are `None`.
+`stacker.expansion_planning_notes` lists what planning
 noted: first, when lights did not join the canvas, how many, and the most that
 those matching a panel overlapped it against `minimum_overlap`; then why it
 skipped fitting one lens to every panel, or why it kept its first plan when the

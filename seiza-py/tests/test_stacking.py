@@ -1469,10 +1469,16 @@ def test_expanding_stack_measures_the_lens_across_panels(tmp_path, model, bin_fa
     assert np.hypot(lens["center_x"] - axis[0], lens["center_y"] - axis[1]) < 8.0
     assert lens["overlap_rms_pixels"] < 0.2 < lens["undistorted_overlap_rms_pixels"]
     assert lens["focal_length_pixels"] is None
+    grid = lens["sensor_regions"]
+    assert len(grid) == 9
+    supported = [cell for cell in grid if cell is not None]
+    assert supported
+    assert all(cell["panels"] >= 1 and cell["pairs"] >= 12 and cell["rms_pixels"] >= 0 for cell in supported)
     assert stacker.push_fits(paths[0]).accepted
     context = tmp_path / "projected-mosaic.seiza-stack"
     stacker.save_context(context)
     resumed = seiza.LiveStacker.open_context(context)
+    assert resumed.expanded_lens["sensor_regions"] is None
     # Planning residual diagnostics are transient; the geometric model persists.
     for key in ("center_x", "center_y", "k1", "k2", "focal_length_pixels"):
         assert resumed.expanded_lens[key] == lens[key]

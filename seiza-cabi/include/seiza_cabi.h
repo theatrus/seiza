@@ -2012,7 +2012,11 @@ SeizaLiveStacker *seiza_live_stacker_open_fits_on_canvas(const SeizaLiveStacker 
  overlap, through the lens and fitted without it (null for a reopened
  context); and `focalLengthPixels`, by which panels were placed on the
  anchor's tangent plane, when the anchor's headers gave one (null
- otherwise). Free the string with [`seiza_string_free`].
+ otherwise). `sensorRegions` is a row-major 3 by 3 sensor grid, null on
+ resume. Each cell gives the number of panel starts with at least 12
+ inlier pairs (`panels`), the worst local `rmsPixels` in native anchor
+ pixels and its `pairs` count. Unsupported cells are null.
+ Free the string with [`seiza_string_free`].
 
  # Safety
  `stacker` must be a live `SeizaLiveStacker` pointer, with this read

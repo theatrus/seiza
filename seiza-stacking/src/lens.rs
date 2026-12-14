@@ -141,6 +141,17 @@ impl LensDistortion {
     }
 }
 
+/// Inlier residuals for one sensor third in each direction, across panel starts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LensResidualCell {
+    /// Number of panel starts with at least 12 retained pairs in this cell.
+    pub panels: usize,
+    /// Highest local RMS among those panel starts, in native anchor pixels.
+    pub rms_pixels: f64,
+    /// Number of pairs contributing to that highest RMS, not a sum over panels.
+    pub pairs: usize,
+}
+
 /// The lens distortion an expanded canvas was planned through, as measured
 /// where its panels' first frames overlap.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -166,6 +177,9 @@ pub struct ExpandedLens {
     /// anchor's tangent plane rather than by similarities, when the anchor's
     /// headers gave one.
     pub focal_length_pixels: Option<f64>,
+    /// A row-major 3 by 3 grid in detector storage order. A cell is absent
+    /// when no panel start supports it. Reopened contexts lack the whole grid.
+    pub sensor_regions: Option<[Option<LensResidualCell>; 9]>,
 }
 
 impl ExpandedLens {
@@ -182,6 +196,7 @@ impl ExpandedLens {
             overlap_rms_pixels: fit.map(|fit| fit.overall_rms),
             undistorted_overlap_rms_pixels: fit.map(|fit| fit.undistorted_rms),
             focal_length_pixels: fit.and_then(|fit| fit.projection).map(|p| p.focal),
+            sensor_regions: fit.map(|fit| fit.regions.map(|cell| cell.map(|r| r.stats))),
         }
     }
 }
@@ -274,10 +289,17 @@ pub(crate) struct LensFit {
     /// RMS over every pair, and with the same pairs fitted undistorted.
     pub overall_rms: f64,
     pub undistorted_rms: f64,
-    pub worst_region: Option<RegionResidual>,
+    regions: [Option<RegionResidual>; 9],
 }
 
 impl LensFit {
+    pub(crate) fn worst_region(&self) -> Option<&RegionResidual> {
+        self.regions
+            .iter()
+            .flatten()
+            .max_by(|a, b| a.stats.rms_pixels.total_cmp(&b.stats.rms_pixels))
+    }
+
     /// The same fit on a grid `scale` times as fine, or `1 / b` for frames
     /// binned by `b`, as [`LensDistortion::rescaled`] carries the
     /// distortion. A pixel centre moves to `scale · x + (scale − 1) / 2`;
@@ -308,9 +330,11 @@ impl LensFit {
             rms: self.rms.iter().map(|rms| rms * scale).collect(),
             overall_rms: self.overall_rms * scale,
             undistorted_rms: self.undistorted_rms * scale,
-            worst_region: self.worst_region.map(|region| RegionResidual {
-                rms: region.rms * scale,
-                ..region
+            regions: self.regions.map(|cell| {
+                cell.map(|mut region| {
+                    region.stats.rms_pixels *= scale;
+                    region
+                })
             }),
         }
     }
@@ -450,7 +474,7 @@ pub(crate) fn estimate(
         pairs: counts,
         overall_rms,
         undistorted_rms,
-        worst_region: model.worst_region(&pairs, &errors),
+        regions: model.sensor_regions(&pairs, &errors),
     })
 }
 
@@ -472,8 +496,7 @@ pub(crate) struct RegionResidual {
     pub frame: usize,
     pub row: usize,
     pub column: usize,
-    pub pairs: usize,
-    pub rms: f64,
+    pub stats: LensResidualCell,
 }
 
 struct Model<'a> {
@@ -606,7 +629,7 @@ impl<'a> Model<'a> {
 
     // Use only final inlier pairs. Each contributes to the sensor region
     // on both frames, which can be at opposite ends of their detectors.
-    fn worst_region(&self, pairs: &[Pair], errors: &[f64]) -> Option<RegionResidual> {
+    fn sensor_regions(&self, pairs: &[Pair], errors: &[f64]) -> [Option<RegionResidual>; 9] {
         let mut cells = vec![[(0usize, 0.0); 9]; self.frames.len()];
         for (&(i, a, j, b), &error) in pairs.iter().zip(errors) {
             for (frame, index) in [(i, a), (j, b)] {
@@ -618,20 +641,34 @@ impl<'a> Model<'a> {
                 *sum += error * error;
             }
         }
-        cells
-            .into_iter()
-            .flatten()
-            .enumerate()
-            // Sparse corners cannot support a reliable local RMS estimate.
-            .filter(|(_, (count, _))| *count >= 12)
-            .map(|(index, (pairs, sum))| RegionResidual {
-                frame: index / 9,
-                row: index % 9 / 3,
-                column: index % 3,
-                pairs,
-                rms: (sum / pairs as f64).sqrt(),
+        std::array::from_fn(|index| {
+            let mut panels = 0;
+            let mut worst: Option<RegionResidual> = None;
+            for (frame, panel) in cells.iter().enumerate() {
+                let (pairs, sum) = panel[index];
+                if pairs < 12 {
+                    continue;
+                }
+                panels += 1;
+                let rms_pixels = (sum / pairs as f64).sqrt();
+                if worst.is_none_or(|w| rms_pixels >= w.stats.rms_pixels) {
+                    worst = Some(RegionResidual {
+                        frame,
+                        row: index / 3,
+                        column: index % 3,
+                        stats: LensResidualCell {
+                            panels,
+                            pairs,
+                            rms_pixels,
+                        },
+                    });
+                }
+            }
+            worst.map(|mut region| {
+                region.stats.panels = panels;
+                region
             })
-            .max_by(|a, b| a.rms.total_cmp(&b.rms))
+        })
     }
 
     fn errors(&self, params: &[f64], pairs: &[Pair]) -> Vec<f64> {
@@ -1069,7 +1106,7 @@ mod tests {
             rms: vec![0.0, 0.2, 0.3],
             overall_rms: 0.25,
             undistorted_rms: 1.4,
-            worst_region: None,
+            regions: [None; 9],
         };
         for bin in [2.0, 4.0] {
             let offset = (bin - 1.0) / 2.0;
@@ -1210,6 +1247,44 @@ mod tests {
         (lens, poses, frames)
     }
 
+    #[test]
+    fn sensor_grid_counts_panels_but_reports_only_the_worst_panels_pairs() {
+        // Three starts overlap the last frame. The large residual with
+        // only 11 pairs must not displace the supported 12-pair maximum.
+        let stars = [
+            (130., 30., 12),
+            (130., 30., 13),
+            (130., 30., 11),
+            (30., 130., 36),
+        ]
+        .map(|(x, y, n)| (0..n).map(|i| star(x + i as f64, y)).collect::<Vec<_>>());
+        let frames = stars.each_ref().map(|stars| LensFrame {
+            stars,
+            placement: SimilarityTransform::IDENTITY,
+        });
+        let mut pairs = Vec::new();
+        let mut errors = Vec::new();
+        for (i, residual) in [0.5, 0.25, 2.0].into_iter().enumerate() {
+            for j in 0..stars[i].len() {
+                pairs.push((i, j, 3, pairs.len()));
+                errors.push(residual);
+            }
+        }
+        let grid = Model::new(&frames, 300, 300, None).sensor_regions(&pairs, &errors);
+        assert_eq!(grid.iter().flatten().count(), 2);
+        assert_eq!(
+            grid[1].unwrap().stats,
+            LensResidualCell {
+                panels: 2,
+                rms_pixels: 0.5,
+                pairs: 12
+            }
+        );
+        assert_eq!(grid[3].unwrap().stats.pairs, 36);
+        assert_eq!(grid[3].unwrap().stats.panels, 1);
+        assert!(grid[4].is_none());
+    }
+
     /// What a planner would find: each frame's similarity to the anchor
     /// fitted across the whole frame, distortion and all.
     fn planned<'a>(
@@ -1243,14 +1318,14 @@ mod tests {
         let (width, height) = (2000, 1300);
         let frames = planned(projection, &lens, &poses, &stars);
         let fit = estimate(&frames, width, height, projection.map(|p| p.focal)).unwrap();
-        let region = fit.worst_region.unwrap();
+        let region = fit.worst_region().unwrap();
         assert!(
-            region.rms >= fit.overall_rms && region.rms < 0.5,
+            region.stats.rms_pixels >= fit.overall_rms && region.stats.rms_pixels < 0.5,
             "{region:?}"
         );
         assert_eq!(
-            fit.rescaled(0.5).worst_region.unwrap().rms,
-            region.rms * 0.5
+            fit.rescaled(0.5).worst_region().unwrap().stats.rms_pixels,
+            region.stats.rms_pixels * 0.5
         );
         assert!(fit.overall_rms < 0.1, "{fit:?}");
         assert!(fit.undistorted_rms > 1.0, "{fit:?}");
