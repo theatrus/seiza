@@ -4555,7 +4555,7 @@ pub fn build_manifest(
         bail!("zstd compression level must be between 1 and 22");
     }
 
-    let (mut files, mut transports, mut products) = if let Some(path) = base_manifest {
+    let (mut files, mut transports, products) = if let Some(path) = base_manifest {
         let bytes = std::fs::read(path)
             .with_context(|| format!("cannot read base manifest {}", path.display()))?;
         let document = BundleManifestDocument::parse(&bytes)
@@ -4582,18 +4582,20 @@ pub fn build_manifest(
     };
     if dr4 {
         use seiza_download::Dataset;
-        for dataset in [
-            if deep {
-                Dataset::BlindGaia13
-            } else {
-                Dataset::BlindGaia17
-            },
+        // DR3's deep files have no place in a DR4 bundle, and v5 holds only
+        // G<=13. v6 carries both the G<=13 and the G<=17 bundles, so it keeps
+        // both blind indexes.
+        let mut dropped = vec![
             Dataset::BlindGaia16,
             Dataset::StarsDeepGaia17,
             Dataset::StarsDeepGaia20,
             Dataset::GaiaPhotometry,
             Dataset::GaiaSpectra,
-        ] {
+        ];
+        if !deep {
+            dropped.push(Dataset::BlindGaia17);
+        }
+        for dataset in dropped {
             files.remove(dataset.file_name());
             transports.retain(|(name, _), _| name != dataset.file_name());
         }
@@ -4652,7 +4654,27 @@ pub fn build_manifest(
     for file in files.values_mut() {
         file.key = content_addressed.then(|| format!("artifacts/{}/{}", file.sha256, file.name));
     }
-    products.retain(|_, product| product.files.iter().all(|name| files.contains_key(name)));
+    // Every product the base lists carries forward, known to this build or
+    // not. A product whose files this build dropped is refused, not lost.
+    let orphaned: Vec<_> = products
+        .iter()
+        .filter(|(_, product)| product.files.iter().any(|name| !files.contains_key(name)))
+        .map(|(id, product)| {
+            let missing: Vec<_> = product
+                .files
+                .iter()
+                .filter(|name| !files.contains_key(*name))
+                .map(String::as_str)
+                .collect();
+            format!("{id} (needs {})", missing.join(", "))
+        })
+        .collect();
+    if !orphaned.is_empty() {
+        bail!(
+            "{version} would drop files that base products list: {}",
+            orphaned.join("; ")
+        );
+    }
     let manifest = BundleManifest {
         version: version.to_string(),
         files: files.into_values().collect(),
@@ -5403,6 +5425,115 @@ mod tests {
             .unwrap();
         assert!(v2.transports.is_empty());
         assert!(v2.manifest.files.iter().all(|file| file.key.is_none()));
+    }
+
+    /// A v6 base like the live one: both blind indexes, the G<=13 product,
+    /// and a product and file this build knows nothing of.
+    fn v6_base_with_products(dir: &Path) -> std::path::PathBuf {
+        for name in [
+            "blind-gaia13.idx",
+            "blind-gaia17.idx",
+            "gaia-dr4.bin",
+            "minor-bodies.bin",
+            "objects.bin",
+            "star-distances.bin",
+            "stars-gaia.bin",
+            "stars-gaia.pm.bin",
+            "stars-gaia13.bin",
+            "stars-lite-tycho2.bin",
+            "stars-lite-tycho2.ids.bin",
+            "survey-x.bin",
+            "transients.bin",
+        ] {
+            std::fs::write(dir.join(name), format!("initial:{name}")).unwrap();
+        }
+        let base = dir.join("base-v6.json");
+        build_manifest(dir, None, "catalog-bundle-v6-base", &base, None, 22).unwrap();
+        let mut document =
+            seiza_download::BundleManifestDocument::parse(&std::fs::read(&base).unwrap()).unwrap();
+        let product = |files: &[&str], max_g| seiza_download::CatalogProduct {
+            description: "test product".into(),
+            formats: Vec::new(),
+            files: files.iter().map(|name| name.to_string()).collect(),
+            url: None,
+            max_g,
+            healpix_order3_pixel: None,
+            sources: None,
+            spectra: None,
+        };
+        document.products.insert(
+            "g13".into(),
+            product(&["blind-gaia13.idx", "stars-gaia13.bin"], Some(13)),
+        );
+        document
+            .products
+            .insert("g17".into(), product(&["blind-gaia17.idx"], Some(17)));
+        document
+            .products
+            .insert("survey-x".into(), product(&["survey-x.bin"], None));
+        std::fs::write(&base, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        base
+    }
+
+    #[test]
+    fn a_v6_roll_forward_keeps_every_product_and_file_it_does_not_rebuild() {
+        let full = tempfile::tempdir().unwrap();
+        let base = v6_base_with_products(full.path());
+        let original =
+            seiza_download::BundleManifestDocument::parse(&std::fs::read(&base).unwrap()).unwrap();
+
+        let delta = tempfile::tempdir().unwrap();
+        std::fs::write(delta.path().join("transients.bin"), b"new transients").unwrap();
+        let next = delta.path().join("next-v6.json");
+        build_manifest(
+            delta.path(),
+            Some(&base),
+            "catalog-bundle-v6-next",
+            &next,
+            None,
+            22,
+        )
+        .unwrap();
+        let next =
+            seiza_download::BundleManifestDocument::parse(&std::fs::read(&next).unwrap()).unwrap();
+
+        assert_eq!(next.products, original.products);
+        let names = |document: &seiza_download::BundleManifestDocument| {
+            document
+                .manifest
+                .files
+                .iter()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&next), names(&original));
+        for file in &next.manifest.files {
+            let before = original
+                .manifest
+                .files
+                .iter()
+                .find(|f| f.name == file.name)
+                .unwrap();
+            assert_eq!(file.sha256 == before.sha256, file.name != "transients.bin");
+        }
+    }
+
+    #[test]
+    fn a_roll_forward_refuses_to_drop_a_products_files() {
+        let full = tempfile::tempdir().unwrap();
+        let base = v6_base_with_products(full.path());
+        let empty = tempfile::tempdir().unwrap();
+        let error = build_manifest(
+            empty.path(),
+            Some(&base),
+            "catalog-bundle-v5-next",
+            &empty.path().join("next-v5.json"),
+            None,
+            22,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("g17 (needs blind-gaia17.idx)"), "{error}");
     }
 
     #[test]
