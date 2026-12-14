@@ -34,11 +34,15 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2.9.3
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: seiza-py
       # The default is the last: the oldest and newest the wheel supports
@@ -96,9 +100,10 @@ jobs:
             target: universal2-apple-darwin
           - os: windows-latest
             target: x64
-    # macOS on our own Apple silicon runner (m6mini), as in ci.yml; pull
-    # requests from forks stay on GitHub's runners.
-    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
+    # All on our own runners (m6mini, drpl), as in ci.yml; pull requests from
+    # forks stay on GitHub's runners. The Linux legs build in maturin's
+    # manylinux containers, which our Ubuntu VMs run with podman as `docker`.
+    runs-on: ${{ !github.event.pull_request.head.repo.fork && (matrix.os == 'macos-latest' && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os == 'windows-latest' && fromJSON('["self-hosted","windows","x64","ghr-windows-local"]') || matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","ghr-linux-local"]')) || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -108,6 +113,12 @@ jobs:
         with:
           python-version: "3.12"
       - uses: PyO3/maturin-action@v1
+        env:
+          # A target directory per leg: self-hosted runners keep target/
+          # between jobs, and build scripts compiled on the host (newer
+          # glibc) would not run inside the manylinux container. Inside
+          # target/, so the runner's cleanup keeps it as the leg's cache.
+          CARGO_TARGET_DIR: ../target/wheels-${{ matrix.target }}
         with:
           working-directory: seiza-py
           rust-toolchain: 1.99.1
