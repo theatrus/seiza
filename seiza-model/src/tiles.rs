@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn sessions_of_two_engines_measure_a_split_and_run_both() {
-        let mut sessions = Sessions::of(vec![0.01_f64, 0.03], &|seconds: &mut f64| {
+        let mut sessions = Sessions::of(vec![0.002_f64, 0.04], &|seconds: &mut f64| {
             std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
             Ok(())
         })
@@ -1219,10 +1219,15 @@ mod tests {
         let Sessions::Two(_, split) = &sessions else {
             panic!("two sessions open as two");
         };
-        // The first is three times as fast, so takes three tiles in four,
-        // give or take two sixteenths for the timing.
+        // The first is twenty times as fast, so takes 15 tiles in 16 when
+        // its sleeps are timed true. A busy machine wakes a sleep late, by
+        // 15 ms on Windows and at times by 30 ms more on one thread alone:
+        // three times as fast with 10 ms against 30 ms gave the first 7 in
+        // 16 on a CI runner. So this holds only that the faster takes more,
+        // and `a_balancing_split_gives_the_faster_engine_more_tiles` holds
+        // the share.
         let first = (0..16).filter(|&index| split.owner(index) == 0).count();
-        assert!((10..=14).contains(&first), "{first} in 16");
+        assert!(first > 8, "{first} in 16");
         let (width, height) = (300, 190);
         let image = vec![1.0_f32; width * height];
         let blended = sessions.runs(
