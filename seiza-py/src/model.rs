@@ -19,8 +19,8 @@ use seiza_model::{
     FileRestoration, HoleGuard, ImageView, KeptShares, ModelBundle, ModelError, ModelStore,
     NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea, RestorationImage,
     SharpenModel, SharpenOptions, SharpenReport, Sharpened, SharpenedChannel, StarTrack, Starless,
-    StarlessFit, StarlessFitReport, StarlessLayers, StarlessModel, StarlessOptions, StarlessReport,
-    Task, runtime_info,
+    StarlessFiles, StarlessFit, StarlessFitReport, StarlessInputs, StarlessLayers, StarlessModel,
+    StarlessOptions, StarlessReport, StarlessSources, Task, runtime_info,
 };
 use seiza_stars::CatalogueStar;
 use std::path::PathBuf;
@@ -1383,6 +1383,208 @@ fn fit_planes(
         .collect())
 }
 
+impl PyStarlessModel {
+    /// Run `run` on this model, off the interpreter, with `galaxies`, `fit`
+    /// and `track`, Python's `progress` called after each tile and its
+    /// `cancel` asked.
+    #[allow(clippy::too_many_arguments)]
+    fn run<T: Send>(
+        &self,
+        py: Python<'_>,
+        galaxies: &[GalaxyEllipse],
+        fit: Option<&[StarlessFit]>,
+        track: Option<StarTrack>,
+        progress: Option<Py<PyAny>>,
+        cancel: Option<Py<PyAny>>,
+        run: impl FnOnce(&mut StarlessModel, &StarlessOptions<'_>) -> PyResult<T> + Send,
+    ) -> PyResult<T> {
+        let (signal, raised) = python_cancel_signal(cancel);
+        let report = |step: Progress| {
+            let Some(progress) = &progress else { return };
+            let called = Python::attach(|py| {
+                progress
+                    .call1(py, (step.channel, step.channels, step.tile, step.tiles))
+                    .map(|_| ())
+            });
+            if let Err(error) = called {
+                keep_first(&raised, error);
+            }
+        };
+        let stop = || signal.is_cancelled();
+        let options = StarlessOptions {
+            galaxies,
+            fit,
+            track,
+            progress: Some(&report),
+            cancel: Some(&stop),
+        };
+        let result = py.detach(|| {
+            let mut model = self.model.lock().map_err(|_| {
+                model_error(ModelError::Runtime(
+                    "a run on this model panicked".to_string(),
+                ))
+            })?;
+            run(&mut model, &options)
+        });
+        if let Some(error) = raised.lock().ok().and_then(|mut slot| slot.take()) {
+            return Err(error);
+        }
+        result
+    }
+}
+
+/// A file's refusal as Python raises it: a model's as `starless_error`
+/// does, and the rest as `EngineError`.
+fn file_error(error: seiza_model::FileError) -> PyErr {
+    match error {
+        seiza_model::FileError::Model(error) => starless_error(error),
+        other => crate::EngineError::new_err(other.to_string()),
+    }
+}
+
+/// What `image` gives a star removal with these sources.
+fn find_starless_inputs(
+    image: &RestorationImage,
+    stars: Option<Vec<(f64, f64, f64)>>,
+    data: Option<&std::path::Path>,
+    objects: Option<&std::path::Path>,
+    nucleus: Option<(f64, f64)>,
+    comet_path: Option<[(f64, f64); 2]>,
+) -> PyResult<StarlessInputs> {
+    let stars: Option<Vec<CatalogueStar>> = stars.map(|stars| {
+        stars
+            .into_iter()
+            .map(|(x, y, magnitude)| CatalogueStar { x, y, magnitude })
+            .collect()
+    });
+    image
+        .starless_inputs(&StarlessSources {
+            stars: stars.as_deref(),
+            star_data: data,
+            objects,
+            nucleus,
+            comet_path,
+        })
+        .map_err(file_error)
+}
+
+/// What a star removal of a file takes out, for `StarlessModel.remove_stars`:
+/// `stars` as (x, y, magnitude) in its pixels, `galaxies` as (x, y,
+/// semi_major, semi_minor, angle_deg), the comet stack's `track` as ((x1,
+/// y1), (x2, y2)) or `None`, and `notes`, sentences on where the inputs fall
+/// short, for a host to show its user.
+#[pyclass(skip_from_py_object, name = "StarlessInputs", module = "seiza", frozen)]
+pub(crate) struct PyStarlessInputs {
+    #[pyo3(get)]
+    stars: Vec<(f64, f64, f64)>,
+    #[pyo3(get)]
+    galaxies: Vec<GalaxyRow>,
+    #[pyo3(get)]
+    track: Option<((f64, f64), (f64, f64))>,
+    #[pyo3(get)]
+    notes: Vec<String>,
+}
+
+#[pymethods]
+impl PyStarlessInputs {
+    fn __repr__(&self) -> String {
+        format!(
+            "StarlessInputs(stars={}, galaxies={}, track={:?}, notes={})",
+            self.stars.len(),
+            self.galaxies.len(),
+            self.track,
+            self.notes.len()
+        )
+    }
+}
+
+/// What a star removal of the full linear FITS or XISF file at `path` takes
+/// out, as the models were trained with: the star catalogue's stars over the
+/// TAN plate solution in its headers, every star within the field's half
+/// diagonal, and a twentieth more, that falls on the image or within a comet
+/// track's reach of it; the object catalogue's galaxies; and a comet stack's
+/// track, from the cards `seiza stack --comet` writes. `stars`, as (x, y,
+/// magnitude) in its pixels, replace the catalogue's; `star_data` and `objects`
+/// give the star and object catalogues, each the installed one when `None`;
+/// `nucleus`, (x, y), and `comet_path`, ((x1, y1), (x2, y2)), replace a
+/// comet stack's cards. An image with no solution and no `stars` gives none,
+/// with a note: the run then takes out its detector's. The file is read
+/// whole.
+#[pyfunction]
+#[pyo3(signature = (path, *, stars=None, star_data=None, objects=None, nucleus=None, comet_path=None))]
+fn starless_inputs(
+    path: PathBuf,
+    stars: Option<Vec<(f64, f64, f64)>>,
+    star_data: Option<PathBuf>,
+    objects: Option<PathBuf>,
+    nucleus: Option<(f64, f64)>,
+    comet_path: Option<[(f64, f64); 2]>,
+) -> PyResult<PyStarlessInputs> {
+    let image = RestorationImage::open(&path, RestorationArea::Full).map_err(file_error)?;
+    let inputs = find_starless_inputs(
+        &image,
+        stars,
+        star_data.as_deref(),
+        objects.as_deref(),
+        nucleus,
+        comet_path,
+    )?;
+    Ok(PyStarlessInputs {
+        stars: inputs
+            .stars
+            .iter()
+            .map(|star| (star.x, star.y, star.magnitude))
+            .collect(),
+        galaxies: inputs
+            .galaxies
+            .iter()
+            .map(|galaxy| {
+                (
+                    galaxy.x,
+                    galaxy.y,
+                    galaxy.semi_major,
+                    galaxy.semi_minor,
+                    galaxy.angle_deg,
+                )
+            })
+            .collect(),
+        track: inputs.track.map(|track| (track.ends[0], track.ends[1])),
+        notes: inputs.notes.iter().map(ToString::to_string).collect(),
+    })
+}
+
+/// What a star removal of a file ran: its `report`, the shares written,
+/// `halos_kept` and `galaxies_kept`, and `notes`, as `starless_inputs` gives
+/// them.
+#[pyclass(
+    skip_from_py_object,
+    name = "StarlessFileReport",
+    module = "seiza",
+    frozen
+)]
+pub(crate) struct PyStarlessFileReport {
+    #[pyo3(get)]
+    report: Py<PyStarlessReport>,
+    #[pyo3(get)]
+    halos_kept: f32,
+    #[pyo3(get)]
+    galaxies_kept: f32,
+    #[pyo3(get)]
+    notes: Vec<String>,
+}
+
+#[pymethods]
+impl PyStarlessFileReport {
+    fn __repr__(&self) -> String {
+        format!(
+            "StarlessFileReport(halos_kept={}, galaxies_kept={}, notes={})",
+            self.halos_kept,
+            self.galaxies_kept,
+            self.notes.len()
+        )
+    }
+}
+
 #[pymethods]
 impl PyStarlessModel {
     #[new]
@@ -1520,40 +1722,97 @@ impl PyStarlessModel {
                 ));
             }
         };
-        let (signal, raised) = python_cancel_signal(cancel);
-        let report = |step: Progress| {
-            let Some(progress) = &progress else { return };
-            let called = Python::attach(|py| {
-                progress
-                    .call1(py, (step.channel, step.channels, step.tile, step.tiles))
-                    .map(|_| ())
-            });
-            if let Err(error) = called {
-                keep_first(&raised, error);
-            }
+        let track = track.map(|ends| StarTrack { ends });
+        let result = self.run(
+            py,
+            &galaxies,
+            fit.as_deref(),
+            track,
+            progress,
+            cancel,
+            |model, options| {
+                model
+                    .remove_stars(view, &stars, options)
+                    .map_err(starless_error)
+            },
+        )?;
+        Ok(PyStarless { result })
+    }
+
+    /// Take the stars out of the full linear FITS or XISF file at `path` and
+    /// write the starless image to `output` as linear 32-bit FITS, with the
+    /// input's geometry and cards that say what ran, without first
+    /// constructing a Python array. `stars_output`, `spikes_output` and
+    /// `galaxies_output` write the other outputs when given. `halos_kept`
+    /// and `galaxies_kept` are the shares kept in the starless image, the
+    /// model's own when `None`. The run takes out what `starless_inputs`
+    /// finds with `stars`, `star_data`, `objects`, `nucleus` and
+    /// `comet_path`.
+    /// `progress` and `cancel` are `remove_stars`'.
+    #[pyo3(signature = (path, output, *, stars_output=None, spikes_output=None, galaxies_output=None, halos_kept=None, galaxies_kept=None, stars=None, star_data=None, objects=None, nucleus=None, comet_path=None, progress=None, cancel=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn remove_stars_file(
+        &self,
+        py: Python<'_>,
+        path: PathBuf,
+        output: PathBuf,
+        stars_output: Option<PathBuf>,
+        spikes_output: Option<PathBuf>,
+        galaxies_output: Option<PathBuf>,
+        halos_kept: Option<f32>,
+        galaxies_kept: Option<f32>,
+        stars: Option<Vec<(f64, f64, f64)>>,
+        star_data: Option<PathBuf>,
+        objects: Option<PathBuf>,
+        nucleus: Option<(f64, f64)>,
+        comet_path: Option<[(f64, f64); 2]>,
+        progress: Option<Py<PyAny>>,
+        cancel: Option<Py<PyAny>>,
+    ) -> PyResult<PyStarlessFileReport> {
+        let image = RestorationImage::open(&path, RestorationArea::Full).map_err(file_error)?;
+        let inputs = find_starless_inputs(
+            &image,
+            stars,
+            star_data.as_deref(),
+            objects.as_deref(),
+            nucleus,
+            comet_path,
+        )?;
+        let result = self.run(
+            py,
+            &inputs.galaxies,
+            None,
+            inputs.track,
+            progress,
+            cancel,
+            |model, options| {
+                image
+                    .remove_stars(model, &inputs.stars, options)
+                    .map_err(file_error)
+            },
+        )?;
+        let own = result.starless().default_shares();
+        let shares = KeptShares {
+            halos: halos_kept.unwrap_or(own.halos),
+            galaxies: galaxies_kept.unwrap_or(own.galaxies),
         };
-        let stop = || signal.is_cancelled();
-        let options = StarlessOptions {
-            galaxies: &galaxies,
-            fit: fit.as_deref(),
-            track: track.map(|ends| StarTrack { ends }),
-            progress: Some(&report),
-            cancel: Some(&stop),
-        };
-        let result = py.detach(|| {
-            let mut model = self.model.lock().map_err(|_| {
-                model_error(ModelError::Runtime(
-                    "a run on this model panicked".to_string(),
-                ))
-            })?;
-            model
-                .remove_stars(view, &stars, &options)
-                .map_err(starless_error)
-        });
-        if let Some(error) = raised.lock().ok().and_then(|mut slot| slot.take()) {
-            return Err(error);
-        }
-        Ok(PyStarless { result: result? })
+        result
+            .write_linear(
+                &StarlessFiles {
+                    starless: &output,
+                    stars: stars_output.as_deref(),
+                    spikes: spikes_output.as_deref(),
+                    galaxies: galaxies_output.as_deref(),
+                },
+                &shares,
+            )
+            .map_err(file_error)?;
+        Ok(PyStarlessFileReport {
+            report: Py::new(py, PyStarlessReport::from(result.report()))?,
+            halos_kept: shares.halos,
+            galaxies_kept: shares.galaxies,
+            notes: inputs.notes.iter().map(ToString::to_string).collect(),
+        })
     }
 
     fn __repr__(&self) -> String {
@@ -1901,6 +2160,9 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySharpenedChannel>()?;
     m.add_class::<PySharpenStrengths>()?;
     m.add_class::<PyStarlessModel>()?;
+    m.add_class::<PyStarlessInputs>()?;
+    m.add_class::<PyStarlessFileReport>()?;
+    m.add_function(wrap_pyfunction!(starless_inputs, m)?)?;
     m.add_class::<PyStarless>()?;
     m.add_class::<PyStarlessLayers>()?;
     m.add_class::<PyStarlessReport>()?;

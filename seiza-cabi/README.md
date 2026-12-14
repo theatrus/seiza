@@ -425,6 +425,25 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   `<input stem>-<tool>.<input extension>`, and answers `runs` in the order
   of `inputs`; it refuses two inputs with the same stem, and an output that
   would overwrite an input, before the CLI starts.
+- **Learned models** — `seiza_model_catalog_json`, `seiza_model_download_json`,
+  `seiza_model_install_json`, `seiza_model_list_json`, `seiza_model_verify`
+  and `seiza_model_remove` manage the store, and `seiza_model_backends_json`
+  says which backends run here. `seiza_noise_model_*` and
+  `seiza_sharpen_model_*` open and run the noise and sharpening models, on an
+  array or a file. `seiza_starless_model_open` opens a star-removal model
+  (`starless-v1-x74` is published), and `seiza_starless_model_remove_stars`
+  takes the stars out of an array, with the stars, galaxies and comet track
+  the caller gives. `seiza_starless_kept` then makes the starless image,
+  stars, spikes and galaxies at any shares of the halos and galaxies, with no
+  second inference, and `seiza_starless_report_json` says what ran.
+  `seiza_starless_inputs_json` finds those inputs in a linear FITS or XISF
+  file as the models were trained with: the star catalogue's stars over the
+  TAN plate solution in its headers, the object catalogue's galaxies and a
+  comet stack's track from its `CMT` cards, with `notes` where they fall
+  short. `seiza_starless_model_remove_stars_file` runs the whole of it from a
+  file and writes the layers asked for as linear FITS, given `outputs`,
+  `kept` and `sources`. Python's `StarlessModel`, `starless_inputs` and
+  `StarlessModel.remove_stars_file` do the same.
 - **PixInsight MLDenoise** — `seiza_pixinsight_locate` finds PixInsight in
   its standard install location or on `PATH` (null without an error when
   absent). `seiza_pixinsight_ml_denoise_model_json` reads an MLDenoise model

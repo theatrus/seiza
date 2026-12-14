@@ -16,7 +16,7 @@ default = ["download"]
 # `ModelStore::download`: install a model the hosted manifest offers, through
 # `seiza-download`. A host that ships its own models can leave it out.
 download = ["dep:seiza-download", "dep:tokio"]
-files = ["dep:seiza-fits", "dep:seiza-image-io", "dep:seiza-stacking", "dep:seiza-stretch"]
+files = ["dep:seiza", "dep:seiza-fits", "dep:seiza-image-io", "dep:seiza-stacking", "dep:seiza-stretch"]
 
 [dependencies]
 directories.workspace = true
@@ -30,6 +30,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 rayon.workspace = true
 nalgebra.workspace = true
 rustfft.workspace = true
+seiza = { workspace = true, optional = true }
 seiza-download = { workspace = true, optional = true }
 seiza-fits = { workspace = true, optional = true }
 seiza-image-io = { workspace = true, optional = true }

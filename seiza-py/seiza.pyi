@@ -2122,6 +2122,57 @@ class StarlessModel:
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> Starless: ...
+    def remove_stars_file(
+        self,
+        path: str | Path,
+        output: str | Path,
+        *,
+        stars_output: str | Path | None = None,
+        spikes_output: str | Path | None = None,
+        galaxies_output: str | Path | None = None,
+        halos_kept: float | None = None,
+        galaxies_kept: float | None = None,
+        stars: Sequence[tuple[float, float, float]] | None = None,
+        star_data: str | Path | None = None,
+        objects: str | Path | None = None,
+        nucleus: tuple[float, float] | None = None,
+        comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        progress: Callable[[int, int, int, int], object] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> StarlessFileReport:
+        """Take the stars out of a whole linear FITS or XISF file and write
+        the outputs as linear 32-bit FITS. The run takes out what
+        `starless_inputs` finds."""
+
+class StarlessInputs:
+    """What a star removal of a file takes out, for
+    `StarlessModel.remove_stars`, with notes on where it falls short."""
+
+    stars: list[tuple[float, float, float]]
+    galaxies: list[tuple[float, float, float, float, float]]
+    track: tuple[tuple[float, float], tuple[float, float]] | None
+    notes: list[str]
+
+class StarlessFileReport:
+    """What a star removal of a file ran, the shares it wrote and the notes
+    on its inputs."""
+
+    report: StarlessReport
+    halos_kept: float
+    galaxies_kept: float
+    notes: list[str]
+
+def starless_inputs(
+    path: str | Path,
+    *,
+    stars: Sequence[tuple[float, float, float]] | None = None,
+    star_data: str | Path | None = None,
+    objects: str | Path | None = None,
+    nucleus: tuple[float, float] | None = None,
+    comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> StarlessInputs:
+    """The stars over a file's plate solution, its galaxies and a comet
+    stack's track, found as the star removal models were trained with."""
 
 MODEL_OUTPUT_VERSION: str
 

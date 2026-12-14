@@ -210,10 +210,9 @@ pub(crate) struct StackedComet {
 }
 
 /// The cards of a [`StackedComet`]: the nucleus, then the path's two ends.
-/// Pixels count from 0, as everywhere in Seiza but a FITS WCS.
-const STACKED_COMET_CARDS: [&str; 6] = [
-    "CMTNUCX", "CMTNUCY", "CMTPTHX1", "CMTPTHY1", "CMTPTHX2", "CMTPTHY2",
-];
+/// Pixels count from 0, as everywhere in Seiza but a FITS WCS. The star
+/// removal reads the same cards.
+const STACKED_COMET_CARDS: [&str; 6] = seiza_model::COMET_CARDS;
 
 impl StackedComet {
     /// The comet of a stack whose reference has the nucleus at `nucleus`

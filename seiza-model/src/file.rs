@@ -47,6 +47,28 @@ pub enum FileError {
     /// The requested output belongs to a different input region.
     #[error("a preview and a full image require separate model runs")]
     OutputArea,
+    /// A comet stack with no plate solution and no stars given: its stars
+    /// trailed, so the detector cannot list them.
+    #[error(
+        "the image is a comet stack, whose trailed stars the detector cannot list, and has no \
+         TAN plate solution in its headers; plate-solve it, or give its stars"
+    )]
+    UnsolvedComet,
+    /// A comet's path was given or found without its nucleus.
+    #[error("the image has no CMTNUCX and CMTNUCY cards; give the comet's nucleus with its path")]
+    CometNucleus,
+    /// A comet's nucleus was given or found without its path.
+    #[error("the image has no CMTPTH cards; give the comet's path with its nucleus")]
+    CometPath,
+    /// No star catalogue was found for an image's plate solution.
+    #[error("no star catalogue is installed: {0}")]
+    NoStarCatalog(seiza::data_paths::DataPathError),
+    /// The star catalogue could not be opened.
+    #[error("could not open the star catalogue {}: {source}", path.display())]
+    StarCatalog {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
 }
 
 /// The pixels to read and restore from a file.
