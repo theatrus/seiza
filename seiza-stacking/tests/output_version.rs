@@ -1750,6 +1750,60 @@ fn registered_frames_a_host_integrates_keep_their_output() {
     );
 }
 
+/// Each pointing sees the same detector ramp. Matching its edges by
+/// accumulating offsets across the strip turns it into a much larger
+/// ramp. A faint shared feature spans the central overlap.
+#[test]
+fn a_wide_strip_keeps_its_background_and_shared_emission() {
+    let (width, height) = (960, 160);
+    let options = BatchStackOptions {
+        mosaic_panels: Some((0..5).collect()),
+        ..Default::default()
+    };
+    let emission = |x: usize| 8.0 * (-((x as f32 - 390.0) / 120.0).powi(2)).exp();
+    let stack = |amplitude: f32| {
+        seiza_stacking::integrate_registered_frames(5, &options, |_, index| {
+            let left = index * 176;
+            let data = (0..width * height)
+                .map(|i| {
+                    let x = i % width;
+                    if (left..left + 256).contains(&x) {
+                        100.0 + amplitude * emission(x) + (x as f32 - left as f32 - 127.5) / 16.0
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data)
+        })
+        .unwrap()
+    };
+    let result = stack(1.0);
+    let blank = stack(0.0);
+    let row = &result.snapshot.image.data[80 * width..81 * width];
+    assert!((row[943] - row[16]).abs() < 4.0);
+    for (x, &pixel) in row.iter().enumerate() {
+        let recovered = pixel - blank.snapshot.image.data[80 * width + x];
+        assert!(
+            (recovered - emission(x)).abs() < 0.5,
+            "x={x}, recovered {recovered}"
+        );
+    }
+    let levels = [16, 128, 224, 304, 390, 480, 656, 832, 943].map(|x| f64::from(row[x]));
+    check("WIDE_STRIP", &levels, WIDE_STRIP);
+}
+const WIDE_STRIP: &[f64] = &[
+    9.8515106e1,
+    9.9387688e1,
+    1.0112020e2,
+    1.0478295e2,
+    1.0807678e2,
+    1.0455803e2,
+    1.0006378e2,
+    1.0068756e2,
+    1.0148537e2,
+];
+
 /// Four registered panels with independent skies, shared extended emission,
 /// and two observations per panel, through the host's final integration path.
 #[test]

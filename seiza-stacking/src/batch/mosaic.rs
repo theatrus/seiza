@@ -31,9 +31,10 @@ const SAMPLE_BYTES: usize = 128 * 1024 * 1024;
 /// sample positions.
 const RESIDUAL_SAMPLES: usize = POINTS / 2;
 /// The weight of a correction's mean over its panel's footprint, against an
-/// overlap's whole weight of one. It only fixes the level the panels share,
-/// which no overlap measures.
+/// overlap's whole weight of one. Compact groups need only a weak anchor.
 const LEVEL_PENALTY: f64 = 1.0e-3;
+/// For long chains, an offset of one costs a tenth of a unit overlap error.
+const WIDE_LEVEL_PENALTY: f64 = 0.1;
 /// The weight of how far a correction varies over its panel's footprint,
 /// about that mean. An overlap a tenth of a panel wide measures a slope
 /// across itself over a tenth of the panel, so the slope costs a hundred
@@ -451,6 +452,7 @@ impl Samples {
         // Shifted quadratic bowls differ by a plane. No overlap count
         // distinguishes vignetting from real panel gradients, so solve only
         // the additive corrections callers explicitly requested.
+        let level_cost = level_penalties(means.len(), edges.iter().map(|&(a, b, _)| (a, b)));
         let n = means.len() * TERMS;
         let iterations = if edges.is_empty() { 0 } else { 4 };
         for _ in 0..iterations {
@@ -477,8 +479,7 @@ impl Samples {
             }
             // Penalize correction energy over each panel's actual footprint.
             // This fixes the common-plane gauge and bounds extrapolation from
-            // thin overlaps without assuming the sky itself is flat. A slope
-            // costs more than a level: see `SLOPE_PENALTY`.
+            // thin overlaps without assuming the sky itself is flat.
             for (panel, mean) in means.iter().enumerate() {
                 let count = mean
                     .iter()
@@ -505,7 +506,7 @@ impl Samples {
                 for i in 0..TERMS {
                     for j in 0..TERMS {
                         matrix[(panel * TERMS + i, panel * TERMS + j)] +=
-                            (LEVEL_PENALTY - SLOPE_PENALTY) * centre[i] * centre[j];
+                            (level_cost[panel] - SLOPE_PENALTY) * centre[i] * centre[j];
                     }
                 }
             }
@@ -544,18 +545,13 @@ impl Samples {
         // Do not let a signal-only overlap contradict gradients already
         // measured through a chain of dim overlaps. Match only disconnected
         // background groups, by a constant after their planes are fitted.
-        let mut groups = (0..means.len()).collect::<Vec<_>>();
-        for (a, b, cells) in &edges {
-            if !cells.iter().any(|c| c.2) {
-                continue;
-            }
-            let (from, to) = (groups[*b], groups[*a]);
-            for group in &mut groups {
-                if *group == from {
-                    *group = to;
-                }
-            }
-        }
+        let groups = overlap_groups(
+            means.len(),
+            edges
+                .iter()
+                .filter(|(_, _, cells)| cells.iter().any(|c| c.2))
+                .map(|&(a, b, _)| (a, b)),
+        );
         self.match_levels(means, channel, planes, &groups, options)
     }
 
@@ -622,6 +618,46 @@ impl Samples {
         }
         Ok(())
     }
+}
+
+fn overlap_groups(panels: usize, links: impl Iterator<Item = (usize, usize)>) -> Vec<usize> {
+    let mut groups: Vec<_> = (0..panels).collect();
+    for (a, b) in links {
+        let (from, to) = (groups[b], groups[a]);
+        for group in &mut groups {
+            if *group == from {
+                *group = to;
+            }
+        }
+    }
+    groups
+}
+
+// A detector ramp repeated in every pointing can be matched almost
+// perfectly by accumulating offsets from one panel to the next. Once
+// panels are separated by three or more overlaps, no single pointing
+// ties both ends together. Favor correcting the ramp within each panel
+// in that case, without changing the fit in unrelated compact groups.
+fn level_penalties(panels: usize, links: impl Iterator<Item = (usize, usize)> + Clone) -> Vec<f64> {
+    let groups = overlap_groups(panels, links.clone());
+    let mut neighbors = vec![vec![false; panels]; panels];
+    for (a, b) in links {
+        neighbors[a][b] = true;
+        neighbors[b][a] = true;
+    }
+    let mut costs = vec![LEVEL_PENALTY; panels];
+    for a in 0..panels {
+        for b in a + 1..panels {
+            if groups[a] == groups[b]
+                && !neighbors[a][b]
+                && !(0..panels).any(|c| neighbors[a][c] && neighbors[b][c])
+            {
+                costs[groups[a]] = WIDE_LEVEL_PENALTY;
+                break;
+            }
+        }
+    }
+    groups.into_iter().map(|g| costs[g]).collect()
 }
 
 fn median(values: &mut [f32]) -> f32 {
@@ -1017,6 +1053,14 @@ mod tests {
         BatchStackOptions, GpuOptions, integrate_registered_frames,
         integrate_registered_frames_banded,
     };
+
+    #[test]
+    fn only_long_overlap_chains_get_a_stronger_level_anchor() {
+        let links = [(0, 1), (1, 2), (2, 3), (4, 5), (5, 6), (6, 7), (7, 4)];
+        let costs = level_penalties(9, links.into_iter());
+        assert_eq!(costs[..4], [WIDE_LEVEL_PENALTY; 4]);
+        assert_eq!(costs[4..], [LEVEL_PENALTY; 5]);
+    }
 
     fn sky(x: usize, y: usize, channel: usize) -> f32 {
         let (xx, yy) = (x as f32 / 240.0, y as f32 / 224.0);
