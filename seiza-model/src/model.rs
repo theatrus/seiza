@@ -1,12 +1,14 @@
-use crate::backend::{Backend, BackendOptions, CoreMlUnits, Precision, runtime};
+use crate::backend::{Backend, BackendOptions, Precision, runtime};
 use crate::bands::NoiseBands;
-use crate::bundle::{HoleGuard, InputPlane, ModelBundle, ModelCard, NoiseInput, Reading, Task};
+use crate::bundle::{
+    GraphFile, HoleGuard, InputPlane, ModelBundle, ModelCard, NoiseInput, Reading, Task,
+};
 use crate::error::ModelError;
 use crate::holes::{Guard, guarded, guarded_residual};
 use crate::noise::{image_map, noise_input};
 use crate::session::OrtRunner;
 use crate::sky::{network_input, scales, seen};
-use crate::tiles::{TileRunner, Tiling, infer};
+use crate::tiles::{Runs, Sessions, TileRunner, Tiling, infer_at};
 use directories::ProjectDirs;
 use std::path::PathBuf;
 
@@ -177,7 +179,7 @@ pub struct NoiseModel {
     backend: Backend,
     precision: Precision,
     tiling: Tiling,
-    runner: OrtRunner,
+    sessions: Sessions<OrtRunner>,
 }
 
 impl NoiseModel {
@@ -205,7 +207,7 @@ impl NoiseModel {
             return Err(ModelError::BackendUnavailable { backend, reason });
         }
         let precision = options.precision.unwrap_or(backend.default_precision());
-        if backend == Backend::CoreMl(CoreMlUnits::NeuralEngine) && precision != Precision::F16 {
+        if backend.needs_f16() && precision != Precision::F16 {
             return Err(ModelError::ModelContract(
                 "the Neural Engine runs only an f16 graph: an f32 one would run on the CPU \
                  without saying so"
@@ -231,26 +233,35 @@ impl NoiseModel {
         };
         let tiling = card.tiling.tiling(tile);
         tiling.tiles(tiling.tile, tiling.tile)?;
-        let cache = compile_cache(
-            options,
-            &graph.sha256,
-            tiling.tile,
-            precision,
-            backend,
-            &runtime.info.version,
-        );
-        if let Some(cache) = &cache {
-            std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
+        let mut opened = Vec::new();
+        for (engine, own) in backend.engines(precision) {
+            let graph = engine_graph(bundle, graph, precision, own)?;
+            let cache = compile_cache(
+                options,
+                &graph.sha256,
+                tiling.tile,
+                own,
+                engine,
+                &runtime.info.version,
+            );
+            if let Some(cache) = &cache {
+                std::fs::create_dir_all(cache).map_err(ModelError::io(cache))?;
+            }
+            opened.push(OrtRunner::open(
+                runtime,
+                &bundle.path_of(graph),
+                &card,
+                engine,
+                tiling.tile,
+                cache.as_deref(),
+                options.device_id,
+            )?);
         }
-        let runner = OrtRunner::open(
-            runtime,
-            &bundle.path_of(graph),
-            &card,
-            backend,
-            tiling.tile,
-            cache.as_deref(),
-            options.device_id,
-        )?;
+        let (side, planes) = (tiling.tile, card.planes().len());
+        let sessions = Sessions::of(opened, &|runner: &mut OrtRunner| {
+            let mut residual = vec![0.0; side * side];
+            runner.run(&vec![0.0; planes * side * side], side, &mut residual)
+        })?;
         let sha256 = graph.sha256.clone();
         Ok(Self {
             card,
@@ -259,7 +270,7 @@ impl NoiseModel {
             backend,
             precision,
             tiling,
-            runner,
+            sessions,
         })
     }
 
@@ -294,16 +305,23 @@ impl NoiseModel {
                     });
                 }
             };
-            let (found, scales) = denoise_plane(
-                &mut self.runner,
-                &plane,
-                image.width,
-                image.height,
-                &self.card.reading,
-                &self.card.planes(),
-                &self.tiling,
-                &|| options.cancel.is_some_and(|cancel| cancel()),
-                &report,
+            let side = self.tiling.tile;
+            let (card, tiling) = (&self.card, &self.tiling);
+            let (found, scales) = self.sessions.runs(
+                &|runner, planes, _, residual| runner.run(planes, side, residual),
+                |runs| {
+                    denoise_plane(
+                        runs,
+                        &plane,
+                        image.width,
+                        image.height,
+                        &card.reading,
+                        &card.planes(),
+                        tiling,
+                        &|| options.cancel.is_some_and(|cancel| cancel()),
+                        &report,
+                    )
+                },
             )?;
             residual.push(found);
             channels.push(scales);
@@ -333,7 +351,7 @@ impl NoiseModel {
 /// what it finds there comes back as a residual of the plane as given.
 #[allow(clippy::too_many_arguments)]
 fn denoise_plane(
-    runner: &mut dyn TileRunner,
+    runs: Runs<'_, '_>,
     plane: &[f32],
     width: usize,
     height: usize,
@@ -372,8 +390,8 @@ fn denoise_plane(
         inputs,
     );
     drop((looked, sigma));
-    let found = infer(
-        runner,
+    let found = infer_at(
+        runs,
         &planes,
         inputs.len(),
         width,
@@ -390,6 +408,25 @@ fn denoise_plane(
         None => found,
     };
     Ok((found, ChannelScales { background, noise }))
+}
+
+/// The graph an engine of a run runs: `graph`, the run's own at
+/// `precision`, or the bundle's graph at the engine's `own` precision, held
+/// to the card.
+pub(crate) fn engine_graph<'b>(
+    bundle: &'b ModelBundle,
+    graph: &'b GraphFile,
+    precision: Precision,
+    own: Precision,
+) -> Result<&'b GraphFile, ModelError> {
+    if own == precision {
+        return Ok(graph);
+    }
+    let graph = bundle.graph(own).ok_or_else(|| {
+        ModelError::ModelContract(format!("{} has no {own} graph", bundle.card().name))
+    })?;
+    bundle.verify_graph(graph)?;
+    Ok(graph)
 }
 
 /// Where a compiled model is kept. The tile is in the key because Core ML's
@@ -432,6 +469,7 @@ pub(crate) fn compile_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::CoreMlUnits;
     use crate::bundle::{NoisePlane, SkyInput};
 
     const BOTH: [InputPlane; 2] = [InputPlane::Image, InputPlane::Noise];
@@ -484,12 +522,12 @@ mod tests {
     fn a_residual_comes_back_in_the_image_s_units() {
         let (width, height) = (96, 80);
         let image = noisy(width, height);
-        let mut unit = |_: &[f32], _: usize, residual: &mut [f32]| {
+        let unit = |_: &[f32], _: usize, residual: &mut [f32]| {
             residual.fill(1.0);
             Ok(())
         };
         let (found, scales) = denoise_plane(
-            &mut unit,
+            Runs::One(&mut |planes, _, residual| unit(planes, TILING.tile, residual)),
             &image,
             width,
             height,
@@ -520,7 +558,7 @@ mod tests {
             Ok(())
         };
         denoise_plane(
-            &mut watch,
+            Runs::One(&mut |planes, _, residual| watch(planes, TILING.tile, residual)),
             &image,
             width,
             height,
@@ -548,7 +586,7 @@ mod tests {
             &[InputPlane::Image, InputPlane::Noise][..],
             &[InputPlane::Noise, InputPlane::Image][..],
         ] {
-            let mut count = |planes: &[f32], side: usize, residual: &mut [f32]| {
+            let count = |planes: &[f32], side: usize, residual: &mut [f32]| {
                 assert_eq!(planes.len(), inputs.len() * side * side);
                 let noise = inputs.iter().position(|&p| p == InputPlane::Noise);
                 if let Some(plane) = noise {
@@ -560,7 +598,7 @@ mod tests {
                 Ok(())
             };
             denoise_plane(
-                &mut count,
+                Runs::One(&mut |planes, _, residual| count(planes, TILING.tile, residual)),
                 &image,
                 width,
                 height,
@@ -588,7 +626,7 @@ mod tests {
                 Ok(())
             };
             let (found, _) = denoise_plane(
-                &mut watch,
+                Runs::One(&mut |planes, _, residual| watch(planes, TILING.tile, residual)),
                 &image,
                 width,
                 height,
@@ -619,13 +657,13 @@ mod tests {
 
     #[test]
     fn an_image_with_no_noise_or_no_pixels_is_refused() {
-        let mut zero = |_: &[f32], _: usize, residual: &mut [f32]| {
+        let zero = |_: &[f32], _: usize, residual: &mut [f32]| {
             residual.fill(0.0);
             Ok(())
         };
         for image in [vec![5.0_f32; 64 * 64], vec![f32::NAN; 64 * 64]] {
             let result = denoise_plane(
-                &mut zero,
+                Runs::One(&mut |planes, _, residual| zero(planes, TILING.tile, residual)),
                 &image,
                 64,
                 64,

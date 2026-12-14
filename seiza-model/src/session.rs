@@ -37,27 +37,33 @@ pub(crate) struct OrtRunner {
 }
 
 /// The provider for `backend`, or `None` for ONNX Runtime's own CPU provider.
+/// A backend of two engines has none: each opens a session of its own.
 fn provider(
     backend: Backend,
     cache: Option<&Path>,
     device_id: Option<i32>,
-) -> Option<ExecutionProviderDispatch> {
+) -> Result<Option<ExecutionProviderDispatch>, ModelError> {
     let units = |units: CoreMlUnits| {
         let units = match units {
             CoreMlUnits::NeuralEngine => coreml::ComputeUnits::CPUAndNeuralEngine,
             CoreMlUnits::Gpu => coreml::ComputeUnits::CPUAndGPU,
             CoreMlUnits::Cpu => coreml::ComputeUnits::CPUOnly,
+            CoreMlUnits::GpuAndNeuralEngine => {
+                return Err(ModelError::ModelContract(format!(
+                    "{backend} opens a session on each of its engines, not one on both"
+                )));
+            }
         };
         let provider = ep::CoreML::default()
             .with_model_format(coreml::ModelFormat::MLProgram)
             .with_compute_units(units);
-        match cache {
+        Ok(match cache {
             Some(path) => provider.with_model_cache_dir(path.display().to_string()),
             None => provider,
-        }
+        })
     };
-    match backend {
-        Backend::CoreMl(chosen) => Some(units(chosen).build()),
+    Ok(match backend {
+        Backend::CoreMl(chosen) => Some(units(chosen)?.build()),
         Backend::TensorRt => Some(ep::TensorRT::default().build()),
         Backend::TensorRtRtx => Some(ep::NVRTX::default().build()),
         Backend::Cuda => Some(ep::CUDA::default().build()),
@@ -73,7 +79,7 @@ fn provider(
         }
         Backend::WebGpu => Some(ep::WebGPU::default().build()),
         Backend::Cpu => None,
-    }
+    })
 }
 
 /// What `outlet` holds, once its shape is `planes` planes of `side` × `side`.
@@ -185,7 +191,7 @@ impl OrtGraph {
                 .with_parallel_execution(false)?
                 .with_memory_pattern(false)?;
         }
-        if let Some(provider) = provider(backend, cache, device_id) {
+        if let Some(provider) = provider(backend, cache, device_id)? {
             // As for a noise model: a graph that does not fit its backend
             // must fail, not run elsewhere.
             builder = builder
@@ -319,7 +325,7 @@ impl OrtRunner {
                 .with_parallel_execution(false)?
                 .with_memory_pattern(false)?;
         }
-        if let Some(provider) = provider(backend, cache, device_id) {
+        if let Some(provider) = provider(backend, cache, device_id)? {
             // A graph that does not fit its backend must fail, not run
             // elsewhere and report the backend asked for.
             builder = builder
