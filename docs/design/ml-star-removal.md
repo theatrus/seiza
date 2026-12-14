@@ -3768,6 +3768,74 @@ X74 (X72's command, seed 17, 90,000 steps rather than 60,000) runs
 overnight; longer beat wider before (X19). If it keeps X72's gains and
 narrows the halos and Coma's light, it is the one to ship.
 
+#### X74: X72 trained longer (2026-12-14)
+
+| | X63 | X72 | X73 | X74 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.135 | 0.135 | 0.134 |
+| on version 18's cluster validation windows | 0.331 | 0.167 | 0.166 | 0.165 |
+| on version 19's, as X68, X69 and X72 learned them | 0.325, 0.319, 0.315 | 0.161, 0.157, 0.157 | 0.160, 0.157, 0.157 | 0.159, 0.154, 0.154 |
+| `structure_rms` on bank 15r, median and mean | 0.276, 1.04 | 0.315, 2.01 | 0.326, 1.83 | 0.302, 2.76 |
+| `sky_rms` on bank 15r, median and mean | 0.072, 0.54 | 0.078, 0.92 | 0.078, 0.77 | 0.075, 0.79 |
+| `galaxies_kept` on bank 15r, median and mean | 0.994, 0.917 | 0.986, 0.870 | 0.987, 0.869 | 0.985, 0.869 |
+| and on version 19's crowd bank as X72 learned it | 0.996, 0.980 | 0.998, 0.993 | 0.997, 0.994 | 0.997, 0.995 |
+| `galaxies_stray` on that bank, mean | 1.25 | 1.19 | 1.22 | 0.065 |
+| `halos_rms`, `spikes_rms` on bank 15r | 0.830, 0.877 | 0.674, 0.829 | 0.749, 0.837 | 0.708, 0.768 |
+| sharpened bank 13sr, `cores_mean` median and mean | 0.064, −0.03 | 0.048, −0.04 | 0.052, −0.17 | 0.048, 0.36 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 5, 1, 1 | 3, 2, 0 | 3, 2, 0 |
+| all their light lost | 0.7% | 1.5% | 2.0% | 2.2% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 298 | 298 | 296 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 197, 947 | 194, 828 | 189, 848 |
+| and NGC 6820 Hα, R | 448, 358 | 304, 245 | 239, 207 | 272, 226 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 3.5, 9.3, 14.7 | 3.2, 5.0, 6.7 | 3.2, 7.5, 11.4 | 3.3, 10.7, 16.1 |
+| dark pits in raw Coma over 8 and over 20 times the noise | 74, 9 | 32, 4 | 34, 8 | 30, 2 |
+| Sh2 230's deepest pit, in noise | −210 | −58 | −46 | −46 |
+| Sh2 230's deepest dark spot in the spikes' layer, in noise | −163 | −783 | −534 | −44 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 1.1 | 1.1 | 0.9 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 4, 11, 32 | 4, 70, 29 | 3, 86, 37 |
+| the comet's light kept within 60 px | 96.3% | 98.9% | 97.9% | 98.9% |
+| bank 15 window 286's core within 4 px, thousand noise-pixels (relabelled truth 93) | 201 | 74 | 122 | 131 |
+| and the rms from the relabelled truth within 12 px, in noise | 1,200 | 634 | 754 | 742 |
+
+**X74 has the lowest loss of any run on every bank, and the longer
+training fixed two faults no seed did. It does not narrow the halos or
+Coma's light: there it reads as X73, so X72 was the lucky draw on those.
+X74 is the one to ship.** All 18 full sheets were looked at whole first,
+then crops beside X72's:
+
+- **The starless images are clean whole** on every stack and both
+  sharpenings, as X72's. The one difference that shows whole is the same
+  one X73 has: NGC 6820 R's bright star at (3076, 5996), at the milder
+  sharpening, leaves a soft core 86 times the noise at its peak (X73 70,
+  X69 97). X72 leaves a dark, mottled middle there instead (11). The star
+  the frame cuts at that stack's left edge leaves more than X72's
+  remnant, as it does in every run.
+- **Two faults go that no seed fixed.** The spikes' layer no longer
+  carries a dark spot in a saturated star's core (Sh2 230, −44 times the
+  noise against −783 and −534). And the galaxies' layer on version 19's
+  crowd bank no longer lights the windows that carried nearly all of its
+  stray light in every earlier run (mean 0.065 against 1.19 to 1.25).
+- **The losses are the lowest of any run on all five validation banks**,
+  and not by a few batches: X74 has the lowest loss in 106 of 150 shared
+  batches on banks 15 and 13s, and in 63 to 70 of 100 on each cluster
+  bank. X72 has it in 9 to 14.
+- **What X74 does worse is what X73 did worse:** halos on bank 15r
+  (0.708 against 0.674), M51's sharpened core in the stars' layer (10.7
+  and 16.1 thousand against 5.0 and 6.7, a little over X63's 9.3 and
+  14.7; still about 1% of the core's light), Coma's light (2.2% lost against 1.5%,
+  NGC 4789 86% against 91%, though no galaxy under 70%), and that R star.
+  So these were X72's luck, not the z banks' gain.
+- **The `structure_rms` mean on bank 15r is one window's.** Window 88
+  carries it: that bank's truth keeps a bright compact source and two
+  points about 800 times the noise and narrower than the stars, and every
+  run takes the source (X63 too). X74 also takes the two points, which
+  X72 half leaves. Without each run's three largest windows, X74 and X72
+  are level (0.89 against 0.87).
+
+X74 is published as `starless-v1-x74`, with the Core ML GPU allowed beside
+the CPU (the largest difference on four whole images is 0.004 of the
+noise).
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
