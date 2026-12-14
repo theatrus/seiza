@@ -978,6 +978,36 @@ it:
 result = model.remove_stars(comet_stack, stars, track=((-40.0, 12.5), (35.0, -11.0)))
 ```
 
+Seiza can find the stars, galaxies and track itself, as the models were trained
+with. `seiza.starless_inputs(path)` reads a linear FITS or XISF file and lists
+the star catalogue's stars over the TAN plate solution in its headers (every
+star within the field's half diagonal, and a twentieth more, that falls on the
+image or within a comet track's reach of it), the object catalogue's galaxies,
+and a comet stack's track from its `CMT` cards. `stars`, `star_data`,
+`objects`, `nucleus` and `comet_path` replace what it would find or use. An
+image with no solution and no `stars` gives none, and `notes` says so: the run
+then takes out the stars its detector finds.
+
+```python
+inputs = seiza.starless_inputs("stack.fits")
+for note in inputs.notes:
+    print(note)
+result = model.remove_stars(stack, inputs.stars, galaxies=inputs.galaxies, track=inputs.track)
+```
+
+`model.remove_stars_file(path, output)` does all of it from one linear file to
+FITS files: the starless image to `output`, and the other layers to
+`stars_output`, `spikes_output` and `galaxies_output` when given, at the shares
+`halos_kept` and `galaxies_kept`, each the model's own when left out. Each file
+keeps the input's geometry and says in its header what ran and which layer it
+is. It returns a `StarlessFileReport`: the run's `report`, the shares written
+and the `notes`.
+
+```python
+done = model.remove_stars_file("stack.fits", "starless.fits", stars_output="stars.fits")
+print(done.report.channels[0].fit, done.notes)
+```
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and

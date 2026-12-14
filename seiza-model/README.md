@@ -13,6 +13,16 @@ its card has a scaled pass, an image whose stars are far wider than the model
 was trained on is also sharpened binned, and the two runs are put together by
 scale, the stars keeping the full-size run's change.
 
+A star-removal model (`StarlessModel`) takes an image's stars out and gives
+them back as layers that add up to the image: the starless image, the stars,
+their spikes and the galaxies moved out of it. It fits the stars it is given
+and those its detector finds, and reads that fit. With the `files` feature,
+`RestorationImage::starless_inputs` finds what it takes out of a FITS or XISF
+file as the models were trained with: the star catalogue's stars over the
+file's TAN plate solution, the object catalogue's galaxies and a comet stack's
+track. `RestorationImage::remove_stars` then runs on the file, and
+`FileStarless::write_linear` writes the layers.
+
 A build links nothing native. ONNX Runtime is found at run time, in this
 order: a path the host gives, `SEIZA_ONNXRUNTIME`, beside the executable,
 `../lib/seiza` from it, the shared data directory, then the system.

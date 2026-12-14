@@ -2730,6 +2730,7 @@ dependencies = [
  "ort",
  "rayon",
  "rustfft",
+ "seiza",
  "seiza-download",
  "seiza-fits",
  "seiza-image-io",
