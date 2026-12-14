@@ -3869,6 +3869,66 @@ step's batch comes from its own generator, so the batches are the same
 whatever the threads (X75's first losses match its unthreaded start to the
 fourth place, and a test holds the weights to it exactly on the CPU).
 
+#### X75–X77: the loss is near its floor (2026-12-14)
+
+Each took about 1% off X74's loss, and none much more than another:
+
+| run | 15+13s | v18cr | v19cx | v19cy | v19cz |
+|---|---|---|---|---|---|
+| X74 | .1338 | .1647 | .1587 | .1543 | .1538 |
+| X75 (3e-5) | .1328 | .1623 | .1565 | .1529 | .1523 |
+| X76 (width 48) | .1322 | .1621 | .1565 | .1538 | .1532 |
+| X77 (1e-4) | .1328 | .1623 | .1565 | .1536 | .1531 |
+
+The loss cannot go under 0.10: each part's Charbonnier penalty is 0.01 at
+no error, and the parts weigh 1 (starless), 1 (halos), 4 (spikes) and 4
+(galaxies). Of the 0.0338 X74 had above that, X75 and X77 took 3% and X76
+5%. Each run's validation loss stood still over its last 15,000 steps. The
+lower rate settles where the usual one does (X75 and X77 are level), so it is
+the length that helps. The wider network wins most batches (112 of 150 on
+15+13s) but by little, and it pays for it:
+
+- **X76 takes small galaxies as stars.** Two of Coma's catalogued galaxies
+  go into its stars layer nearly whole (IC 3960 keeps 21% of its light, PGC
+  44486 41%), and neither has a Gaia star on it (IC 3960's one Gaia source
+  is its own centre); a third loses its bar. Its galaxies kept fall on every bank (v16s 0.69, X74
+  0.74), and it puts more of M51's sharpened core into the stars layer
+  (17,000 noise-pixels to X74's 11,000).
+- **X75 and X77 take out stars beside galaxies that X74 left.** Coma's
+  census counts them as galaxy light lost (5.0% and 4.2% of the light of 52
+  star-like galaxies, X74 2.2%), but every one is a Gaia star of magnitude
+  10 to 15 within a galaxy's ellipse: by NGC 4789 a magnitude 10 star whose
+  core X74 left, with a hole in its stars layer. With length the runs also
+  take more of the Trunk's brightest star (X77 leaves 780 noise of 3,190,
+  X74 1,760) and of the R sharpened star at (3076, 5996) (9 to X74's 86),
+  and leave fewer pits in Coma (9 to 30); X77 leaves a deeper dark spot on
+  one bright star's spikes (-114 noise, X74 -44), and all three a little
+  more of the Hα star X74 kept partly (42 to 44 noise, X74 33). Every
+  whole image matches X74's to the eye.
+
+**Where the rest of the loss lies.** Most of what is left of the starless
+part's is where faint stars were: star light of 1 to 10 noise holds 23% of
+15+13s's weight and 59% of the part's loss above its floor; the plain sky
+holds half the weight and a tenth of it. On v18cr the faint stars hold 46%
+and the weighed places with no star (its galaxies) 25%. The wider network
+takes 4% off the faint stars' share.
+
+That part is not light left: in noise units the starless image's error at
+faint stars averages +0.05 (+0.10 at 3 to 10 noise; +0.17 where no listed
+star is within 4 px, a fifth of them) against a size of 0.4 to 0.6, and it
+is not the pixels' noise either, for over 3 by 3 pixels it falls only from
+0.39 to 0.29. It is an error of the star's size, as big as measuring a star
+of 1 to 3 noise allows: a star 2.5 pixels across is weighed from about 3.5
+pixels' worth of its peak, so its brightness is known to about half the
+noise at the peak whatever reads it. In the sky the error is 0.04 noise,
+so the truth's noise there is the input's own and is matched. The one
+place with a lean is the weighed places with no star, the galaxies and the
+sky's sharp structure: the starless image is 0.12 to 0.15 noise under the
+truth there (size 0.3), light taken that is the galaxies' and nebula's. That
+is what a run could still learn, 12% of the starless part's excess on
+15+13s and 25% on v18cr; runs that only go on longer, slower or wider take
+a hundredth off the loss at most.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
