@@ -6331,3 +6331,89 @@ const SPANNING: &[f64] = &[
     4.6857943e-2,
     7.2500000e2,
 ];
+
+/// The last pointing straddles two panels. Projected bounds are larger
+/// than the sensor, enough to change which panel shares the most pixels.
+#[test]
+fn reopened_panel_matching_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600, 140], 1),
+        1.0,
+    );
+    let mut options = StackOptions {
+        match_mosaic_backgrounds: true,
+        ..StackOptions::default()
+    };
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    options.acceptance.maximum_scale_deviation = 0.1;
+    let mut stacker = LiveStacker::with_expanding_reference(
+        &paths,
+        CalibrationMasters::default(),
+        options,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    for path in paths {
+        assert!(matches!(
+            stacker.push_fits(path).unwrap(),
+            FrameDisposition::Accepted(_)
+        ));
+    }
+    let context = directory.path().join("matched.seiza-stack");
+    stacker.save_context(&context).unwrap();
+    let reopened = LiveStacker::open_context(&context).unwrap();
+    let integrate = |s: &LiveStacker| {
+        s.reintegrate(&BatchStackOptions::default(), |_, _, _| {})
+            .unwrap()
+            .snapshot
+            .image
+    };
+    let fresh = integrate(&stacker);
+    let resumed = integrate(&reopened);
+    assert_eq!((fresh.width, fresh.height), (resumed.width, resumed.height));
+    assert!(
+        fresh
+            .data
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(resumed.data.iter().map(|v| v.to_bits()))
+    );
+    check("REOPENED_MATCHING", &summary(&resumed), REOPENED_MATCHING);
+}
+const REOPENED_MATCHING: &[f64] = &[
+    1.1533443e2,
+    1.3225630e2,
+    4.2266416e3,
+    9.9053200e1,
+    1.0346906e2,
+    1.0053201e2,
+    1.1892453e2,
+    9.6846519e1,
+    1.0086497e2,
+    9.9333405e1,
+    1.0025023e2,
+    1.5907974e2,
+    1.0296587e2,
+    1.0034039e2,
+    1.0031693e2,
+    1.0425357e2,
+    1.0157690e2,
+    1.0063110e2,
+    9.9408890e1,
+    9.8636375e1,
+    1.0153986e2,
+    1.0105434e2,
+    1.0425176e2,
+    1.1212828e2,
+    1.0153726e2,
+    1.0012625e2,
+    1.0097340e2,
+    9.8255402e1,
+];
