@@ -3836,6 +3836,39 @@ X74 is published as `starless-v1-x74`, with the Core ML GPU allowed beside
 the CPU (the largest difference on four whole images is 0.004 of the
 noise).
 
+#### The runs after X74: lowering the loss (planned, 2026-12-14)
+
+Every run from X74 on goes on from X74's weights, on its banks, for 60,000
+steps, seed 18, and is measured on the banks X74 was:
+
+| run | width | learning rate | asks |
+|---|---|---|---|
+| X75 | 32 | 3e-5, a third of X74's | how much loss X74 still has at its width |
+| X76 | 48 | 1e-4 | whether a wider network lowers it further |
+| X77 | 32 | 1e-4 | X76 at X74's width: its control |
+
+Every earlier run that went on from another (X62, X63, X64, X72, X74) used
+1e-4, and each took about 0.002 off the loss. X75 asks whether a lower rate,
+settling the network where it is, takes as much; X77 is that earlier way.
+
+**A wider run starts as the narrower one.** A run given `--init-from` a
+narrower run now widens its weights (`unet.widened`): each convolution
+keeps its weights for the channels it had and gives its old outputs zero
+weight on the new inputs, and the new outputs keep their random starting
+weights, so they carry something and training moves the weights that read
+them. X74 widened to 48 gives X74's output exactly, in doubles; it has 34.5
+million weights to X74's 15.4. No run before tried a wider network since
+the fit-first collapse was found (the wider X17 had stalled on it), so
+width is untried as a way to lower the loss.
+
+**Batches are built on threads.** The GPU was about a fifth busy: building
+a batch took 203 ms of a 276 ms step, on one core. Batches are now built
+ahead on `--batch-threads` threads (8 for these runs; 76 ms a batch), and
+a step takes 78 ms, 3.5 times faster: 60,000 steps in 80 minutes. Each
+step's batch comes from its own generator, so the batches are the same
+whatever the threads (X75's first losses match its unthreaded start to the
+fourth place, and a test holds the weights to it exactly on the CPU).
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
