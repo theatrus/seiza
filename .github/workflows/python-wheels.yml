@@ -100,9 +100,10 @@ jobs:
             target: universal2-apple-darwin
           - os: windows-latest
             target: x64
-    # macOS and Windows on our own runners (m6mini, drpl), as in ci.yml; pull
-    # requests from forks stay on GitHub's runners.
-    runs-on: ${{ !github.event.pull_request.head.repo.fork && (matrix.os == 'macos-latest' && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os == 'windows-latest' && fromJSON('["self-hosted","windows","x64","ghr-windows-local"]')) || matrix.os }}
+    # All on our own runners (m6mini, drpl), as in ci.yml; pull requests from
+    # forks stay on GitHub's runners. The Linux legs build in maturin's
+    # manylinux containers, which our Ubuntu VMs run with podman as `docker`.
+    runs-on: ${{ !github.event.pull_request.head.repo.fork && (matrix.os == 'macos-latest' && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os == 'windows-latest' && fromJSON('["self-hosted","windows","x64","ghr-windows-local"]') || matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","linux","x64","ghr-linux-local"]')) || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -112,6 +113,12 @@ jobs:
         with:
           python-version: "3.12"
       - uses: PyO3/maturin-action@v1
+        env:
+          # A target directory per leg: self-hosted runners keep target/
+          # between jobs, and build scripts compiled on the host (newer
+          # glibc) would not run inside the manylinux container. Inside
+          # target/, so the runner's cleanup keeps it as the leg's cache.
+          CARGO_TARGET_DIR: ../target/wheels-${{ matrix.target }}
         with:
           working-directory: seiza-py
           rust-toolchain: 1.99.1
