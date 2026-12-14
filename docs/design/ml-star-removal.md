@@ -3684,14 +3684,89 @@ first, then crops beside X63's, X69's and X71's:
   disc, which X72 gives the stars (two thirds of its light within 4 px,
   what is left still peaked where it was) and those banks' truth keeps as
   the galaxy's. The same moves lower `galaxies_kept` there (0.870 against
-  0.910 on bank 15r). The fourth is a fault: bank 15 window 286, a bright
-  galaxy core with no star, 5,479 times the noise and 8 px across, loses
-  61% of its light within 4 px and peaks 4 px off its middle. X69 takes
-  17% of it, X63 none, and all three leave it lumpy.
+  0.910 on bank 15r). The fourth looked like a fault: bank 15 window 286,
+  a bright galaxy core 5,479 times the noise and 8 px across, loses 61%
+  of its light within 4 px and peaks 4 px off its middle. X69 takes 17%
+  of it, X63 none, and all three leave it lumpy. (It is the relabel's
+  too: the fit takes a star there, and the relabel would move half the
+  core; see X73.)
 
 X73 (`--seed 29`, X72's command otherwise) runs next. If it digs window
 286 as X72 does, the cores relabel or what the network learns from it
 reaches cores wider than the stars; if not, the dig is X72's seed.
+
+#### X73: X72 at another seed (2026-12-13)
+
+| | X63 | X69 | X72 | X73 |
+|---|---|---|---|---|
+| loss on banks 15 and 13s, 448 px windows | 0.140 | 0.135 | 0.135 | 0.135 |
+| on version 18's cluster validation windows | 0.331 | 0.166 | 0.167 | 0.166 |
+| on version 19's, as X68, X69 and X72 learned them | 0.325, 0.319, 0.315 | 0.160, 0.157, 0.157 | 0.161, 0.157, 0.157 | 0.160, 0.157, 0.157 |
+| `structure_rms` on bank 15r, median and mean | 0.276, 1.04 | 0.305, 1.86 | 0.315, 2.01 | 0.326, 1.83 |
+| `sky_rms` on bank 15r, median and mean | 0.072, 0.54 | 0.066, 0.64 | 0.078, 0.92 | 0.078, 0.77 |
+| `galaxies_kept` on bank 15r, median and mean | 0.994, 0.917 | 0.991, 0.910 | 0.986, 0.870 | 0.987, 0.869 |
+| and on version 19's crowd bank as X72 learned it | 0.996, 0.980 | 0.999, 0.996 | 0.998, 0.993 | 0.997, 0.994 |
+| `halos_rms`, `spikes_rms` on bank 15r | 0.830, 0.877 | 0.684, 0.805 | 0.674, 0.829 | 0.749, 0.837 |
+| sharpened bank 13sr, `cores_mean` median and mean | 0.064, −0.03 | 0.049, 0.30 | 0.048, −0.04 | 0.052, −0.17 |
+| Coma's galaxies that keep under 95%, 90%, 70% | 10, 3, 2 | 3, 2, 1 | 5, 1, 1 | 3, 2, 0 |
+| all their light lost | 0.7% | 1.7% | 1.5% | 2.0% |
+| Coma's 312 galaxies over half in the galaxies' layer | 290 | 300 | 298 | 298 |
+| nebula the galaxies' layer claims, thousand noise-pixels: Trunk, Sh2 230 | 743, 1,505 | 205, 954 | 197, 947 | 194, 828 |
+| and NGC 6820 Hα, R | 448, 358 | 316, 244 | 304, 245 | 239, 207 |
+| M51's core taken, raw and sharpened, thousand noise-pixels | 3.5, 9.3, 14.7 | 2.7, 6.8, 9.7 | 3.2, 5.0, 6.7 | 3.2, 7.5, 11.4 |
+| dark pits in raw Coma over 8 and over 20 times the noise | 74, 9 | 34, 3 | 32, 4 | 34, 8 |
+| Sh2 230's deepest pit, in noise | −210 | −224 | −58 | −46 |
+| a held stack's bright star (peak 1,680 times the noise) left in the starless image | 0.4 | 1.3 | 1.1 | 1.1 |
+| Coma's corner star, NGC 6820 R's at the milder sharpening, NGC 6820 Hα's: peak left, in noise | 4, 16, 18 | 6, 97, 124 | 4, 11, 32 | 4, 70, 29 |
+| the comet's light kept within 60 px | 96.3% | 98.6% | 98.9% | 97.9% |
+| bank 15 window 286's core within 4 px, thousand noise-pixels (relabelled truth 93) | 201 | 158 | 74 | 122 |
+| and the rms from the relabelled truth within 12 px, in noise | 1,200 | 903 | 634 | 754 |
+
+**What the z banks gave X72, X73 gives too, so it is the banks', not a
+seed's. What X73 does worse varies with the seed, and X72 is the better
+of the two on each. The bright core X72 seemed to dig is the relabel's
+own call. X72 is the candidate to replace X63.** All 18 full sheets were
+looked at whole first, then crops beside X63's, X69's and X72's:
+
+- **The starless images are clean whole**, as X72's. One difference shows
+  at full size: at NGC 6820 R's milder sharpening, the bright star at
+  (3076, 5996) leaves a soft glow in the starless image, 70 times the
+  noise at its peak, as X69's does (97). X72 and X63 leave a small dark
+  middle (11, 16). M51's core shows faintly in the sharpened stars'
+  layers, as in every run.
+- **The same as X72, so the banks':** NGC 6820 Hα's star leaves 29 times
+  the noise (X72 32, X69 124), raw Hα has no pits, and Sh2 230's deepest
+  pit is −46 (X72 −58, the others −210 and worse). The losses match to
+  the third place, and the galaxies' layer claims the least nebula of any
+  run on all four stacks, less again than X72's.
+- **Worse than X72, so the seed's:** halos on bank 15r (0.749 against
+  0.674, X63 0.830), that R star, M51's sharpened core in the stars' layer
+  (7.5 and 11.4 thousand against 5.0 and 6.7), Coma's light (2.0% lost
+  against 1.5%, NGC 4789 87% against 91%, though no galaxy under 70%) and
+  Coma's deep pits (8 against 4).
+- **Window 286 is the relabel's.** The fit takes a star at the core's
+  middle, 5,600 times the noise, with a star's fit. Run on that window,
+  the relabel itself gives 52% of the core's light within 4 px to the
+  stars and leaves the rest peaked at the middle. Against that truth X72
+  is the nearest of the four runs and X73 next. The lump 3 px off the
+  middle, which puts each run's peak 4 px off, is in all four. The other
+  two windows behind most of the mean `sky_rms` (44 and 365) read the
+  same: X72 and X73 are within 11 to 12 times the noise (rms, within
+  12 px) of the relabelled truth, X63 and X69 64 to 80. So the sky tail on
+  the older banks is the relabel disagreeing with their labels, not a new
+  fault.
+- **A bug the relabel brought, now fixed (41337106):** its core radius,
+  named `CORE_REACH`, replaced the bank cutter's constant of that name
+  (the least reach of a made star's stamp, 2 star widths), so a bank cut
+  since 52189323 would have drawn faint stars on stamps of 1.5. None was:
+  the five banks finished since are relabels. A test now fails on any
+  module that sets a top-level name twice. It found one more, the
+  sharpening sheets' edge step, which has run at 2.0 widths since it was
+  written, not the 1.2 written for it; that is now its value by name.
+
+X74 (X72's command, seed 17, 90,000 steps rather than 60,000) runs
+overnight; longer beat wider before (X19). If it keeps X72's gains and
+narrows the halos and Coma's light, it is the one to ship.
 
 ## Runtime
 
