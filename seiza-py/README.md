@@ -943,7 +943,7 @@ with too few stars for a PSF raises `TooFewStarsError`. The whole image is read
 about one level and scale, so tiles do not show where they meet:
 
 ```python
-model = seiza.StarlessModel("starless-v1")
+model = seiza.StarlessModel("starless-v1-x74")
 result = model.remove_stars(stack, stars, galaxies=galaxies)
 layers = result.kept(halos=0.25)
 starless, stars_layer = layers.starless, layers.stars
@@ -961,7 +961,8 @@ moved as one piece, all that stands over the sky about it; it stays in the
 starless image whole when no sky shows about it or it was not given. A caller
 that made the fit itself passes it as `fit_starless` and `fit_model`, each
 shaped as the image, with `stars` the stars it took out, which are then marked
-as given. No star-removal model is published yet.
+as given. The published star-removal model is `starless-v1-x74`: install it
+once with `seiza.download_model("starless-v1-x74")`.
 
 A comet stack, whose frames were moved to hold the comet still, trails its
 stars: no PSF can be measured on it, and none is. Pass its `track`,
@@ -1418,6 +1419,11 @@ channel. The first supplied light anchors that channel's brightness; lights
 without photometric overlap are retried after connecting panels join. Failed
 joins are rejected when pushed. Cancellation and input/calibration errors abort
 construction without changing the source stack.
+
+For a repeatable mosaic, use `order = seiza.mosaic_order(paths)` and pass
+`[paths[i] for i in order]` to planning and pushing. Apply the same indices
+to any session assignments. This reads capture times newest first with
+undated frames last and breaks ties by path.
 
 `LiveStacker.open_fits_expanding(paths)` grows the canvas past the anchor to
 hold every connected, overlapping light, as the CLI's `--reference expand`

@@ -533,7 +533,9 @@ each channel listed, refined, carried past their stamps by a wing and took a
 halo from. `--halos-kept` and `--galaxies-kept` are the shares of the halos and
 galaxies kept in the starless image, 0 to 1; the rest of the halos goes with the
 stars and the rest of the galaxies to `--galaxies-output`. Left out, each is the
-model's own. No star-removal model is published yet.
+model's own. The published star-removal model is `starless-v1-x74`; it is not
+fetched automatically: install it once with
+`seiza model install starless-v1-x74`, and later runs use it offline.
 
 Moving the galaxies out is optional: with all of them kept they are left alone.
 The model sees about 100 pixels about each one, so a galaxy larger than that is

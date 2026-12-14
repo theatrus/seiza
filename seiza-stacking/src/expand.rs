@@ -647,6 +647,15 @@ impl CanvasRegistrar {
         })
     }
 
+    /// Scale error after removing the tangent-plane magnification.
+    pub(crate) fn scale_deviation(&self, registration: &RegistrationResult, scale: Scale) -> f64 {
+        let focal = self
+            .summary
+            .and_then(|lens| lens.focal_length_pixels)
+            .map(|f| scale.length(f));
+        scale_deviation(registration, &self.windows, focal)
+    }
+
     /// What planning measured of the lens the canvas is undistorted from.
     pub(crate) fn lens_summary(&self) -> Option<crate::ExpandedLens> {
         self.summary
@@ -938,6 +947,8 @@ struct Plan {
     registrations: HashMap<PathBuf, PlannedRegistration>,
     /// The lens every frame's stars are undistorted by, once measured.
     lens: Option<LensDistortion>,
+    /// Tangent-plane focal length in working pixels during the rebuild.
+    focal: Option<f64>,
     /// Where the anchor's undistorted grid has its origin on the canvas.
     origin: (f64, f64),
     record: Record,
@@ -1213,6 +1224,7 @@ pub(crate) fn plan_prepared(
         windows: vec![anchor],
         last_window: 0,
         lens: None,
+        focal: None,
         origin: (0.0, 0.0),
         record,
     };
@@ -1454,6 +1466,7 @@ pub(crate) fn plan_prepared(
         plan.estimate_lens(
             &|path, channels| prepare_at(path, channels, 1).map(|(image, _, _)| image),
             options,
+            &mut planning_notes,
         )?
     } else {
         None
@@ -1468,16 +1481,42 @@ pub(crate) fn plan_prepared(
             &mut progress,
         ) {
             Ok(rebuilt) => {
+                if let Some(region) = fit.worst_region {
+                    let start = &plan.record.starts[region.frame];
+                    let name = start.path.file_name().unwrap_or_default().to_string_lossy();
+                    let rms = scale.native_length(region.rms);
+                    let warning = if rms >= 1.0 {
+                        " Inspect this overlap for doubled stars."
+                    } else {
+                        ""
+                    };
+                    planning_notes.push(format!(
+                        "Lens fit across {} panel starts: {:.2}px RMS over matched stars. Worst supported region: {name}, sensor row {}, column {} of 3x3, {rms:.2}px RMS over {} pairs.{warning}",
+                        fit.poses.len(), scale.native_length(fit.overall_rms),
+                        region.row + 1, region.column + 1, region.pairs,
+                    ));
+                }
                 summary = Some(measured);
                 plan = rebuilt;
             }
             // Only a geometric or photometric failure can keep the first
             // plan. Resource, input, and cancellation errors remain fatal.
             Err(error) if retryable(&error) => planning_notes.push(format!(
-                "lens-corrected canvas rebuild failed; retaining the original plan: {error}"
+                "lens-corrected canvas rebuild failed; retaining the original plan: {error}. Stars may be doubled in overlaps. The discarded lens fit moved pixels by up to {:.2}px (overlap RMS {:.2}px before, {:.2}px after fitting).",
+                measured.largest_shift_pixels, scale.native_length(fit.undistorted_rms), scale.native_length(fit.overall_rms)
             )),
             Err(error) => return Err(error),
         }
+    }
+    if plan.windows.len() > 1 {
+        let note = if !options.match_mosaic_backgrounds
+            || matches!(options.normalization, NormalizationMode::None)
+        {
+            "Panel background matching is off. For flat-calibrated panels with matched gains, enable mosaic background matching and normalization before reintegration."
+        } else {
+            "Panel background matching is enabled for reintegration only. Uncorrected vignetting or unequal gains can bias the fitted sky gradients."
+        };
+        planning_notes.push(note.into());
     }
     reject_residual_outliers(&mut plan.registrations, scale);
     let (width, height) = (plan.image.width, plan.image.height);
@@ -1594,6 +1633,26 @@ fn unjoined_note(
 }
 
 impl Plan {
+    fn admissible(
+        &self,
+        registration: RegistrationResult,
+        options: &StackOptions,
+    ) -> Result<RegistrationResult> {
+        let criteria = options.acceptance;
+        if options.scale().native_length(registration.rms_error_pixels)
+            > criteria.maximum_registration_rms_pixels
+            || scale_deviation(&registration, &self.windows, self.focal)
+                > criteria.maximum_scale_deviation
+            || crate::stack::rotation_deviation_degrees(registration.transform.rotation_radians)
+                > criteria.maximum_rotation_degrees
+        {
+            return Err(Error::Registration(
+                "panel transform exceeds registration admission limits".into(),
+            ));
+        }
+        Ok(registration)
+    }
+
     /// Grow the canvas to the footprint of `source`, registered to `window`
     /// with `coverage` of its stars inside it, and fill the sky it newly
     /// covers. Leaves the plan untouched unless the frame joins, and does not
@@ -1881,7 +1940,7 @@ impl Plan {
         for index in last.into_iter().chain(others) {
             let result = self.windows[index]
                 .register(stars, width, height)
-                .and_then(|(result, coverage)| Ok((admissible(result, options)?, coverage)));
+                .and_then(|(result, coverage)| Ok((self.admissible(result, options)?, coverage)));
             match result {
                 // A dither of the previous frame lies within its panel, and
                 // that panel settles it. A frame only touching the panel's
@@ -1999,7 +2058,7 @@ impl Plan {
             &options.gpu,
         )
         .filter(|refined| refined.matched_stars > registration.matched_stars)?;
-        refined = admissible(refined, options).ok()?;
+        refined = self.admissible(refined, options).ok()?;
         refined.transform.translation_x += region.x as f64;
         refined.transform.translation_y += region.y as f64;
         Some(refined)
@@ -2031,6 +2090,7 @@ impl Plan {
         &self,
         native: &dyn Fn(&Path, usize) -> Result<LinearImage>,
         options: &StackOptions,
+        notes: &mut Vec<String>,
     ) -> Result<Option<(LensFit, crate::ExpandedLens)>> {
         let (width, height) = self.record.anchor_size;
         if self.record.starts.len() < 2
@@ -2060,6 +2120,13 @@ impl Plan {
             return Ok(None);
         };
         let focal = focal_length_pixels(&self.record.anchor_headers);
+        let mut accepted = |result: Result<LensFit>| match result {
+            Ok(fit) => Some(fit),
+            Err(error) => {
+                notes.push(format!("No shared lens correction applied ({error}). Check overlaps for displaced stars."));
+                None
+            }
+        };
         let bin = options.bin_factor;
         if bin == 1 {
             let frames = self
@@ -2073,7 +2140,7 @@ impl Plan {
                 })
                 .collect::<Vec<_>>();
             return Ok(
-                crate::lens::estimate(&frames, width, height, focal).map(|fit| {
+                accepted(crate::lens::estimate(&frames, width, height, focal)).map(|fit| {
                     let measured = crate::ExpandedLens::new(&fit.distortion, Some(&fit));
                     (fit, measured)
                 }),
@@ -2106,12 +2173,12 @@ impl Plan {
             })
             .collect::<Vec<_>>();
         let (native_width, native_height) = (width * bin as usize, height * bin as usize);
-        Ok(crate::lens::estimate(
+        Ok(accepted(crate::lens::estimate(
             &frames,
             native_width,
             native_height,
             focal.map(|focal| focal * factor),
-        )
+        ))
         .map(|fit| {
             let measured = crate::ExpandedLens::new(&fit.distortion, Some(&fit));
             (fit.rescaled(1.0 / factor), measured)
@@ -2220,6 +2287,7 @@ impl Plan {
             windows: vec![anchor],
             last_window: 0,
             lens: Some(lens),
+            focal: fit.projection.map(|p| p.focal),
             origin: (-left, -top),
             record: Record::default(),
         };
@@ -2395,7 +2463,7 @@ impl Plan {
         .ok_or_else(|| Error::Registration("panel footprint is empty".into()))?;
         let (region_x, region_y) = (region.x as f64, region.y as f64);
         // Approximate the exact sky projection on a grid, checking the
-        // interleaved grid independently. Wide mosaics may need a cubic;
+        // interleaved grid independently. Wide mosaics may need a quartic;
         // the ordinary star-fitted registration model remains unchanged.
         let mut grid = Vec::new();
         let mut validation = Vec::new();
@@ -2537,7 +2605,7 @@ impl Plan {
                 self.register_seeded(seed, &stars, (width, height), &lens).ok_or_else(|| {
                     Error::Registration("projected registration has too few reliable stars to refine; frame was not integrated".into())
                 })?;
-            Some((admissible(result, options)?, window, 1.0))
+            Some((self.admissible(result, options)?, window, 1.0))
         } else {
             None
         };
@@ -2608,13 +2676,51 @@ impl Plan {
                 result.transform = transform;
             }
         }
+        // An exposure from another night can straddle two or more panels.
+        // The strongest match alone may constrain only half its polynomial.
+        let primary = &self.windows[window];
+        let (dx, dy) = (primary.region.x as f64, primary.region.y as f64);
+        let local = result.warp.as_ref()?.translated(-dx, -dy);
+        // A high-order polynomial may fold well outside its fit. Restrict
+        // predictions to the vicinity of this frame on the canvas.
+        let center = result
+            .transform
+            .apply(width as f64 * 0.5, height as f64 * 0.5);
+        let radius = result.transform.scale * (width as f64).hypot(height as f64);
+        let references = self
+            .windows
+            .iter()
+            .flat_map(|panel| {
+                panel.registrar.detected_stars().iter().map(move |star| {
+                    (
+                        star.x + panel.region.x as f64 - dx,
+                        star.y + panel.region.y as f64 - dy,
+                    )
+                })
+            })
+            .filter(|&(x, y)| (x + dx - center.0).hypot(y + dy - center.1) <= radius)
+            .collect::<Vec<_>>();
+        if let Some((warp, count, rms)) =
+            primary
+                .registrar
+                .extend_warp(&local, stars, &references, result.matched_stars)
+        {
+            result.warp = Some(warp.translated(dx, dy));
+            result.matched_stars = count;
+            result.rms_error_pixels = rms;
+            return Some((result, window));
+        }
         let mut refitted = RegistrationResult {
             warp: None,
             ..result.clone()
         };
         self.windows[window].warp(&mut refitted, stars);
         Some((
-            if refitted.warp.is_some() {
+            // A small patch can give a deceptively low RMS while the
+            // opposite corner drifts. Keep the seeded fit if the fresh
+            // match lost the majority of its support.
+            if refitted.warp.is_some() && refitted.matched_stars >= result.matched_stars.div_ceil(2)
+            {
                 refitted
             } else {
                 result
@@ -2743,7 +2849,7 @@ fn fit_panel_geometry(
 ) -> Result<PolynomialWarp> {
     let limit = scale.length(limit);
     let mut worst = f64::INFINITY;
-    for order in [2, 3] {
+    for order in [2, 3, 4] {
         let Some(warp) = PolynomialWarp::fit(order, width, height, grid) else {
             continue;
         };
@@ -2773,22 +2879,32 @@ fn retryable(error: &Error) -> bool {
     matches!(error, Error::Registration(_) | Error::Normalization(_))
 }
 
-fn admissible(
-    registration: RegistrationResult,
-    options: &StackOptions,
-) -> Result<RegistrationResult> {
-    let criteria = options.acceptance;
-    if options.scale().native_length(registration.rms_error_pixels)
-        > criteria.maximum_registration_rms_pixels
-        || (registration.transform.scale - 1.0).abs() > criteria.maximum_scale_deviation
-        || crate::stack::rotation_deviation_degrees(registration.transform.rotation_radians)
-            > criteria.maximum_rotation_degrees
-    {
-        return Err(Error::Registration(
-            "panel transform exceeds registration admission limits".into(),
-        ));
+// A tangent plane magnifies area by sec(theta)^3 at angular distance
+// theta from its axis. Compare solid angles near the sensor centre, before
+// radial distortion, so the scale gate tests optics even far off axis.
+fn scale_deviation(
+    registration: &RegistrationResult,
+    windows: &[Window],
+    focal: Option<f64>,
+) -> f64 {
+    let anchor = windows.first().and_then(|w| w.projection.as_ref());
+    let (Some(anchor), Some(warp), Some(focal)) = (anchor, &registration.warp, focal) else {
+        return (registration.transform.scale - 1.0).abs();
+    };
+    let cx = (anchor.width - 1) as f64 / 2.0;
+    let cy = (anchor.height - 1) as f64 / 2.0;
+    let (x, y) = registration.transform.apply(cx, cy);
+    let (u, v) = warp.undistorted(x, y);
+    let (a, b) = warp.undistorted(x + 1.0, y);
+    let (c, d) = warp.undistorted(x, y + 1.0);
+    let area = (a - u) * (d - v) - (b - v) * (c - u);
+    if !area.is_finite() || area <= 0.0 {
+        return f64::INFINITY;
     }
-    Ok(registration)
+    let sec_squared =
+        |(p, q): (f64, f64)| 1.0 + ((p - cx).powi(2) + (q - cy).powi(2)) / focal.powi(2);
+    let ratio = sec_squared((u, v)) / sec_squared(anchor.warp.apply(x, y));
+    (ratio.powf(0.75) / area.sqrt() - 1.0).abs()
 }
 
 /// Corners of `source` under `transform`, as (left, top, right, bottom)
@@ -3112,6 +3228,7 @@ mod tests {
             windows: vec![window.clone()],
             last_window: 0,
             lens: Some(LensDistortion::none(1000, 1000)),
+            focal: None,
             origin: (0.0, 0.0),
             record: Record::default(),
         };
@@ -3251,12 +3368,15 @@ mod tests {
     }
 
     #[test]
-    fn wide_panel_projection_uses_a_validated_cubic() {
-        // ASI2600 / 250 mm geometry, with a panel well away from the
-        // anchor's tangent point. A quadratic exceeds the 0.02 px budget.
+    fn wide_panel_projection_uses_the_lowest_validated_order() {
+        check_projection(250_000.0 / 3.76, 15_000.0, 3);
+        // ASI2600 and MiniCat, near the far end of the Auriga mosaic.
+        check_projection(173_000.0 / 3.76, 22_000.0, 4);
+    }
+
+    fn check_projection(focal: f64, offset: f64, order: u8) {
         let (width, height) = (6248, 4176);
-        let focal = 250_000.0 / 3.76;
-        let angle = (15_000.0_f64 / focal).atan();
+        let angle = (offset / focal).atan();
         let (s, c) = angle.sin_cos();
         let projection = crate::lens::Projection {
             focal,
@@ -3276,7 +3396,7 @@ mod tests {
                     (height - 1) as f64 * row as f64 / 32.0,
                 );
                 let (x, y) = pose.apply(Some(projection), source.0, source.1).unwrap();
-                let pair = ((x - 15_000.0, y), source);
+                let pair = ((x - offset, y), source);
                 if row % 2 == 0 && col % 2 == 0 {
                     grid.push(pair);
                 } else {
@@ -3284,9 +3404,9 @@ mod tests {
                 }
             }
         }
-        let quadratic = PolynomialWarp::fit(2, width, height, &grid).unwrap();
+        let lower = PolynomialWarp::fit(order - 1, width, height, &grid).unwrap();
         assert!(validation.iter().any(|&((x, y), (u, v))| {
-            let (a, b) = quadratic.apply(x, y);
+            let (a, b) = lower.apply(x, y);
             (a - u).hypot(b - v) > MAXIMUM_GEOMETRY_ERROR_PIXELS
         }));
         let warp = fit_panel_geometry(
@@ -3298,7 +3418,7 @@ mod tests {
             MAXIMUM_GEOMETRY_ERROR_PIXELS,
         )
         .unwrap();
-        assert_eq!(warp.order(), 3);
+        assert_eq!(warp.order(), order);
         warp.validate().unwrap();
         // Saved warps, including the compact context payload, must replay
         // the same map rather than silently losing the higher-order terms.
@@ -3312,6 +3432,38 @@ mod tests {
         for &((x, y), (u, v)) in &validation {
             let (a, b) = moved.apply(x + 1300.0, y + 2700.0);
             assert!((a - u).hypot(b - v) < MAXIMUM_GEOMETRY_ERROR_PIXELS);
+        }
+        // The same off-axis footprint must pass at the expected plate
+        // scale and fail if the optics themselves change by ten percent.
+        let (mut anchor, _, _) = projected_window(100);
+        anchor.projection = Some(PanelProjection {
+            width,
+            height,
+            warp: PolynomialWarp::from_similarity(SimilarityTransform::IDENTITY),
+        });
+        let windows = [anchor];
+        for factor in [1.0, 1.1] {
+            let registration = RegistrationResult {
+                transform: SimilarityTransform {
+                    translation_x: offset,
+                    ..SimilarityTransform::IDENTITY
+                },
+                warp: Some(
+                    warp.translated(offset, 0.0)
+                        .source_transformed(SimilarityTransform {
+                            scale: factor,
+                            translation_x: (1.0 - factor) * projection.center_x,
+                            translation_y: (1.0 - factor) * projection.center_y,
+                            ..SimilarityTransform::IDENTITY
+                        })
+                        .unwrap(),
+                ),
+                matched_stars: 100,
+                rms_error_pixels: 0.0,
+                drift_pixels: 0.0,
+            };
+            let deviation = scale_deviation(&registration, &windows, Some(focal));
+            assert!((deviation - (1.0 / factor - 1.0).abs()).abs() < 0.001);
         }
         // Independent checks must also be allowed to veto the fit.
         let mut inconsistent = validation.clone();

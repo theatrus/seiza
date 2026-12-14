@@ -1706,6 +1706,18 @@ char *seiza_color_calibrate_and_stretch_clipped_json(float *data,
 char *seiza_wcs_transform_json(const char *wcs_json, const char *transform_json, char **error_out);
 
 /*
+ Read a JSON array of light paths and return owned JSON containing
+ zero-based indices ordered by capture time (newest first, missing last),
+ then path. Apply to paths and assignments before planning and pushing.
+ Free the result or error with [`seiza_string_free`].
+
+ # Safety
+ `paths_json` must be a NUL-terminated UTF-8 string. A non-null
+ `error_out` must be writable for one pointer.
+ */
+char *seiza_stack_mosaic_order_json(const char *paths_json, char **error_out);
+
+/*
  Choose a reference from an ordered JSON array of FITS or XISF path strings.
  Uses the native stacking reference scorer: among the frames that hold
  the batch's stars, and of those the ones with nearly the best star

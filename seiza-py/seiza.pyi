@@ -2566,6 +2566,7 @@ def select_frames(
     minimum_weight_factor: float = 0.25,
     maximum_weight_factor: float = 4.0,
 ) -> FrameSelection: ...
+def mosaic_order(images: Sequence[str | Path]) -> list[int]: ...
 def choose_reference(
     images: Sequence[str | Path],
     *,

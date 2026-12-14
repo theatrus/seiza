@@ -491,7 +491,7 @@ impl<'de> Deserialize<'de> for PolynomialWarp {
 }
 
 impl PolynomialWarp {
-    /// The polynomial order: 1 for affine, 2 for quadratic, 3 for cubic.
+    /// The polynomial order: 1 for affine, 2 for quadratic, 3 for cubic, 4 for quartic.
     pub fn order(&self) -> u8 {
         self.order
     }
@@ -536,6 +536,14 @@ impl PolynomialWarp {
 
     /// The source position of a reference pixel.
     pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        let (u, v) = self.undistorted(x, y);
+        match &self.distortion {
+            Some(distortion) => distortion.distort(u, v),
+            None => (u, v),
+        }
+    }
+
+    pub(crate) fn undistorted(&self, x: f64, y: f64) -> (f64, f64) {
         let terms = Self::terms(
             self.order,
             (x - self.center_x) / self.scale,
@@ -547,10 +555,7 @@ impl PolynomialWarp {
             source_x += term * cx;
             source_y += term * cy;
         }
-        match &self.distortion {
-            Some(distortion) => distortion.distort(source_x, source_y),
-            None => (source_x, source_y),
-        }
+        (source_x, source_y)
     }
 
     /// This warp between grids each `scale` times as fine, as
@@ -651,7 +656,7 @@ impl PolynomialWarp {
     /// Check the order, coefficient counts, and that every value is finite.
     pub fn validate(&self) -> Result<()> {
         let terms = Self::term_count(self.order);
-        if !(1..=3).contains(&self.order)
+        if !(1..=4).contains(&self.order)
             || self.x.len() != terms
             || self.y.len() != terms
             || !(self.scale.is_finite() && self.scale > 0.0)
@@ -660,7 +665,7 @@ impl PolynomialWarp {
             || self.x.iter().chain(&self.y).any(|value| !value.is_finite())
         {
             return Err(Error::Registration(
-                "polynomial warp must be order 1, 2 or 3 with finite coefficients".into(),
+                "polynomial warp must be order 1, 2, 3 or 4 with finite coefficients".into(),
             ));
         }
         if let Some(distortion) = &self.distortion {
@@ -673,29 +678,30 @@ impl PolynomialWarp {
         match order {
             1 => 3,
             3 => 10,
+            4 => 15,
             _ => 6,
         }
     }
 
-    fn terms(order: u8, u: f64, v: f64) -> [f64; 10] {
-        if order == 1 {
-            [1.0, u, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        } else if order == 3 {
-            [
-                1.0,
-                u,
-                v,
-                u * u,
-                u * v,
-                v * v,
-                u * u * u,
-                u * u * v,
-                u * v * v,
-                v * v * v,
-            ]
-        } else {
-            [1.0, u, v, u * u, u * v, v * v, 0.0, 0.0, 0.0, 0.0]
+    fn terms(order: u8, u: f64, v: f64) -> [f64; 15] {
+        let mut terms = [0.0; 15];
+        terms[..3].copy_from_slice(&[1.0, u, v]);
+        if order >= 2 {
+            terms[3..6].copy_from_slice(&[u * u, u * v, v * v]);
         }
+        if order >= 3 {
+            terms[6..10].copy_from_slice(&[u * u * u, u * u * v, u * v * v, v * v * v]);
+        }
+        if order >= 4 {
+            terms[10..].copy_from_slice(&[
+                u * u * u * u,
+                u * u * u * v,
+                u * u * v * v,
+                u * v * v * v,
+                v * v * v * v,
+            ]);
+        }
+        terms
     }
 
     /// Least-squares fit of `source = P(reference)` over point pairs, by the
@@ -705,9 +711,9 @@ impl PolynomialWarp {
         let center_y = height as f64 * 0.5;
         let scale = width.max(height) as f64 * 0.5;
         let count = Self::term_count(order);
-        let mut normal = [[0.0_f64; 10]; 10];
-        let mut right_x = [0.0_f64; 10];
-        let mut right_y = [0.0_f64; 10];
+        let mut normal = [[0.0_f64; 15]; 15];
+        let mut right_x = [0.0_f64; 15];
+        let mut right_y = [0.0_f64; 15];
         for &((reference_x, reference_y), (source_x, source_y)) in pairs {
             let terms = Self::terms(
                 order,
@@ -738,7 +744,7 @@ impl PolynomialWarp {
 
 /// Solve the leading `count` x `count` system by Gaussian elimination with
 /// partial pivoting.
-fn solve(mut matrix: [[f64; 10]; 10], mut right: [f64; 10], count: usize) -> Option<Vec<f64>> {
+fn solve(mut matrix: [[f64; 15]; 15], mut right: [f64; 15], count: usize) -> Option<Vec<f64>> {
     for column in 0..count {
         let pivot = (column..count)
             .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))?;
@@ -1324,6 +1330,44 @@ impl Registrar {
             })
             .collect();
         self.fit_warp_pairs(order, pairs)
+    }
+
+    /// Extend an established panel fit across neighbouring panels. A star
+    /// visible on several panels contributes only its nearest prediction.
+    pub(crate) fn extend_warp(
+        &self,
+        seed: &PolynomialWarp,
+        source: &[DetectedStar],
+        references: &[(f64, f64)],
+        original_pairs: usize,
+    ) -> Option<(PolynomialWarp, usize, f64)> {
+        let tight = distortion_pair_pixels(self.scale);
+        let fit = |warp: &PolynomialWarp, radius: f64| {
+            let index = StarSpatialIndex::new(source, radius);
+            let mut best = vec![None; source.len()];
+            for &(x, y) in references {
+                let (u, v) = warp.apply(x, y);
+                if let Some((i, distance)) = index.nearest_within(u, v, source, radius)
+                    && best[i].is_none_or(|(previous, _)| distance < previous)
+                {
+                    best[i] = Some((distance, (x, y)));
+                }
+            }
+            let pairs = best
+                .into_iter()
+                .zip(source)
+                .filter_map(|(hit, star)| Some((hit?.1, (star.x, star.y))))
+                .collect::<Vec<_>>();
+            if pairs.len() < original_pairs + original_pairs.div_ceil(5) {
+                return None;
+            }
+            self.fit_warp_pairs(seed.order(), pairs)
+        };
+        // The edge can be several pixels off. Re-pair through the extended
+        // fit at the ordinary tight radius before counting the extra support.
+        let (wide, _, _) = fit(seed, self.scale.length(12.0))?;
+        let refined = fit(&wide, tight)?;
+        (refined.1 >= original_pairs + original_pairs.div_ceil(5)).then_some(refined)
     }
 
     /// Pair the dense source stars with the dense reference stars through the
@@ -3979,14 +4023,19 @@ mod tests {
             translation_x: 7.2,
             translation_y: -4.1,
         };
-        for order in 1..=3 {
+        for order in 1..=4 {
             let pairs = (0..8)
                 .flat_map(|row| {
                     (0..8).map(move |column| {
                         let (x, y) = (column as f64 * 80.0, row as f64 * 80.0);
                         let quadratic = if order >= 2 { 0.00003 * x * y } else { 0.0 };
-                        let cubic = if order == 3 { 1e-8 * x * x * y } else { 0.0 };
-                        ((x, y), (x + quadratic + cubic, y + 0.02 * x))
+                        let cubic = if order >= 3 { 1e-8 * x * x * y } else { 0.0 };
+                        let quartic = if order == 4 {
+                            1e-11 * x * x * y * y
+                        } else {
+                            0.0
+                        };
+                        ((x, y), (x + quadratic + cubic + quartic, y + 0.02 * x))
                     })
                 })
                 .collect::<Vec<_>>();
