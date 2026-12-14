@@ -1574,10 +1574,8 @@ def clarity_step(output: np.ndarray, amount: float, width: float, points: np.nda
 # point sources, as the other steps keep them, and every blob whose lesser
 # curvature, smoothed to a star's σ (`EDGE_STAR` widths), bends down by
 # more than `EDGE_BLOB` times what the noise alone gives the curvature
-# there, out to `EDGE_STEP_CLEAR` widths (first written as 1.2, but the
-# loss's `EDGE_CLEAR`, later in the file, made it 2.0 for every
-# measurement here). A rim or a ridge bends one way only, and the
-# detector lists few of an oversampled image's stars: 278 on a
+# there, out to `EDGE_CLEAR` widths. A rim or a ridge bends one way only,
+# and the detector lists few of an oversampled image's stars: 278 on a
 # stack with stars 11.5 px across, where an unlisted star beside a rim
 # took a dark ring. A PSF near the sampling limit is given none
 # (`CONTRAST_WIDTHS`). Set on that stack after the scaled pass at the
@@ -1600,7 +1598,7 @@ EDGE_DARK = 1.4
 EDGE_LIT = 0.5
 EDGE_STAR = 0.42
 EDGE_BLOB = 45.0
-EDGE_STEP_CLEAR = 2.0
+EDGE_CLEAR = 1.2
 
 
 def star_blobs(plane: np.ndarray, width: float, noise_map: np.ndarray) -> np.ndarray:
@@ -1641,7 +1639,7 @@ def edged(image: np.ndarray, amount: float, width: float, points: np.ndarray,
         follow = np.nan_to_num(spread / (spread + (CLARITY_EDGE * noise_map) ** 2), nan=1.0)
     detail = (seen - box_means(seen, box)) * box_means(follow, reach)
     near = source_mask(points, image.shape, CONTRAST_CLEAR * width).astype(np.float32)
-    near = np.maximum(near, grown(star_blobs(image, width, noise_map), math.ceil(EDGE_STEP_CLEAR * width)))
+    near = np.maximum(near, grown(star_blobs(image, width, noise_map), math.ceil(EDGE_CLEAR * width)))
     near = blurred_images(near, [CONTRAST_FEATHER**2 * np.eye(2)], pad=16)[0]
     away = np.clip(1.0 - 1.5 * near, 0.0, 1.0)
     change = EDGE_DARK * np.minimum(detail, 0.0) + EDGE_LIT * np.maximum(detail, 0.0)
