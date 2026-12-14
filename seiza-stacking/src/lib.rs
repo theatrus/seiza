@@ -177,7 +177,8 @@ pub use pixinsight::{
     MlDenoised, PixInsight,
 };
 pub use reference::{
-    ReferenceScore, SHAPED_STARS_MINIMUM, choose_reference, rank_references, reference_score,
+    ReferenceScore, SHAPED_STARS_MINIMUM, choose_reference, mosaic_order, rank_references,
+    reference_score,
 };
 pub use registration::{
     AffineTransform, Interpolation, PolynomialWarp, ReferenceRegion, Registrar, RegistrationModel,
@@ -250,7 +251,7 @@ pub const EXTERNAL_EXCHANGE_VERSION: u32 = 4;
 /// folds back onto the frame far beyond it, which 0.40.0 sampled (#307). The
 /// value stayed at "0.40.0" because no cache keyed on it predates 0.42.0,
 /// the first release to export it.
-pub const OUTPUT_VERSION: &str = "0.76.0";
+pub const OUTPUT_VERSION: &str = "0.81.0";
 
 /// Anything that can go wrong while calibrating, registering, normalizing, or
 /// stacking frames.

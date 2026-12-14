@@ -274,6 +274,7 @@ pub(crate) struct LensFit {
     /// RMS over every pair, and with the same pairs fitted undistorted.
     pub overall_rms: f64,
     pub undistorted_rms: f64,
+    pub worst_region: Option<RegionResidual>,
 }
 
 impl LensFit {
@@ -307,6 +308,10 @@ impl LensFit {
             rms: self.rms.iter().map(|rms| rms * scale).collect(),
             overall_rms: self.overall_rms * scale,
             undistorted_rms: self.undistorted_rms * scale,
+            worst_region: self.worst_region.map(|region| RegionResidual {
+                rms: region.rms * scale,
+                ..region
+            }),
         }
     }
 }
@@ -338,7 +343,7 @@ const MAXIMUM_SHIFT_FRACTION: f64 = 0.05;
 const MAXIMUM_DECENTER_FRACTION: f64 = 0.25;
 
 /// Fit one radial distortion and every frame's pose to the stars where the
-/// frames overlap. `frames[0]` is the anchor. `None` unless every other frame
+/// frames overlap. `frames[0]` is the anchor. Refuse unless every other frame
 /// pairs enough stars and the distortion explains the residual a similarity
 /// leaves.
 pub(crate) fn estimate(
@@ -346,9 +351,9 @@ pub(crate) fn estimate(
     width: usize,
     height: usize,
     focal: Option<f64>,
-) -> Option<LensFit> {
+) -> Result<LensFit> {
     if frames.len() < 2 {
-        return None;
+        return Err(Error::Registration("a shared lens needs two panels".into()));
     }
     let projection = focal
         .filter(|f| f.is_finite() && *f > 0.0)
@@ -389,7 +394,7 @@ pub(crate) fn estimate(
         }
     }
     let (distortion, poses) = model.unpack(&params);
-    distortion.validate().ok()?;
+    distortion.validate()?;
     let errors = model.errors(&params, &pairs);
     let overall_rms = rms(&errors);
     let mut baseline = model.initial();
@@ -406,12 +411,34 @@ pub(crate) fn estimate(
     }
     let decenter = (distortion.center_x - (width as f64 - 1.0) * 0.5)
         .hypot(distortion.center_y - (height as f64 - 1.0) * 0.5);
-    let plausible = counts[1..].iter().all(|&count| count >= MINIMUM_PAIRS)
-        && overall_rms <= MAXIMUM_RESIDUAL_RATIO * undistorted_rms
-        && undistorted_rms - overall_rms >= MINIMUM_IMPROVEMENT_PIXELS
-        && distortion.largest_shift() <= MAXIMUM_SHIFT_FRACTION * distortion.radius
-        && decenter <= MAXIMUM_DECENTER_FRACTION * distortion.radius;
-    plausible.then(|| LensFit {
+    if let Some((index, count)) = counts
+        .iter()
+        .enumerate()
+        .skip(1)
+        .min_by_key(|&(_, count)| count)
+        && *count < MINIMUM_PAIRS
+    {
+        return Err(Error::Registration(format!(
+            "panel start {} has {count} matched star pairs, needs {MINIMUM_PAIRS}",
+            index + 1
+        )));
+    }
+    if !(overall_rms <= MAXIMUM_RESIDUAL_RATIO * undistorted_rms
+        && undistorted_rms - overall_rms >= MINIMUM_IMPROVEMENT_PIXELS)
+    {
+        return Err(Error::Registration(format!(
+            "insufficient improvement in overlap RMS ({undistorted_rms:.3}px to {overall_rms:.3}px)"
+        )));
+    }
+    let shift = distortion.largest_shift();
+    if !(shift <= MAXIMUM_SHIFT_FRACTION * distortion.radius
+        && decenter <= MAXIMUM_DECENTER_FRACTION * distortion.radius)
+    {
+        return Err(Error::Registration(format!(
+            "implausible lens geometry ({shift:.2}px shift, {decenter:.2}px decenter)"
+        )));
+    }
+    Ok(LensFit {
         distortion,
         projection,
         poses,
@@ -423,6 +450,7 @@ pub(crate) fn estimate(
         pairs: counts,
         overall_rms,
         undistorted_rms,
+        worst_region: model.worst_region(&pairs, &errors),
     })
 }
 
@@ -436,6 +464,17 @@ const POSE_PARAMS: usize = 4;
 
 /// Two frames' stars that image one star of the sky: frame, star, frame, star.
 type Pair = (usize, usize, usize, usize);
+
+/// Worst supported third of a panel in each direction, in sensor coordinates.
+/// Distances are measured on the common tangent plane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RegionResidual {
+    pub frame: usize,
+    pub row: usize,
+    pub column: usize,
+    pub pairs: usize,
+    pub rms: f64,
+}
 
 struct Model<'a> {
     frames: &'a [LensFrame<'a>],
@@ -563,6 +602,36 @@ impl<'a> Model<'a> {
     /// [`pair_positions`] where `params` place every frame's stars.
     fn pair(&self, params: &[f64], tolerance: f64) -> Vec<Pair> {
         pair_positions(&self.positions(params), tolerance)
+    }
+
+    // Use only final inlier pairs. Each contributes to the sensor region
+    // on both frames, which can be at opposite ends of their detectors.
+    fn worst_region(&self, pairs: &[Pair], errors: &[f64]) -> Option<RegionResidual> {
+        let mut cells = vec![[(0usize, 0.0); 9]; self.frames.len()];
+        for (&(i, a, j, b), &error) in pairs.iter().zip(errors) {
+            for (frame, index) in [(i, a), (j, b)] {
+                let star = &self.frames[frame].stars[index];
+                let third = |x: f64, size: usize| (((x + 0.5) * 3.0 / size as f64) as usize).min(2);
+                let cell = third(star.y, self.height) * 3 + third(star.x, self.width);
+                let (count, sum) = &mut cells[frame][cell];
+                *count += 1;
+                *sum += error * error;
+            }
+        }
+        cells
+            .into_iter()
+            .flatten()
+            .enumerate()
+            // Sparse corners cannot support a reliable local RMS estimate.
+            .filter(|(_, (count, _))| *count >= 12)
+            .map(|(index, (pairs, sum))| RegionResidual {
+                frame: index / 9,
+                row: index % 9 / 3,
+                column: index % 3,
+                pairs,
+                rms: (sum / pairs as f64).sqrt(),
+            })
+            .max_by(|a, b| a.rms.total_cmp(&b.rms))
     }
 
     fn errors(&self, params: &[f64], pairs: &[Pair]) -> Vec<f64> {
@@ -1000,6 +1069,7 @@ mod tests {
             rms: vec![0.0, 0.2, 0.3],
             overall_rms: 0.25,
             undistorted_rms: 1.4,
+            worst_region: None,
         };
         for bin in [2.0, 4.0] {
             let offset = (bin - 1.0) / 2.0;
@@ -1173,6 +1243,15 @@ mod tests {
         let (width, height) = (2000, 1300);
         let frames = planned(projection, &lens, &poses, &stars);
         let fit = estimate(&frames, width, height, projection.map(|p| p.focal)).unwrap();
+        let region = fit.worst_region.unwrap();
+        assert!(
+            region.rms >= fit.overall_rms && region.rms < 0.5,
+            "{region:?}"
+        );
+        assert_eq!(
+            fit.rescaled(0.5).worst_region.unwrap().rms,
+            region.rms * 0.5
+        );
         assert!(fit.overall_rms < 0.1, "{fit:?}");
         assert!(fit.undistorted_rms > 1.0, "{fit:?}");
         assert!(fit.pairs[1..].iter().all(|&n| n > 300), "{fit:?}");
@@ -1233,7 +1312,7 @@ mod tests {
     fn estimate_declines_star_noise_alone() {
         let (lens, poses, stars) = mosaic_with(None, (0.0, 0.0), 0.6);
         let frames = planned(None, &lens, &poses, &stars);
-        assert!(estimate(&frames, 2000, 1300, None).is_none());
+        assert!(estimate(&frames, 2000, 1300, None).is_err());
     }
 
     #[test]
@@ -1273,6 +1352,6 @@ mod tests {
                 },
             })
             .collect::<Vec<_>>();
-        assert!(estimate(&frames, width, height, None).is_none());
+        assert!(estimate(&frames, width, height, None).is_err());
     }
 }

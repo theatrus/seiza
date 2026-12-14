@@ -1370,6 +1370,11 @@ without photometric overlap are retried after connecting panels join. Failed
 joins are rejected when pushed. Cancellation and input/calibration errors abort
 construction without changing the source stack.
 
+For a repeatable mosaic, use `order = seiza.mosaic_order(paths)` and pass
+`[paths[i] for i in order]` to planning and pushing. Apply the same indices
+to any session assignments. This reads capture times newest first with
+undated frames last and breaks ties by path.
+
 `LiveStacker.open_fits_expanding(paths)` grows the canvas past the anchor to
 hold every connected, overlapping light, as the CLI's `--reference expand`
 does: mosaic panels, including ones that connect only through other panels,

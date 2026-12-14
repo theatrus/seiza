@@ -372,6 +372,17 @@ def test_channels_stack_onto_a_shared_reference_image(tmp_path):
     assert seiza.LiveStacker.from_array(image).reference_integrated
 
 
+def test_mosaic_order(tmp_path):
+    paths = [tmp_path / f"{letter}.fits" for letter in "czba"]
+    for path, day in zip(paths, [None, 2, 1, 1]):
+        header = fits.Header()
+        if day:
+            header["DATE-OBS"] = f"2026-12-0{day}T10:00:00"
+        fits.writeto(path, synthetic_star_field(), header)
+    assert seiza.mosaic_order(paths) == [1, 3, 2, 0]
+    assert seiza.mosaic_order(paths[::-1]) == [2, 0, 1, 3]
+
+
 def test_auto_reference_falls_back_to_a_light_that_aligns(tmp_path):
     common = tmp_path / "common.fits"
     fits.writeto(common, synthetic_star_field(height=144, width=176))
