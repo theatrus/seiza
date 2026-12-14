@@ -1,12 +1,14 @@
 //! File-level learned restoration shared by the CLI and application bindings.
 
 use crate::{
-    DenoiseOptions, DenoiseReport, Denoised, ImageView, ModelError, NoiseBands, NoiseModel,
-    SharpenModel, SharpenOptions, SharpenReport, Sharpened,
+    DenoiseOptions, DenoiseReport, Denoised, ImageView, KeptShares, ModelError, NoiseBands,
+    NoiseModel, SharpenModel, SharpenOptions, SharpenReport, Sharpened, Starless, StarlessModel,
+    StarlessOptions, StarlessReport,
 };
 use seiza_fits::{BayerPattern, FitsError, HeaderValue, WriteHeaderCard};
 use seiza_image_io::{Cause, read_header, read_window};
 use seiza_stacking::{FitsFrame, LinearImage, ReferenceRegion, write_processed_image_fits_f32};
+use seiza_stars::CatalogueStar;
 use seiza_stretch::{SampleDomain, StretchConfig, StretchError, StretchParams};
 use std::path::Path;
 
@@ -159,6 +161,103 @@ impl RestorationImage {
             headers: self.headers,
             sharpened,
         })
+    }
+}
+
+impl RestorationImage {
+    /// The headers of a full file, from which a host reads its astrometric
+    /// solution to list its stars; None for a center crop or a region.
+    pub fn headers(&self) -> Option<&[(String, HeaderValue)]> {
+        self.headers.as_deref()
+    }
+
+    /// The image's width in pixels.
+    pub fn width(&self) -> usize {
+        self.image.width
+    }
+
+    /// The image's height in pixels.
+    pub fn height(&self) -> usize {
+        self.image.height
+    }
+
+    /// Take the stars out of the image, `stars` listed at their places in
+    /// the pixels read. A model that reads the catalogue fit takes it from
+    /// `options`, as [`StarlessModel::remove_stars`] does.
+    pub fn remove_stars(
+        self,
+        model: &mut StarlessModel,
+        stars: &[CatalogueStar],
+        options: &StarlessOptions<'_>,
+    ) -> Result<FileStarless, FileError> {
+        let image = &self.image;
+        let view = ImageView::new(&image.data, image.width, image.height, image.channels)?;
+        let starless = model.remove_stars(view, stars, options)?;
+        Ok(FileStarless {
+            headers: self.headers,
+            starless,
+        })
+    }
+}
+
+/// Where a star removal's outputs are written. Each is a linear 32-bit FITS
+/// file with the input's geometry; an output with no path is not written.
+#[derive(Clone, Copy, Debug)]
+pub struct StarlessFiles<'a> {
+    /// The image without its stars.
+    pub starless: &'a Path,
+    /// The stars' cores and wings, and the share of the halos not kept.
+    pub stars: Option<&'a Path>,
+    /// The stars' diffraction spikes.
+    pub spikes: Option<&'a Path>,
+    /// The share of the galaxies not kept.
+    pub galaxies: Option<&'a Path>,
+}
+
+/// The result of taking the stars out of a whole file.
+pub struct FileStarless {
+    headers: Option<Vec<(String, HeaderValue)>>,
+    starless: Starless,
+}
+
+impl FileStarless {
+    /// The model, graph and backend used for this run, and how it read the
+    /// image.
+    pub fn report(&self) -> &StarlessReport {
+        &self.starless.report
+    }
+
+    /// The network's layers, from which outputs at any shares are made.
+    pub fn starless(&self) -> &Starless {
+        &self.starless
+    }
+
+    /// Write the outputs with `shares` of the halos and galaxies kept in the
+    /// starless image, each with the original geometry and provenance, and a
+    /// card naming which output it is.
+    pub fn write_linear(
+        &self,
+        files: &StarlessFiles<'_>,
+        shares: &KeptShares,
+    ) -> Result<(), FileError> {
+        let Some(headers) = &self.headers else {
+            return Err(FileError::OutputArea);
+        };
+        let layers = self.starless.kept(shares)?;
+        let result = &self.starless;
+        let outputs = [
+            ("STARLESS", Some(files.starless), layers.starless),
+            ("STARS", files.stars, layers.stars),
+            ("SPIKES", files.spikes, layers.spikes),
+            ("GALAXIES", files.galaxies, layers.galaxies),
+        ];
+        for (layer, path, data) in outputs {
+            let Some(path) = path else { continue };
+            let image = LinearImage::new(result.width(), result.height(), result.channels(), data)?;
+            let cards = starless_cards(self.report(), shares, layer);
+            write_processed_image_fits_f32(path, &image, headers, &cards)?;
+        }
+        Ok(())
     }
 }
 
@@ -425,6 +524,54 @@ fn open_region(
     LinearImage::new(window.width, window.height, window.planes, data)
         .map(|image| (image, region))
         .map_err(Into::into)
+}
+
+/// The cards a star removal's output carries: what ran, the shares kept, and
+/// which of the outputs it is.
+fn starless_cards(
+    report: &StarlessReport,
+    shares: &KeptShares,
+    layer: &str,
+) -> Vec<WriteHeaderCard> {
+    let text = |key: &str, value: String, comment: &str| {
+        WriteHeaderCard::new(key, HeaderValue::String(value)).with_comment(comment)
+    };
+    let number = |key: &str, value: f32, comment: &str| {
+        WriteHeaderCard::new(key, HeaderValue::Float(f64::from(value))).with_comment(comment)
+    };
+    vec![
+        text("SEIZAMDL", report.model.clone(), "Seiza learned model"),
+        text("SEIZATRF", "LINEAR".to_string(), "linear sample transfer"),
+        text(
+            "MDHASH",
+            report.sha256.chars().take(16).collect(),
+            "model graph SHA-256, first 16",
+        ),
+        text(
+            "MDCARD",
+            report.card_sha256.chars().take(16).collect(),
+            "model card SHA-256, first 16",
+        ),
+        text("MDBACKND", report.backend.to_string(), "backend requested"),
+        text("MDPREC", report.precision.to_string(), "graph precision"),
+        WriteHeaderCard::new(
+            "MDTILE",
+            HeaderValue::Integer(i64::try_from(report.tile).unwrap_or(i64::MAX)),
+        )
+        .with_comment("tile side in pixels"),
+        text("MDLAYER", layer.to_string(), "which star-removal output"),
+        number("MDHALOS", shares.halos, "share of the halos kept starless"),
+        number(
+            "MDGALAX",
+            shares.galaxies,
+            "share of the galaxies kept starless",
+        ),
+        text(
+            "MDVERS",
+            crate::OUTPUT_VERSION.to_string(),
+            "seiza-model output version",
+        ),
+    ]
 }
 
 fn sharpen_cards(report: &SharpenReport) -> Vec<WriteHeaderCard> {

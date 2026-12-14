@@ -1,0 +1,136 @@
+{
+  "format": 1,
+  "name": "starless-tiny",
+  "task": "starless",
+  "graphs": [
+    {
+      "precision": "f32",
+      "file": "model-f32.onnx",
+      "sha256": "90f7a9ad593cdb4134b6b0ed586ab4a06ed914b5eae92cb4d8fa14610b3c844d"
+    }
+  ],
+  "inputs": [
+    {
+      "tensor": "planes",
+      "planes": [
+        "image",
+        "fit-starless",
+        "fit-model",
+        "noise",
+        "star-places",
+        "star-marks"
+      ]
+    }
+  ],
+  "output": "output",
+  "dimensions": [
+    "height",
+    "width"
+  ],
+  "reading": {
+    "noise_map": "image",
+    "noise_plane": "asinh",
+    "sky": "global",
+    "sky_block": 32,
+    "flat_block": 256,
+    "image_map_scale": 1.13,
+    "noise_correlation": 1.24
+  },
+  "tiling": {
+    "tile": 64,
+    "margin": 8,
+    "ramp": 20,
+    "multiple": 16
+  },
+  "parity": [
+    "cpu"
+  ],
+  "starless": {
+    "baseline": "fit-starless",
+    "layers": [
+      "halos",
+      "spikes",
+      "galaxies"
+    ],
+    "asinh": 5.0,
+    "reach_px": 1,
+    "kept": {
+      "halos": 0.0,
+      "galaxies": 1.0
+    },
+    "fit": {
+      "field": {
+        "components": 3,
+        "minimum_stars": 30,
+        "maximum_stars": 400,
+        "minimum_snr": 30.0,
+        "detection_sigma": 5.0,
+        "isolation_magnitudes": 5.0
+      },
+      "points": {
+        "noise_reduction_radius": 0,
+        "structure_removals": [
+          "filtered",
+          "atrous"
+        ],
+        "clip_peaks": 300,
+        "peak_block": 16,
+        "core_radius": 24.0
+      },
+      "shown_snr": 3.0,
+      "refine_snr": 5.0,
+      "max_shift_px": 1.0,
+      "same_star_px": 3.0,
+      "scale_snr": 20.0,
+      "scale_stars": 20,
+      "galaxies": {
+        "point_chi2": 2.0,
+        "middle": 0.15,
+        "least_px": 2.0
+      },
+      "psf_miss": {
+        "flux": 2000.0,
+        "isolation_fwhm": 4.0,
+        "cut_fwhm": 3.0,
+        "stars": 10
+      },
+      "wings": {
+        "trusted": 0.6,
+        "blended": 0.9,
+        "fade": 0.05,
+        "beta": [
+          1.5,
+          4.0
+        ],
+        "reach_px": 512.0
+      },
+      "halos": {
+        "flux": 20000.0,
+        "bins": 24,
+        "reach_px": 768.0,
+        "sky_px": [
+          768.0,
+          896.0,
+          1024.0
+        ],
+        "sectors": 8,
+        "clip": 4.0,
+        "fade": 0.25,
+        "strong": 3.0,
+        "strong_at_px": 48.0,
+        "fall": 0.75,
+        "fall_ratio": 1.6,
+        "around": 2.0,
+        "rounds": 3,
+        "block_px": 4,
+        "fine_px": 64.0,
+        "round": 0.5,
+        "round_miss": 1,
+        "round_strong": 10.0,
+        "low_sectors": 4,
+        "low_slack": 0.15,
+        "low_share": 0.01
+      }
+    }
+  }
+}

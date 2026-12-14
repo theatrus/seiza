@@ -1,0 +1,148 @@
+{
+ "size": 2400,
+ "stride": 16,
+ "flux": 10000000.0,
+ "stamp_size": 33,
+ "scenes": {
+  "sloping": {
+   "sky": "sloping",
+   "x": 1200.3,
+   "y": 1199.7,
+   "amount": 70.0,
+   "seed": 5,
+   "haloed": 1,
+   "taken": 838771.875
+  },
+  "vignetted": {
+   "sky": "vignetted",
+   "x": 250.0,
+   "y": 1200.0,
+   "amount": 70.0,
+   "seed": 6,
+   "haloed": 1,
+   "taken": 657929.625
+  },
+  "faint": {
+   "sky": "vignetted",
+   "x": 250.0,
+   "y": 1200.0,
+   "amount": 5.0,
+   "seed": 7,
+   "haloed": 0,
+   "taken": 0.0
+  },
+  "nebula": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 0.0,
+   "seed": 9,
+   "nebula": {
+    "kind": "broad",
+    "amount": 10.0,
+    "scale": 300.0
+   },
+   "haloed": 0,
+   "taken": 0.0
+  },
+  "one-sided": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 70.0,
+   "seed": 10,
+   "nebula": {
+    "kind": "side",
+    "amount": 3.0,
+    "scale": 60.0
+   },
+   "haloed": 1,
+   "taken": 864446.875
+  },
+  "lopsided": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 0.0,
+   "seed": 11,
+   "galaxy": {
+    "x": 1200.0,
+    "y": 1200.0,
+    "amount": 200.0,
+    "axes": [
+     3.0,
+     1.0
+    ],
+    "angle": 30.0
+   },
+   "haloed": 0,
+   "taken": 0.0
+  },
+  "round-galaxy": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 0.0,
+   "seed": 12,
+   "galaxy": {
+    "x": 1200.0,
+    "y": 1200.0,
+    "amount": 200.0,
+    "axes": [
+     1.0,
+     1.0
+    ],
+    "angle": 0.0
+   },
+   "haloed": 1,
+   "taken": 1853179.0
+  },
+  "known-galaxy": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 0.0,
+   "seed": 12,
+   "galaxy": {
+    "x": 1200.0,
+    "y": 1200.0,
+    "amount": 200.0,
+    "axes": [
+     1.0,
+     1.0
+    ],
+    "angle": 0.0
+   },
+   "galaxies": [
+    [
+     1200.0,
+     1200.0,
+     60.0,
+     40.0,
+     20.0
+    ]
+   ],
+   "haloed": 0,
+   "taken": 0.0
+  },
+  "galaxy-beside": {
+   "sky": "flat",
+   "x": 1200.0,
+   "y": 1200.0,
+   "amount": 70.0,
+   "seed": 8,
+   "galaxy": {
+    "x": 1420.0,
+    "y": 1200.0,
+    "amount": 60.0,
+    "axes": [
+     4.0,
+     1.0
+    ],
+    "angle": 90.0
+   },
+   "haloed": 1,
+   "taken": 210920.0
+  }
+ }
+}

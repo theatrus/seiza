@@ -49,7 +49,8 @@ pub enum ModelError {
         task: Task,
     },
     /// The image's PSF could not be measured, so a sharpening model has
-    /// nothing to be told: too few stars, most often.
+    /// nothing to be told, and a star-removal model no stars to list or fit:
+    /// too few stars, most often.
     #[error("the image's PSF could not be measured: {0}")]
     PsfField(#[from] seiza_stars::PsfFieldError),
     /// The image cannot be run: empty, the wrong length, or with no finite pixels.
@@ -106,6 +107,7 @@ fn kind(task: &Task) -> &'static str {
     match task {
         Task::Denoise => "noise",
         Task::Sharpen => "sharpening",
+        Task::Starless => "starless",
     }
 }
 
