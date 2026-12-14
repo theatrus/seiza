@@ -376,9 +376,9 @@ STAR_LIKE_PROFILE = 48
 # `CORE_BRIGHT` times the noise, where the galaxy holds at least
 # `CORE_GIVEN` of the fit's peak, in no catalogued galaxy (whose sources
 # the fit leaves, at runtime as here), where what the fit leaves of the
-# galaxy (its light less the fit's model) is its disc: within `CORE_REACH`
+# galaxy (its light less the fit's model) is its disc: within `CORE_WITHIN`
 # of the stars' FWHM of the peak it differs from the disc's level (its
-# median `CORE_REACH` to `CORE_RING` FWHM out) by under `CORE_MISFIT` of
+# median `CORE_WITHIN` to `CORE_RING` FWHM out) by under `CORE_MISFIT` of
 # what the fit takes there, and the level is at least `CORE_DISC` times the
 # noise. A wider bulge leaves its excess about the peak, and stays the
 # galaxy's, given back. `relabelled` can take the star-like share of those
@@ -399,7 +399,7 @@ STAR_LIKE_PROFILE = 48
 # galaxy's, and with `unsure` "ignore" leaves the loss.
 CORE_BRIGHT = 20.0
 CORE_GIVEN = 0.5
-CORE_REACH = 1.5
+CORE_WITHIN = 1.5
 CORE_RING = 2.5
 CORE_MISFIT = 0.35
 CORE_DISC = 0.5
@@ -1672,7 +1672,7 @@ def star_like_cores(planes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarr
     the fit's star, no wider than `CORE_LEEWAY` times the star as the
     window's stars have it, scaled down to the most that leaves the galaxy
     over its disc peaked where it is and not under the disc. And where
-    those stand (within `CORE_REACH` of the stars' FWHM) of which less than
+    those stand (within `CORE_WITHIN` of the stars' FWHM) of which less than
     `CORE_SHARE` is a star: unsure. Nothing where there are none, or with
     too few stars to know their profile."""
     light = np.nan_to_num(np.asarray(planes["galaxies"], dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
@@ -1698,7 +1698,7 @@ def star_like_cores(planes: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarr
     reach = len(profile) - 1
     rows, columns = np.mgrid[-reach:reach + 1, -reach:reach + 1]
     distance = np.hypot(rows, columns)
-    core, ring = distance <= CORE_REACH * fwhm, (distance > CORE_REACH * fwhm) & (distance <= CORE_RING * fwhm)
+    core, ring = distance <= CORE_WITHIN * fwhm, (distance > CORE_WITHIN * fwhm) & (distance <= CORE_RING * fwhm)
     plane = np.column_stack([np.ones(distance.size), rows.ravel(), columns.ravel()]).reshape(*distance.shape, 3)
     # The window's stars' light, a pixel further in: whole-pixel rings fall
     # short of a star near its peak, and a fit's peak sits up to half a pixel off.
@@ -1829,7 +1829,7 @@ def relabelled(bank: Path, work: Path, workers: int = 2, unsure: str = "stars",
     if past != STAR_LIKE_LEFT:
         parts.append(f"past-{past}")
     if cores:
-        parts += ["cores", CORE_BRIGHT, CORE_GIVEN, CORE_REACH, CORE_RING, CORE_MISFIT, CORE_DISC,
+        parts += ["cores", CORE_BRIGHT, CORE_GIVEN, CORE_WITHIN, CORE_RING, CORE_MISFIT, CORE_DISC,
                   CORE_LEEWAY, CORE_FADE, CORE_FLOOR, CORE_SHARE]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = Path(work) / name
