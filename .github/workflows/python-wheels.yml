@@ -96,9 +96,9 @@ jobs:
             target: universal2-apple-darwin
           - os: windows-latest
             target: x64
-    # macOS on our own Apple silicon runner (m6mini), as in ci.yml; pull
+    # macOS and Windows on our own runners (m6mini, drpl), as in ci.yml; pull
     # requests from forks stay on GitHub's runners.
-    runs-on: ${{ matrix.os == 'macos-latest' && !github.event.pull_request.head.repo.fork && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os }}
+    runs-on: ${{ !github.event.pull_request.head.repo.fork && (matrix.os == 'macos-latest' && fromJSON('["self-hosted","macos","arm64","ghr-macos-arm64"]') || matrix.os == 'windows-latest' && fromJSON('["self-hosted","windows","x64","ghr-windows-local"]')) || matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
