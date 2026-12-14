@@ -14,6 +14,12 @@ on:
       - ".github/workflows/release.yml"
   workflow_dispatch:
 
+# A newer push to a pull request cancels its older run; on main a run is never
+# stopped mid-way, though a queued one gives way to a newer push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
