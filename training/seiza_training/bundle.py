@@ -253,3 +253,184 @@ def write_sharpen_bundle(store: Store, run: str, directory: Path, *, name: str, 
     made = sharpen_card(name, record, graphs, encoder, list(parity), strengths, scaled)
     (directory / "card.json").write_text(json.dumps(made, indent=2) + "\n")
     return {"card": made, "export": written}
+
+
+# The star-removal model's bundle.
+#
+# One graph per precision, `planes -> output`, its height and width free: the
+# starless image's residual on its baseline, then each layer the run gives.
+# The card names the planes as the run reads them (the points plane as
+# `star-places`, the marks as `star-marks`), and in its `starless` section
+# everything the runtime makes from the image for it: the compression, how
+# far the network sees (`reach_px`, which the tiling's margin covers), the
+# shares kept unless told, how the stars are listed and fitted (`fit`, the
+# constants of `starless_sky.runtime_fit`), and how the reach plane is made.
+
+STARLESS_PLANES = {"input": "image", "fit_starless": "fit-starless", "fit_model": "fit-model", "noise": "noise",
+                   "points": "star-places", "marks": "star-marks", "reach": "reach"}
+STARLESS_AXES = {"planes": {2: "height", 3: "width"}, "output": {2: "height", 3: "width"}}
+# Tiles of 512 px every 256 px, as the whole-image examples are run; twice
+# both for a network that sees too far to leave a ramp in that overlap.
+STARLESS_TILE, STARLESS_OVERLAP = 512, 256
+
+
+def starless_fit_card() -> dict[str, Any]:
+    """How the runtime lists and fits an image's stars, as
+    `starless_sky.runtime_fit` does: every constant it reads."""
+    from . import psf_fields, starless_sky as sky
+    from .multi_night import STACK_DETECTION
+
+    return {
+        "field": dict(psf_fields.MEASURE_OPTIONS),
+        "points": {
+            "noise_reduction_radius": STACK_DETECTION["noise_reduction_radius"],
+            "structure_removals": list(psf_fields.STRUCTURE_REMOVALS),
+            "clip_peaks": psf_fields.CLIP_PEAKS,
+            "peak_block": psf_fields.PEAK_BLOCK,
+            "core_radius": psf_fields.CORE_RADIUS,
+        },
+        "shown_snr": sky.TAKE_OUT_SNR,
+        "refine_snr": sky.REFINE_SNR,
+        # `seiza.StarFit.fit`'s own, which the clean-sky pass leaves as it is.
+        "max_shift_px": 1.0,
+        "same_star_px": sky.SAME_STAR_PX,
+        "scale_snr": sky.SCALE_SNR,
+        "scale_stars": sky.SCALE_STARS,
+        "galaxies": {"point_chi2": sky.GALAXY_POINT_CHI2, "middle": sky.GALAXY_MIDDLE, "least_px": sky.GALAXY_LEAST},
+        "psf_miss": {"flux": sky.PSF_MISS_FLUX, "isolation_fwhm": sky.PSF_MISS_ISOLATION,
+                     "cut_fwhm": sky.PSF_MISS_CUT, "stars": sky.PSF_MISS_STARS},
+        "wings": {"trusted": sky.WING_TRUSTED, "blended": sky.WING_BLENDED, "fade": sky.WING_FADE,
+                  "beta": list(sky.WING_BETA), "reach_px": float(sky.WING_REACH)},
+        "halos": {"flux": sky.HALO_FLUX, "bins": sky.HALO_BINS, "reach_px": float(sky.HALO_REACH),
+                  "sky_px": [float(edge) for edge in sky.HALO_SKY], "sectors": sky.GLOW_SECTORS,
+                  "clip": sky.HALO_CLIP, "fade": sky.HALO_FADE, "strong": sky.HALO_STRONG,
+                  "strong_at_px": sky.HALO_STRONG_AT, "fall": sky.HALO_FALL, "fall_ratio": sky.HALO_FALL_RATIO,
+                  "around": sky.HALO_AROUND, "rounds": sky.HALO_ROUNDS, "block_px": sky.HALO_BLOCK,
+                  "fine_px": sky.HALO_FINE, "round": sky.HALO_ROUND, "round_miss": sky.HALO_ROUND_MISS,
+                  "round_strong": sky.HALO_ROUND_STRONG, "low_sectors": sky.HALO_LOW,
+                  "low_slack": sky.HALO_LOW_SLACK, "low_share": sky.HALO_LOW_SHARE},
+    }
+
+
+def network_reach(model: Any, inputs: int, side: int = 384) -> int:
+    """How far, in pixels, a starless network's output at a tile's middle
+    sees: the farthest input pixel its gradient reaches. It is the network's
+    shape that says, so it is read off a copy whose weights are all alike
+    and positive: in the trained one, SiLU's slope is exactly 0 in single
+    precision where a channel is far below zero, which hides every path
+    through it (networks of one shape read 4, 13, 33 and 109 px). Off the
+    coarsest level's grid lines, a pixel sees a little farther on one side
+    (122 px at most, of five levels). Read again on twice the side where it
+    sees to the edge of `side`."""
+    import copy
+
+    import torch
+
+    model = copy.deepcopy(model).cpu().eval().double()
+    with torch.no_grad():
+        for weights in model.parameters():
+            weights.fill_(1.0 / weights[0].numel() if weights.dim() > 1 else 0.0)
+    planes = torch.ones(1, inputs, side, side, dtype=torch.float64, requires_grad=True)
+    middle = side // 2
+    model(planes)[0, :, middle, middle].sum().backward()
+    touched = planes.grad.abs().sum(dim=(0, 1)) > 0
+    rows, columns = torch.nonzero(touched, as_tuple=True)
+    reach = int(max((rows - middle).abs().max(), (columns - middle).abs().max()))
+    return reach if reach < middle - 16 else network_reach(model, inputs, 2 * side)
+
+
+def starless_card(name: str, settings: Any, graphs: list[dict[str, str]], parity: list[str], reach_px: int,
+                  kept: tuple[float, float] = (0.0, 1.0)) -> dict[str, Any]:
+    """A star-removal bundle's card: `graphs` one per precision, the
+    network seeing `reach_px` (`network_reach`), and the shares of the halos
+    and galaxies `kept` in the starless image unless a caller names them."""
+    from . import starless_model as sm
+    from .noise_model import IMAGE_MAP_REVISION
+
+    unknown = [backend for backend in parity if backend not in BACKENDS]
+    if unknown:
+        raise ValueError(f"parity names backends the runtime knows, one of {BACKENDS}, not {unknown}")
+    if not settings.level_jitter:
+        raise ValueError("the runtime reads a whole image about one level: a run without level_jitter never "
+                         "learned to")
+    if IMAGE_MAP_REVISION != 2:
+        raise ValueError(f"the runtime makes the image map of revision 2, not {IMAGE_MAP_REVISION}")
+    multiple = 2 ** (settings.levels - 1)
+    margin = -(-reach_px // 8) * 8
+    tile, overlap = STARLESS_TILE, STARLESS_OVERLAP
+    while overlap - 2 * margin <= 0:
+        tile, overlap = 2 * tile, 2 * overlap
+    section = {
+        "baseline": STARLESS_PLANES[sm.BASELINE[settings.way]],
+        "layers": list(settings.channels),
+        "asinh": sm.ASINH,
+        "reach_px": reach_px,
+        "kept": {"halos": kept[0], "galaxies": kept[1]},
+        "fit": starless_fit_card(),
+    }
+    if settings.reach:
+        section["reach"] = {"cell_px": sm.REACH_CELL, "core_px": sm.REACH_CORE, "radius_px": sm.REACH_RADIUS,
+                            "soft": sm.REACH_SOFT}
+    return {
+        "format": CARD_FORMAT,
+        "name": name,
+        "task": "starless",
+        "graphs": graphs,
+        "inputs": [{"tensor": "planes", "planes": [STARLESS_PLANES[plane] for plane in settings.reads]}],
+        "output": "output",
+        "dimensions": ["height", "width"],
+        "reading": {
+            "noise_map": "image",
+            "noise_plane": "asinh" if settings.compressed_noise else "linear",
+            "sky": "global",
+            "sky_block": SKY_BLOCK,
+            "flat_block": FLAT_BLOCK,
+            "image_map_scale": IMAGE_MAP_SCALE,
+            "noise_correlation": NOISE_CORRELATION,
+        },
+        "tiling": {"tile": tile, "margin": margin, "ramp": overlap - 2 * margin, "multiple": multiple},
+        "parity": parity,
+        "starless": section,
+    }
+
+
+def write_starless_bundle(store: Store, run: str, directory: Path, *, name: str, parity: tuple[str, ...] = (),
+                          kept: tuple[float, float] = (0.0, 1.0), half: bool = True) -> dict[str, Any]:
+    """Write the starless `run` to `directory` as the bundle `name`: one
+    graph per precision (with `half`, half precision too), the single
+    precision one held to PyTorch on ONNX Runtime's CPU provider at a size
+    the trace did not see, and its card (`starless_card`)."""
+    import copy
+
+    import numpy as np
+    import onnxruntime
+    import torch
+
+    from . import starless_model as sm
+
+    model, settings = sm.load_run(store, run, torch.device("cpu"))
+    model = model.eval().float()
+    inputs = len(settings.reads)
+    multiple = 2 ** (settings.levels - 1)
+    directory.mkdir(parents=True, exist_ok=True)
+    graphs, errors = [], {}
+    for precision, dtype in (("f32", torch.float32), ("f16", torch.float16))[: 2 if half else 1]:
+        path = directory / f"model-{precision}.onnx"
+        traced = model if dtype == torch.float32 else copy.deepcopy(model).to(dtype)
+        sample = torch.zeros(1, inputs, 4 * multiple, 4 * multiple, dtype=dtype)
+        torch.onnx.export(traced, (sample,), str(path), input_names=["planes"], output_names=["output"],
+                          opset_version=17, dynamo=False, dynamic_axes=STARLESS_AXES)
+        if precision == "f32":
+            planes = torch.randn(1, inputs, 6 * multiple, 10 * multiple)
+            with torch.no_grad():
+                expected = model(planes).numpy()
+            session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            got = session.run(None, {"planes": planes.numpy()})[0]
+            errors[precision] = float(np.abs(got - expected).max() / (np.abs(expected).max() or 1.0))
+            if errors[precision] > 1e-3:
+                raise ValueError(f"the exported graph of {run} differs from PyTorch by {errors[precision]:.3g}")
+        graphs.append({"precision": precision, "file": path.name, "sha256": sha256_of(path)})
+    reach_px = network_reach(model, inputs)
+    made = starless_card(name, settings, graphs, list(parity), reach_px, kept)
+    (directory / "card.json").write_text(json.dumps(made, indent=2) + "\n")
+    return {"card": made, "errors": errors, "reach_px": reach_px}
