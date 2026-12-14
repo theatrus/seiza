@@ -298,8 +298,18 @@ impl<T: Send> Sessions<T> {
     /// tile of nothing on a session, shows each engine's speed when both run
     /// at once.
     pub(crate) fn of(
+        opened: Vec<T>,
+        tile: &(dyn Fn(&mut T) -> Result<(), ModelError> + Sync),
+    ) -> Result<Self, ModelError> {
+        Self::timed_by(opened, tile, monotonic)
+    }
+
+    /// [`Sessions::of`], timing each engine by `clock`, which an engine
+    /// reads on the thread it runs on.
+    fn timed_by(
         mut opened: Vec<T>,
         tile: &(dyn Fn(&mut T) -> Result<(), ModelError> + Sync),
+        clock: Clock,
     ) -> Result<Self, ModelError> {
         match opened.len() {
             1 => Ok(Self::One(opened.remove(0))),
@@ -308,7 +318,7 @@ impl<T: Send> Sessions<T> {
                 let first = opened.remove(0);
                 let mut pair = [first, second];
                 let [one, two] = &mut pair;
-                let split = measured_split([&mut || tile(one), &mut || tile(two)])?;
+                let split = measured_split([&mut || tile(one), &mut || tile(two)], clock)?;
                 Ok(Self::Two(pair, split))
             }
             count => Err(ModelError::ModelContract(format!(
@@ -345,20 +355,30 @@ const WARMING: u32 = 1;
 /// How many tiles each engine is timed over.
 const TIMED: u32 = 2;
 
+/// A clock an engine is timed by: the time since some fixed moment.
+type Clock = fn() -> std::time::Duration;
+
+/// The time since the first reading, by the system's monotonic clock.
+fn monotonic() -> std::time::Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// The split that finishes two engines together, from how long each takes a
-/// tile while the other runs too.
+/// tile while the other runs too, by `clock`.
 fn measured_split(
     runs: [&mut (dyn FnMut() -> Result<(), ModelError> + Send); 2],
+    clock: Clock,
 ) -> Result<Split, ModelError> {
     let time = |run: &mut (dyn FnMut() -> Result<(), ModelError> + Send)| {
         for _ in 0..WARMING {
             run()?;
         }
-        let start = std::time::Instant::now();
+        let start = clock();
         for _ in 0..TIMED {
             run()?;
         }
-        Ok::<f64, ModelError>(start.elapsed().as_secs_f64() / f64::from(TIMED))
+        Ok::<f64, ModelError>((clock() - start).as_secs_f64() / f64::from(TIMED))
     };
     let [first, second] = runs;
     let (first, second) = std::thread::scope(|scope| {
@@ -1209,20 +1229,37 @@ mod tests {
         assert!(run < TILING.tiles(300, 190).unwrap(), "{run} tiles ran");
     }
 
+    std::thread_local! {
+        /// The time on this thread by [`thread_clock`], which a test's tiles
+        /// move on by what they cost.
+        static THREAD_TIME: std::cell::Cell<std::time::Duration> =
+            const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    }
+
+    fn thread_clock() -> std::time::Duration {
+        THREAD_TIME.with(std::cell::Cell::get)
+    }
+
     #[test]
     fn sessions_of_two_engines_measure_a_split_and_run_both() {
-        let mut sessions = Sessions::of(vec![0.01_f64, 0.03], &|seconds: &mut f64| {
-            std::thread::sleep(std::time::Duration::from_secs_f64(*seconds));
-            Ok(())
-        })
+        // Each engine's tile costs its session's seconds on the clock of the
+        // thread it runs on, so the split it measures is exact.
+        let mut sessions = Sessions::timed_by(
+            vec![0.1_f64, 0.3],
+            &|seconds: &mut f64| {
+                THREAD_TIME.with(|time| {
+                    time.set(time.get() + std::time::Duration::from_secs_f64(*seconds))
+                });
+                Ok(())
+            },
+            thread_clock,
+        )
         .unwrap();
         let Sessions::Two(_, split) = &sessions else {
             panic!("two sessions open as two");
         };
-        // The first is three times as fast, so takes three tiles in four,
-        // give or take two sixteenths for the timing.
-        let first = (0..16).filter(|&index| split.owner(index) == 0).count();
-        assert!((10..=14).contains(&first), "{first} in 16");
+        // The first is three times as fast, so takes three tiles in four.
+        assert_eq!(*split, Split::new(12).unwrap());
         let (width, height) = (300, 190);
         let image = vec![1.0_f32; width * height];
         let blended = sessions.runs(
