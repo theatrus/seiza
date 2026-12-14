@@ -847,17 +847,35 @@ fn detect_on_prepared(
     // image-like. Atrous: the map is band-pass detail whose sigma is tiny
     // and unrelated to camera noise; HocusFocus measures the noise on the
     // noise-reduced IMAGE and thresholds the map with it, so do the same.
-    let noise_estimate = match params.structure_removal {
-        StructureRemovalMethod::Filtered => kappa_sigma_noise_estimate(
-            &structure_map,
-            width,
-            height,
-            params.noise_clipping_multiplier,
-        ),
+    //
+    // Stars are measured on the hot-pixel-filtered image, not the blurred
+    // one structures were found on, and clipped with the noise of the
+    // blurred image: for Filtered that is a second estimate, made beside the
+    // map's, which it does not depend on.
+    let image_noise = || {
+        use rayon::prelude::*;
+        let image_f64: Vec<f64> = working_data.par_iter().map(|&v| v as f64).collect();
+        kappa_sigma_noise_estimate(&image_f64, width, height, params.noise_clipping_multiplier)
+    };
+    let (noise_estimate, measurement_sigma) = match params.structure_removal {
+        StructureRemovalMethod::Filtered => {
+            let (map, image) = rayon::join(
+                || {
+                    kappa_sigma_noise_estimate(
+                        &structure_map,
+                        width,
+                        height,
+                        params.noise_clipping_multiplier,
+                    )
+                },
+                image_noise,
+            );
+            (map, image.sigma)
+        }
         StructureRemovalMethod::Atrous => {
-            use rayon::prelude::*;
-            let image_f64: Vec<f64> = working_data.par_iter().map(|&v| v as f64).collect();
-            kappa_sigma_noise_estimate(&image_f64, width, height, params.noise_clipping_multiplier)
+            let image = image_noise();
+            let sigma = image.sigma;
+            (image, sigma)
         }
     };
 
@@ -920,18 +938,7 @@ fn detect_on_prepared(
         candidates.len()
     );
 
-    // Step 7: Measure and validate stars. HocusFocus measures on the
-    // hot-pixel-filtered image, not the blurred one structures were found
-    // on, and clips with the noise of the blurred image.
-    let measurement_sigma = match params.structure_removal {
-        StructureRemovalMethod::Atrous => noise_estimate.sigma,
-        StructureRemovalMethod::Filtered => {
-            use rayon::prelude::*;
-            let image_f64: Vec<f64> = working_data.par_iter().map(|&v| v as f64).collect();
-            kappa_sigma_noise_estimate(&image_f64, width, height, params.noise_clipping_multiplier)
-                .sigma
-        }
-    };
+    // Step 7: Measure and validate stars, with the noise found in step 4.
     let stars = measure_stars(data, width, height, candidates, params, measurement_sigma);
     crate::debug_detection!("Debug HocusFocus: {} stars passed validation", stars.len());
 
@@ -1588,7 +1595,9 @@ struct StarCandidate {
 
 /// Measure and validate star candidates as HocusFocus's
 /// `EvaluateStarCandidate` does, in its order of gates. `data` is the image
-/// stars are measured on and `sigma` the noise that clips them.
+/// stars are measured on and `sigma` the noise that clips them. Each
+/// candidate is measured alone, so they are measured in parallel and kept in
+/// their order.
 fn measure_stars(
     data: &[u16],
     width: usize,
@@ -1597,104 +1606,18 @@ fn measure_stars(
     params: &HocusFocusParams,
     sigma: f64,
 ) -> Vec<HocusFocusStar> {
-    let mut stars = Vec::new();
+    use rayon::prelude::*;
+    let measured: Vec<Result<HocusFocusStar, RejectReason>> = candidates
+        .par_iter()
+        .map(|candidate| measure_star(data, width, height, candidate, params, sigma))
+        .collect();
+    let mut stars = Vec::with_capacity(measured.len());
     let mut rejected_by_gate = [0usize; GATE_NAMES.len()];
-
-    for candidate in candidates {
-        let (bx, by, bw, bh) = candidate.bounding_box;
-        if bw < params.min_star_size || bh < params.min_star_size {
-            rejected_by_gate[RejectReason::TooSmallBox as usize] += 1;
-            continue;
+    for outcome in measured {
+        match outcome {
+            Ok(star) => stars.push(star),
+            Err(reason) => rejected_by_gate[reason as usize] += 1,
         }
-        if bx == 0 || by == 0 || bx + bw >= width || by + bh >= height {
-            rejected_by_gate[RejectReason::OnBorder as usize] += 1;
-            continue;
-        }
-        let d = bw.max(bh) as f64;
-        if (candidate.pixels.len() as f64 / d / d) < params.max_distortion {
-            rejected_by_gate[RejectReason::TooDistorted as usize] += 1;
-            continue;
-        }
-        let Some(measured) = star_parameters(data, width, height, &candidate, params, sigma) else {
-            rejected_by_gate[RejectReason::Degenerate as usize] += 1;
-            continue;
-        };
-
-        // A clipped peak means the measured HFR is unreliable. With
-        // keep_saturated_stars the star survives, flagged, and is excluded
-        // from the average HFR below; without it the gate rejects it.
-        let saturated = (measured.background + measured.peak) >= params.saturation_threshold;
-        if saturated && !params.keep_saturated_stars {
-            rejected_by_gate[RejectReason::Saturated as usize] += 1;
-            continue;
-        }
-        if measured.normalized_brightness / sigma.max(f64::MIN_POSITIVE) <= params.sensitivity {
-            rejected_by_gate[RejectReason::LowSensitivity as usize] += 1;
-            continue;
-        }
-        let tolerance_x = bw as f64 * params.star_center_tolerance;
-        let tolerance_y = bh as f64 * params.star_center_tolerance;
-        let min_x = bx as f64 + (bw as f64 - tolerance_x) / 2.0;
-        let min_y = by as f64 + (bh as f64 - tolerance_y) / 2.0;
-        let (cx, cy) = measured.center;
-        if cx < min_x || cx > min_x + tolerance_x || cy < min_y || cy > min_y + tolerance_y {
-            rejected_by_gate[RejectReason::OffCenter as usize] += 1;
-            continue;
-        }
-        if measured.star_median >= params.peak_response * measured.peak {
-            rejected_by_gate[RejectReason::TooFlat as usize] += 1;
-            continue;
-        }
-        let Some(hfr) = sampled_hfr(
-            data,
-            width,
-            height,
-            measured.center,
-            candidate.bounding_box,
-            measured.background,
-            params.star_clipping_multiplier * sigma,
-            params.pixel_sample_size,
-        ) else {
-            rejected_by_gate[RejectReason::Degenerate as usize] += 1;
-            continue;
-        };
-        if hfr <= params.min_hfr {
-            rejected_by_gate[RejectReason::HfrTooSmall as usize] += 1;
-            continue;
-        }
-
-        let psf_model = if params.psf_type != PSFType::None {
-            use crate::psf_fitting::PSFFitter;
-            let fitter = PSFFitter::new(params.psf_type);
-            fitter.fit_star(
-                data,
-                width,
-                height,
-                cx,
-                cy,
-                bw as f64,
-                bh as f64,
-                measured.background,
-                measured.background + measured.peak,
-            )
-        } else {
-            None
-        };
-        // Without a PSF fit, the FWHM of a Gaussian with this HFR.
-        let fwhm = psf_model.as_ref().map_or(hfr * 2.0 * 1.177, |psf| psf.fwhm);
-
-        stars.push(HocusFocusStar {
-            position: measured.center,
-            hfr,
-            fwhm,
-            brightness: measured.background + measured.peak,
-            background: measured.background,
-            snr: measured.peak / sigma.max(0.001),
-            flux: measured.total_flux,
-            pixel_count: candidate.pixels.len(),
-            saturated,
-            psf_model,
-        });
     }
 
     if crate::debug::is_debug_enabled() {
@@ -1712,6 +1635,101 @@ fn measure_stars(
     }
 
     stars
+}
+
+/// One candidate measured and validated, or the gate that turns it away.
+fn measure_star(
+    data: &[u16],
+    width: usize,
+    height: usize,
+    candidate: &StarCandidate,
+    params: &HocusFocusParams,
+    sigma: f64,
+) -> Result<HocusFocusStar, RejectReason> {
+    let (bx, by, bw, bh) = candidate.bounding_box;
+    if bw < params.min_star_size || bh < params.min_star_size {
+        return Err(RejectReason::TooSmallBox);
+    }
+    if bx == 0 || by == 0 || bx + bw >= width || by + bh >= height {
+        return Err(RejectReason::OnBorder);
+    }
+    let d = bw.max(bh) as f64;
+    if (candidate.pixels.len() as f64 / d / d) < params.max_distortion {
+        return Err(RejectReason::TooDistorted);
+    }
+    let Some(measured) = star_parameters(data, width, height, candidate, params, sigma) else {
+        return Err(RejectReason::Degenerate);
+    };
+
+    // A clipped peak means the measured HFR is unreliable. With
+    // keep_saturated_stars the star survives, flagged, and is excluded
+    // from the average HFR below; without it the gate rejects it.
+    let saturated = (measured.background + measured.peak) >= params.saturation_threshold;
+    if saturated && !params.keep_saturated_stars {
+        return Err(RejectReason::Saturated);
+    }
+    if measured.normalized_brightness / sigma.max(f64::MIN_POSITIVE) <= params.sensitivity {
+        return Err(RejectReason::LowSensitivity);
+    }
+    let tolerance_x = bw as f64 * params.star_center_tolerance;
+    let tolerance_y = bh as f64 * params.star_center_tolerance;
+    let min_x = bx as f64 + (bw as f64 - tolerance_x) / 2.0;
+    let min_y = by as f64 + (bh as f64 - tolerance_y) / 2.0;
+    let (cx, cy) = measured.center;
+    if cx < min_x || cx > min_x + tolerance_x || cy < min_y || cy > min_y + tolerance_y {
+        return Err(RejectReason::OffCenter);
+    }
+    if measured.star_median >= params.peak_response * measured.peak {
+        return Err(RejectReason::TooFlat);
+    }
+    let Some(hfr) = sampled_hfr(
+        data,
+        width,
+        height,
+        measured.center,
+        candidate.bounding_box,
+        measured.background,
+        params.star_clipping_multiplier * sigma,
+        params.pixel_sample_size,
+    ) else {
+        return Err(RejectReason::Degenerate);
+    };
+    if hfr <= params.min_hfr {
+        return Err(RejectReason::HfrTooSmall);
+    }
+
+    let psf_model = if params.psf_type != PSFType::None {
+        use crate::psf_fitting::PSFFitter;
+        let fitter = PSFFitter::new(params.psf_type);
+        fitter.fit_star(
+            data,
+            width,
+            height,
+            cx,
+            cy,
+            bw as f64,
+            bh as f64,
+            measured.background,
+            measured.background + measured.peak,
+        )
+    } else {
+        None
+    };
+    // Without a PSF fit, the FWHM of a Gaussian with this HFR.
+    let fwhm = psf_model.as_ref().map_or(hfr * 2.0 * 1.177, |psf| psf.fwhm);
+
+    Ok(HocusFocusStar {
+        position: measured.center,
+        hfr,
+        fwhm,
+        brightness: measured.background + measured.peak,
+        background: measured.background,
+        snr: measured.peak / sigma.max(0.001),
+        flux: measured.total_flux,
+        pixel_count: candidate.pixels.len(),
+        saturated,
+        psf_model,
+    })
 }
 
 /// A candidate's measurements from HocusFocus's `ComputeStarParameters`.
