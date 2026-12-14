@@ -232,6 +232,10 @@ pub(crate) struct StackArgs {
     /// Requires --reintegrate; leave off for uncorrected vignetting or unequal gains.
     #[arg(long, requires = "reintegrate")]
     match_mosaic_backgrounds: bool,
+    /// Plan and push an expanded mosaic newest first by capture time,
+    /// breaking ties by path. The newest light anchors the canvas.
+    #[arg(long, conflicts_with = "select")]
+    mosaic_newest_first: bool,
     /// Drizzle the stack onto a grid this many times finer than the
     /// reference (1 to 4), as PixInsight's DrizzleIntegration does after
     /// ImageIntegration: implies --reintegrate, whose rejection decides which
@@ -913,7 +917,15 @@ fn stack(options: StackArgs) -> Result<()> {
     let mut channel_candidates = vec![ordered[0].clone()];
     // Each kept light's PSF weight factor, when --select chose the lights.
     let mut weight_factors = Vec::new();
-    if matches!(options.reference, ReferenceArg::Auto | ReferenceArg::Expand) {
+    if options.mosaic_newest_first {
+        if !matches!(options.reference, ReferenceArg::Expand) {
+            anyhow::bail!("--mosaic-newest-first requires --reference expand");
+        }
+        ordered = seiza_stacking::mosaic_order(&ordered)?
+            .into_iter()
+            .map(|i| ordered[i].clone())
+            .collect();
+    } else if matches!(options.reference, ReferenceArg::Auto | ReferenceArg::Expand) {
         let (mut best, mut scores) = seiza_stacking::choose_reference(&ordered, 8)?;
         if options.select {
             let selection = seiza_stacking::select_frames(

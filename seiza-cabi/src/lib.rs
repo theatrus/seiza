@@ -4464,6 +4464,28 @@ pub unsafe extern "C" fn seiza_wcs_transform_json(
 }
 
 #[unsafe(no_mangle)]
+/// Read a JSON array of light paths and return owned JSON containing
+/// zero-based indices ordered by capture time (newest first, missing last),
+/// then path. Apply to paths and assignments before planning and pushing.
+/// Free the result or error with [`seiza_string_free`].
+///
+/// # Safety
+/// `paths_json` must be a NUL-terminated UTF-8 string. A non-null
+/// `error_out` must be writable for one pointer.
+pub unsafe extern "C" fn seiza_stack_mosaic_order_json(
+    paths_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let json = required_str(paths_json, "mosaic light paths")?;
+        let paths: Vec<PathBuf> = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        owned_json(&seiza_stacking::mosaic_order(&paths).map_err(|error| error.to_string())?)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// Choose a reference from an ordered JSON array of FITS or XISF path strings.
 /// Uses the native stacking reference scorer: among the frames that hold
 /// the batch's stars, and of those the ones with nearly the best star
@@ -12438,6 +12460,14 @@ mod tests {
             .map(|path| path.to_str().unwrap())
             .collect::<Vec<_>>();
         let paths_json = CString::new(serde_json::to_string(&strings).unwrap()).unwrap();
+
+        let lights = CString::new(serde_json::to_string(&strings[1..]).unwrap()).unwrap();
+        let raw = unsafe { seiza_stack_mosaic_order_json(lights.as_ptr(), ptr::null_mut()) };
+        assert!(!raw.is_null());
+        let order: Vec<usize> =
+            serde_json::from_slice(unsafe { CStr::from_ptr(raw) }.to_bytes()).unwrap();
+        unsafe { seiza_string_free(raw) };
+        assert_eq!(order, seiza_stacking::mosaic_order(&paths[1..]).unwrap());
 
         // Reusing error_out clears it but never frees a previously owned error.
         let old_error = CString::new("previous error").unwrap().into_raw();

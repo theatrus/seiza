@@ -287,6 +287,10 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   `seiza_live_stacker_set_frame_weight_factors_json`, which multiplies them
   into each light's noise weight. Scores now also carry `psfArea` and
   `eccentricity`, that of the scored stars' mean shape.
+- **Repeatable mosaic order** — `seiza_stack_mosaic_order_json` takes a JSON
+  array of paths and returns zero-based indices in descending capture time,
+  with undated frames last and ties ordered by path. Apply the permutation to
+  lights and session assignments before planning and push in the same order.
 - **Automatic stack reference** — `seiza_stack_choose_reference_json` scores
   an ordered JSON array of FITS/XISF paths using the native stacking algorithm.
   Among the frames that hold the batch's stars, it chooses the flattest

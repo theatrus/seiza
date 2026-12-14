@@ -3497,6 +3497,13 @@ fn detect_defects(
     .map_err(stack_error)
 }
 
+/// Return indices for planning and pushing a mosaic in newest-first order.
+#[pyfunction(name = "mosaic_order")]
+fn py_mosaic_order(py: Python<'_>, images: Vec<PathBuf>) -> PyResult<Vec<usize>> {
+    py.detach(|| seiza_stacking::mosaic_order(&images))
+        .map_err(stack_error)
+}
+
 /// Score every image as a possible stack reference and choose one, as the
 /// CLI's ``--reference auto`` does: among the frames that hold the batch's
 /// stars, and of those the ones with nearly the best stars, the one with
@@ -4630,6 +4637,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(reproject, module)?)?;
     module.add_function(wrap_pyfunction!(resample_affine, module)?)?;
     module.add_function(wrap_pyfunction!(stack_fits, module)?)?;
+    module.add_function(wrap_pyfunction!(py_mosaic_order, module)?)?;
     module.add_function(wrap_pyfunction!(py_choose_reference, module)?)?;
     module.add_function(wrap_pyfunction!(select_frames, module)?)?;
     module.add_function(wrap_pyfunction!(build_bias, module)?)?;

@@ -528,7 +528,8 @@ pub struct FrameAcceptanceCriteria {
     /// is no running-median RMS gate. This is image registration error, not
     /// the catalog residual reported by plate solving.
     pub maximum_registration_rms_pixels: f64,
-    /// Largest departure of the transform's scale from unity still accepted.
+    /// Largest accepted scale deviation from unity, excluding magnification
+    /// from a fitted tangent-plane projection.
     pub maximum_scale_deviation: f64,
     /// Maximum rotation away from either the reference orientation or its
     /// 180-degree meridian-flipped orientation.
@@ -1301,9 +1302,9 @@ impl LiveStacker {
 
     /// Notes from expansion planning: how many lights did not join the
     /// canvas, and how close those that matched a panel came to the minimum
-    /// overlap; metadata conflicts that skipped the shared lens fit; and a
-    /// lens-corrected plan that failed. Empty for ordinary stacks and
-    /// reopened contexts, which do not rerun planning.
+    /// overlap. Includes optical conflicts, lens fit quality or fallback,
+    /// and whether replay will attempt panel background matching. Empty
+    /// for ordinary stacks and reopened contexts, which do not rerun planning.
     pub fn expansion_planning_notes(&self) -> &[String] {
         self.canvas_registrar
             .as_ref()
@@ -3398,7 +3399,10 @@ pub(crate) fn prepare_frame(
             },
         ));
     }
-    let scale_deviation = (registration.transform.scale - 1.0).abs();
+    let scale_deviation = match target.canvas {
+        Some(canvas) => canvas.scale_deviation(&registration, scale),
+        None => (registration.transform.scale - 1.0).abs(),
+    };
     if scale_deviation > criteria.maximum_scale_deviation {
         return Ok(PreparedFrame::Rejected(
             FrameRejectionReason::ScaleDeviation {
