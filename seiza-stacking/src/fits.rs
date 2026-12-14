@@ -1048,7 +1048,7 @@ fn write_linear_fits_f32_with_bounds(
 
 /// Stacking's error for an image the shared reader or writer refused: the
 /// FITS or XISF error it met, as a read or a write.
-fn image_io_error(error: seiza_image_io::Error, writing: bool) -> Error {
+pub(crate) fn image_io_error(error: seiza_image_io::Error, writing: bool) -> Error {
     use seiza_image_io::Cause;
     let (path, cause) = error.into_parts();
     match (cause, writing) {

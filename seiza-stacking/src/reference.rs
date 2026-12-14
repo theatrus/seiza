@@ -14,6 +14,29 @@ use seiza::{DetectBackend, DetectConfig};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Indices for reproducible expanded mosaics. Apply this permutation to
+/// lights and any parallel session assignments before planning, then push
+/// in the same order. The latest capture anchors the tangent plane. Equal
+/// or missing times sort by path, undated frames last. Capture times are
+/// compared as written, assuming consistent ISO 8601 UTC headers.
+/// Reads metadata only and propagates unreadable inputs.
+pub fn mosaic_order(paths: &[PathBuf]) -> Result<Vec<usize>> {
+    let times = paths
+        .iter()
+        .map(|path| {
+            seiza_image_io::read_capture_time(path)
+                .map_err(|error| crate::fits::image_io_error(error, false))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut indices = (0..paths.len()).collect::<Vec<_>>();
+    indices.sort_by(|&a, &b| {
+        times[b]
+            .cmp(&times[a])
+            .then_with(|| paths[a].as_os_str().cmp(paths[b].as_os_str()))
+    });
+    Ok(indices)
+}
+
 /// A quick measure of how good a frame would be as the reference. It
 /// serializes with these field names, so a host can keep a frame's score
 /// and rank the batch again without reading the frame.
@@ -449,6 +472,25 @@ pub fn rank_references(scores: &[Option<ReferenceScore>]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_order_uses_capture_time_then_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = LinearImage::new(8, 8, 1, vec![1.; 64]).unwrap();
+        let paths = ["d", "c", "a", "b"].map(|stem| dir.path().join(format!("{stem}.fits")));
+        for (path, date) in paths.iter().zip([
+            None,
+            Some("2026-12-12"),
+            Some("2026-12-12"),
+            Some("2026-12-13"),
+        ]) {
+            let headers =
+                date.map(|d| ("DATE-OBS".into(), seiza_fits::HeaderValue::String(d.into())));
+            crate::write_processed_image_fits_f32(path, &image, headers.as_slice(), &[]).unwrap();
+        }
+        assert_eq!(mosaic_order(&paths).unwrap(), [3, 2, 1, 0]);
+        assert!(mosaic_order(&[dir.path().join("missing.fits")]).is_err());
+    }
 
     /// `image` with uniform noise of the given half-range added.
     fn noisy(image: &LinearImage, amplitude: f32, seed: u32) -> LinearImage {

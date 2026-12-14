@@ -89,12 +89,27 @@ anchor's `FOCALLEN` and `XPIXSZ` give its focal length. When it explains what
 the similarities leave, the canvas is planned again on undistorted grids, and
 every frame's warp leads through the lens onto its own pixels;
 `LiveStacker::expanded_lens` reports what was measured. Panel starts approximate
-the fitted sky projection with a quadratic, or a cubic when needed, retaining
-a 0.02-pixel error limit checked on both fitting and independent grid points.
-A failed rebuild keeps the original plan and reports its reason in the planning
-notes. Later planned frames match stars through that geometric prediction before
-refining their warp; a similarity alone can miss stars near the edges of a wide
-tangent plane even when its central matches have small residuals. Before fitting, known
+the fitted sky projection with the lowest passing polynomial order from two
+through four, retaining a 0.02-pixel error limit checked on both fitting and
+independent grid points.
+The scale check accounts for tangent-plane magnification before comparing
+against the allowed change in optical scale. A failed rebuild keeps
+the original plan and reports its reason in the planning notes, along with
+the discarded correction's maximum shift and fit residuals.
+On success the notes report the worst supported overlap in a 3 by 3 grid on
+each panel start (at least 12 retained star pairs per cell). Rows and columns
+count from one in sensor storage order. These are residuals of the fitted
+stars, so they say nothing about gaps or regions without matches.
+Later planned frames match stars through that geometric prediction before
+refining their warp. A similarity alone can miss stars near the edges of a
+wide tangent plane even when its central matches have small residuals.
+When a later exposure straddles panels, the planner tries a second fit
+using the surrounding panels. It keeps the fit when at least 20% more
+distinct source stars survive clipping and a fresh match at the normal
+pairing radius. When using just the original panel, a fresh match from
+a similarity must retain at least half the seeded fit's star count to
+replace it. A low residual from a small patch can hide edge drift.
+Before fitting, known
 camera, dimension, binning, pixel-size or focal-length conflicts among joined
 frames disable the shared lens fit; pixel size and focal length allow 1% rounding
 tolerance. Missing metadata allows fitting with an unverified-compatibility
@@ -705,6 +720,32 @@ taking each frame's panel from the plan, unless the
 stack's normalization is `None`. The live pass does not.
 Rust, C (`mosaicPanels`) and Python (`mosaic_panels`) use the same core code.
 See [method, costs and limits](../docs/design/mosaic-backgrounds.md).
+
+### Consistent mosaic order
+
+Pass `mosaic_order(&paths)?` through to both planning and pushing by using
+the returned indices to reorder the paths and any calibration assignments.
+Capture times are compared as written in the headers, newest first, with
+paths breaking ties and undated frames last. The CLI can do both steps
+with `--reference expand --mosaic-newest-first`. Existing callers that choose
+their own anchor can continue to supply their preferred light first.
+
+### Reproducing the Auriga check
+
+Set `SEIZA_AURIGA_LIGHTS` to the 116-line Auriga H-alpha list in its original
+folder order. Run `cargo test -p seiza-stacking --test auriga -- --ignored
+--nocapture --test-threads=1` on a machine with room for the full canvas.
+The full run sorts FITS capture times newest first, then detects
+persistent defects from a sample of the ordered lights before planning. This puts the saved
+mosaic's reference exposure first and affects which frames start panels.
+Set `SEIZA_AURIGA_OUTPUT` to an unused FITS path to also replay the stack
+with background matching. Keep enough free space there for the registered
+frames and the output. The projected mosaic needs a new plate solution.
+
+The smaller test compares the same twelve raw lights with matching off and
+on. It measures steps across coverage changes after subtracting the nearby
+sky slope. This can detect seams but cannot establish that all extended
+emission is preserved. Use flat-calibrated inputs for production.
 
 ## Normalization and frame-edge seams
 

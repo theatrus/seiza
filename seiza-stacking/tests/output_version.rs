@@ -3349,6 +3349,12 @@ fn a_mosaic_of_differing_night_gradients_reintegrates_level() {
             |_, _, _, _| Continue::Yes,
         )
         .unwrap();
+        assert!(
+            stacker
+                .expansion_planning_notes()
+                .iter()
+                .any(|note| note.contains("background matching is enabled"))
+        );
         for path in &paths {
             admit(stacker.push_fits(path).unwrap());
         }
@@ -3450,7 +3456,15 @@ fn a_mosaic_with_changing_gradients_keeps_its_live_output() {
 #[test]
 fn a_mildly_distorted_lens_mosaic_keeps_its_output() {
     let directory = tempfile::tempdir().unwrap();
-    let paths = lens_panels(&directory, (0.003, 0.0), 40.0, 8000, 1, (2, 2), 20.0);
+    let paths = lens_panels(
+        &directory,
+        (0.003, 0.0),
+        40.0,
+        8000,
+        1,
+        (&[0, 300], 2),
+        20.0,
+    );
     let mut options = StackOptions {
         normalization: NormalizationMode::None,
         ..StackOptions::default()
@@ -4944,7 +4958,15 @@ fn declared_unit_xisf_sessions_use_the_same_scale_in_planning_and_replay() {
 /// rather than translated on a flat plane, so panel-edge registration has
 /// a measurable nonlinear component after the lens rebuilds the canvas.
 fn projected_lens_panels(directory: &tempfile::TempDir) -> Vec<PathBuf> {
-    lens_panels(directory, (0.02, 0.004), 5.0, 4000, 1, (3, 1), 1.0)
+    lens_panels(
+        directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600], 1),
+        1.0,
+    )
 }
 
 /// [`projected_lens_panels`] through a lens whose radial terms, in units of
@@ -4956,7 +4978,7 @@ fn lens_panels(
     sigma: f32,
     stars: usize,
     scale: usize,
-    (rows, columns): (usize, usize),
+    (row_offsets, columns): (&[usize], usize),
     telephoto: f64,
 ) -> Vec<PathBuf> {
     let size = scale as f64;
@@ -4973,19 +4995,19 @@ fn lens_panels(
         .map(|_| {
             (
                 (-10.0 + next() * (600 + (columns - 1) * 300 + 20) as f64) * size,
-                (-10.0 + next() * (400 + (rows - 1) * 300 + 50) as f64) * size,
+                (-10.0 + next() * (400 + row_offsets.iter().max().unwrap() + 50) as f64) * size,
                 200.0 + 5.0 / (0.01 + next()).powf(1.5),
             )
         })
         .collect::<Vec<_>>();
     let mut paths = Vec::new();
-    for panel in 0..rows * columns {
+    for panel in 0..row_offsets.len() * columns {
         let (row, column) = (panel / columns, panel % columns);
         // A second column turns the camera about the frame's vertical axis.
         let (sin_x, cos_x) = ((column as f64 * 300.0 * size) / focal).atan().sin_cos();
         for dither in 0..2 {
             let frame = panel * 2 + dither;
-            let angle = ((row as f64 * 300.0 * size + dither as f64 * 2.3) / focal).atan();
+            let angle = ((row_offsets[row] as f64 * size + dither as f64 * 2.3) / focal).atan();
             let (sin, cos) = angle.sin_cos();
             let mut data = (0..width * height)
                 .map(|index| 100.0 + noise(index, frame, sigma))
@@ -6164,4 +6186,148 @@ const MULTIRESOLUTION_FUSION: &[f64] = &[
     6.5309666e0,
     8.8282816e-2,
     8.2167832e-2,
+];
+
+/// At the far panel a cubic misses by 0.022 px, formerly discarding the whole lens fit.
+#[test]
+fn wide_mosaic_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600], 1),
+        0.58,
+    );
+    let mut options = StackOptions::default();
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    let mut stacker = LiveStacker::with_expanding_reference(
+        &paths,
+        CalibrationMasters::default(),
+        options,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    let lens = stacker
+        .expanded_lens()
+        .expect("wide field needs lens correction");
+    assert!(lens.overlap_rms_pixels.unwrap() < 0.1);
+    let notes = stacker.expansion_planning_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("Worst supported region"))
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("background matching is off"))
+    );
+    let mut highest = 0;
+    for path in paths {
+        let FrameDisposition::Accepted(d) = stacker.push_fits(&path).unwrap() else {
+            panic!("wide mosaic lost {}", path.display());
+        };
+        highest = highest.max(d.mapping.warp().map_or(0, |w| w.order()));
+    }
+    let mut snapshot = stacker.snapshot().unwrap();
+    for p in &mut snapshot.image.data {
+        if !p.is_finite() {
+            *p = 0.0;
+        }
+    }
+    let mut fingerprint = summary(&snapshot.image);
+    fingerprint.extend([f64::from(highest), f64::from(snapshot.accepted_frames)]);
+    check("WIDE_MOSAIC", &fingerprint, WIDE_MOSAIC);
+}
+
+const WIDE_MOSAIC: &[f64] = &[
+    1.0594134e2,
+    1.2828123e2,
+    4.1567705e3,
+    0.0000000e0,
+    1.3045914e2,
+    1.0123427e2,
+    9.8115463e1,
+    0.0000000e0,
+    0.0000000e0,
+    9.9896774e1,
+    9.8376694e1,
+    1.0000179e2,
+    0.0000000e0,
+    0.0000000e0,
+    1.2373555e2,
+    1.8960596e2,
+    1.0054781e2,
+    0.0000000e0,
+    0.0000000e0,
+    1.4644472e2,
+    1.1636014e2,
+    9.9863159e1,
+    0.0000000e0,
+    1.0116950e2,
+    1.0087463e2,
+    9.7866936e1,
+    1.1206102e2,
+    9.9712502e1,
+    4.0000000e0,
+    6.0000000e0,
+];
+
+/// The last two exposures straddle the first two panels. A registration
+/// fitted to one panel must not extrapolate across the other.
+#[test]
+fn a_frame_spanning_two_lens_panels_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600, 150], 1),
+        1.0,
+    );
+    let mut options = StackOptions::default();
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    options.acceptance.maximum_scale_deviation = 0.1;
+    let mut stacker = LiveStacker::with_expanding_reference(
+        &paths,
+        CalibrationMasters::default(),
+        options,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    assert!(stacker.expanded_lens().is_some());
+    let mut fingerprint = vec![];
+    for path in paths {
+        let FrameDisposition::Accepted(d) = stacker.push_fits(path).unwrap() else {
+            panic!("lost a panel");
+        };
+        fingerprint.extend([d.registration_rms_pixels, d.matched_stars as f64]);
+    }
+    check("SPANNING", &fingerprint, SPANNING);
+}
+
+const SPANNING: &[f64] = &[
+    0.0000000e0,
+    7.6700000e2,
+    4.6996376e-2,
+    7.0700000e2,
+    5.3681022e-2,
+    4.0900000e2,
+    4.6969659e-2,
+    5.9900000e2,
+    5.3288650e-2,
+    2.2900000e2,
+    5.5067559e-2,
+    7.8500000e2,
+    4.7693464e-2,
+    7.2700000e2,
+    4.6857943e-2,
+    7.2500000e2,
 ];
