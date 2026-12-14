@@ -34,11 +34,15 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","ghr-linux-local"]') }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2.9.3
+        # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: seiza-py
       # The default is the last: the oldest and newest the wheel supports
