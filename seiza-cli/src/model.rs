@@ -501,10 +501,14 @@ fn starless(args: StarlessArgs) -> Result<()> {
         Some(wcs) => galaxies_over(wcs, width, height, args.objects.as_deref()),
         None => Vec::new(),
     };
-    // No starless model is published, so none is fetched.
+    // A starless model is not fetched here: one is named, or installed once
+    // by its published name or from a bundle's directory.
     let bundle = ModelStore::default_store()?
         .resolve(args.model.as_deref(), Task::Starless)
-        .context("give --model, or install a starless bundle with `seiza model install DIR`")?;
+        .context(
+            "give --model, or install a starless model with `seiza model install NAME` \
+             (the published one is starless-v1-x74) or `seiza model install DIR`",
+        )?;
     let card = bundle
         .card()
         .starless
