@@ -13,7 +13,8 @@ from seiza_training import starless_model as sm  # noqa: E402
 from seiza_training import starless_sky as ss  # noqa: E402
 from seiza_training import starless_stars as stars  # noqa: E402
 from seiza_training.store import Store  # noqa: E402
-from seiza_training.unet import ResidualUNet  # noqa: E402
+from seiza_training.unet import ResidualUNet, widened  # noqa: E402
+from torch import nn  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -280,6 +281,51 @@ def test_a_run_with_context_goes_on_from_one_without(small_bank):
         trained("nearer", init_from="far")
     with pytest.raises(ValueError, match="dilations"):
         sm.Settings(context=(0,))
+
+
+def test_a_wider_network_starts_as_the_narrower_one():
+    torch.manual_seed(0)
+    # In doubles, where the zero weights change no sum's rounding.
+    narrow = ResidualUNet(inputs=3, outputs=2, width=4, levels=3, context=(2,)).double()
+    # Every weight trained, the ones that start at zero too.
+    for parameter in narrow.parameters():
+        nn.init.normal_(parameter, std=0.3)
+    wide = ResidualUNet(inputs=3, outputs=2, width=6, levels=3, context=(2,)).double()
+    wide.load_state_dict(widened(narrow.state_dict(), wide))
+    planes = torch.randn(2, 3, 16, 16, dtype=torch.float64)
+    with torch.no_grad():
+        torch.testing.assert_close(wide(planes), narrow(planes))
+    # The new channels carry something, and the old ones learn to read them:
+    # the first up block's old outputs, from the new lifted and skipped channels.
+    wide(planes).square().sum().backward()
+    grown = wide.up[0][0].weight.grad
+    assert grown[:4, 4:6].abs().max() > 0 and grown[:4, 10:12].abs().max() > 0
+    with pytest.raises(ValueError, match="does not widen"):
+        widened(wide.state_dict(), narrow)
+    other = ResidualUNet(inputs=4, outputs=2, width=6, levels=3, context=(2,))
+    with pytest.raises(ValueError, match="does not widen"):
+        widened(narrow.state_dict(), other)
+
+
+def test_a_wider_run_goes_on_from_a_narrower_one(small_bank):
+    store, directory = small_bank
+
+    def trained(name: str, width: int, **asked):
+        return sm.train(store, name=name, bank=directory, validation_bank=directory,
+                        settings=sm.Settings(way="image", tile=64, width=width, levels=3, context=(2,)),
+                        **{"steps": 8, "batch": 4, "log_every": 8, "checkpoint_every": 8, "validation_batches": 1,
+                           "where": torch.device("cpu"), **asked})
+
+    trained("narrow", 8)
+    narrow, settings = sm.load_run(store, "narrow", torch.device("cpu"))
+    trained("wide", 12, init_from="narrow", learning_rate=0.0)
+    wide, settings = sm.load_run(store, "wide", torch.device("cpu"))
+    assert settings.width == 12
+    planes = torch.randn(1, len(settings.reads), 64, 64)
+    with torch.no_grad():
+        torch.testing.assert_close(wide(planes), narrow(planes))  # unmoved, it is the narrower run
+    with pytest.raises(RuntimeError, match="size mismatch"):
+        trained("narrower", 4, init_from="narrow")
 
 
 def test_banks_are_drawn_as_one(small_bank, tmp_path):

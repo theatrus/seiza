@@ -92,7 +92,7 @@ import numpy as np
 import torch
 
 from .store import Store
-from .unet import ResidualUNet
+from .unet import ResidualUNet, widened
 
 # The planes each way reads, in order, of a starless bank's (`noise` is read
 # as the ratio of the window's noise map to its median, `points` as it is).
@@ -587,7 +587,9 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     `galaxy_share`, that share from those with made galaxies
     (`galaxy_windows`). With `skip_peak`, the windows whose stars peak past
     that many times their noise are drawn for nothing (`bright_windows`).
-    The validation batches are drawn with `validation_seed` (default
+    With `init_from`, the run starts from that run's weights: with a context
+    block that run lacks, or wider (`widened`), it starts as that run. The
+    validation batches are drawn with `validation_seed` (default
     `seed`): one validation seed for runs of several seeds checks them all
     on the same windows, so their losses can be set side by side.
 
@@ -630,8 +632,11 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     directory = run_directory(store, name)
     directory.mkdir(parents=True, exist_ok=True)
     if init_from:
-        found = model.load_state_dict(torch.load(run_directory(store, init_from) / "weights.pt", map_location=where),
-                                      strict=False)
+        weights = torch.load(run_directory(store, init_from) / "weights.pt", map_location=where)
+        # A wider run goes on from a narrower one, which it starts as.
+        if weights["first.0.weight"].shape[0] < settings.width:
+            weights = widened(weights, model)
+        found = model.load_state_dict(weights, strict=False)
         # A run with context goes on from one without, which it starts as.
         absent = [key for key in found.missing_keys if not key.startswith("context.")]
         if absent or found.unexpected_keys:

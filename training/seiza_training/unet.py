@@ -96,6 +96,49 @@ class ResidualUNet(nn.Module):
         return self.last(y)
 
 
+def widened(state: dict[str, torch.Tensor], network: ResidualUNet) -> dict[str, torch.Tensor]:
+    """A narrower `ResidualUNet`'s weights, `state`, set into the wider
+    `network`'s, so that `network` starts by computing what the narrower one
+    did.
+
+    Each convolution keeps the narrower one's weights for the channels it
+    had, and gives its old outputs zero weight on the new inputs, so nothing
+    the narrower network had reads a new channel. The new outputs keep
+    `network`'s own starting weights, so they carry something, and training
+    then moves the weights that read them. The up blocks' first convolutions
+    read two halves, the lifted channels and the skipped ones, each widened.
+    Weights `network` lacks, or `state` lacks (a context block one of them
+    has), are passed as they are, for the caller to refuse or allow."""
+    own = network.state_dict()
+    narrow, wide = state["first.0.weight"].shape[0], own["first.0.weight"].shape[0]
+    if narrow >= wide:
+        raise ValueError(f"a network {narrow} wide does not widen to {wide}")
+    halves = {f"up.{level}.0.weight" for level in range(len(network.up))}
+    result = {}
+    for key, old in state.items():
+        new = own.get(key)
+        if new is None or new.shape == old.shape:
+            result[key] = old
+            continue
+        if old.dim() != new.dim() or old.shape[2:] != new.shape[2:] \
+                or not all(o == n or o * wide == n * narrow for o, n in zip(old.shape[:2], new.shape[:2])):
+            raise ValueError(f"{key} is {tuple(old.shape)}, which does not widen to {tuple(new.shape)}")
+        value = new.clone()
+        outputs = old.shape[0]
+        if old.dim() == 1:
+            value[:outputs] = old
+        else:
+            value[:outputs] = 0.0
+            if key in halves:
+                half, wider = old.shape[1] // 2, new.shape[1] // 2
+                value[:outputs, :half] = old[:, :half]
+                value[:outputs, wider:wider + half] = old[:, half:]
+            else:
+                value[:outputs, :old.shape[1]] = old
+        result[key] = value
+    return result
+
+
 # The side of the PSF stamps the PSF model reads, as the sharpening bank
 # keeps them.
 STAMP_SIDE = 129
