@@ -238,6 +238,10 @@ def test_a_stopped_run_goes_on_as_if_it_had_not_been(small_bank):
         torch.testing.assert_close(weights("gone-on")[key], value)
     assert gone_on["history"][-1]["validation"] == pytest.approx(whole["history"][-1]["validation"], rel=1e-5)
     assert gone_on["history"][-1]["seconds"] >= stopped["history"][-1]["seconds"]
+    # Its batches are the same whatever the threads that build them.
+    trained("unthreaded", batch_threads=0)
+    for key, value in weights("whole").items():
+        torch.testing.assert_close(weights("unthreaded")[key], value, rtol=0, atol=0)
     trained("from-weights", init_from="stopped", steps=4)
     assert not all(torch.allclose(weights("from-weights")[key], value) for key, value in weights("whole").items())
     # A whole run keeps nothing to go on from; and a run is only gone on

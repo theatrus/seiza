@@ -91,6 +91,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .noise_model import Prefetch
 from .store import Store
 from .unet import ResidualUNet, widened
 
@@ -576,7 +577,7 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
           init_from: str | None = None, spike_share: float = 0.0, spikeless_share: float = 0.0,
           galaxy_share: float = 0.0, skip_peak: float = 0.0, more_banks: tuple[Path, ...] = (),
           validation_seed: int | None = None, stop_at: int | None = None,
-          resume: str | None = None) -> dict[str, Any]:
+          resume: str | None = None, batch_threads: int = 4) -> dict[str, Any]:
     """Train a starless run on `bank` and keep it under
     `STORE/models/starless/<name>/`: its weights, its configuration and
     its log of the loss, the validation loss and the baseline's. With
@@ -599,7 +600,12 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
     same training. One seed does not give one run: on a CUDA device two
     runs of a seed part by rounding within a few thousand steps and can end
     in different optima, so a run picked by how it stood at `stop_at` must
-    go on, not start again."""
+    go on, not start again.
+
+    Batches are built ahead on `batch_threads` threads (0: each in its
+    step). A step's batch is drawn from its own generator, so it is the same
+    batch whatever the threads, and the threads are not part of the run's
+    configuration."""
     if stop_at is not None and not (0 < stop_at <= steps and stop_at % log_every == 0):
         raise ValueError(f"a run of {steps} steps logged every {log_every} cannot stop at {stop_at}")
     if resume and init_from:
@@ -704,54 +710,63 @@ def train(store: Store, *, name: str, bank: Path, validation_bank: Path | None, 
             raise ValueError(f"{resume} is at step {first - 1} already")
         began -= history[-1]["seconds"]
         print(f"starless {name}: going on from {resume} at step {first - 1}", flush=True)
-    for step in range(first, last + 1):
+
+    def made(step: int) -> dict[str, torch.Tensor]:
         rng = np.random.default_rng([seed, step])
         chosen = drawn(pool, [(spiky, spike_share), (spikeless, spikeless_share),
-                                          (galactic, galaxy_share)], batch, rng)
-        found = batch_from(train_bank, chosen, settings, rng)
-        moved = {key: value.to(where) for key, value in found.items()}
-        run_loss, base_loss, parts = loss_of(model, moved, settings)
-        optimizer.zero_grad(set_to_none=True)
-        run_loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
-        schedule.step()
-        for key, value in [("loss", float(run_loss)), ("baseline", float(base_loss))] \
-                + [(f"loss_{part}", float(value)) for part, value in parts.items()]:
-            running[key] = running.get(key, 0.0) + value
-        if step % log_every == 0 or step == steps:
-            window = log_every if step % log_every == 0 else step % log_every
-            entry: dict[str, float] = {"step": step}
-            entry.update({key: value / window for key, value in running.items()})
-            entry["seconds"] = round(time.monotonic() - began, 1)
-            if checks:
-                entry.update(validation())
-                check = (entry["validation"], entry["validation_baseline"])
-                since.append(check)
-                if best is None or check[0] < best[0]:
-                    best = (*check, step, copy.deepcopy(model.state_dict()), copy.deepcopy(optimizer.state_dict()))
-                if best is not None and collapsed(since) and len(restores) < COLLAPSE_RESTORES:
-                    model.load_state_dict(best[3])
-                    optimizer.load_state_dict(best[4])
-                    scale = 0.5 ** (len(restores) + 1)
-                    for group, rate in zip(optimizer.param_groups, rates):
-                        group.update({key: value * scale for key, value in rate.items()})
-                    restores.append({"step": step, "back_to": best[2], "rate_scale": scale})
-                    entry["restored_to"] = best[2]
-                    since = [best[:2]]
-                    print(f"starless {name}: collapsed at step {step}, back to step {best[2]}'s weights "
-                          f"with the learning rate times {scale}", flush=True)
-            history.append(entry)
-            shown = "".join(f", {part} {entry[f'validation_{part}']:.4f} ({entry[f'validation_{part}_baseline']:.4f})"
-                            for part in ("starless", *settings.channels)) if settings.layers and checks else ""
-            print(f"starless {name}: step {step} loss {entry['loss']:.4f} (baseline {entry['baseline']:.4f})"
-                  + (f", validation {entry['validation']:.4f} (baseline {entry['validation_baseline']:.4f})"
-                     if checks else "") + shown + f" ({entry['seconds']:.0f} s)", flush=True)
-            running = {}
-        if step % checkpoint_every == 0 or step == last:
-            torch.save({key: value.detach().cpu() for key, value in model.state_dict().items()},
-                       directory / "weights.tmp")
-            (directory / "weights.tmp").replace(directory / "weights.pt")
+                              (galactic, galaxy_share)], batch, rng)
+        return batch_from(train_bank, chosen, settings, rng)
+
+    source = Prefetch(made, 2 * batch_threads, batch_threads, start=first - 1) if batch_threads > 0 else None
+    try:
+        for step in range(first, last + 1):
+            found = source.get() if source else made(step)
+            moved = {key: value.to(where) for key, value in found.items()}
+            run_loss, base_loss, parts = loss_of(model, moved, settings)
+            optimizer.zero_grad(set_to_none=True)
+            run_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            schedule.step()
+            for key, value in [("loss", float(run_loss)), ("baseline", float(base_loss))] \
+                    + [(f"loss_{part}", float(value)) for part, value in parts.items()]:
+                running[key] = running.get(key, 0.0) + value
+            if step % log_every == 0 or step == steps:
+                window = log_every if step % log_every == 0 else step % log_every
+                entry: dict[str, float] = {"step": step}
+                entry.update({key: value / window for key, value in running.items()})
+                entry["seconds"] = round(time.monotonic() - began, 1)
+                if checks:
+                    entry.update(validation())
+                    check = (entry["validation"], entry["validation_baseline"])
+                    since.append(check)
+                    if best is None or check[0] < best[0]:
+                        best = (*check, step, copy.deepcopy(model.state_dict()), copy.deepcopy(optimizer.state_dict()))
+                    if best is not None and collapsed(since) and len(restores) < COLLAPSE_RESTORES:
+                        model.load_state_dict(best[3])
+                        optimizer.load_state_dict(best[4])
+                        scale = 0.5 ** (len(restores) + 1)
+                        for group, rate in zip(optimizer.param_groups, rates):
+                            group.update({key: value * scale for key, value in rate.items()})
+                        restores.append({"step": step, "back_to": best[2], "rate_scale": scale})
+                        entry["restored_to"] = best[2]
+                        since = [best[:2]]
+                        print(f"starless {name}: collapsed at step {step}, back to step {best[2]}'s weights "
+                              f"with the learning rate times {scale}", flush=True)
+                history.append(entry)
+                shown = "".join(f", {part} {entry[f'validation_{part}']:.4f} ({entry[f'validation_{part}_baseline']:.4f})"
+                                for part in ("starless", *settings.channels)) if settings.layers and checks else ""
+                print(f"starless {name}: step {step} loss {entry['loss']:.4f} (baseline {entry['baseline']:.4f})"
+                      + (f", validation {entry['validation']:.4f} (baseline {entry['validation_baseline']:.4f})"
+                         if checks else "") + shown + f" ({entry['seconds']:.0f} s)", flush=True)
+                running = {}
+            if step % checkpoint_every == 0 or step == last:
+                torch.save({key: value.detach().cpu() for key, value in model.state_dict().items()},
+                           directory / "weights.tmp")
+                (directory / "weights.tmp").replace(directory / "weights.pt")
+    finally:
+        if source:
+            source.close()
     if last < steps:
         torch.save({"config": config, "step": last, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                     "schedule": schedule.state_dict(), "history": history, "best": best, "since": since,

@@ -276,10 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     trains.add_argument("--validation-seed", type=int,
                         help="draw the validation batches with this seed, so runs of other seeds are checked on "
                              "the same windows (default: --seed)")
-    trains.add_argument("--init-from", help="start from this starless run's weights")
+    trains.add_argument("--init-from", help="start from this starless run's weights; a wider run starts as the "
+                        "narrower one it goes on from")
     trains.add_argument("--stop-at", type=int, help="stop after this step of --steps, keeping what --resume needs")
     trains.add_argument("--resume", metavar="RUN", help="go on from this starless run, stopped by --stop-at and "
                         "otherwise asked for as this one is")
+    trains.add_argument("--batch-threads", type=int, default=4,
+                        help="build batches ahead on this many threads (0: each in its step); the batches are the "
+                             "same whatever the threads")
 
     judges = commands.add_parser("evaluate-starless", help="measure a starless run beside its baseline on a "
                                                            "bank's windows, and draw a sheet of them")
@@ -1040,7 +1044,8 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                       resume=arguments.resume, spike_share=arguments.spike_share,
                                       spikeless_share=arguments.spikeless_share,
                                       galaxy_share=arguments.galaxy_share, skip_peak=arguments.skip_peak,
-                                      more_banks=tuple(arguments.more_banks))
+                                      more_banks=tuple(arguments.more_banks),
+                                      batch_threads=arguments.batch_threads)
         return {"name": arguments.name, "last": record["history"][-1] if record["history"] else None}
 
     if arguments.command == "relabel-starless":
