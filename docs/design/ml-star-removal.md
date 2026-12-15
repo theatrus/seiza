@@ -3954,6 +3954,31 @@ from X74, 60k steps at 1e-4, seed 18. Its own validation loss is on its
 weights; it is judged on X74's, by the galaxies kept in the evaluations
 and in Coma, and by star removal held where X74's is.
 
+X78 keeps the galaxies, and pays for it in stars. On X74's weights its
+loss is X77's (0.1329 on 15+13s, X77 0.1328; v18cr 0.1621 to 0.1623; v19cz
+0.1548 to 0.1531). The made galaxies' light kept rises on every bank (v15
+0.90 for X74 to 0.96, v16 0.91 to 0.96, v16s 0.93 to 0.97), the error over
+the sky's structure falls by a fifth to a third (0.30 to 0.23 on the
+composites, 0.16 to 0.11 on the crowds), and the galaxies' places' lean
+halves on v18cr (-0.046 to -0.023 noise at 3 to 30, -0.18 to -0.11 over
+30). Where the fit holed a nucleus the run is 0.25 noise under the truth at
+the median (X74 0.62) on the crowds; faint galaxies taken whole are taken
+as before. M51's core gives the stars layer a third less of its light.
+
+The stars: on the crowd banks the cores keep a third more (0.18 to 0.25)
+and a tenth more starlight is left; in Coma the catalogued stars beside
+NGC 4927, NGC 4869 and PGC 44792 stay in the starless image as X74 left
+them and X77 took them; the Hα star at (9426, 5006) keeps 61 noise (X74 37,
+X77 51), part of it in the galaxies layer; the Trunk's brightest star
+keeps 1,905 of 3,186 (X77 782); the galaxies layer holds a quarter more
+light on the nebula fields, where there are no galaxies. The whole images
+match X74's. Not shipped.
+
+A star on a galaxy weighs a third of the galaxy about it, so near a galaxy
+a run gains by leaving the star. X79 weighs the galaxies' places three
+times with the stars on them (`Settings.galaxy_light_stars`), as X78
+otherwise.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
