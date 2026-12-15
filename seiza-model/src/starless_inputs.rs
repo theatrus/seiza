@@ -19,6 +19,15 @@ pub const COMET_CARDS: [&str; 6] = [
 /// The most catalogue stars one search returns.
 const MOST_CATALOGUE_STARS: usize = 5_000_000;
 
+/// The models were trained with catalogues listing stars to G 17 and deeper,
+/// and take out little of a star their list lacks. A list of at least
+/// [`SHALLOW_LIST_LEAST`] stars over an image whose faintest is brighter
+/// than this magnitude is from a shallower catalogue (the standard Gaia DR4
+/// bundle ends at G 13); fewer stars than that tell too little.
+const SHALLOW_FAINTEST: f64 = 16.0;
+/// The fewest catalogue stars over an image whose faintest is judged.
+const SHALLOW_LIST_LEAST: usize = 50;
+
 /// Where a star removal finds what it takes out, besides the image. Every
 /// field may be left out.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,8 +35,9 @@ pub struct StarlessSources<'a> {
     /// The stars, at their places in the image's pixels, in place of the
     /// star catalogue's.
     pub stars: Option<&'a [CatalogueStar]>,
-    /// The star catalogue, a file or the directory holding it; the
-    /// installed one when `None`.
+    /// The star catalogue, a file or the directory holding it; when `None`,
+    /// the installed one that lists the most stars
+    /// ([`seiza::data_paths::deepest_star_data`]).
     pub star_data: Option<&'a Path>,
     /// The directory holding the object catalogue, whose galaxies keep their
     /// own sources; the installed one when `None`.
@@ -63,11 +73,18 @@ pub struct StarlessInputs {
 
 /// A way the inputs fall short of what the models were trained with. The
 /// run still goes ahead.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StarlessNote {
     /// The image has no TAN plate solution in its headers, so its stars are
     /// the ones its detector finds.
     Unsolved,
+    /// The star catalogue lists stars over the image only to this magnitude,
+    /// short of the G 17 and deeper the models were trained with, so fainter
+    /// stars are left to the detector and many stay in the starless image.
+    ShallowCatalogue {
+        /// The faintest star the catalogue lists over the image.
+        faintest: f64,
+    },
     /// The object catalogue could not be read, so no galaxy keeps its own
     /// sources apart from the stars.
     NoObjectCatalog(String),
@@ -79,6 +96,13 @@ impl fmt::Display for StarlessNote {
             Self::Unsolved => f.write_str(
                 "the image has no TAN plate solution in its headers, so its stars are the ones \
                  its detector finds; plate-solve it, or give its stars, for the catalogue's",
+            ),
+            Self::ShallowCatalogue { faintest } => write!(
+                f,
+                "the star catalogue lists stars over the image only to G {faintest:.1}, and the \
+                 model was trained with catalogues to G 17 and deeper, so many fainter stars stay \
+                 in the starless image; install a catalogue to G 17 (the gaia-dr4-g17 package) \
+                 or give one"
             ),
             Self::NoObjectCatalog(error) => {
                 write!(f, "no galaxies are kept apart from the stars: {error}")
@@ -94,7 +118,10 @@ impl StarlessInputs {
     /// - the stars given, or else the star catalogue's over the TAN plate
     ///   solution in `cards`: every star within the field's half diagonal,
     ///   and a twentieth more, that falls on the image or within a comet
-    ///   track's reach of it, as the models were trained with;
+    ///   track's reach of it, as the models were trained with, from the
+    ///   catalogue given or else the installed one listing the most stars,
+    ///   with a [`StarlessNote::ShallowCatalogue`] when it stops short of
+    ///   the depth they were trained with;
     /// - the object catalogue's galaxies over the solution;
     /// - a comet stack's track, from `sources` or from the cards
     ///   [`COMET_CARDS`] lists.
@@ -113,13 +140,19 @@ impl StarlessInputs {
         let mut notes = Vec::new();
         let stars = match (sources.stars, &wcs) {
             (Some(stars), _) => stars.to_vec(),
-            (None, Some(wcs)) => catalogue_stars(
-                wcs,
-                width,
-                height,
-                track.map_or(0.0, |track| track.reach()),
-                sources.star_data,
-            )?,
+            (None, Some(wcs)) => {
+                let stars = catalogue_stars(
+                    wcs,
+                    width,
+                    height,
+                    track.map_or(0.0, |track| track.reach()),
+                    sources.star_data,
+                )?;
+                if let Some(faintest) = shallow(&stars) {
+                    notes.push(StarlessNote::ShallowCatalogue { faintest });
+                }
+                stars
+            }
             (None, None) if track.is_some() => return Err(FileError::UnsolvedComet),
             (None, None) => {
                 notes.push(StarlessNote::Unsolved);
@@ -217,7 +250,7 @@ fn catalogue_stars(
 ) -> Result<Vec<CatalogueStar>, FileError> {
     use seiza::catalog::{StarCatalog, TileCatalog};
 
-    let data = seiza::data_paths::star_data(data).map_err(FileError::NoStarCatalog)?;
+    let data = seiza::data_paths::deepest_star_data(data).map_err(FileError::NoStarCatalog)?;
     let catalog = TileCatalog::open(&data).map_err(|source| FileError::StarCatalog {
         path: data.clone(),
         source,
@@ -243,6 +276,19 @@ fn catalogue_stars(
                 })
         })
         .collect())
+}
+
+/// The faintest of a catalogue's `stars` over an image when the list is
+/// long enough to judge and stops short of [`SHALLOW_FAINTEST`].
+fn shallow(stars: &[CatalogueStar]) -> Option<f64> {
+    if stars.len() < SHALLOW_LIST_LEAST {
+        return None;
+    }
+    let faintest = stars
+        .iter()
+        .map(|star| star.magnitude)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (faintest < SHALLOW_FAINTEST).then_some(faintest)
 }
 
 /// The object catalogue's galaxies over an image of `width` × `height` that
@@ -381,6 +427,61 @@ mod tests {
         assert!((galaxy.semi_major - 60.0).abs() < 0.5, "{galaxy:?}");
         assert_eq!(found.track, None);
         assert!(found.notes.is_empty(), "{:?}", found.notes);
+    }
+
+    /// A star catalogue of 60 stars of G 12 on the image, in a row along
+    /// its middle, and `faint` more of G 17 in a row below them.
+    fn crowded(dir: &Path, faint: usize) -> std::path::PathBuf {
+        let path = dir.join(format!("crowded-{faint}.bin"));
+        let mut builder = TileSetBuilder::new(45, 2016.0, "test");
+        let east = |px: f64| 150.0 + px * ARCSEC / 20.0_f64.to_radians().cos();
+        for star in 0..60 {
+            builder.add(east(star as f64 - 30.0), 20.0, 12.0);
+        }
+        for star in 0..faint {
+            builder.add(east(star as f64 - 30.0), 20.0 - 10.0 * ARCSEC, 17.0);
+        }
+        builder.write_to(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_shallow_catalogue_is_noted() {
+        let dir = tempfile::tempdir().unwrap();
+        let shallow = crowded(dir.path(), 0);
+        let sources = StarlessSources {
+            star_data: Some(&shallow),
+            objects: Some(dir.path()),
+            ..Default::default()
+        };
+        let found = StarlessInputs::find(&solved(), WIDTH, HEIGHT, &sources).unwrap();
+        assert_eq!(found.stars.len(), 60);
+        assert!(
+            found
+                .notes
+                .contains(&StarlessNote::ShallowCatalogue { faintest: 12.0 }),
+            "{:?}",
+            found.notes
+        );
+        assert!(found.notes[0].to_string().contains("only to G 12.0"));
+
+        // The same stars with fainter ones below them are as deep as the
+        // models were trained with.
+        let deep = crowded(dir.path(), 5);
+        let sources = StarlessSources {
+            star_data: Some(&deep),
+            ..sources
+        };
+        let found = StarlessInputs::find(&solved(), WIDTH, HEIGHT, &sources).unwrap();
+        assert_eq!(found.stars.len(), 65);
+        assert!(
+            !found
+                .notes
+                .iter()
+                .any(|note| matches!(note, StarlessNote::ShallowCatalogue { .. })),
+            "{:?}",
+            found.notes
+        );
     }
 
     #[test]
