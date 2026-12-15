@@ -6727,7 +6727,8 @@ pub type SeizaStackReintegrateProgressCallback =
 /// takes part.
 ///
 /// Expanded canvases match panel backgrounds only when the stack was opened
-/// with `matchMosaicBackgrounds: true`. This is independent of normalization
+/// with `matchMosaicBackgrounds: true`. Add `correctMosaicGradient: true`
+/// to test for broad edge drift during matching. This is independent of normalization
 /// and defaults to false; use calibrated panels with matching photometric gains.
 /// The live stacker is not changed and may keep integrating afterwards. The
 /// stack must be replayable: `reintegrationUnavailable` in
@@ -12955,13 +12956,18 @@ mod tests {
     fn stack_options_can_select_mosaic_matching_independently() {
         assert!(!stack_options(ptr::null()).unwrap().match_mosaic_backgrounds);
         for enabled in [false, true] {
-            let json = CString::new(format!(r#"{{"matchMosaicBackgrounds":{enabled}}}"#)).unwrap();
+            let json = CString::new(format!(
+                r#"{{"matchMosaicBackgrounds":{enabled},"correctMosaicGradient":{enabled}}}"#
+            ))
+            .unwrap();
             let options = stack_options(json.as_ptr()).unwrap();
             assert_eq!(options.match_mosaic_backgrounds, enabled);
             assert_eq!(options.normalization, StackOptions::default().normalization);
             let saved = serde_json::to_string(&options).unwrap();
             let restored: StackOptions = serde_json::from_str(&saved).unwrap();
             assert_eq!(restored.match_mosaic_backgrounds, enabled);
+            assert_eq!(restored.correct_mosaic_gradient, enabled);
+            assert_eq!(saved.contains("correctMosaicGradient"), enabled);
             assert_eq!(saved.contains("matchMosaicBackgrounds"), enabled);
         }
         let invalid = CString::new(r#"{"matchMosaicBackgrounds":"true"}"#).unwrap();
@@ -17358,7 +17364,7 @@ mod tests {
             inputs.push(path);
         }
         let request = CString::new(
-            json!({"inputs":inputs,"mosaicPanels":[0,0,1,1],"gpu":{"enabled":false}}).to_string(),
+            json!({"inputs":inputs,"correctMosaicGradient":true,"mosaicPanels":[0,0,1,1],"gpu":{"enabled":false}}).to_string(),
         )
         .unwrap();
         let mut error = ptr::null_mut();
@@ -24764,6 +24770,8 @@ struct RegisteredIntegrationRequest {
     #[serde(default)]
     mosaic_panels: Option<Vec<u32>>,
     #[serde(default)]
+    correct_mosaic_gradient: bool,
+    #[serde(default)]
     scratch_directory: Option<String>,
     #[serde(default)]
     gpu: seiza_stacking::GpuOptions,
@@ -24863,6 +24871,7 @@ pub unsafe extern "C" fn seiza_stack_integrate_registered_json(
                 .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
             frame_weights: request.frame_weights,
             mosaic_panels: request.mosaic_panels,
+            correct_mosaic_gradient: request.correct_mosaic_gradient,
             scratch_directory: request.scratch_directory.map(PathBuf::from),
             gpu: request.gpu,
             ..seiza_stacking::BatchStackOptions::default()
@@ -24946,6 +24955,8 @@ struct RegisteredDrizzleRequest {
     frame_weights: Option<Vec<Vec<f32>>>,
     #[serde(default)]
     mosaic_panels: Option<Vec<u32>>,
+    #[serde(default)]
+    correct_mosaic_gradient: bool,
     #[serde(default)]
     scratch_directory: Option<String>,
     #[serde(default)]
@@ -25032,6 +25043,7 @@ pub unsafe extern "C" fn seiza_stack_integrate_and_drizzle_registered_json(
                 .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
             frame_weights: request.frame_weights,
             mosaic_panels: request.mosaic_panels,
+            correct_mosaic_gradient: request.correct_mosaic_gradient,
             scratch_directory: request.scratch_directory.map(PathBuf::from),
             gpu: request.gpu,
             ..seiza_stacking::BatchStackOptions::default()

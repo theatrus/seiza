@@ -11,6 +11,8 @@
 //! <https://github.com/theatrus/mega-merge-mosaic/blob/9beb27a710aef1e53b93a0a737764b0d93649d2f/crates/mmm-core/src/blend.rs#L795-L906>.
 //! This implementation uses Seiza's registered samples and integration paths.
 mod feather;
+mod gradient;
+
 pub(crate) use feather::{BlendRun, Feather};
 
 use super::{BandSource, BatchStackOptions, check_cancelled};
@@ -34,6 +36,28 @@ const RESIDUAL_SAMPLES: usize = POINTS / 2;
 /// overlap's whole weight of one. It only fixes the level the panels share,
 /// which no overlap measures.
 const LEVEL_PENALTY: f64 = 1.0e-3;
+
+/// Brightness cuts can change which overlap cells participate when a
+/// faint cloud is added. Compare priors using identical paired positions
+/// without those cuts, keeping the normal background fit for integration.
+#[derive(Clone, Copy)]
+enum Fit {
+    Background,
+    Reference,
+    Alternate,
+}
+
+impl Fit {
+    fn level_penalty(self, normal: f64) -> f64 {
+        match self {
+            Self::Background | Self::Reference => normal,
+            // Compare weak and strong level constraints in either direction.
+            Self::Alternate if normal > LEVEL_PENALTY => LEVEL_PENALTY,
+            Self::Alternate => 100. * LEVEL_PENALTY,
+        }
+    }
+}
+
 /// The weight of how far a correction varies over its panel's footprint,
 /// about that mean. An overlap a tenth of a panel wide measures a slope
 /// across itself over a tenth of the panel, so the slope costs a hundred
@@ -304,10 +328,12 @@ impl Samples {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
+        let mut eligible = Vec::with_capacity(channels);
         let mut planes = vec![vec![[0.0; TERMS]; channels]; means.len()];
         for channel in 0..channels {
             check_cancelled(options)?;
-            self.fit(&means, channel, &mut planes, options)?;
+            let connected = self.fit(&means, channel, &mut planes, Fit::Background, options)?;
+            eligible.push(connected);
         }
         let feather = Feather::from_samples(&self);
         let distances = means
@@ -384,6 +410,18 @@ impl Samples {
             extend(&mut values, self.columns, self.rows, channels);
             maps.push(values);
         }
+        if options.correct_mosaic_gradient && means.len() >= 4 {
+            let mut reference = vec![vec![[0.0; TERMS]; channels]; means.len()];
+            let mut alternate = reference.clone();
+            for (channel, connected) in eligible.into_iter().enumerate() {
+                if connected
+                    && self.fit(&means, channel, &mut reference, Fit::Reference, options)?
+                    && self.fit(&means, channel, &mut alternate, Fit::Alternate, options)?
+                {
+                    self.correct_gradient(channel, &planes, &reference, &alternate, &mut maps);
+                }
+            }
+        }
         Ok(Corrections {
             feather,
             shape: self.shape,
@@ -401,12 +439,16 @@ impl Samples {
         means: &[Vec<f32>],
         channel: usize,
         planes: &mut [Vec<[f64; TERMS]>],
+        fit: Fit,
         options: &BatchStackOptions,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let channels = self.shape.2;
         let thresholds = means
             .iter()
             .map(|mean| {
+                if !matches!(fit, Fit::Background) {
+                    return f32::INFINITY;
+                }
                 let mut values = mean
                     .iter()
                     .skip(channel)
@@ -505,7 +547,9 @@ impl Samples {
                 for i in 0..TERMS {
                     for j in 0..TERMS {
                         matrix[(panel * TERMS + i, panel * TERMS + j)] +=
-                            (LEVEL_PENALTY - SLOPE_PENALTY) * centre[i] * centre[j];
+                            (fit.level_penalty(LEVEL_PENALTY) - SLOPE_PENALTY)
+                                * centre[i]
+                                * centre[j];
                     }
                 }
             }
@@ -556,7 +600,8 @@ impl Samples {
                 }
             }
         }
-        self.match_levels(means, channel, planes, &groups, options)
+        self.match_levels(means, channel, planes, &groups, options)?;
+        Ok(groups.iter().all(|g| *g == groups[0]))
     }
 
     fn match_levels(

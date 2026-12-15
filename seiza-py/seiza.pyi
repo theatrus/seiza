@@ -684,6 +684,7 @@ class GpuOptions:
 class StackOptions:
     track_clipping: bool
     match_mosaic_backgrounds: bool
+    correct_mosaic_gradient: bool
     normalization: str
     local_tile_size: int | None
     demosaic: str
@@ -734,6 +735,7 @@ class StackOptions:
         interpolation: str = "bilinear",
         track_clipping: bool = True,
         match_mosaic_backgrounds: bool = False,
+        correct_mosaic_gradient: bool = False,
         comet: CometTrack | None = None,
     ) -> None: ...
     @property
@@ -2676,6 +2678,7 @@ def integrate_registered_frames(
     minimum_sigma: float | None = None,
     frame_weights: Sequence[Sequence[float]] | None = None,
     mosaic_panels: Sequence[int] | None = None,
+    correct_mosaic_gradient: bool = False,
     scratch_directory: str | Path | None = None,
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
@@ -2692,6 +2695,7 @@ def integrate_and_drizzle_registered_frames(
     minimum_sigma: float | None = None,
     frame_weights: Sequence[Sequence[float]] | None = None,
     mosaic_panels: Sequence[int] | None = None,
+    correct_mosaic_gradient: bool = False,
     scratch_directory: str | Path | None = None,
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
