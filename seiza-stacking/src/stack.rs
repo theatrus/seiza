@@ -2004,6 +2004,10 @@ impl LiveStacker {
                     &restored.options.gpu,
                 )
                 .and_then(|canvas| canvas.with_projections(restored.expanded_panel_projections))
+                .map(|canvas| match restored.expanded_frame_size {
+                    Some(size) => canvas.with_largest_frame(size),
+                    None => canvas,
+                })
             })
             .transpose()
             .map_err(read_error)?;
@@ -2140,6 +2144,10 @@ impl LiveStacker {
                     .as_ref()
                     .map(crate::expand::CanvasRegistrar::panel_projections)
                     .unwrap_or_default(),
+                expanded_frame_size: self
+                    .canvas_registrar
+                    .as_ref()
+                    .and_then(crate::expand::CanvasRegistrar::planned_frame_size),
                 expanded_lens: self
                     .canvas_registrar
                     .as_ref()
@@ -6435,6 +6443,7 @@ mod tests {
                 input_mode: stacker.input_mode,
                 ledger: &stacker.ledger,
                 expanded_panels: &[],
+                expanded_frame_size: None,
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),
                 expanded_lens: None,
@@ -6560,6 +6569,7 @@ mod tests {
                 input_mode: stacker.input_mode,
                 ledger: &stacker.ledger,
                 expanded_panels: &canvas.regions(),
+                expanded_frame_size: None,
                 // As written before panels kept their stars.
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),

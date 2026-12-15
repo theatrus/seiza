@@ -39,6 +39,10 @@ pub(crate) struct LensDistortion {
 }
 
 impl LensDistortion {
+    pub(crate) fn sensor_size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// No distortion about the center of a `width` by `height` frame.
     pub(crate) fn none(width: usize, height: usize) -> Self {
         Self {
