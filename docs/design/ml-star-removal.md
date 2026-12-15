@@ -4095,6 +4095,22 @@ As `starless_sky.measure` lists a stack's stars, each channel:
 
 The places plane marks the stars so listed (shown, then detected).
 
+The list's depth matters more than anything else a run is given
+(2026-12-15). Every bank listed its stars from a catalogue to G 17 or G 20,
+so the network learned to leave to the fit what the fit takes and takes
+little of a star the list lacks. On a Crescent Nebula Hα stack (6248 ×
+4176, 1.03″/px, 23,207 points over 10 noise), X74 left 21,411 of them with
+no list (2,453 detector stars), 21,362 with the standard Gaia DR4 bundle's
+1,237 stars to G 13 (1,310 more from the detector), and 1,643 with a G 17
+catalogue's 31,783. The default catalogue was found as a solve finds it,
+which takes the DR4 bundle's directory first, so a machine with a G 17
+catalogue beside it still listed to G 13; and stack masters written without
+a plate solution list none. The runtime now takes the installed catalogue
+listing the most stars (`seiza::data_paths::deepest_star_data`) and notes a
+list of 50 stars or more whose faintest is brighter than G 16
+(`StarlessNote::ShallowCatalogue`). A model that also takes unlisted stars
+would need banks listed short of their depth some of the time.
+
 ### The fit
 
 `clean_sky(..., wings=True)` less what is the clean-sky pass's own (the
