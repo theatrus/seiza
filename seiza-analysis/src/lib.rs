@@ -3,6 +3,7 @@
 //! This is an equal-weight diagnostic, not a prediction of production rejection.
 
 mod color;
+pub mod quality;
 mod report;
 pub use color::SamplingInfo;
 mod sampling;

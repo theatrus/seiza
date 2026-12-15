@@ -4939,6 +4939,24 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
                                        double *degrees_out);
 
 /*
+ Measure one raw light. Supply path and optional options (group, panel, filter, exposureS).
+ Free the returned JSON string with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_measure_light_quality_json(const char *request_json, char **error_out);
+
+/*
+ Classify an array of complete light measurements, returning advisory flags in input order.
+ Free the returned JSON string with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_classify_light_quality_json(const char *request_json, char **error_out);
+
+/*
  Analyze mono, raw Bayer or RGB FITS/XISF inputs without stacking. Request: inputs (paths,
  directories or text lists), samples (8192..2097152, default 262144), filter
  (optional), maxFrames (optional), metricsOnly (default false). Returns the core report with camelCase

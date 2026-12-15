@@ -3252,3 +3252,22 @@ for native Rust/C examples, cache identities, cancellation, and source rules.
 ## License
 
 Apache-2.0
+
+### Review raw lights before stacking
+
+```python
+measurements = [seiza.measure_light_quality(p, group="scope A") for p in paths]
+for path, result in zip(paths, seiza.classify_light_quality(measurements)):
+    if result["status"] != "OK":
+        print(path, result["status"], result["reason"])
+```
+
+Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
+for unreadable lights and keep their paths separate. Pass complete measurements
+to the classifier in the same order. Use `group` and `panel` to separate rigs
+and pointings, and `filter` or `exposure_s` to override missing header data.
+The classifier reports `flags`, `peers` (including the light) and median
+`typical` metrics. Relative checks need at least three comparable lights in a
+known band, including two with usable stars. Absolute checks such as
+`dark_center` can still flag a single light. These flags suggest inspection.
+They never change the source, stack membership or calibration.

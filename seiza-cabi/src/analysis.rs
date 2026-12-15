@@ -50,6 +50,64 @@ fn keys(value: serde_json::Value, camel: bool) -> serde_json::Value {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LightRequest {
+    path: PathBuf,
+    #[serde(default)]
+    options: seiza_analysis::quality::LightOptions,
+}
+
+/// Measure one raw light. Supply path and optional options (group, panel, filter, exposureS).
+/// Free the returned JSON string with seiza_string_free.
+///
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_measure_light_quality_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let value: serde_json::Value = parse_request(request_json, "light quality")?;
+        let request: LightRequest =
+            serde_json::from_value(keys(value, false)).map_err(|e| e.to_string())?;
+        let result =
+            seiza_analysis::quality::measure_light_quality(&request.path, &request.options)
+                .map_err(|e| e.to_string())?;
+        owned_json(&keys(
+            serde_json::to_value(result).map_err(|e| e.to_string())?,
+            true,
+        ))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Classify an array of complete light measurements, returning advisory flags in input order.
+/// Free the returned JSON string with seiza_string_free.
+///
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_classify_light_quality_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let value: serde_json::Value = parse_request(request_json, "light quality")?;
+        let request: Vec<seiza_analysis::quality::LightMeasurement> =
+            serde_json::from_value(keys(value, false)).map_err(|e| e.to_string())?;
+        let result = seiza_analysis::quality::classify_light_quality(&request);
+        owned_json(&keys(
+            serde_json::to_value(result).map_err(|e| e.to_string())?,
+            true,
+        ))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Analyze mono, raw Bayer or RGB FITS/XISF inputs without stacking. Request: inputs (paths,
 /// directories or text lists), samples (8192..2097152, default 262144), filter
 /// (optional), maxFrames (optional), metricsOnly (default false). Returns the core report with camelCase
@@ -335,6 +393,46 @@ mod stack_report_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn light_quality_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dark_field.fits");
+        seiza_image_io::save_f32(
+            &path,
+            80,
+            80,
+            seiza_fits::F32ImageData::Mono(&vec![600.; 6400]),
+            &Default::default(),
+        )
+        .unwrap();
+        unsafe {
+            let mut error = ptr::null_mut();
+            let request = CString::new(
+                serde_json::json!({"path":path,"options":{"filter":"H_a","exposureS":300.0}})
+                    .to_string(),
+            )
+            .unwrap();
+            let json = seiza_measure_light_quality_json(request.as_ptr(), &mut error);
+            assert!(error.is_null() && !json.is_null());
+            let m: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap();
+            seiza_string_free(json);
+            assert_eq!(m["channel"], "H_a");
+            assert_eq!(m["seconds"], 300.);
+            assert!(m["metrics"]["centerDrop"].is_number());
+            let batch = CString::new(serde_json::json!([m]).to_string()).unwrap();
+            let json = seiza_classify_light_quality_json(batch.as_ptr(), &mut error);
+            assert!(error.is_null() && !json.is_null());
+            let report: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap();
+            seiza_string_free(json);
+            assert_eq!(report[0]["status"], "Review");
+            assert_eq!(report[0]["flags"][0], "stars");
+            let invalid = seiza_classify_light_quality_json(request.as_ptr(), &mut error);
+            assert!(invalid.is_null() && !error.is_null());
+            seiza_string_free(error);
+        }
+    }
     #[test]
     fn key_translation_roundtrips_without_touching_values() {
         let v = serde_json::json!({"schema_version":1,"frames":[{"capture_time":"A_B", "path":"my_file.FITS", "median_star_snr":12.0}]});

@@ -47,6 +47,15 @@ those calls on it besides the tools' versions and parameters."""
 
 StarInput = Union["Star", tuple[float, float, float]]
 
+def measure_light_quality(
+    path: str | Path, *, group: str | None = None, panel: str | None = None,
+    filter: str | None = None, exposure_s: float | None = None,
+) -> dict[str, Any]:
+    """Measure one raw light. Keep the complete measurement for classification."""
+    ...
+def classify_light_quality(measurements: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return one advisory assessment per light, in input order."""
+    ...
 def analyze_project(
     inputs: Sequence[str | Path], *, samples: int = 262144,
     filter: str | None = None, max_frames: int | None = None,
