@@ -33,6 +33,13 @@ cheaply. With `Settings.structure_weight` the loss weighs the sky's sharp
 structure away from stars and galaxies (`sky_structure`) that many times
 too, so that losing it costs as much as leaving a star.
 
+A galaxy's light weighs as a star's, and the network may still take it: a
+faint galaxy whole, or a galaxy's starlike nucleus where the fit took it
+for a star and the network does not put it back. With
+`Settings.galaxy_light_weight` the loss weighs the galaxies' places with no
+star light over the noise (made galaxies' light over the noise, and the
+clean sky's own) that many times more again.
+
 A run with `layers` gives two planes more: the stars' halos and rings, and
 their diffraction spikes, each the light the bank keeps apart for it, read
 about zero through the same compression and penalised alike beside the
@@ -187,7 +194,8 @@ class Settings:
     one such tile throws the network's output to thousands and its
     gradient to thousands of times its usual size. And how many times the
     loss weighs the sky's sharp structure away from stars and galaxies
-    (`sky_structure`; 1, as the rest of the sky)."""
+    (`sky_structure`; 1, as the rest of the sky), and how many times more it
+    weighs the galaxies' places with no star light (1, as stars')."""
 
     way: str = "fit"
     tile: int = 256
@@ -203,6 +211,7 @@ class Settings:
     galaxy_weight: float = LAYER_WEIGHT
     compressed_noise: bool = False
     structure_weight: float = 1.0
+    galaxy_light_weight: float = 1.0
     reach: bool = False
     context: tuple[int, ...] = ()
 
@@ -247,6 +256,8 @@ class Settings:
             raise ValueError("a galaxy penalty is set for a run that gives no galaxies' layer")
         if self.structure_weight <= 0.0:
             raise ValueError(f"the sky's structure weighed {self.structure_weight} times is not a weight")
+        if self.galaxy_light_weight <= 0.0:
+            raise ValueError(f"the galaxies' light weighed {self.galaxy_light_weight} times is not a weight")
         if self.reach and "fit_model" not in READS[self.way]:
             raise ValueError(f"the starlight from beyond reach is read from the fit, which a run reading "
                              f"the {self.way} has not")
@@ -410,10 +421,16 @@ def example(bank: Bank, index: int, settings: Settings, rng: np.random.Generator
     truth = compressed(planes["starless"], level, scale)
     # Weighed up where stars were, and where galaxies are, made or the clean
     # sky's own: what a network must tell apart.
-    heavy = np.abs(planes["input"] - planes["starless"]) > planes["noise"]
+    starred = np.abs(planes["input"] - planes["starless"]) > planes["noise"]
+    galactic = np.zeros_like(starred)
     if GALAXY in planes:
-        heavy |= (planes[GALAXY] > planes["noise"]) | (planes["galaxy_mask"] > 0)
+        galactic = (planes[GALAXY] > planes["noise"]) | (planes["galaxy_mask"] > 0)
+    heavy = starred | galactic
     weight = valid.astype(np.float32) * (1.0 + (STAR_WEIGHT - 1.0) * heavy)
+    if settings.galaxy_light_weight != 1.0:
+        # And more where a galaxy's light is and no star's, which a network
+        # may take for a star's.
+        weight = weight * np.where(galactic & ~starred, np.float32(settings.galaxy_light_weight), np.float32(1.0))
     if settings.structure_weight != 1.0:
         # And the sky's sharp structure away from them, which a network may
         # otherwise take out with the stars cheaply.
