@@ -3979,6 +3979,30 @@ a run gains by leaving the star. X79 weighs the galaxies' places three
 times with the stars on them (`Settings.galaxy_light_stars`), as X78
 otherwise.
 
+X79 lands between X74 and X78 on the galaxies and does not win the stars
+back. On X74's weights its loss is the others' (0.1329 on 15+13s; v18cr
+0.1617, X78 0.1621; v19cz 0.1543, X77 0.1531). The made galaxies' light
+kept is 0.95 on v15 and v16 and 0.96 on v16s (X74 0.90, 0.91, 0.93; X78
+0.96, 0.96, 0.97), the structure error 0.28 on the composites and 0.14 on
+the crowds (X74 0.30 and 0.16, X78 0.23 and 0.11), and on v18cr the
+galaxies' places lean -0.031 noise at 3 to 30 and -0.14 over 30, with a
+holed nucleus 0.41 under the truth at the median (X74 -0.046, -0.18, 0.62).
+In Coma the stars beside NGC 4869 and PGC 44792 go to the stars layer in
+part, as X77 took them; NGC 4927's stays, as in X78. Everything else on
+the stars is as bad as X78 or worse: the crowds' cores keep 0.22 (X74 0.18)
+and their starlight left is the most of any run (0.0169 at the median, X74
+0.0155, X78 0.0162); the Hα star at (9426, 5006) keeps 68 noise (X78 61, X74
+37) with 72 in the galaxies layer; the Trunk's brightest star keeps 2,018
+of 3,186 (X74 1,762); 67 Gaia stars in Coma are claimed (X78 56, X77 48);
+and M51's sharpened core gives the stars layer more than X74 did (13.9
+thousand noise-pixels at s50 and 21.1 at s70; X74 10.7 and 16.1, X78 6.8 and
+10.4). The whole images match X74's. Not shipped.
+
+So weighing a galaxy's place up, with or without its stars, trades star
+removal for galaxies kept at this size, and no setting of it keeps X74's
+stars. The loss on X74's weights moves by under 0.1% across X77 to X79:
+what is left is not where the weights point. X74 stays the published model.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
