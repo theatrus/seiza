@@ -186,16 +186,17 @@ struct StarlessArgs {
     #[arg(long, value_name = "SHARE")]
     galaxies_kept: Option<f32>,
     /// A star catalogue's stars over the image, as CSV rows of x, y and
-    /// magnitude in pixels from 0 (default: the installed catalogue's, over
-    /// the astrometric solution in the image's headers; with neither, the
-    /// stars the image's own detector finds). The stars the image shows are
-    /// taken out of them, so give the catalogue's whole list down to its
-    /// faint end, not stars already chosen: a first fit chooses again, and
-    /// with fewer faint stars beside them it drops more.
+    /// magnitude in pixels from 0 (default: the deepest installed
+    /// catalogue's, over the astrometric solution in the image's headers;
+    /// with neither, the stars the image's own detector finds). The stars
+    /// the image shows are taken out of them, so give the catalogue's whole
+    /// list down to its faint end, not stars already chosen: a first fit
+    /// chooses again, and with fewer faint stars beside them it drops more.
     #[arg(long, value_name = "CSV")]
     star_list: Option<PathBuf>,
     /// The star catalogue listed over the image's solution (default: the
-    /// installed one)
+    /// installed one that lists the most stars; the model was trained with
+    /// catalogues to G 17 and deeper)
     #[arg(long, value_name = "PATH")]
     data: Option<PathBuf>,
     /// The comet's nucleus in a comet stack, whose stars trailed (default:
@@ -502,6 +503,12 @@ fn starless(args: StarlessArgs) -> Result<()> {
             StarlessNote::Unsolved => eprintln!(
                 "the input has no TAN astrometric solution in its headers, so its stars are the \
                  ones its detector finds; plate-solve it, or give --star-list, for the catalogue's"
+            ),
+            StarlessNote::ShallowCatalogue { faintest } => eprintln!(
+                "the star catalogue lists stars over the input only to G {faintest:.1}, and the \
+                 model was trained with catalogues to G 17 and deeper, so many fainter stars stay \
+                 in the starless image; install one with `seiza setup --preset gaia-dr4-g17`, or \
+                 give --data"
             ),
             note => eprintln!("{note}"),
         }
