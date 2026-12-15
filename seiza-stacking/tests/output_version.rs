@@ -2026,6 +2026,55 @@ const DRIZZLED_MOSAIC_RIM: &[f64] = &[
     7.5424255e1,
 ];
 
+/// Neither panel reaches its usual depth in the handoff. Two exposures of
+/// the left panel continue across it. The right panel starts with two bright
+/// exposures before the third brings its mean back to the common sky.
+#[test]
+fn two_shallow_mosaic_rims_keep_their_output() {
+    let (width, height) = (768, 96);
+    let ranges = [
+        (0, 384, 0.0),
+        (0, 384, 0.0),
+        (0, 230, 0.0),
+        (264, width, 10.0),
+        (266, width, 10.0),
+        (276, width, -20.0),
+    ];
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 0, 1, 1, 1]),
+        ..Default::default()
+    };
+    let result = seiza_stacking::integrate_registered_frames(ranges.len(), &options, |_, i| {
+        let (start, end, offset) = ranges[i];
+        let data = (0..width * height)
+            .map(|p| {
+                let x = p % width;
+                if (start..end).contains(&x) {
+                    100.0 + offset
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect();
+        LinearImage::new(width, height, 1, data)
+    })
+    .unwrap();
+    let row = &result.snapshot.image.data[48 * width..49 * width];
+    let summary = [250, 263, 264, 270, 275, 276, 290, 340].map(|x| f64::from(row[x]));
+    check("TWO_SHALLOW_RIMS", &summary, TWO_SHALLOW_RIMS);
+    assert!(row[250..300].iter().all(|v| (*v - 100.0).abs() < 0.1));
+}
+const TWO_SHALLOW_RIMS: &[f64] = &[
+    1.0000156e2,
+    1.0000967e2,
+    1.0000967e2,
+    1.0000999e2,
+    1.0000999e2,
+    9.9998909e1,
+    1.0000000e2,
+    1.0000000e2,
+];
+
 /// The two panels agree on the sky level but have different scatter. Both
 /// observations of the top panel share the same taper at the shallow rim.
 #[test]
