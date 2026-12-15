@@ -3929,6 +3929,31 @@ is what a run could still learn, 12% of the starless part's excess on
 15+13s and 25% on v18cr; runs that only go on longer, slower or wider take
 a hundredth off the loss at most.
 
+#### X78: a galaxy's light weighed up (2026-12-14)
+
+Split further (60 batches of 15+13s, X74's weights), the lean is a tail,
+not a shift. In the galaxies' places with no star light the error's median
+is 0.00 to -0.03 noise at every brightness, its mean -0.02 where the truth
+is under 3 noise, -0.06 from 3 to 30 and -0.7 over 30; in the sky's
+structure the same. Those places hold 18% (galaxies) and 5% (structure) of
+the weight and 8% and 5% of the starless part's excess. The worst of it is
+where the fit took for a star light that is not one (a galaxy's nucleus, a
+bright knot): 0.7% of the weight and 7% of the excess, the fit 3.3 noise
+under the truth at the median and the run still 0.8 under.
+
+Crops of the worst places show two things. In galaxies, a faint galaxy is
+taken whole, a red disc in the run less the truth, or a starlike nucleus
+the fit holed is put back only in part; X77 matches X74 in all of them. In
+the sky's structure the worst places are crowded fields whose truth keeps
+stars the clean sky held, where taking them is no fault. So the structure
+weight stays as it was, and the galaxies' is raised:
+`Settings.galaxy_light_weight` (`--galaxy-light-weight`) weighs the
+galaxies' places with no star light over the noise that many times more.
+X78 is X77 with it at 3 (galaxies 30 times the plain sky, stars 10): on
+from X74, 60k steps at 1e-4, seed 18. Its own validation loss is on its
+weights; it is judged on X74's, by the galaxies kept in the evaluations
+and in Coma, and by star removal held where X74's is.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
