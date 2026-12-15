@@ -176,6 +176,29 @@ def test_the_loss_can_weigh_the_galaxies_light_up(small_bank):
         sm.Settings(galaxy_light_weight=0.0)
 
 
+def test_the_stars_on_galaxies_can_be_weighed_up_with_them(small_bank):
+    _, directory = small_bank
+    found = sm.Bank(directory)
+    common = dict(way="image", tile=128, width=8, levels=3, layers=True, galaxies=True, galaxy_light_weight=3.0)
+    alone = sm.Settings(**common)
+    with_stars = sm.Settings(**common, galaxy_light_stars=True)
+    more = False
+    for index in range(found.count):
+        a = sm.example(found, index, alone, np.random.default_rng(5))["weight"]
+        b = sm.example(found, index, with_stars, np.random.default_rng(5))["weight"]
+        # With the stars, only stars' pixels of a star's weight move, to
+        # three times it; the galaxies' own were weighed up already.
+        assert (b >= a).all()
+        moved = a != b
+        if moved.any():
+            more = True
+            assert set(np.unique(a[moved])) == {sm.STAR_WEIGHT}
+            assert set(np.unique(b[moved])) == {3.0 * sm.STAR_WEIGHT}
+    assert more
+    with pytest.raises(ValueError):
+        sm.Settings(galaxy_light_stars=True)
+
+
 def test_windows_too_bright_for_a_stack_can_be_left_out_of_the_draws(small_bank):
     _, directory = small_bank
     found = sm.Bank(directory)

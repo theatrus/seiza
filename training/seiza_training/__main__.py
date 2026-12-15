@@ -271,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
                         "(a nebula's edges) away from stars and galaxies this many times in the loss")
     trains.add_argument("--galaxy-light-weight", type=float, default=1.0, help="weigh the galaxies' places with "
                         "no star light this many times more in the loss, so that a galaxy is not taken for a star")
+    trains.add_argument("--galaxy-light-stars", action="store_true", help="weigh the stars on the galaxies up "
+                        "with them (--galaxy-light-weight), so that a star beside a galaxy is not left")
     trains.add_argument("--steps", type=int, default=10_000)
     trains.add_argument("--batch", type=int, default=8)
     trains.add_argument("--learning-rate", type=float, default=3e-4)
@@ -1036,7 +1038,8 @@ def run_sharpen(arguments: argparse.Namespace, store: Store) -> dict:
                                            level_jitter=arguments.level_jitter, galaxies=arguments.galaxies,
                                            marks=arguments.marks, compressed_noise=arguments.compressed_noise,
                                            structure_weight=arguments.structure_weight,
-                                           galaxy_light_weight=arguments.galaxy_light_weight, reach=arguments.reach,
+                                           galaxy_light_weight=arguments.galaxy_light_weight,
+                                           galaxy_light_stars=arguments.galaxy_light_stars, reach=arguments.reach,
                                            context=tuple(arguments.context), **spike)
         record = starless_model.train(store, name=arguments.name, bank=arguments.bank,
                                       validation_bank=arguments.validation_bank, settings=settings,
