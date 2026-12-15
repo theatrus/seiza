@@ -1750,6 +1750,60 @@ fn registered_frames_a_host_integrates_keep_their_output() {
     );
 }
 
+/// Each pointing sees the same detector ramp. Matching its edges by
+/// accumulating offsets across the strip turns it into a much larger
+/// ramp. A faint shared feature spans the central overlap.
+#[test]
+fn a_wide_strip_keeps_its_background_and_shared_emission() {
+    let (width, height) = (960, 160);
+    let options = BatchStackOptions {
+        mosaic_panels: Some((0..5).collect()),
+        ..Default::default()
+    };
+    let emission = |x: usize| 8.0 * (-((x as f32 - 390.0) / 120.0).powi(2)).exp();
+    let stack = |amplitude: f32| {
+        seiza_stacking::integrate_registered_frames(5, &options, |_, index| {
+            let left = index * 176;
+            let data = (0..width * height)
+                .map(|i| {
+                    let x = i % width;
+                    if (left..left + 256).contains(&x) {
+                        100.0 + amplitude * emission(x) + (x as f32 - left as f32 - 127.5) / 16.0
+                    } else {
+                        f32::NAN
+                    }
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data)
+        })
+        .unwrap()
+    };
+    let result = stack(1.0);
+    let blank = stack(0.0);
+    let row = &result.snapshot.image.data[80 * width..81 * width];
+    assert!((row[943] - row[16]).abs() < 4.0);
+    for (x, &pixel) in row.iter().enumerate() {
+        let recovered = pixel - blank.snapshot.image.data[80 * width + x];
+        assert!(
+            (recovered - emission(x)).abs() < 0.5,
+            "x={x}, recovered {recovered}"
+        );
+    }
+    let levels = [16, 128, 224, 304, 390, 480, 656, 832, 943].map(|x| f64::from(row[x]));
+    check("WIDE_STRIP", &levels, WIDE_STRIP);
+}
+const WIDE_STRIP: &[f64] = &[
+    9.8515106e1,
+    9.9387688e1,
+    1.0112020e2,
+    1.0478295e2,
+    1.0807678e2,
+    1.0455803e2,
+    1.0006378e2,
+    1.0068756e2,
+    1.0148537e2,
+];
+
 /// A detector ramp repeats across five pointings on the lower edge.
 #[test]
 fn a_mosaic_with_a_repeated_gradient_keeps_its_output() {
@@ -1783,64 +1837,64 @@ fn a_mosaic_with_a_repeated_gradient_keeps_its_output() {
     }
 }
 const MOSAIC_EDGE: &[f64] = &[
-    1.0343643e2,
-    1.0356442e2,
-    1.2022407e2,
-    1.0046791e2,
-    1.0055630e2,
-    9.9981506e1,
-    9.9024094e1,
-    9.7989655e1,
-    9.9996262e1,
-    1.0029504e2,
-    1.0033007e2,
-    1.0000919e2,
-    9.9142708e1,
-    9.5710197e1,
-    9.8275169e1,
-    1.0047031e2,
-    1.0243809e2,
-    1.0431533e2,
-    1.0270353e2,
-    1.0582938e2,
-    1.0833910e2,
-    1.1070171e2,
-    1.1350722e2,
-    1.0063268e2,
-    1.0535111e2,
-    1.1011411e2,
-    1.1476614e2,
-    1.1917033e2,
+    1.0076093e2,
+    1.0079155e2,
+    1.0869566e2,
+    1.0201308e2,
+    1.0194557e2,
+    1.0203063e2,
+    1.0200132e2,
+    1.0137174e2,
+    1.0302335e2,
+    1.0251207e2,
+    1.0213477e2,
+    1.0159935e2,
+    1.0043140e2,
+    1.0145092e2,
+    1.0142402e2,
+    1.0064669e2,
+    9.9460342e1,
+    9.8217003e1,
+    9.4828033e1,
+    9.8225990e1,
+    1.0012050e2,
+    1.0183862e2,
+    1.0407636e2,
+    9.0534508e1,
+    9.5844887e1,
+    9.9853935e1,
+    1.0372716e2,
+    1.0799881e2,
 ];
 const MOSAIC_TILT: &[f64] = &[
-    9.9917687e1,
-    1.0009463e2,
-    1.1997454e2,
-    1.0046791e2,
-    1.0055630e2,
-    9.9981506e1,
-    9.9024094e1,
-    9.7989655e1,
-    9.9996262e1,
-    1.0029504e2,
-    1.0033007e2,
-    1.0000919e2,
-    9.9142708e1,
-    9.5698868e1,
-    9.8266609e1,
-    1.0046452e2,
-    1.0243507e2,
-    1.0431508e2,
-    8.6283958e1,
-    9.3421417e1,
-    9.9942726e1,
-    1.0631693e2,
-    1.1313404e2,
-    7.9966148e1,
-    8.9733788e1,
-    9.9545998e1,
-    1.0924724e2,
-    1.1870065e2,
+    9.9900902e1,
+    9.9932554e1,
+    1.0869566e2,
+    1.0189854e2,
+    1.0059975e2,
+    9.9453529e1,
+    9.8192947e1,
+    9.6332085e1,
+    1.0293237e2,
+    1.0144318e2,
+    1.0008794e2,
+    9.8574608e1,
+    9.6428726e1,
+    1.0145092e2,
+    1.0142400e2,
+    1.0064664e2,
+    9.9460274e1,
+    9.8216904e1,
+    9.4828033e1,
+    9.8225990e1,
+    1.0012050e2,
+    1.0183862e2,
+    1.0407636e2,
+    9.0534508e1,
+    9.5844887e1,
+    9.9853935e1,
+    1.0372716e2,
+    1.0799881e2,
 ];
 
 /// Four registered panels with independent skies, shared extended emission,
@@ -2063,6 +2117,55 @@ const DRIZZLED_MOSAIC_RIM: &[f64] = &[
     7.7719124e1,
     7.8325333e1,
     7.5424255e1,
+];
+
+/// Neither panel reaches its usual depth in the handoff. Two exposures of
+/// the left panel continue across it. The right panel starts with two bright
+/// exposures before the third brings its mean back to the common sky.
+#[test]
+fn two_shallow_mosaic_rims_keep_their_output() {
+    let (width, height) = (768, 96);
+    let ranges = [
+        (0, 384, 0.0),
+        (0, 384, 0.0),
+        (0, 230, 0.0),
+        (264, width, 10.0),
+        (266, width, 10.0),
+        (276, width, -20.0),
+    ];
+    let options = BatchStackOptions {
+        mosaic_panels: Some(vec![0, 0, 0, 1, 1, 1]),
+        ..Default::default()
+    };
+    let result = seiza_stacking::integrate_registered_frames(ranges.len(), &options, |_, i| {
+        let (start, end, offset) = ranges[i];
+        let data = (0..width * height)
+            .map(|p| {
+                let x = p % width;
+                if (start..end).contains(&x) {
+                    100.0 + offset
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect();
+        LinearImage::new(width, height, 1, data)
+    })
+    .unwrap();
+    let row = &result.snapshot.image.data[48 * width..49 * width];
+    let summary = [250, 263, 264, 270, 275, 276, 290, 340].map(|x| f64::from(row[x]));
+    check("TWO_SHALLOW_RIMS", &summary, TWO_SHALLOW_RIMS);
+    assert!(row[250..300].iter().all(|v| (*v - 100.0).abs() < 0.1));
+}
+const TWO_SHALLOW_RIMS: &[f64] = &[
+    1.0000156e2,
+    1.0000967e2,
+    1.0000967e2,
+    1.0000999e2,
+    1.0000999e2,
+    9.9998909e1,
+    1.0000000e2,
+    1.0000000e2,
 ];
 
 /// The two panels agree on the sky level but have different scatter. Both
@@ -3144,6 +3247,80 @@ fn a_binned_mosaic_s_full_resolution_reintegration_keeps_its_output() {
         MOSAIC_FULL_RESOLUTION,
     );
 }
+
+/// The last four lights share a pointing between the first two planning
+/// regions. Their small dither should not split them from each other.
+#[test]
+fn a_shifted_pointing_inside_a_planning_region_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600, 140, 143], 1),
+        1.0,
+    );
+    let mut options = StackOptions {
+        match_mosaic_backgrounds: true,
+        ..StackOptions::default()
+    };
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    options.acceptance.maximum_scale_deviation = 0.1;
+    let mut stacker = LiveStacker::with_expanding_reference(
+        &paths,
+        CalibrationMasters::default(),
+        options,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    for path in paths {
+        assert!(matches!(
+            stacker.push_fits(path).unwrap(),
+            FrameDisposition::Accepted(_)
+        ));
+    }
+    let result = stacker
+        .reintegrate(&BatchStackOptions::default(), |_, _, _| {})
+        .unwrap();
+    check(
+        "SHIFTED_POINTING",
+        &summary(&result.snapshot.image),
+        SHIFTED_POINTING,
+    );
+}
+const SHIFTED_POINTING: &[f64] = &[
+    1.1534855e2,
+    1.3223626e2,
+    4.2051313e3,
+    9.9016411e1,
+    1.0339668e2,
+    1.0042381e2,
+    1.1878050e2,
+    9.6666664e1,
+    1.0125627e2,
+    1.0009282e2,
+    1.0033264e2,
+    1.5869685e2,
+    1.0408547e2,
+    1.0058334e2,
+    1.0071716e2,
+    1.0518841e2,
+    1.0147689e2,
+    1.0106042e2,
+    9.9479813e1,
+    9.8718552e1,
+    1.0163335e2,
+    1.0115916e2,
+    1.0436790e2,
+    1.1232695e2,
+    1.0174716e2,
+    1.0034748e2,
+    1.0120596e2,
+    9.8499283e1,
+];
 
 /// Two panels sharing 8% of their footprints, as panels planned for 10%
 /// overlap land, which join at the expanded canvas's suggested minimum
@@ -6481,32 +6658,32 @@ fn reopened_panel_matching_keeps_its_output() {
     check("REOPENED_MATCHING", &summary(&resumed), REOPENED_MATCHING);
 }
 const REOPENED_MATCHING: &[f64] = &[
-    1.1533443e2,
-    1.3225630e2,
-    4.2266416e3,
-    9.9053200e1,
-    1.0346906e2,
-    1.0053201e2,
-    1.1892453e2,
-    9.6846519e1,
-    1.0086497e2,
-    9.9333405e1,
-    1.0025023e2,
-    1.5907974e2,
-    1.0296587e2,
-    1.0034039e2,
-    1.0031693e2,
-    1.0425357e2,
-    1.0157690e2,
-    1.0063110e2,
-    9.9408890e1,
-    9.8636375e1,
-    1.0153986e2,
-    1.0105434e2,
-    1.0425176e2,
-    1.1212828e2,
-    1.0153726e2,
-    1.0012625e2,
-    1.0097340e2,
-    9.8255402e1,
+    1.1536265e2,
+    1.3228594e2,
+    4.2144062e3,
+    9.9001183e1,
+    1.0338168e2,
+    1.0040903e2,
+    1.1876595e2,
+    9.6652328e1,
+    1.0085294e2,
+    9.9350090e1,
+    1.0025576e2,
+    1.5907413e2,
+    1.0294905e2,
+    1.0038003e2,
+    1.0075015e2,
+    1.0475294e2,
+    1.0122382e2,
+    1.0047228e2,
+    9.9482635e1,
+    9.8714302e1,
+    1.0162198e2,
+    1.0114068e2,
+    1.0434230e2,
+    1.1231204e2,
+    1.0172519e2,
+    1.0031838e2,
+    1.0116974e2,
+    9.8455948e1,
 ];
