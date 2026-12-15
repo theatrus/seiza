@@ -745,8 +745,8 @@ fn panels_just_short_of_the_minimum_overlap_are_noted_at_planning() {
 /// A frame joining a canvas of nine panels is costed at its own size and
 /// footprint, not the canvas's, so a budget holding one canvas-sized frame
 /// prepares several at once, and stacks what one at a time does, to the
-/// bit. A reopened context, which does not plan again, costs its frames by
-/// its panels' footprints, which here are the frames' own.
+/// bit. A reopened context must use the same input dimensions and memory
+/// estimate, even when projected footprints include extra pixels.
 #[test]
 fn a_mosaic_plans_its_frames_memory_by_their_footprints() {
     let directory = tempfile::tempdir().unwrap();
@@ -807,15 +807,7 @@ fn a_mosaic_plans_its_frames_memory_by_their_footprints() {
     let path = directory.path().join("mosaic.seiza-stack");
     pipelined.save_context(&path).unwrap();
     let reopened = LiveStacker::open_context(&path).unwrap();
-    let panels = reopened.canvas_registrar.as_ref().unwrap().largest_frame();
-    assert!(
-        panels.0 >= width && panels.0 <= width + 8 && panels.1 >= height && panels.1 <= height + 8,
-        "{panels:?}"
-    );
-    let reopened = reopened.pipeline_memory();
-    assert!(
-        reopened.worker_bytes >= memory.worker_bytes
-            && reopened.worker_bytes * 10 <= memory.worker_bytes * 11,
-        "{reopened:?} against {memory:?}"
-    );
+    let canvas = reopened.canvas_registrar.as_ref().unwrap();
+    assert_eq!(canvas.planned_frame_size(), Some((width, height)));
+    assert_eq!(reopened.pipeline_memory().worker_bytes, memory.worker_bytes);
 }

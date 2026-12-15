@@ -50,6 +50,7 @@ pub(crate) struct ContextWriteState<'a> {
     pub input_mode: FrameInputMode,
     pub ledger: &'a Ledger,
     pub expanded_panels: &'a [ReferenceRegion],
+    pub expanded_frame_size: Option<(usize, usize)>,
     /// Each panel's matching stars, on its own grid.
     pub expanded_panel_stars: Vec<Vec<seiza::DetectedStar>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
@@ -84,6 +85,7 @@ pub(crate) struct RestoredContext {
     /// `None` for a context saved before ledgers existed.
     pub ledger: Option<Ledger>,
     pub expanded_panels: Vec<ReferenceRegion>,
+    pub expanded_frame_size: Option<(usize, usize)>,
     /// `None` for a context saved before panels kept their stars.
     pub expanded_panel_stars: Option<Vec<Vec<seiza::DetectedStar>>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
@@ -143,6 +145,9 @@ struct ContextMetadata {
     /// Panel footprints an expanded canvas registers frames through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     expanded_panels: Vec<ReferenceRegion>,
+    /// Maximum input width and height on the binned grid, before projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expanded_frame_size: Option<(usize, usize)>,
     /// The lens distortion an expanded canvas is undistorted from. Readers
     /// that predate it refuse the field rather than register new frames
     /// onto the canvas with distorted stars.
@@ -753,6 +758,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
         input_mode: metadata.input_mode,
         ledger,
         expanded_panels: metadata.expanded_panels,
+        expanded_frame_size: metadata.expanded_frame_size,
         expanded_panel_stars,
         expanded_panel_projections: metadata.expanded_panel_projections,
         expanded_lens: metadata.expanded_lens,
@@ -821,6 +827,7 @@ impl ContextMetadata {
                 Vec::new()
             },
             expanded_panels: state.expanded_panels.to_vec(),
+            expanded_frame_size: state.expanded_frame_size,
             expanded_lens: state.expanded_lens,
             comet_reference_shift: state.comet_reference_shift,
             expanded_panel_stars: !state.expanded_panel_stars.is_empty(),
@@ -879,6 +886,14 @@ impl ContextMetadata {
             && (!self.external_reference || self.alignment_reference.is_some())
         {
             return Err("expanded-canvas context has an integrated or separate reference".into());
+        }
+        if let Some((width, height)) = self.expanded_frame_size {
+            if self.expanded_panels.is_empty() {
+                return Err("context holds a frame size but no expanded canvas".into());
+            }
+            if width == 0 || height == 0 || width.checked_mul(height).is_none() {
+                return Err("expanded canvas has invalid frame dimensions".into());
+            }
         }
         if self.expanded_panel_stars && self.expanded_panels.is_empty() {
             return Err("context holds panel stars but no expanded canvas".into());

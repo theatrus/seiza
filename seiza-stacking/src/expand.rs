@@ -537,7 +537,7 @@ pub(crate) struct CanvasRegistrar {
     summary: Option<crate::ExpandedLens>,
     planning_notes: Vec<String>,
     /// The widest and tallest of the frames planning read, binned as the
-    /// canvas is; `None` for a reopened context, which does not plan again.
+    /// canvas is. Older contexts did not store this.
     largest_frame: Option<(usize, usize)>,
 }
 
@@ -633,18 +633,25 @@ impl CanvasRegistrar {
         }
     }
 
-    /// The widest and tallest of the frames planning read, binned as the
-    /// canvas is, or for a reopened context those of its panels' footprints,
-    /// each of which holds the frame that started it.
+    /// Save only known input dimensions. Projected bounds can be much
+    /// larger and can change which panel has the most overlap in replay.
+    pub(crate) fn planned_frame_size(&self) -> Option<(usize, usize)> {
+        self.largest_frame
+    }
+
     pub(crate) fn largest_frame(&self) -> (usize, usize) {
-        self.largest_frame.unwrap_or_else(|| {
-            self.windows.iter().fold((0, 0), |(width, height), window| {
-                (
-                    width.max(window.region.width),
-                    height.max(window.region.height),
-                )
+        // Older contexts with a shared lens still carry the sensor size.
+        // The lens fit requires every frame to have the same dimensions.
+        self.largest_frame
+            .or_else(|| self.lens.as_ref().map(LensDistortion::sensor_size))
+            .unwrap_or_else(|| {
+                self.windows.iter().fold((0, 0), |(width, height), window| {
+                    (
+                        width.max(window.region.width),
+                        height.max(window.region.height),
+                    )
+                })
             })
-        })
     }
 
     /// Scale error after removing the tangent-plane magnification.
@@ -3360,6 +3367,8 @@ mod tests {
             Some(LensDistortion::none(1000, 1000)),
         );
         assert!(canvas.panel_projections().is_empty());
+        assert_eq!(canvas.planned_frame_size(), None);
+        assert_eq!(canvas.largest_frame(), (1000, 1000));
         let error = canvas
             .register(&blank(1000, 1000, 1).unwrap())
             .unwrap_err()
