@@ -3052,6 +3052,80 @@ fn a_binned_mosaic_s_full_resolution_reintegration_keeps_its_output() {
     );
 }
 
+/// The last four lights share a pointing between the first two planning
+/// regions. Their small dither should not split them from each other.
+#[test]
+fn a_shifted_pointing_inside_a_planning_region_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600, 140, 143], 1),
+        1.0,
+    );
+    let mut options = StackOptions {
+        match_mosaic_backgrounds: true,
+        ..StackOptions::default()
+    };
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    options.acceptance.maximum_scale_deviation = 0.1;
+    let mut stacker = LiveStacker::with_expanding_reference(
+        &paths,
+        CalibrationMasters::default(),
+        options,
+        usize::MAX,
+        |_, _, _, _| Continue::Yes,
+    )
+    .unwrap();
+    for path in paths {
+        assert!(matches!(
+            stacker.push_fits(path).unwrap(),
+            FrameDisposition::Accepted(_)
+        ));
+    }
+    let result = stacker
+        .reintegrate(&BatchStackOptions::default(), |_, _, _| {})
+        .unwrap();
+    check(
+        "SHIFTED_POINTING",
+        &summary(&result.snapshot.image),
+        SHIFTED_POINTING,
+    );
+}
+const SHIFTED_POINTING: &[f64] = &[
+    1.1534855e2,
+    1.3223626e2,
+    4.2051313e3,
+    9.9016411e1,
+    1.0339668e2,
+    1.0042381e2,
+    1.1878050e2,
+    9.6666664e1,
+    1.0125627e2,
+    1.0009282e2,
+    1.0033264e2,
+    1.5869685e2,
+    1.0408547e2,
+    1.0058334e2,
+    1.0071716e2,
+    1.0518841e2,
+    1.0147689e2,
+    1.0106042e2,
+    9.9479813e1,
+    9.8718552e1,
+    1.0163335e2,
+    1.0115916e2,
+    1.0436790e2,
+    1.1232695e2,
+    1.0174716e2,
+    1.0034748e2,
+    1.0120596e2,
+    9.8499283e1,
+];
+
 /// Two panels sharing 8% of their footprints, as panels planned for 10%
 /// overlap land, which join at the expanded canvas's suggested minimum
 /// overlap and not at 0.10: a change in how planning measures a panel's
