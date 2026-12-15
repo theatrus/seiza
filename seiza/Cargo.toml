@@ -20,7 +20,7 @@ live-xp = ["dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:t
 [dependencies]
 bytes = { version = "1", optional = true }
 futures-util = { workspace = true, optional = true }
-parquet = { version = "57.3", default-features = false, features = ["snap", "zstd"], optional = true }
+parquet = { version = "60.2", default-features = false, features = ["snap", "zstd"], optional = true }
 reqwest = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
 tokio = { workspace = true, optional = true }
