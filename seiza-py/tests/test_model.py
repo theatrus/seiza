@@ -413,10 +413,12 @@ def test_a_scaled_pass_bins_a_wide_starred_image_as_the_harness_does(tmp_path: P
         model.sharpen(image, binned_rest=0.0)
 
 
-def write_fits(path: Path, image: np.ndarray) -> None:
-    """A minimal single-precision FITS image."""
+def write_fits(path: Path, image: np.ndarray, extra: dict[str, float] | None = None) -> None:
+    """A minimal single-precision FITS image, with `extra` numeric cards."""
     cards = ["SIMPLE  =                    T", "BITPIX  =                  -32", "NAXIS   =                    2",
-             f"NAXIS1  = {image.shape[1]:>20}", f"NAXIS2  = {image.shape[0]:>20}", "END"]
+             f"NAXIS1  = {image.shape[1]:>20}", f"NAXIS2  = {image.shape[0]:>20}"]
+    cards += [f"{name:<8}= {value:>20}" for name, value in (extra or {}).items()]
+    cards.append("END")
     header = "".join(card.ljust(80) for card in cards).ljust(2880).encode("ascii")
     data = image.astype(">f4").tobytes()
     path.write_bytes(header + data + b"\0" * (-len(data) % 2880))
@@ -555,6 +557,72 @@ def test_a_starless_run_lists_and_fits_the_stars_itself() -> None:
     layers = result.kept()
     total = layers.starless + layers.stars + layers.spikes + layers.galaxies
     assert np.allclose(total, image, atol=1e-2, equal_nan=True)
+
+
+COMET = {"CMTNUCX": 40.0, "CMTNUCY": 40.0, "CMTPTHX1": 25.0, "CMTPTHY1": 40.0,
+         "CMTPTHX2": 55.0, "CMTPTHY2": 40.0}
+
+
+def test_starless_inputs_come_from_the_file_and_what_is_given(tmp_path: Path) -> None:
+    image = np.zeros((80, 100), dtype=np.float32)
+    plain, comet = tmp_path / "plain.fits", tmp_path / "comet.fits"
+    write_fits(plain, image)
+    write_fits(comet, image, COMET)
+
+    unsolved = seiza.starless_inputs(plain)
+    assert unsolved.stars == [] and unsolved.galaxies == [] and unsolved.track is None
+    assert len(unsolved.notes) == 1 and "plate solution" in unsolved.notes[0]
+
+    given = [(10.0, 12.0, 8.0)]
+    found = seiza.starless_inputs(comet, stars=given)
+    assert found.stars == given and found.notes == []
+    assert found.track == ((-15.0, 0.0), (15.0, 0.0))
+    moved = seiza.starless_inputs(comet, stars=given, nucleus=(45.0, 40.0))
+    assert moved.track == ((-20.0, 0.0), (10.0, 0.0))
+
+    with pytest.raises(seiza.EngineError, match="comet stack"):
+        seiza.starless_inputs(comet)
+    with pytest.raises(seiza.EngineError, match="CMTPTH"):
+        seiza.starless_inputs(plain, stars=given, nucleus=(1.0, 2.0))
+    with pytest.raises(seiza.EngineError):
+        seiza.starless_inputs(tmp_path / "missing.fits")
+
+
+def read_fits(path: Path, shape: tuple[int, ...]) -> tuple[str, np.ndarray]:
+    raw = path.read_bytes()
+    end = raw.index(b"END     ")
+    header = raw[: end // 2880 * 2880 + 2880].decode("ascii", "replace")
+    data = np.frombuffer(raw, dtype=">f4", offset=len(header), count=int(np.prod(shape)))
+    return header, data.reshape(shape)
+
+
+@needs_runtime
+def test_a_file_s_stars_are_taken_out_to_files_that_say_what_they_are(tmp_path: Path) -> None:
+    here = FIXTURES / "starless" / "fit"
+    expected = json.loads((here / "expected.json").read_text())
+    image = np.fromfile(here / "image.f32", dtype="<f4").reshape(expected["height"], expected["width"])
+    stars = [tuple(star) for star in expected["catalogue"]]
+    source = tmp_path / "field.fits"
+    write_fits(source, image)
+    outputs = {name: tmp_path / f"{name}.fits" for name in ("starless", "stars", "spikes", "galaxies")}
+    model = seiza.StarlessModel(str(FIXTURES / "starless" / "tiny"), "cpu")
+    report = model.remove_stars_file(source, outputs["starless"], stars_output=outputs["stars"],
+                                     spikes_output=outputs["spikes"], galaxies_output=outputs["galaxies"],
+                                     halos_kept=0.25, galaxies_kept=1.0, stars=stars)
+    assert report.report.model == "starless-tiny" and report.notes == []
+    assert (report.halos_kept, report.galaxies_kept) == (0.25, 1.0)
+    direct = model.remove_stars(image, stars).kept(halos=0.25, galaxies=1.0)
+    total = np.zeros_like(image)
+    for name, path in outputs.items():
+        header, written = read_fits(path, image.shape)
+        assert "SEIZAMDL" in header
+        assert np.array_equal(written, getattr(direct, name), equal_nan=True), name
+        total += written
+    assert np.allclose(total, image, atol=1e-2, equal_nan=True)
+
+    only = tmp_path / "only.fits"
+    model.remove_stars_file(source, only, stars=stars)
+    assert only.is_file() and not (tmp_path / "stars-only.fits").exists()
 
 
 def test_a_starless_model_refuses_another_task_s_model() -> None:

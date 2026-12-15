@@ -6682,6 +6682,65 @@ SeizaStarless *seiza_starless_model_remove_stars(SeizaStarlessModel *model,
                                                  char **error_out);
 
 /*
+ What a star removal of the linear FITS or XISF file `input` takes out, as
+ the models were trained with, for [`seiza_starless_model_remove_stars`]:
+ `stars`, each `[x, y, magnitude]` in its pixels; `galaxies`, each with
+ `x`, `y`, `semiMajor`, `semiMinor` and `angleDeg`, as
+ [`SeizaGalaxyEllipse`] lays them out; `track`, null or as
+ [`SeizaStarTrack`] lays it out; and `notes`, sentences on where the inputs
+ fall short, for the host to show its user.
+
+ The stars are the catalogue's over the TAN plate solution in the file's
+ headers: every star within the field's half diagonal, and a twentieth
+ more, that falls on the image or within a comet track's reach of it. The
+ galaxies are the object catalogue's. A comet stack's track comes from the
+ cards `seiza stack --comet` writes. `sources_json` is null or may give
+ `stars` (`[x, y, magnitude]` each, in place of the catalogue's),
+ `starData` (the star catalogue) and `objects` (the object catalogue's
+ directory), each the installed one when left out, and a comet's
+ `nucleus` (`[x, y]`) and `cometPath` (`[x1, y1, x2, y2]`), in place of its
+ cards. An image with no solution and no `stars` gives none, with a note:
+ the run then takes out its detector's. The file is read whole, as
+ [`seiza_starless_model_remove_stars_file`] reads it. Free the result with
+ `seiza_string_free`.
+
+ # Safety
+ `input` must be a NUL-terminated path, and `sources_json` null or a
+ NUL-terminated string. When non-null, `error_out` must point to writable
+ storage for one pointer.
+ */
+char *seiza_starless_inputs_json(const char *input, const char *sources_json, char **error_out);
+
+/*
+ Take the stars out of a whole linear FITS or XISF file and write the
+ outputs as linear 32-bit FITS, with the input's geometry and cards that
+ say what ran and which output each is. `request_json` gives `outputs`:
+ `starless` (required), and `stars`, `spikes` and `galaxies`, each written
+ only when given; `kept`, the shares of the `halos` and `galaxies` kept in
+ the starless image, as [`seiza_starless_kept`] takes them; and `sources`,
+ as [`seiza_starless_inputs_json`] takes them. The run takes out what
+ [`seiza_starless_inputs_json`] finds.
+
+ Returns `report`, what ran, as [`seiza_starless_report_json`] gives it;
+ `halosKept` and `galaxiesKept`, the shares written; and `notes`, as
+ [`seiza_starless_inputs_json`] gives them. Free it with
+ `seiza_string_free`.
+
+ # Safety
+ `model` must be a live [`SeizaStarlessModel`] no other thread is using.
+ `input` must be a NUL-terminated path and `request_json` a NUL-terminated
+ string. `progress`, `cancel`, `context` and `error_out` follow
+ [`seiza_starless_model_remove_stars`].
+ */
+char *seiza_starless_model_remove_stars_file(SeizaStarlessModel *model,
+                                             const char *input,
+                                             const char *request_json,
+                                             SeizaModelProgressCallback progress,
+                                             const SeizaCancelSignal *cancel,
+                                             void *context,
+                                             char **error_out);
+
+/*
  Write a star removal's outputs, laid out as the image given was, with the
  shares of the halos and galaxies `options_json` names kept in the starless
  image: null, or `halos` and `galaxies`, each 0 to 1 and the model's own
