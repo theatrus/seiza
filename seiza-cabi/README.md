@@ -194,6 +194,13 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   calibrated panels with matching photometric gains; vignetting cannot be
   inferred from overlaps. This applies to full, selected-frame, consuming and
   full-resolution reintegration; the live pass is unchanged.
+
+  Optional `"correctMosaicGradient": true` applies only with panel matching,
+  on replay or registered integration. It defaults to off. A pair of additional fits of
+  the same overlaps checks for a broad tilt along one edge. Only a consistent
+  improvement across several strips allows a smooth offset shared by all
+  panels. Real diffuse emission can resemble drift. Compare both settings
+  at the same stretch before using the result for photometry.
   `seiza_live_stacker_reintegrate_drizzled` also drizzles the
   frames onto a grid 1 to 4 times finer, as WBPP's DrizzleIntegration does,
   and returns a `SeizaDrizzleResult` (image, weight, scale, and

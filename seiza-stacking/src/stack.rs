@@ -182,6 +182,10 @@ pub struct StackOptions {
     /// The default is omitted to preserve existing context fingerprints.
     #[serde(rename = "matchMosaicBackgrounds", skip_serializing_if = "is_false")]
     pub match_mosaic_backgrounds: bool,
+    /// During panel matching, test for a broad edge gradient using two extra
+    /// overlap fits. Off by default. A real sky gradient can mimic drift.
+    #[serde(rename = "correctMosaicGradient", skip_serializing_if = "is_false")]
+    pub correct_mosaic_gradient: bool,
     /// Per-sample rejection rule.
     pub rejection: RejectionMode,
     /// Whole-frame admission gates.
@@ -314,6 +318,7 @@ impl Default for StackOptions {
             registration: RegistrationOptions::default(),
             normalization: NormalizationMode::default(),
             match_mosaic_backgrounds: false,
+            correct_mosaic_gradient: false,
             rejection: RejectionMode::default(),
             acceptance: FrameAcceptanceCriteria::default(),
             cosmetic: None,

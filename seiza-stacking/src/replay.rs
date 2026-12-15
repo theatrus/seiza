@@ -3053,6 +3053,7 @@ impl LiveStacker {
             );
         }
         options.mosaic_panels = self.canvas_panels(selected);
+        options.correct_mosaic_gradient |= self.options.correct_mosaic_gradient;
         let options = &options;
         let count = ledger.frames.len();
         let masters = MastersCache::default();

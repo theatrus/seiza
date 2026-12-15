@@ -1787,6 +1787,13 @@ reintegration, selected-frame replay and full-resolution replay. Use calibrated
 panels with matching photometric gains; the matcher cannot distinguish
 vignetting from sky gradients. The live pass is unchanged.
 
+Optional `correct_mosaic_gradient=True` applies only with panel matching,
+on replay or registered integration. It defaults to off. A pair of additional fits of
+the same overlaps checks for a broad tilt along one edge. Only a consistent
+improvement across several strips allows a smooth offset shared by all
+panels. Real diffuse emission can resemble drift. Compare both settings
+at the same stretch before using the result for photometry.
+
 For registered mosaic panels, pass `mosaic_panels=[0, 0, 1, 1]` when the
 first two inputs cover one panel and the next two cover another. Seiza matches
 additive background planes across overlaps, then tapers remaining smooth

@@ -46,7 +46,9 @@ def no_adjustment_options():
 
 def test_mosaic_matching_is_independent_of_normalization():
     assert not seiza.StackOptions().match_mosaic_backgrounds
-    options = seiza.StackOptions(match_mosaic_backgrounds=True)
+    assert not seiza.StackOptions().correct_mosaic_gradient
+    options = seiza.StackOptions(match_mosaic_backgrounds=True, correct_mosaic_gradient=True)
+    assert options.correct_mosaic_gradient
     assert options.match_mosaic_backgrounds
     assert options.normalization == "global"
 
@@ -2008,9 +2010,9 @@ def test_registered_frames_drizzle_from_their_sources(tmp_path):
     # A drizzle takes the mosaic's panels as the integration does.
     panels = [0, 0, 0, 1, 1]
     stack, drizzled, _ = seiza.integrate_and_drizzle_registered_frames(
-        images, sources, mappings, mosaic_panels=panels
+        images, sources, mappings, mosaic_panels=panels, correct_mosaic_gradient=True
     )
-    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels)
+    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels, correct_mosaic_gradient=True)
     assert np.array_equal(stack.image, alone.image, equal_nan=True)
     assert drizzled.image.shape == (size, size)
 

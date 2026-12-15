@@ -1804,6 +1804,99 @@ const WIDE_STRIP: &[f64] = &[
     1.0148537e2,
 ];
 
+/// A detector ramp repeats across five pointings on the lower edge.
+#[test]
+fn a_mosaic_with_a_repeated_gradient_keeps_its_output() {
+    let (width, height) = (720, 592);
+    for (enabled, label, expected) in [
+        (false, "MOSAIC_TILT", MOSAIC_TILT),
+        (true, "MOSAIC_EDGE", MOSAIC_EDGE),
+    ] {
+        let options = BatchStackOptions {
+            mosaic_panels: Some((0..20).collect()),
+            correct_mosaic_gradient: enabled,
+            ..Default::default()
+        };
+        let result = seiza_stacking::integrate_registered_frames(20, &options, |_, index| {
+            let (left, top) = (index % 5 * 128, index / 5 * 128);
+            let data = (0..width * height)
+                .map(|i| {
+                    let (x, y) = (i % width, i / width);
+                    if !(left..left + 208).contains(&x) || !(top..top + 208).contains(&y) {
+                        return f32::NAN;
+                    }
+                    let strength = ((y as f32 - 210.) / 280.).clamp(0., 1.);
+                    let ramp = (x as f32 - left as f32 - 103.5) * strength / 16.;
+                    100. + ramp
+                })
+                .collect();
+            LinearImage::new(width, height, 1, data)
+        })
+        .unwrap();
+        check(label, &summary(&result.snapshot.image), expected);
+    }
+}
+const MOSAIC_EDGE: &[f64] = &[
+    1.0076093e2,
+    1.0079155e2,
+    1.0869566e2,
+    1.0201308e2,
+    1.0194557e2,
+    1.0203063e2,
+    1.0200132e2,
+    1.0137174e2,
+    1.0302335e2,
+    1.0251207e2,
+    1.0213477e2,
+    1.0159935e2,
+    1.0043140e2,
+    1.0145092e2,
+    1.0142402e2,
+    1.0064669e2,
+    9.9460342e1,
+    9.8217003e1,
+    9.4828033e1,
+    9.8225990e1,
+    1.0012050e2,
+    1.0183862e2,
+    1.0407636e2,
+    9.0534508e1,
+    9.5844887e1,
+    9.9853935e1,
+    1.0372716e2,
+    1.0799881e2,
+];
+const MOSAIC_TILT: &[f64] = &[
+    9.9900902e1,
+    9.9932554e1,
+    1.0869566e2,
+    1.0189854e2,
+    1.0059975e2,
+    9.9453529e1,
+    9.8192947e1,
+    9.6332085e1,
+    1.0293237e2,
+    1.0144318e2,
+    1.0008794e2,
+    9.8574608e1,
+    9.6428726e1,
+    1.0145092e2,
+    1.0142400e2,
+    1.0064664e2,
+    9.9460274e1,
+    9.8216904e1,
+    9.4828033e1,
+    9.8225990e1,
+    1.0012050e2,
+    1.0183862e2,
+    1.0407636e2,
+    9.0534508e1,
+    9.5844887e1,
+    9.9853935e1,
+    1.0372716e2,
+    1.0799881e2,
+];
+
 /// Four registered panels with independent skies, shared extended emission,
 /// and two observations per panel, through the host's final integration path.
 #[test]
