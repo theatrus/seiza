@@ -3368,7 +3368,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.72.7"
+version = "0.72.8"
 dependencies = [
  "bytes",
  "directories",
@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "seiza-core",
  "seiza-fits",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cabi"
-version = "0.72.7"
+version = "0.72.8"
 dependencies = [
  "boon",
  "cbindgen",
@@ -3474,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cli"
-version = "0.72.7"
+version = "0.72.8"
 dependencies = [
  "ab_glyph",
  "anyhow",
