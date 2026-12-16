@@ -4939,7 +4939,8 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
                                        double *degrees_out);
 
 /*
- Measure one raw light. Supply path and optional options (group, panel, filter, exposureS).
+ Measure one raw light. Options include group, panel, filter, exposureS and
+ normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
  Free the returned JSON string with seiza_string_free.
 
  # Safety

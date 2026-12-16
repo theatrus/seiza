@@ -3,8 +3,9 @@ use pyo3::prelude::*;
 use std::path::PathBuf;
 
 /// Measure a single raw light. Pass the complete result to classify_light_quality.
+/// normalized_full_scale gives the camera ADU at 1.0 for normalized clipping limits.
 #[pyfunction]
-#[pyo3(signature = (path, *, group=None, panel=None, filter=None, exposure_s=None))]
+#[pyo3(signature = (path, *, group=None, panel=None, filter=None, exposure_s=None, normalized_full_scale=None))]
 fn measure_light_quality(
     py: Python<'_>,
     path: PathBuf,
@@ -12,12 +13,14 @@ fn measure_light_quality(
     panel: Option<String>,
     filter: Option<String>,
     exposure_s: Option<f64>,
+    normalized_full_scale: Option<f64>,
 ) -> PyResult<Bound<'_, PyAny>> {
     let options = seiza_analysis::quality::LightOptions {
         group: group.unwrap_or_default(),
         panel,
         filter,
         exposure_s,
+        normalized_full_scale,
     };
     let measurement = py
         .detach(|| seiza_analysis::quality::measure_light_quality(&path, &options))

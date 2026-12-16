@@ -3275,8 +3275,22 @@ interpolation hides the clipped pixel.
 For comparison, unit-range images and 8-bit camera data use a 0–65535
 scale. This includes FITS integers normalized by 65535 or 65536. Supply
 `SATURATE` or `SATLEVEL` when the camera uses only part of the storage
-range. For normalized images a limit above 1 is in camera ADU. For wide
-integer files, a limit of 65535 or less identifies unexpanded ADU.
+range.
+
+For normalized images, limits up to 1 are already in normalized units.
+Larger limits are in camera ADU. Use `normalized_full_scale` to specify
+the original ADU value represented by 1.0. For example, an 18-bit image
+divided by 262143 with `SATURATE=200000` has a clipping limit of
+200000/262143. Pass `normalized_full_scale=262143` for that image.
+This option affects only the clipping limit on normalized inputs.
+
+Without an override, normalized integer FITS uses its `BSCALE` step.
+For normalized floats, conventional full-range limits such as 255, 65535
+and 262143 represent 1.0. A partial limit between 255 and 65535 uses
+65535 when the pixels round-trip to whole 16-bit counts. For other
+ambiguous limits the reader raises `ValueError` and requests the divisor.
+
+For wide integer files, a limit of 65535 or less identifies unexpanded ADU.
 For larger values the reader checks whether the samples represent
 16-bit counts expanded by a bit shift or across the full integer range.
 If neither fits, a declared limit keeps the data in camera units.

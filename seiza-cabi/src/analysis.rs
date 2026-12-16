@@ -58,7 +58,8 @@ struct LightRequest {
     options: seiza_analysis::quality::LightOptions,
 }
 
-/// Measure one raw light. Supply path and optional options (group, panel, filter, exposureS).
+/// Measure one raw light. Options include group, panel, filter, exposureS and
+/// normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
 /// Free the returned JSON string with seiza_string_free.
 ///
 /// # Safety
@@ -415,7 +416,7 @@ mod tests {
         unsafe {
             let mut error = ptr::null_mut();
             let request = CString::new(
-                serde_json::json!({"path":path,"options":{"filter":"H_a","exposureS":300.0}})
+                serde_json::json!({"path":path,"options":{"filter":"H_a","exposureS":300.0,"normalizedFullScale":65535.0}})
                     .to_string(),
             )
             .unwrap();

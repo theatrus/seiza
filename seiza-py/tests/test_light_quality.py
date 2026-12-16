@@ -374,6 +374,57 @@ def test_normalized_xisf_accepts_adu_and_normalized_limits(tmp_path, keyword):
         assert seiza.measure_light_quality(path)["metrics"]["stars"] == expected
 
 
+@pytest.mark.parametrize("extension", ["fits", "xisf"])
+@pytest.mark.parametrize("keyword", ["SATURATE", "SATLEVEL"])
+@pytest.mark.parametrize("bits", [8, 16, 18])
+def test_normalized_camera_limits_match_unit_limits(tmp_path, extension, keyword, bits):
+    path = tmp_path / f"normalized.{extension}"
+    full = 2**bits - 1
+    pixels = star_field().astype("<f4") / 255
+    for clipped in [False, True]:
+        if clipped:
+            # A single clipped pixel can be hidden by hot-pixel filtering.
+            pixels[30::60, 30::60] = 1.
+        for limit in (full, 1.):
+            if extension == "fits":
+                m = measure_fits(tmp_path, pixels, **{keyword: limit})
+            else:
+                write_xisf(path, pixels, {keyword: limit})
+                m = seiza.measure_light_quality(path)
+            assert m["sky"] == pytest.approx(20 * 257)
+            assert m["metrics"]["stars"] == (0 if clipped else 16)
+            assert (m["preview_star"] is None) == clipped
+
+
+@pytest.mark.parametrize("full, limit, stars", [
+    (255, 200, 0), (255, 230, 16), (65535, 4095, 0),
+    (262143, 200000, 0), (262143, 250000, 16),
+])
+def test_partial_normalized_limit_uses_original_camera_range(tmp_path, full, limit, stars):
+    path = tmp_path / "partial.xisf"
+    pixels = star_field().astype("<f4") / 255
+    # With a partial limit the source divisor can differ from SATURATE.
+    for threshold in (limit, limit / full):
+        write_xisf(path, pixels, {"SATURATE": threshold})
+        m = seiza.measure_light_quality(path, normalized_full_scale=full)
+        assert m["metrics"]["stars"] == stars
+
+
+@pytest.mark.parametrize("divisor", [255, 256])
+def test_normalized_integer_uses_bscale_for_partial_limit(tmp_path, divisor):
+    for limit, stars in [(200, 0), (230, 16)]:
+        m = measure_fits(tmp_path, star_field(), BSCALE=1 / divisor, SATLEVEL=limit)
+        assert m["metrics"]["stars"] == stars
+
+
+def test_ambiguous_or_invalid_normalization_reports_an_error(tmp_path):
+    path = tmp_path / "ambiguous.xisf"
+    write_xisf(path, star_field().astype("<f4") / 255, {"SATLEVEL": 200000})
+    for invalid in (None, 0, -1, 65535, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="normalized_full_scale"):
+            seiza.measure_light_quality(path, normalized_full_scale=invalid)
+
+
 @pytest.mark.parametrize("bayer", [False, True])
 def test_one_clipped_raw_sample_disqualifies_a_star(tmp_path, bayer):
     fits = pytest.importorskip("astropy.io.fits")

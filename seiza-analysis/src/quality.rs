@@ -21,6 +21,9 @@ pub struct LightOptions {
     pub filter: Option<String>,
     /// Exposure override in seconds.
     pub exposure_s: Option<f64>,
+    /// Camera ADU represented by 1.0 in a normalized light. Used only to
+    /// convert an ADU-valued SATURATE or SATLEVEL into normalized units.
+    pub normalized_full_scale: Option<f64>,
 }
 
 /// Summary values shared by an exposure and its comparison group.
@@ -389,11 +392,54 @@ struct CameraSamples {
     limit: f64,
 }
 
+// Normalized samples use 16-bit comparison units. A retained camera limit
+// needs the divisor used to normalize the original counts, not BITPIX of
+// the floating-point file. A partial limit need not equal that divisor.
+fn normalized_limit(
+    adu: f64,
+    full_scale: Option<f64>,
+    integer_step: Option<f64>,
+    pixels: &[f32],
+) -> Result<f64, super::Error> {
+    let source = if let Some(source) = full_scale {
+        source
+    } else if let Some(step) = integer_step {
+        // Normalized integer FITS encodes one source count per BSCALE.
+        step.recip().round()
+    } else if adu >= 255.
+        && adu.fract() == 0.
+        && (adu as u64)
+            .checked_add(1)
+            .is_some_and(u64::is_power_of_two)
+    {
+        // Conventional full-range camera limits (255, 4095, 65535, ...).
+        adu
+    } else if adu > 255.
+        && adu < 65535.
+        && consistent_samples(pixels, |v| (v - v.round()).abs() <= v.abs() * f32::EPSILON)
+    {
+        // Preserve partial limits on normalized 16-bit images when the
+        // comparison samples round-trip to whole 16-bit counts.
+        65535.
+    } else {
+        return Err(super::Error::Invalid(
+            "Ambiguous camera saturation. Supply normalized_full_scale (ADU at 1.0).".into(),
+        ));
+    };
+    if adu > source {
+        return Err(super::Error::Invalid(
+            "Camera saturation exceeds normalized_full_scale.".into(),
+        ));
+    }
+    Ok(65535. * (adu / source))
+}
+
 fn camera_samples(
     image: FitsImage,
     bounds: Option<(f64, f64)>,
     ceiling: Option<f64>,
     saturation: Option<f64>,
+    normalized_full_scale: Option<f64>,
 ) -> Result<CameraSamples, super::Error> {
     let float = image.header_f64("BITPIX").is_some_and(|b| b < 0.);
     let step = image.header_f64("BSCALE").unwrap_or(1.).abs();
@@ -435,7 +481,12 @@ fn camera_samples(
     // Normalized files can retain an ADU-valued camera limit. A wider
     // container alone does not make a 16-bit camera's pixels high-range.
     let limit = match saturation {
-        Some(adu) if unit && adu > 1. => adu,
+        Some(adu) if unit && adu > 1. => normalized_limit(
+            adu,
+            normalized_full_scale,
+            (!float).then_some(step),
+            &pixels,
+        )?,
         Some(value) => value * scale,
         None if float => bounds
             .map(|(_, max)| max)
@@ -493,6 +544,14 @@ pub fn measure_light_quality(
     path: &Path,
     options: &LightOptions,
 ) -> Result<LightMeasurement, super::Error> {
+    if options
+        .normalized_full_scale
+        .is_some_and(|s| !s.is_finite() || s <= 0.)
+    {
+        return Err(super::Error::Invalid(
+            "normalized_full_scale must be finite and positive.".into(),
+        ));
+    }
     let mut read =
         seiza_image_io::read_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
     // XISF can preserve mixed-case FITS keywords. Normalize once, including
@@ -598,6 +657,7 @@ pub fn measure_light_quality(
                 read.xisf_info.and_then(|info| info.bounds),
                 ceiling,
                 saturation,
+                options.normalized_full_scale,
             )?;
             (detect(&detector, limit), pixels, limit)
         };
@@ -1202,6 +1262,27 @@ mod tests {
         assert!(top_down.aligned(orientation(&image).unwrap()));
         image.headers.last_mut().unwrap().1 = Text("BOTTOM-UP".into());
         assert!(!top_down.aligned(orientation(&image).unwrap()));
+    }
+
+    #[test]
+    fn normalized_clipping_uses_the_source_range() {
+        for full in [255., 4095., 65535., 262143.] {
+            assert_eq!(normalized_limit(full, None, None, &[]).unwrap(), 65535.);
+        }
+        assert_eq!(
+            normalized_limit(255., Some(65535.), None, &[]).unwrap(),
+            255.
+        );
+        assert_eq!(
+            normalized_limit(128., None, Some(1. / 256.), &[]).unwrap(),
+            32767.5
+        );
+        assert_eq!(
+            normalized_limit(131072., Some(262144.), None, &[]).unwrap(),
+            32767.5
+        );
+        assert!(normalized_limit(180000., None, None, &[]).is_err());
+        assert!(normalized_limit(300., Some(255.), None, &[]).is_err());
     }
 
     #[test]
