@@ -219,6 +219,81 @@ pub enum LightStatus {
     Ok,
 }
 
+impl LightFlag {
+    /// Every flag, in the order `Display` lists them.
+    pub const ALL: [Self; 7] = [
+        Self::Stars,
+        Self::Haze,
+        Self::Obstruction,
+        Self::Background,
+        Self::DarkCenter,
+        Self::Trailing,
+        Self::Focus,
+    ];
+}
+
+/// The word serde also uses: `dark_center`, `focus`, ...
+impl std::fmt::Display for LightFlag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Stars => "stars",
+            Self::Haze => "haze",
+            Self::Obstruction => "obstruction",
+            Self::Background => "background",
+            Self::DarkCenter => "dark_center",
+            Self::Trailing => "trailing",
+            Self::Focus => "focus",
+        })
+    }
+}
+
+impl std::str::FromStr for LightFlag {
+    type Err = super::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|flag| flag.to_string() == text)
+            .ok_or_else(|| {
+                super::Error::Invalid(format!(
+                    "a light flag is stars, haze, obstruction, background, dark_center, \
+                     trailing or focus, not {text:?}"
+                ))
+            })
+    }
+}
+
+impl LightStatus {
+    /// Every status.
+    pub const ALL: [Self; 3] = [Self::Review, Self::Unscored, Self::Ok];
+}
+
+/// The word serde also uses: `Review`, `Unscored` or `OK`.
+impl std::fmt::Display for LightStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Review => "Review",
+            Self::Unscored => "Unscored",
+            Self::Ok => "OK",
+        })
+    }
+}
+
+impl std::str::FromStr for LightStatus {
+    type Err = super::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.to_string() == text)
+            .ok_or_else(|| {
+                super::Error::Invalid(format!(
+                    "a light status is Review, Unscored or OK, not {text:?}"
+                ))
+            })
+    }
+}
+
 /// Per-exposure assessment returned in the same order as the input.
 #[derive(Debug, Clone, Serialize)]
 pub struct LightAssessment {
@@ -1072,6 +1147,35 @@ mod tests {
             background: [0.; 16],
         }
     }
+    #[test]
+    fn flags_and_statuses_read_back_the_words_serde_writes() {
+        // A new variant stops these matches compiling: add it to `ALL` too.
+        for flag in LightFlag::ALL {
+            match flag {
+                LightFlag::Stars
+                | LightFlag::Haze
+                | LightFlag::Obstruction
+                | LightFlag::Background
+                | LightFlag::DarkCenter
+                | LightFlag::Trailing
+                | LightFlag::Focus => {}
+            }
+            let word = flag.to_string();
+            assert_eq!(serde_json::to_string(&flag).unwrap(), format!("{word:?}"));
+            assert_eq!(word.parse::<LightFlag>().unwrap(), flag);
+        }
+        for status in LightStatus::ALL {
+            match status {
+                LightStatus::Review | LightStatus::Unscored | LightStatus::Ok => {}
+            }
+            let word = status.to_string();
+            assert_eq!(serde_json::to_string(&status).unwrap(), format!("{word:?}"));
+            assert_eq!(word.parse::<LightStatus>().unwrap(), status);
+        }
+        assert!("DarkCenter".parse::<LightFlag>().is_err());
+        assert!("ok".parse::<LightStatus>().is_err());
+    }
+
     #[test]
     fn missing_scale_keeps_the_pointing_and_requires_an_exact_match() {
         let field = |image: &FitsImage| {
