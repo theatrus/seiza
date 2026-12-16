@@ -2,6 +2,44 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::path::PathBuf;
 
+/// Measure a single raw light. Pass the complete result to classify_light_quality.
+/// normalized_full_scale gives the camera ADU at 1.0 for normalized clipping limits.
+#[pyfunction]
+#[pyo3(signature = (path, *, group=None, panel=None, filter=None, exposure_s=None, normalized_full_scale=None))]
+fn measure_light_quality(
+    py: Python<'_>,
+    path: PathBuf,
+    group: Option<String>,
+    panel: Option<String>,
+    filter: Option<String>,
+    exposure_s: Option<f64>,
+    normalized_full_scale: Option<f64>,
+) -> PyResult<Bound<'_, PyAny>> {
+    let options = seiza_analysis::quality::LightOptions {
+        group: group.unwrap_or_default(),
+        panel,
+        filter,
+        exposure_s,
+        normalized_full_scale,
+    };
+    let measurement = py
+        .detach(|| seiza_analysis::quality::measure_light_quality(&path, &options))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    crate::convert::to_python(py, &measurement)
+}
+
+/// Group comparable exposures and return advisory assessments in input order.
+#[pyfunction]
+fn classify_light_quality<'py>(
+    py: Python<'py>,
+    measurements: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let items: Vec<seiza_analysis::quality::LightMeasurement> =
+        crate::convert::from_python(measurements, "measurements")?;
+    let report = py.detach(|| seiza_analysis::quality::classify_light_quality(&items));
+    crate::convert::to_python(py, &report)
+}
+
 /// Return schema-3 mono/CFA/RGB component measurements and filter/component baselines.
 /// Sampling geometry maps CFA sizes to original-image pixels without debayering.
 #[pyfunction]
@@ -64,6 +102,8 @@ fn prepare_stack_report<'py>(
     crate::convert::to_python(py, &result)
 }
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(measure_light_quality, m)?)?;
+    m.add_function(wrap_pyfunction!(classify_light_quality, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_project, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_stack_report, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_html, m)?)?;

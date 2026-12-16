@@ -3250,3 +3250,72 @@ for native Rust/C examples, cache identities, cancellation, and source rules.
 ## License
 
 Apache-2.0
+
+### Review raw lights before stacking
+
+```python
+measurements = [seiza.measure_light_quality(p, group="scope A") for p in paths]
+for path, result in zip(paths, seiza.classify_light_quality(measurements)):
+    if result["status"] != "OK":
+        print(path, result["status"], result["reason"])
+```
+
+Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
+for unreadable lights and keep their paths separate. Pass complete measurements
+to the classifier in the same order. Use `group` and `panel` to separate rigs
+and pointings, and `filter` or `exposure_s` to override missing header data.
+Each frame uses one detection pass for its optical preset. The detector
+uses 16-bit samples. A camera with a higher declared saturation level keeps
+its physical sky and contrast measurements while the detector scales its
+own copy. Clipped mono and Bayer cores are excluded even when filtering or
+interpolation hides the clipped pixel.
+
+For comparison, unit-range images and 8-bit camera data use a 0–65535
+scale. This includes FITS integers normalized by 65535 or 65536. Supply
+`SATURATE` or `SATLEVEL` when the camera uses only part of the storage
+range. Floating-point FITS with samples above 65535 ADU also needs one
+of these keywords. Without a known range, measurement raises `ValueError`
+so the detector cannot silently clip the stars.
+
+For normalized images, limits up to 1 are already in normalized units.
+Larger limits are in camera ADU. Use `normalized_full_scale` to specify
+the original ADU value represented by 1.0. For example, an 18-bit image
+divided by 262143 with `SATURATE=200000` has a clipping limit of
+200000/262143. Pass `normalized_full_scale=262143` for that image.
+This option affects only the clipping limit on normalized inputs.
+
+Without an override, normalized integer FITS uses its `BSCALE` step.
+For normalized floats, conventional full-range limits such as 255, 65535
+and 262143 represent 1.0. A partial limit between 255 and 65535 uses
+65535 when the pixels round-trip to whole 16-bit counts. For other
+ambiguous limits the reader raises `ValueError` and requests the divisor.
+
+For wide integer files, a limit of 65535 or less identifies unexpanded ADU.
+For larger values the reader checks whether the samples represent
+16-bit counts expanded by a bit shift or across the full integer range.
+If neither fits, a declared limit keeps the data in camera units.
+Without a limit, values beyond the 16-bit range use the full storage
+range. These checks tolerate up to 0.1% outliers among finite samples.
+
+FITS keywords are matched without regard to case, including `XPOSURE` as an
+exposure fallback. XISF accepts quoted and unquoted text keywords. The
+astrometric solution and filter can also come from XISF properties.
+
+Small dithers are allowed at scales below 120 arcseconds per pixel.
+At coarser scales both pointing and scale must match exactly. Without a
+scale, pointings must match exactly. If both lights lack coordinates, supply a
+shared, nonempty `panel`. In that case the pixel scales must match exactly
+or both be unknown. The order of the files does not affect grouping.
+Regional comparisons need both a pointing and a compatible orientation
+from WCS or from pier side plus a known angle (`ROTATANG`, `ROTATOR` or
+`ROTPOS`) and matching `ROWORDER` declarations, if present.
+For the 4×4 grid, a pointing must be within 0.5% of the short
+image side of the reference pointing. Larger dithers up to 12% and
+meridian flips can still contribute to whole-frame comparisons.
+
+The classifier reports `flags`, `peers` (including the light) and median
+`typical` metrics. Relative checks need at least three comparable lights with
+the same known exposure length and filter, including two with usable stars.
+Filter matching ignores case and surrounding spaces. Absolute checks such as
+`dark_center` can still flag a single light. These flags suggest inspection.
+They never change the source, stack membership or calibration.

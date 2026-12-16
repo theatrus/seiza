@@ -725,6 +725,8 @@ seiza_stack_report_html = "stack_report_html"
 seiza_stack_collection_html = "stack_collection_html"
 seiza_prepare_stack_report_json = "prepare_stack_report"
 seiza_analyze_project_json = "analyze_project"
+seiza_measure_light_quality_json = "measure_light_quality"
+seiza_classify_light_quality_json = "classify_light_quality"
 seiza_analysis_html = "analysis_html"
 
 # --- constellation figures --------------------------------------------------
