@@ -1,6 +1,5 @@
 //! Advisory, per-light quality checks for mono and raw Bayer data.
 //! Measurement reads one exposure at a time. Classification retains no pixels.
-use seiza_core::Wcs;
 use seiza_fits::FitsImage;
 use seiza_image_io::{header_focal_length_mm, header_pixel_size_um};
 use seiza_stars::MeasurementOptions;
@@ -72,29 +71,31 @@ impl Field {
     }
 }
 
-fn field(image: &FitsImage, focal: Option<f64>, pitch: Option<f64>) -> Option<Field> {
-    let (ra, dec, scale) = if let Some(wcs) = Wcs::from_fits_values(
-        |k| image.header_f64(k),
-        |k| image.header_str(k).map(str::to_owned),
-    ) {
-        let (ra, dec) = wcs.pixel_to_world(
-            (image.width as f64 - 1.) / 2.,
-            (image.height as f64 - 1.) / 2.,
-        );
-        (ra, dec, wcs.scale_arcsec_per_px())
+fn field(image: &FitsImage) -> Option<Field> {
+    let prior = seiza_image_io::solve_prior_from_headers(&image.headers);
+    let (ra, dec) = if let Some(wcs) = prior.wcs {
+        let (x, y) = seiza_core::image_center(image.width as u32, image.height as u32);
+        wcs.pixel_to_world(x, y)
     } else {
-        let scale = image
-            .header_f64("PIXSCALE")
-            .or_else(|| Some(206.265 * pitch? / focal?))?;
-        (image.header_f64("RA")?, image.header_f64("DEC")?, scale)
+        prior.center?
     };
-    ((0.0..=360.).contains(&ra) && dec.abs() <= 90. && scale > 0. && scale < 120.).then_some(
-        Field {
-            ra,
-            dec,
-            radius: 0.12 * image.width.min(image.height) as f64 * scale / 3600.,
-        },
-    )
+    if !ra.is_finite() || !(-90.0..=90.0).contains(&dec) {
+        return None;
+    }
+
+    // The match radius allows dithers up to 12% of the shorter image side.
+    // Without a usable scale keep the pointing, but allow no angular offset.
+    let radius = prior
+        .scale_arcsec_px
+        .filter(|&scale| scale < 120.)
+        .map_or(0., |scale| {
+            0.12 * image.width.min(image.height) as f64 * scale / 3600.
+        });
+    Some(Field {
+        ra: ra.rem_euclid(360.),
+        dec,
+        radius,
+    })
 }
 
 /// Reusable measurements. Keep the complete value for classification.
@@ -260,7 +261,7 @@ pub fn measure_light_quality(
     }
     let focal = header_focal_length_mm(&image.headers).filter(|v| v.is_finite());
     let pitch = header_pixel_size_um(&image.headers);
-    let field = field(&image, focal, pitch);
+    let field = field(&image);
     let text = |key: &str| image.header_str(key).unwrap_or_default().trim().to_owned();
     let setup = Setup {
         group: options.group.clone(),
@@ -270,7 +271,12 @@ pub fn measure_light_quality(
         gain: image.header_f64("GAIN").filter(|v| v.is_finite()),
         width,
         height,
-        focal_length: if field.is_some() { None } else { focal },
+        // Keep optics separate when no field size is available for comparison.
+        focal_length: if field.is_some_and(|f| f.radius > 0.) {
+            None
+        } else {
+            focal
+        },
     };
     let channel = options
         .filter
@@ -516,6 +522,7 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
 
 /// Compare like exposures by setup, filter, sky field and exposure. A near
 /// dither can join the seed field, but cannot extend it to another pointing.
+/// A pointing without a usable scale only matches the same unscaled center.
 /// The output order always matches the input, including unscored lights.
 pub fn classify_light_quality(lights: &[LightMeasurement]) -> Vec<LightAssessment> {
     let mut groups: Vec<Vec<usize>> = vec![];
@@ -590,6 +597,52 @@ mod tests {
             background: [0.; 16],
         }
     }
+    #[test]
+    fn missing_scale_keeps_the_pointing_and_requires_an_exact_match() {
+        use seiza_fits::{HeaderValue::Float, Pixels};
+        let mut image = FitsImage {
+            width: 400,
+            height: 300,
+            planes: 1,
+            pixels: Pixels::U16(vec![0; 400 * 300]),
+            headers: vec![("RA".into(), Float(80.)), ("DEC".into(), Float(30.))],
+        };
+        let mut a = light();
+        a.field = field(&image);
+        let mut sparse = a.clone();
+        image.headers[0].1 = Float(96.);
+        sparse.field = field(&image);
+        sparse.metrics.stars = 25.;
+        let results = classify_light_quality(&[a.clone(), a.clone(), sparse]);
+        assert_eq!(
+            results.iter().map(|r| r.peers).collect::<Vec<_>>(),
+            [2, 2, 1]
+        );
+        assert!(
+            results
+                .iter()
+                .all(|r| r.status == LightStatus::Unscored && r.flags.is_empty())
+        );
+
+        let seed = a.field.unwrap();
+        image.headers[0].1 = Float(80.001);
+        assert!(!seed.matches(field(&image).unwrap()));
+        image.headers[0].1 = Float(80.);
+        image.headers.push(("PIXSCALE".into(), Float(0.)));
+        assert!(seed.matches(field(&image).unwrap()));
+        image.headers.last_mut().unwrap().1 = Float(2.);
+        let scaled = field(&image).unwrap();
+        assert!(!seed.matches(scaled));
+        image.headers[0].1 = Float(80.001);
+        assert!(scaled.matches(field(&image).unwrap()));
+        let repeated = classify_light_quality(&[a.clone(), a.clone(), a]);
+        assert!(
+            repeated
+                .iter()
+                .all(|r| r.status == LightStatus::Ok && r.peers == 3)
+        );
+    }
+
     #[test]
     fn separate_fields_and_setups() {
         let mut a = light();

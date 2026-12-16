@@ -27,3 +27,25 @@ def test_quality_raw_frame(tmp_path):
     assert a == c and a["status"] == "Review"
     assert a["peers"] == 2 and b["peers"] == 1
     assert "dark_center" in a["flags"]
+
+
+def test_different_pointings_without_pixel_scale(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    measurements = []
+    y, x = np.ogrid[:400, :400]
+    for i, (ra, count) in enumerate([(80, 100), (80, 100), (96, 25)]):
+        pixels = 600 + np.random.default_rng(i + 3).normal(0, 3, (400, 400))
+        for j in range(count):
+            dx, dy = x - (30 + 36 * (j % 10)), y - (30 + 36 * (j // 10))
+            pixels += 800 * np.exp(-(dx*dx + dy*dy) / 5)
+        path = tmp_path / f"light-{i}.fits"
+        header = fits.Header({"RA": ra, "DEC": 30, "FILTER": "Ha", "EXPTIME": 300, "OBJECT": "Auriga"})
+        fits.writeto(path, pixels.astype("f4"), header)
+        measurements.append(seiza.measure_light_quality(path))
+
+    results = seiza.classify_light_quality(measurements)
+    assert [r["peers"] for r in results] == [2, 2, 1]
+    assert all(r["status"] == "Unscored" and not r["flags"] for r in results)
+    # Same coordinates still support comparison when no scale was supplied.
+    repeated = seiza.classify_light_quality([measurements[0]] * 3)
+    assert all(r["status"] == "OK" and r["peers"] == 3 for r in repeated)

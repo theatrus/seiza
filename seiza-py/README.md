@@ -3266,6 +3266,8 @@ Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
 for unreadable lights and keep their paths separate. Pass complete measurements
 to the classifier in the same order. Use `group` and `panel` to separate rigs
 and pointings, and `filter` or `exposure_s` to override missing header data.
+With a known center but no usable pixel scale, only identical unscaled
+pointings are compared. A known scale also allows small dithers.
 The classifier reports `flags`, `peers` (including the light) and median
 `typical` metrics. Relative checks need at least three comparable lights in a
 known band, including two with usable stars. Absolute checks such as

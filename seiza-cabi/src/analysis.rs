@@ -397,12 +397,19 @@ mod tests {
     fn light_quality_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dark_field.fits");
+        let headers = [
+            seiza_fits::WriteHeaderCard::new("RA", seiza_fits::HeaderValue::Float(80.)),
+            seiza_fits::WriteHeaderCard::new("DEC", seiza_fits::HeaderValue::Float(30.)),
+        ];
         seiza_image_io::save_f32(
             &path,
             80,
             80,
             seiza_fits::F32ImageData::Mono(&vec![600.; 6400]),
-            &Default::default(),
+            &seiza_image_io::SaveOptions {
+                headers: &headers,
+                ..Default::default()
+            },
         )
         .unwrap();
         unsafe {
@@ -420,7 +427,10 @@ mod tests {
             assert_eq!(m["channel"], "H_a");
             assert_eq!(m["seconds"], 300.);
             assert!(m["metrics"]["centerDrop"].is_number());
-            let batch = CString::new(serde_json::json!([m]).to_string()).unwrap();
+            assert_eq!(m["field"]["ra"], 80.);
+            let mut other = m.clone();
+            other["field"]["ra"] = serde_json::json!(96.);
+            let batch = CString::new(serde_json::json!([m, other]).to_string()).unwrap();
             let json = seiza_classify_light_quality_json(batch.as_ptr(), &mut error);
             assert!(error.is_null() && !json.is_null());
             let report: serde_json::Value =
@@ -428,6 +438,8 @@ mod tests {
             seiza_string_free(json);
             assert_eq!(report[0]["status"], "Review");
             assert_eq!(report[0]["flags"][0], "stars");
+            assert_eq!(report[0]["peers"], 1);
+            assert_eq!(report[1]["peers"], 1);
             let invalid = seiza_classify_light_quality_json(request.as_ptr(), &mut error);
             assert!(invalid.is_null() && !error.is_null());
             seiza_string_free(error);
