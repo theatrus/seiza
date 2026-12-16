@@ -15,7 +15,7 @@ categories = ["science", "multimedia::images"]
 
 [features]
 downloads = ["dep:seiza-download"]
-live-xp = ["dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:tempfile", "dep:tokio"]
+live-xp = ["downloads", "dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:tempfile", "dep:tokio"]
 
 [dependencies]
 bytes = { version = "1", optional = true }
