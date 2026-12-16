@@ -401,15 +401,24 @@ impl CatalogManager {
         &self.hosted.cache_dir
     }
 
+    /// How this manager uses its cache and accesses the network.
+    pub fn cache_policy(&self) -> CachePolicy {
+        self.hosted.policy
+    }
+
     /// Cache only the published DR4 XP packs covering the given order-3 NESTED
     /// pixels and their brightest requested Gaia G magnitudes. Cells with no
-    /// matching published spectra contribute no files.
+    /// matching published spectra or packs missing from the host contribute no files.
+    /// An offline manager uses only packs already present in its cache.
     pub async fn ensure_dr4_xp(&self, brightest: &BTreeMap<u16, f32>) -> Result<Vec<PathBuf>> {
         if brightest.is_empty() {
             return Ok(Vec::new());
         }
-        let (hosted, manifest) = self.dr4_manifest().await?;
-        let hosted = &hosted;
+        let (hosted, manifest) = match self.dr4_manifest().await {
+            Err(Error::CachedManifestUnavailable(_)) => return Ok(Vec::new()),
+            Err(error) if xp_unavailable(&error) => return Ok(Vec::new()),
+            result => result?,
+        };
         let mut paths = Vec::new();
         for (&pixel, &magnitude) in brightest {
             let name = format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
@@ -426,11 +435,25 @@ impl CatalogManager {
                     .iter()
                     .find(|file| file.name == name)
                     .ok_or_else(|| Error::MissingArtifact(name.clone()))?;
-                paths.push(
-                    hosted
-                        .ensure_file(file, manifest.preferred_transport(&name), &|_| {})
-                        .await?,
-                );
+                if self.cache_policy() == CachePolicy::OfflineOnly {
+                    let path = hosted.object_path(file);
+                    if bundle::size_matches(&path, file.bytes).await? {
+                        paths.push(path);
+                    }
+                    continue;
+                }
+                let transport = manifest.preferred_transport(&name);
+                let result = match hosted.ensure_file(file, transport, &|_| {}).await {
+                    Err(error) if transport.is_some() && xp_unavailable(&error) => {
+                        hosted.ensure_file(file, None, &|_| {}).await
+                    }
+                    result => result,
+                };
+                match result {
+                    Ok(path) => paths.push(path),
+                    Err(error) if xp_unavailable(&error) => (),
+                    Err(error) => return Err(error),
+                }
             }
         }
         Ok(paths)
@@ -549,6 +572,17 @@ impl HostedManifest for BundleManifestDocument {
     }
 }
 
+fn xp_unavailable(error: &Error) -> bool {
+    // The public S3 origin returns 403 when an object is missing.
+    matches!(
+        error,
+        Error::HttpStatus {
+            status: 403 | 404 | 410,
+            ..
+        }
+    )
+}
+
 fn manifest_cache_file_name(base_url: &str) -> String {
     if base_url == DEFAULT_BUNDLE_BASE_URL {
         return "catalog-bundle-v6.json".into();
@@ -619,6 +653,13 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            manager
+                .ensure_dr4_xp(&BTreeMap::from([(168, 17.0)]))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let mut manifest = cached_manifest(b"objects");
         let mut expected = Vec::new();
         for pixel in [168, 304, 450] {
@@ -656,6 +697,13 @@ mod tests {
         // 169 has no XP, 304 is too faint, and the field never requested 450.
         let field = BTreeMap::from([(168, 17.0), (169, 12.0), (304, 19.0)]);
         assert_eq!(manager.ensure_dr4_xp(&field).await.unwrap(), expected);
+        assert!(
+            manager
+                .ensure_dr4_xp(&BTreeMap::from([(304, 16.0)]))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         // A host lists what is published for a field's cells, with sizes.
         let listed = manager.dr4_regional_files(&[304, 169, 168, 304]).await;
         let name = |pixel| format!("gaia-dr4-xp-pixel-{pixel:08}.bin");
@@ -670,6 +718,64 @@ mod tests {
             })
         );
         assert!(manager.dr4_regional_files(&[]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_xp_pack_leaves_the_cell_unresolved() {
+        let name = "gaia-dr4-xp-pixel-00000168.bin";
+        let sha256 = sha256(name.as_bytes());
+        let mut manifest = cached_manifest(b"objects");
+        manifest.manifest.files.push(ManifestFile {
+            key: Some(format!("artifacts/{sha256}/{name}")),
+            name: name.into(),
+            bytes: name.len() as u64,
+            sha256,
+        });
+        manifest.products.insert(
+            "xp-168".into(),
+            crate::CatalogProduct {
+                description: "Regional XP".into(),
+                formats: vec!["SEIZAXP1".into()],
+                files: vec![name.into()],
+                max_g: Some(17),
+                healpix_order3_pixel: Some(168),
+                url: None,
+                sources: None,
+                spectra: Some(1),
+            },
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap();
+            assert!(String::from_utf8_lossy(&request[..read]).contains(name));
+            write!(
+                stream,
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+
+        let cache = tempfile::tempdir().unwrap();
+        let manager = CatalogManager::builder()
+            .cache_dir(cache.path())
+            .base_url(format!("http://{address}"))
+            .policy(CachePolicy::PreferCached)
+            .build()
+            .unwrap();
+        let path = manager.hosted.manifest_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(
+            manager
+                .ensure_dr4_xp(&BTreeMap::from([(168, 16.0)]))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        server.join().unwrap();
     }
 
     #[tokio::test]

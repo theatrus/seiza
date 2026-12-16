@@ -3731,8 +3731,8 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
 }
 
 #[unsafe(no_mangle)]
-/// Query local DR4 science and optionally fetch verified regional XP packs for the
-/// returned stars. A cell with no published pack still returns its science rows.
+/// Query local DR4 science and optionally fill missing XP from the local cache,
+/// Seiza's published packs, and then ESA. Sources without XP keep their science rows.
 /// With fetching enabled this synchronous call should run off the UI thread.
 ///
 /// # Safety
@@ -3784,7 +3784,7 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_with_xp_json(
 }
 
 #[unsafe(no_mangle)]
-/// Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+/// Read mean XP by Gaia DR4 source ID from local data, Seiza packs, or ESA.
 /// Pass a JSON array of integer source IDs. The owned result contains
 /// `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
 /// omitted. Free the result or error with [`seiza_string_free`]. Run this

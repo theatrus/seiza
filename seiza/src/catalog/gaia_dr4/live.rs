@@ -1,9 +1,10 @@
 mod archive;
 mod calibration;
 
-use super::GaiaDr4Spectrum;
+use super::{GaiaDr4Spectrum, xp::Packs};
 use archive::{ARCHIVE, ArchiveFile};
 use futures_util::{StreamExt, TryStreamExt, stream};
+use seiza_download::{CachePolicy, CatalogManager};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,9 @@ pub enum GaiaDr4XpError {
     /// The identifier falls outside Gaia's source-ID range.
     #[error("invalid Gaia DR4 source ID {0}")]
     InvalidSource(u64),
+    /// A hosted XP pack or its manifest could not be read or verified.
+    #[error(transparent)]
+    Download(#[from] seiza_download::Error),
     /// The archive request failed.
     #[error("Gaia DR4 XP request failed: {0}")]
     Http(#[from] reqwest::Error),
@@ -61,20 +65,34 @@ impl GaiaDr4XpClient {
         })
     }
 
-    /// Return each requested spectrum available in the local cache or ESA archive.
-    /// A source absent from a successful archive lookup has no entry.
-    /// Archive failures return an error, so callers can distinguish them from missing data.
+    /// Find XP by source ID in local catalogs and the per-source cache, then in
+    /// Seiza's published packs, then at ESA for IDs still missing.
+    /// A source absent from a successful lookup has no entry.
+    /// Transfer and verification failures return an error.
     pub async fn spectra(
         &self,
         source_ids: &[u64],
     ) -> Result<BTreeMap<u64, GaiaDr4Spectrum>, GaiaDr4XpError> {
-        let ids: BTreeSet<_> = source_ids.iter().copied().collect();
-        if let Some(&id) = ids.iter().find(|&&id| id == 0 || id >= 12 << 59) {
+        self.resolve(
+            source_ids
+                .iter()
+                .map(|&id| (id, f32::NEG_INFINITY))
+                .collect(),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn resolve(
+        &self,
+        mut missing: BTreeMap<u64, f32>,
+        manager: Option<&CatalogManager>,
+    ) -> Result<BTreeMap<u64, GaiaDr4Spectrum>, GaiaDr4XpError> {
+        if let Some(&id) = missing.keys().find(|&&id| id == 0 || id >= 12 << 59) {
             return Err(GaiaDr4XpError::InvalidSource(id));
         }
         let mut spectra = BTreeMap::new();
-        let mut missing = Vec::new();
-        for id in ids {
+        for id in missing.keys().copied().collect::<Vec<_>>() {
             match tokio::fs::read(self.cache.join(format!("{id}.json"))).await {
                 Ok(bytes) => {
                     let record: GaiaDr4Spectrum = serde_json::from_slice(&bytes)
@@ -88,8 +106,9 @@ impl GaiaDr4XpClient {
                         .into());
                     }
                     spectra.insert(id, record);
+                    missing.remove(&id);
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(id),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -97,6 +116,58 @@ impl GaiaDr4XpClient {
             return Ok(spectra);
         }
 
+        for dir in crate::data_paths::search_dirs() {
+            let pixels: BTreeSet<_> = missing.keys().map(|id| id >> 53).collect();
+            let mut paths = Vec::new();
+            let mut pilots = Vec::new();
+            for pixel in pixels {
+                let path = dir.join(format!("gaia-dr4-xp-pixel-{pixel:08}.bin"));
+                if path.is_file() {
+                    paths.push(path);
+                } else {
+                    let path = dir
+                        .join("gaia-dr4.xp")
+                        .join(format!("pixel-{pixel:08}.bin"));
+                    if path.is_file() {
+                        pilots.push(path);
+                    }
+                }
+            }
+            let flat_count = paths.len();
+            paths.extend(pilots);
+            if !paths.is_empty() {
+                read_packs(paths, flat_count, &mut missing, &mut spectra)?;
+            }
+            if missing.is_empty() {
+                return Ok(spectra);
+            }
+        }
+
+        let default;
+        let manager = match manager {
+            Some(manager) => manager,
+            None => {
+                default = CatalogManager::builder().build()?;
+                &default
+            }
+        };
+        let mut brightest = BTreeMap::new();
+        for (&id, &g) in &missing {
+            brightest
+                .entry((id >> 53) as u16)
+                .and_modify(|value: &mut f32| *value = value.min(g))
+                .or_insert(g);
+        }
+        let paths = manager.ensure_dr4_xp(&brightest).await?;
+        if !paths.is_empty() {
+            let flat_count = paths.len();
+            read_packs(paths, flat_count, &mut missing, &mut spectra)?;
+        }
+        if missing.is_empty() || manager.cache_policy() == CachePolicy::OfflineOnly {
+            return Ok(spectra);
+        }
+
+        let missing: Vec<_> = missing.into_keys().collect();
         tokio::fs::create_dir_all(&self.cache).await?;
         let path = self.cache.join("xp-file-sizes.txt");
         let inventory = match tokio::fs::read_to_string(&path).await {
@@ -139,6 +210,22 @@ impl GaiaDr4XpClient {
     }
 }
 
+fn read_packs(
+    paths: Vec<PathBuf>,
+    flat_count: usize,
+    missing: &mut BTreeMap<u64, f32>,
+    spectra: &mut BTreeMap<u64, GaiaDr4Spectrum>,
+) -> io::Result<()> {
+    let packs = Packs::from_paths(paths, flat_count)?;
+    for id in missing.keys().copied().collect::<Vec<_>>() {
+        if let Some(spectrum) = packs.get(id)? {
+            spectra.insert(id, spectrum);
+            missing.remove(&id);
+        }
+    }
+    Ok(())
+}
+
 fn write_cache(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut temporary = tempfile::NamedTempFile::new_in(path.parent().expect("cache directory"))?;
@@ -150,6 +237,97 @@ fn write_cache(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hosted_pack_resolves_a_source_before_the_archive() {
+        use seiza_download::{
+            BundleManifest, BundleManifestDocument, CatalogProduct, ManifestFile,
+        };
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        let directory = tempfile::tempdir().unwrap();
+        let client = GaiaDr4XpClient::with_cache_dir(directory.path()).unwrap();
+        let hosted = directory.path().join("hosted");
+        let id = 1;
+        let name = "gaia-dr4-xp-pixel-00000000.bin";
+        let record = GaiaDr4Spectrum {
+            flux: vec![Some(1.0); GaiaDr4Spectrum::WAVELENGTHS_NM.len()],
+            flux_error: vec![Some(0.0); GaiaDr4Spectrum::WAVELENGTHS_NM.len()],
+        };
+        let mut contents = Vec::new();
+        super::super::write_xp_pack(&mut contents, 0, &BTreeMap::from([(id, record.clone())]))
+            .unwrap();
+        let mut sha = String::with_capacity(64);
+        for byte in Sha256::digest(&contents) {
+            write!(sha, "{byte:02x}").unwrap();
+        }
+        let object = hosted.join("objects").join(&sha).join(name);
+        std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+        std::fs::write(object, &contents).unwrap();
+        let mut files: Vec<_> = seiza_download::REQUIRED_BUNDLE_FILES
+            .iter()
+            .map(|&name| ManifestFile {
+                name: name.into(),
+                key: Some(format!("artifacts/{sha}/{name}")),
+                bytes: 1,
+                sha256: sha.clone(),
+            })
+            .collect();
+        files.push(ManifestFile {
+            name: name.into(),
+            key: Some(format!("artifacts/{sha}/{name}")),
+            bytes: contents.len() as u64,
+            sha256: sha,
+        });
+        let document = BundleManifestDocument {
+            manifest: BundleManifest {
+                version: "catalog-bundle-v4-test".into(),
+                files,
+            },
+            transports: Vec::new(),
+            products: BTreeMap::from([(
+                "xp-0".into(),
+                CatalogProduct {
+                    description: "Test XP pack".into(),
+                    formats: vec!["SEIZAXP1".into()],
+                    files: vec![name.into()],
+                    max_g: Some(20),
+                    healpix_order3_pixel: Some(0),
+                    url: None,
+                    sources: None,
+                    spectra: Some(1),
+                },
+            )]),
+        };
+        let path = hosted.join("manifests/catalog-bundle-v6.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+        // This cached inventory makes any attempted ESA lookup fail locally.
+        std::fs::create_dir_all(&client.cache).unwrap();
+        std::fs::write(client.cache.join("xp-file-sizes.txt"), "invalid inventory").unwrap();
+        let manager = |policy| {
+            CatalogManager::builder()
+                .cache_dir(&hosted)
+                .policy(policy)
+                .build()
+                .unwrap()
+        };
+        let online = manager(CachePolicy::PreferCached);
+        let found = client
+            .resolve(BTreeMap::from([(id, 20.0)]), Some(&online))
+            .await
+            .unwrap();
+        assert_eq!(found, BTreeMap::from([(id, record)]));
+        let mixed = BTreeMap::from([(id, 20.0), (2, 20.0)]);
+        assert!(matches!(
+            client.resolve(mixed.clone(), Some(&online)).await,
+            Err(GaiaDr4XpError::Archive(_))
+        ));
+        let offline = manager(CachePolicy::OfflineOnly);
+        assert_eq!(client.resolve(mixed, Some(&offline)).await.unwrap(), found);
+    }
 
     #[tokio::test]
     async fn cached_spectra_are_returned_without_an_inventory() {

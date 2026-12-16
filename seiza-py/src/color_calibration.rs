@@ -17,6 +17,8 @@ use seiza_stretch::{StretchConfig, StretchStack};
 
 /// Read Gaia DR4 astrometry, photometry, and sampled XP from a local catalog.
 /// The result includes the epoch, wavelength grid, and sources in the cone.
+/// With fetch_xp=True, fill missing spectra from the local cache, Seiza packs,
+/// and then ESA.
 #[pyfunction]
 #[pyo3(signature = (path, ra, dec, radius_deg, max_mag=20.0, *, fetch_xp=false))]
 fn gaia_dr4_catalog_cone(
@@ -115,7 +117,7 @@ fn xp_spectrum(py: Python<'_>, spectrum: GaiaDr4Spectrum) -> PyResult<Py<PyDict>
     Ok(result.unbind())
 }
 
-/// Read Gaia DR4 mean XP spectra by source ID from the local cache or ESA archive.
+/// Read mean XP by Gaia DR4 source ID from local data, Seiza packs, or ESA.
 /// The result contains the wavelength grid and spectra keyed by integer source ID.
 /// Sources without published XP are omitted.
 #[pyfunction]
