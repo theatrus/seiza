@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.72.7"
+version = "0.72.8"
 dependencies = [
  "bytes",
  "directories",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "seiza-core",
  "seiza-fits",
@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.72.7"
+version = "0.72.8"
 dependencies = [
  "image",
  "numpy",

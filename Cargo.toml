@@ -29,7 +29,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.72.7"
+version = "0.72.8"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -38,7 +38,7 @@ authors = ["Yann Ramin <github@theatr.us>"]
 
 [workspace.dependencies]
 seiza = { path = "seiza", version = "0.72.0" }
-seiza-analysis = { path = "seiza-analysis", version = "0.31.0" }
+seiza-analysis = { path = "seiza-analysis", version = "0.32.0" }
 seiza-background = { path = "seiza-background", version = "0.5.1" }
 seiza-calibration = { path = "seiza-calibration", version = "0.13.0" }
 seiza-compose = { path = "seiza-compose", version = "0.20.0" }
