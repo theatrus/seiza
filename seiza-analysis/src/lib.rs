@@ -26,6 +26,14 @@ use std::time::Instant;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    /// Floating-point camera data exceeds the detector range without a known limit.
+    #[error(
+        "Floating-point sample {sample} exceeds 65535 ADU. Supply SATURATE or SATLEVEL to specify the camera range."
+    )]
+    MissingSaturationLevel {
+        /// A finite physical sample outside the detector range.
+        sample: f32,
+    },
     /// The source ADU range cannot be inferred from a normalized image.
     #[error(
         "Ambiguous camera saturation ({saturation} ADU). Supply normalized_full_scale (ADU at 1.0)."

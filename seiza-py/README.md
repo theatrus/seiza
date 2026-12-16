@@ -3275,7 +3275,9 @@ interpolation hides the clipped pixel.
 For comparison, unit-range images and 8-bit camera data use a 0–65535
 scale. This includes FITS integers normalized by 65535 or 65536. Supply
 `SATURATE` or `SATLEVEL` when the camera uses only part of the storage
-range.
+range. Floating-point FITS with samples above 65535 ADU also needs one
+of these keywords. Without a known range, measurement raises `ValueError`
+so the detector cannot silently clip the stars.
 
 For normalized images, limits up to 1 are already in normalized units.
 Larger limits are in camera ADU. Use `normalized_full_scale` to specify

@@ -263,6 +263,16 @@ def test_high_camera_background_keeps_physical_values_and_detects_stars(tmp_path
     assert clipped["preview_star"] is None
 
 
+@pytest.mark.parametrize("dtype", ["f4", "f8"])
+def test_high_float_sky_requires_a_camera_limit(tmp_path, dtype):
+    high = (star_field().astype("i4") * 120 + 77600).astype(dtype)
+    with pytest.raises(ValueError, match="SATURATE or SATLEVEL"):
+        measure_fits(tmp_path, high)
+    measured = measure_fits(tmp_path, high, SATLEVEL=262143)
+    assert measured["sky"] == 80000
+    assert measured["metrics"]["stars"] == 16
+
+
 def test_byte_camera_adu_in_wider_storage_does_not_cause_haze(tmp_path):
     pixels = star_field()
     narrow = measure_fits(tmp_path, pixels, SATURATE=255)

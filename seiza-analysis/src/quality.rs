@@ -487,10 +487,20 @@ fn camera_samples(
             &pixels,
         )?,
         Some(value) => value * scale,
-        None if float => bounds
-            .map(|(_, max)| max)
-            .filter(|max| max.is_finite() && *max > 65535.)
-            .unwrap_or(65535.),
+        None if float => {
+            // A float has no implicit ADU ceiling. Clamping a high sky to
+            // u16 would turn real stars into a low-star-count warning.
+            let upper = bounds
+                .map(|(_, max)| max)
+                .filter(|max| max.is_finite() && *max > 65535.);
+            if !unit
+                && upper.is_none()
+                && let Some(&sample) = pixels.iter().find(|&&v| v.is_finite() && v > 65535.)
+            {
+                return Err(super::Error::MissingSaturationLevel { sample });
+            }
+            upper.unwrap_or(65535.)
+        }
         None => (ceiling.unwrap_or(65535.) * scale).min(65535.),
     };
     // Only the star detector needs u16. Preserve physical sky, contrast,
@@ -1359,6 +1369,28 @@ mod tests {
                 1. / shift
             );
         }
+    }
+
+    #[test]
+    fn float_camera_range_requires_metadata_only_above_u16() {
+        let measure = |peak, bounds| {
+            let image = FitsImage {
+                width: 2,
+                height: 1,
+                planes: 1,
+                pixels: Pixels::F32(vec![600., peak]),
+                headers: vec![("BITPIX".into(), seiza_fits::HeaderValue::Integer(-32))],
+            };
+            camera_samples(image, bounds, None, None, None)
+        };
+        assert_eq!(measure(65535., None).unwrap().limit, 65535.);
+        assert!(matches!(
+            measure(65536., None),
+            Err(crate::Error::MissingSaturationLevel { sample: 65536. })
+        ));
+        let wide = measure(80000., Some((0., 262143.))).unwrap();
+        assert_eq!(wide.limit, 262143.);
+        assert_eq!(wide.pixels, [600., 80000.]);
     }
 
     #[test]
