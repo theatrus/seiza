@@ -422,14 +422,13 @@ fn normalized_limit(
         // comparison samples round-trip to whole 16-bit counts.
         65535.
     } else {
-        return Err(super::Error::Invalid(
-            "Ambiguous camera saturation. Supply normalized_full_scale (ADU at 1.0).".into(),
-        ));
+        return Err(super::Error::AmbiguousSaturation { saturation: adu });
     };
     if adu > source {
-        return Err(super::Error::Invalid(
-            "Camera saturation exceeds normalized_full_scale.".into(),
-        ));
+        return Err(super::Error::SaturationExceedsFullScale {
+            saturation: adu,
+            normalized_full_scale: source,
+        });
     }
     Ok(65535. * (adu / source))
 }
@@ -544,13 +543,12 @@ pub fn measure_light_quality(
     path: &Path,
     options: &LightOptions,
 ) -> Result<LightMeasurement, super::Error> {
-    if options
-        .normalized_full_scale
-        .is_some_and(|s| !s.is_finite() || s <= 0.)
+    if let Some(normalized_full_scale) = options.normalized_full_scale
+        && (!normalized_full_scale.is_finite() || normalized_full_scale <= 0.)
     {
-        return Err(super::Error::Invalid(
-            "normalized_full_scale must be finite and positive.".into(),
-        ));
+        return Err(super::Error::InvalidNormalizedFullScale {
+            normalized_full_scale,
+        });
     }
     let mut read =
         seiza_image_io::read_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
@@ -635,9 +633,13 @@ pub fn measure_light_quality(
     .params();
     let bayer = image.bayer_pattern().is_some();
     let ceiling = encoding_ceiling(&image, read.format);
-    let saturation = saturation_level(&image.headers)
-        .filter(|s| s.source != SaturationSource::Encoding)
-        .map(|s| f64::from(s.level));
+    // Keep stacking's keyword precedence, but read the selected value in
+    // f64. Its f32 representation rounds a full 32-bit limit up by one.
+    let saturation = saturation_level(&image.headers).and_then(|s| match s.source {
+        SaturationSource::Saturate => image.header_f64("SATURATE"),
+        SaturationSource::Satlevel => image.header_f64("SATLEVEL"),
+        SaturationSource::Encoding => None,
+    });
     let mut detect = |image: &FitsImage, limit: f64| {
         params.saturation_threshold = 0.99 * limit.min(65535.);
         detect_stars_hocus_focus(&seiza_image_io::luma_u16(image), width, height, &params)
@@ -1266,7 +1268,7 @@ mod tests {
 
     #[test]
     fn normalized_clipping_uses_the_source_range() {
-        for full in [255., 4095., 65535., 262143.] {
+        for full in [255., 4095., 65535., 262143., f64::from(u32::MAX)] {
             assert_eq!(normalized_limit(full, None, None, &[]).unwrap(), 65535.);
         }
         assert_eq!(
@@ -1281,8 +1283,58 @@ mod tests {
             normalized_limit(131072., Some(262144.), None, &[]).unwrap(),
             32767.5
         );
-        assert!(normalized_limit(180000., None, None, &[]).is_err());
-        assert!(normalized_limit(300., Some(255.), None, &[]).is_err());
+    }
+
+    #[test]
+    fn camera_range_errors_carry_the_values_needed_to_retry() {
+        use crate::Error;
+        use seiza_fits::{F32ImageData, WriteHeaderCard};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("normalized.fits");
+        let headers = [
+            WriteHeaderCard::new("SATURATE", HeaderValue::Integer(0)),
+            WriteHeaderCard::new("SATLEVEL", HeaderValue::Integer(4294967294)),
+        ];
+        seiza_image_io::save_f32(
+            &path,
+            80,
+            80,
+            F32ImageData::Mono(&vec![0.25; 6400]),
+            &seiza_image_io::SaveOptions {
+                headers: &headers,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let measure = |normalized_full_scale| {
+            measure_light_quality(
+                &path,
+                &LightOptions {
+                    normalized_full_scale,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(matches!(
+            measure(None),
+            Err(Error::AmbiguousSaturation {
+                saturation: 4294967294.
+            })
+        ));
+        assert!(matches!(
+            measure(Some(65535.)),
+            Err(Error::SaturationExceedsFullScale {
+                saturation: 4294967294.,
+                normalized_full_scale: 65535.,
+            })
+        ));
+        assert!(matches!(
+            measure(Some(0.)),
+            Err(Error::InvalidNormalizedFullScale {
+                normalized_full_scale: 0.
+            })
+        ));
+        assert!(measure(Some(f64::from(u32::MAX))).is_ok());
     }
 
     #[test]

@@ -26,6 +26,30 @@ use std::time::Instant;
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    /// The source ADU range cannot be inferred from a normalized image.
+    #[error(
+        "Ambiguous camera saturation ({saturation} ADU). Supply normalized_full_scale (ADU at 1.0)."
+    )]
+    AmbiguousSaturation {
+        /// Clipping level from SATURATE or SATLEVEL.
+        saturation: f64,
+    },
+    /// A normalized image's clipping level exceeds its original range.
+    #[error(
+        "Camera saturation ({saturation} ADU) exceeds normalized_full_scale ({normalized_full_scale} ADU)."
+    )]
+    SaturationExceedsFullScale {
+        /// Clipping level from SATURATE or SATLEVEL.
+        saturation: f64,
+        /// Supplied or inferred camera ADU at 1.0.
+        normalized_full_scale: f64,
+    },
+    /// The supplied camera range is not finite and positive.
+    #[error("normalized_full_scale must be finite and positive (got {normalized_full_scale}).")]
+    InvalidNormalizedFullScale {
+        /// Rejected camera ADU at 1.0.
+        normalized_full_scale: f64,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

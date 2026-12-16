@@ -376,7 +376,7 @@ def test_normalized_xisf_accepts_adu_and_normalized_limits(tmp_path, keyword):
 
 @pytest.mark.parametrize("extension", ["fits", "xisf"])
 @pytest.mark.parametrize("keyword", ["SATURATE", "SATLEVEL"])
-@pytest.mark.parametrize("bits", [8, 16, 18])
+@pytest.mark.parametrize("bits", [8, 16, 18, 32])
 def test_normalized_camera_limits_match_unit_limits(tmp_path, extension, keyword, bits):
     path = tmp_path / f"normalized.{extension}"
     full = 2**bits - 1
@@ -394,6 +394,23 @@ def test_normalized_camera_limits_match_unit_limits(tmp_path, extension, keyword
             assert m["sky"] == pytest.approx(20 * 257)
             assert m["metrics"]["stars"] == (0 if clipped else 16)
             assert (m["preview_star"] is None) == clipped
+
+
+@pytest.mark.parametrize("extension", ["fits", "xisf"])
+@pytest.mark.parametrize("keyword", ["SATURATE", "SATLEVEL"])
+def test_normalized_u32_limit_keeps_the_last_adu(tmp_path, extension, keyword):
+    full = 2**32 - 1
+    pixels = star_field().astype("<f4") / 255
+    path = tmp_path / f"u32.{extension}"
+    if extension == "fits":
+        fits = pytest.importorskip("astropy.io.fits")
+        fits.writeto(path, pixels, fits.Header({keyword: full}))
+    else:
+        write_xisf(path, pixels, {keyword: full})
+    m = seiza.measure_light_quality(path, normalized_full_scale=full)
+    assert m["metrics"]["stars"] == 16
+    with pytest.raises(ValueError, match="exceeds normalized_full_scale"):
+        seiza.measure_light_quality(path, normalized_full_scale=full - 1)
 
 
 @pytest.mark.parametrize("full, limit, stars", [
