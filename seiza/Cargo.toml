@@ -29,7 +29,9 @@ healpix = "0.3.3"
 directories.workspace = true
 image.workspace = true
 thiserror.workspace = true
-seiza-download = { workspace = true, optional = true }
+# Not the workspace pin: live XP calls CatalogManager::cache_policy, new in
+# seiza-download 0.16.1. Go back to `workspace = true` once the pin reaches it.
+seiza-download = { path = "../seiza-download", version = "0.16.1", optional = true }
 seiza-calibration.workspace = true
 seiza-core.workspace = true
 seiza-fits.workspace = true
