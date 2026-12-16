@@ -201,19 +201,87 @@ def test_high_range_integer_fits_keeps_star_contrast(tmp_path, bits):
     assert m["metrics"]["stars"] == 16
 
 
-def test_normalized_integer_fits_matches_float(tmp_path):
+@pytest.mark.parametrize("divisor", [65535, 65536])
+def test_normalized_integer_fits_matches_float(tmp_path, divisor):
     fits = pytest.importorskip("astropy.io.fits")
     pixels = star_field().astype("i4") * 30
     hdu = fits.PrimaryHDU((pixels - 32768).astype("i2"))
-    hdu.header["BSCALE"] = 1 / 65535
-    hdu.header["BZERO"] = 32768 / 65535
+    hdu.header["BSCALE"] = 1 / divisor
+    hdu.header["BZERO"] = 32768 / divisor
     hdu.writeto(tmp_path / "scaled.fits")
-    fits.writeto(tmp_path / "float.fits", pixels.astype("f4") / 65535)
+    fits.writeto(tmp_path / "float.fits", pixels.astype("f4") / divisor)
     scaled = seiza.measure_light_quality(tmp_path / "scaled.fits")
     floating = seiza.measure_light_quality(tmp_path / "float.fits")
     assert scaled["metrics"]["stars"] == floating["metrics"]["stars"] == 16
     assert scaled["sky"] == pytest.approx(floating["sky"], abs=0.01)
     assert scaled["metrics"]["contrast"] == pytest.approx(floating["metrics"]["contrast"], abs=0.01)
+
+
+def measure_fits(tmp_path, pixels, **keywords):
+    fits = pytest.importorskip("astropy.io.fits")
+    path = tmp_path / "camera.fits"
+    hdu = fits.PrimaryHDU(pixels)
+    hdu.header.update({"FILTER": "Ha", "EXPTIME": 300, **keywords})
+    hdu.writeto(path, overwrite=True)
+    return seiza.measure_light_quality(path, panel="P1")
+
+
+@pytest.mark.parametrize("dtype", ["i4", "u4", "i8", "f4"])
+def test_camera_adu_in_wider_storage(tmp_path, dtype):
+    pixels = star_field().astype("u2") * 30
+    camera = measure_fits(tmp_path, pixels, SATURATE=65535)
+    wide = measure_fits(tmp_path, pixels.astype(dtype), SATURATE=65535)
+    assert wide["metrics"]["stars"] == camera["metrics"]["stars"] == 16
+    assert wide["metrics"]["contrast"] == camera["metrics"]["contrast"]
+    assert wide["sky"] == camera["sky"] == 600
+    assert all(r["status"] == "OK" for r in seiza.classify_light_quality([wide, camera, camera]))
+
+
+@pytest.mark.parametrize("factor", [65536, 65537])
+def test_shifted_and_full_range_u32_match_partial_range_u16(tmp_path, factor):
+    data = star_field().astype("u2") * 30
+    narrow = measure_fits(tmp_path, data, SATURATE=16000)
+    wide = measure_fits(tmp_path, data.astype("u4") * factor, SATURATE=16000 * factor)
+    assert wide["sky"] == pytest.approx(narrow["sky"])
+    assert wide["metrics"]["contrast"] == pytest.approx(narrow["metrics"]["contrast"])
+    results = seiza.classify_light_quality([narrow, wide, wide])
+    assert all(r["status"] == "OK" for r in results)
+
+
+@pytest.mark.parametrize("dtype", ["f4", "f8", "i4"])
+def test_high_camera_background_keeps_physical_values_and_detects_stars(tmp_path, dtype):
+    high = (star_field().astype("i4") * 120 + 77600).astype(dtype)
+    reference = measure_fits(tmp_path, high / 4, SATURATE=262143 / 4)
+    m = measure_fits(tmp_path, high, SATURATE=262143)
+    assert m["sky"] == 80000
+    assert m["metrics"]["stars"] == reference["metrics"]["stars"] == 16
+    assert m["metrics"]["contrast"] == 4 * reference["metrics"]["contrast"]
+    # The original samples and the detector must apply the same cutoff.
+    high[30::60, 30::60] = 262143
+    clipped = measure_fits(tmp_path, high, SATURATE=262143)
+    assert clipped["metrics"]["stars"] == 0
+    assert clipped["preview_star"] is None
+
+
+def test_byte_camera_adu_in_wider_storage_does_not_cause_haze(tmp_path):
+    pixels = star_field()
+    narrow = measure_fits(tmp_path, pixels, SATURATE=255)
+    wide = measure_fits(tmp_path, pixels.astype("u2"), SATLEVEL=255)
+    assert narrow["metrics"]["stars"] == wide["metrics"]["stars"] == 16
+    assert narrow["metrics"]["contrast"] == wide["metrics"]["contrast"]
+    results = seiza.classify_light_quality([narrow, narrow, wide])
+    assert all(r["status"] == "OK" and r["peers"] == 3 for r in results)
+
+
+def test_same_center_with_coarse_pixel_scales_keeps_distinct_fields(tmp_path):
+    pixels = star_field().astype("u2") * 30
+    a, b = [
+        measure_fits(tmp_path, pixels, RA=89., DEC=30., PIXSCALE=scale)
+        for scale in (125., 250.)
+    ]
+    assert a["field"]["radius"] == b["field"]["radius"] == 0
+    results = seiza.classify_light_quality([a, b, b])
+    assert [r["peers"] for r in results] == [1, 2, 2]
 
 
 def test_panel_without_coordinates_matches_pixel_scale(tmp_path):

@@ -168,7 +168,7 @@ pub struct LightMeasurement {
     pub channel: Option<String>,
     /// Exposure length in seconds.
     pub seconds: Option<f64>,
-    /// Detector median in camera units (unit floats scaled to 0–65535).
+    /// Detector median in camera units (unit-range data scaled to 0–65535).
     pub sky: f64,
     /// Coherence of stellar major axes from zero to one.
     pub alignment: Option<f64>,
@@ -341,16 +341,62 @@ fn encoding_ceiling(image: &FitsImage, format: Format) -> Option<f64> {
     (ceiling.is_finite() && ceiling > 0. && scale != 0.).then_some(ceiling)
 }
 
-// Convert to fixed camera units, never stretch a frame's brightest star to
-// saturation. FITS lacks XISF's bounds, so recognize unit-range floats when
-// there is no declaration. Permit a few hot pixels outside that interval.
+// Allow a few hot pixels when recognizing an encoding. Never stretch an
+// individual frame to its brightest star.
+fn consistent_samples(pixels: &[f32], matches: impl Fn(f32) -> bool) -> bool {
+    let mut outside = 0usize;
+    let mut valid = 0usize;
+    for &p in pixels.iter().filter(|v| v.is_finite()) {
+        valid += 1;
+        outside += usize::from(!matches(p));
+    }
+    valid > 0 && outside * 1000 <= valid
+}
+
+// A wide container can hold ADUs verbatim or 16-bit counts expanded by
+// either full-range multiplication or a bit shift. Test whether the samples
+// round-trip to whole counts. A partial clipping level alone cannot tell us
+// the multiplier.
+fn wide_sample_scale(ceiling: f64, saturation: Option<f64>, pixels: &[f32]) -> f64 {
+    if saturation.is_some_and(|level| level <= 65535.)
+        || consistent_samples(pixels, |v| v.abs() <= 65535.)
+    {
+        return 1.;
+    }
+    let full = 65535. / ceiling;
+    let shifted = 65536. / (ceiling + 1.);
+    for scale in [full, shifted] {
+        if consistent_samples(pixels, |v| {
+            let adu = f64::from(v) * scale;
+            (adu - adu.round()).abs() <= adu.abs() * f64::from(f32::EPSILON)
+        }) {
+            return scale;
+        }
+    }
+    // Native high-bit-depth data retains its physical units when the camera
+    // supplies a limit. Otherwise the integer encoding is the only range.
+    if saturation.is_some() { 1. } else { full }
+}
+
+fn byte_limit(saturation: Option<f64>) -> bool {
+    saturation.is_some_and(|v| v > 1. && v <= 255.)
+}
+
+struct CameraSamples {
+    detector: FitsImage,
+    pixels: Vec<f32>,
+    // Clipping level in the same units as pixels, before detector conversion.
+    limit: f64,
+}
+
 fn camera_samples(
     image: FitsImage,
     bounds: Option<(f64, f64)>,
     ceiling: Option<f64>,
     saturation: Option<f64>,
-) -> Result<(FitsImage, Vec<f32>, Option<f64>), super::Error> {
+) -> Result<CameraSamples, super::Error> {
     let float = image.header_f64("BITPIX").is_some_and(|b| b < 0.);
+    let step = image.header_f64("BSCALE").unwrap_or(1.).abs();
     let byte = matches!(image.pixels, Pixels::U8(_))
         && image.header_f64("BSCALE").unwrap_or(1.) == 1.
         && image.header_f64("BZERO").unwrap_or(0.) == 0.;
@@ -365,26 +411,18 @@ fn camera_samples(
     let unit = if float {
         match bounds {
             Some(range) => range == (0., 1.),
-            None => {
-                let mut outside = 0;
-                let mut valid = 0;
-                for &p in pixels.iter().filter(|v| v.is_finite()) {
-                    valid += 1usize;
-                    outside += usize::from(p.abs() > 1.);
-                }
-                valid > 0 && outside * 1000 <= valid
-            }
+            None => consistent_samples(&pixels, |v| v.abs() <= 1.),
         }
     } else {
-        // Use the declared physical range even when a light is nearly black.
-        ceiling.is_some_and(|max| (max - 1.).abs() < 1e-6)
+        // Both inclusive and half-open unit encodings occur in FITS.
+        ceiling.is_some_and(|max| (max - 1.).abs() < 1e-6 || (max + step - 1.).abs() < 1e-6)
     };
     let scale = if unit {
         65535.
-    } else if byte {
+    } else if byte || byte_limit(saturation) {
         257.
-    } else if let Some(ceiling) = ceiling.filter(|&v| v > 65535.) {
-        65535. / ceiling
+    } else if let Some(max) = ceiling.filter(|&v| v > 65535.) {
+        wide_sample_scale(max, saturation, &pixels)
     } else {
         1.
     };
@@ -393,8 +431,26 @@ fn camera_samples(
             *v *= scale as f32;
         }
     }
-    let samples: Vec<u16> = pixels.iter().map(|&v| v.round() as u16).collect();
-    if scale < 1.
+
+    // Normalized files can retain an ADU-valued camera limit. A wider
+    // container alone does not make a 16-bit camera's pixels high-range.
+    let limit = match saturation {
+        Some(adu) if unit && adu > 1. => adu,
+        Some(value) => value * scale,
+        None if float => bounds
+            .map(|(_, max)| max)
+            .filter(|max| max.is_finite() && *max > 65535.)
+            .unwrap_or(65535.),
+        None => (ceiling.unwrap_or(65535.) * scale).min(65535.),
+    };
+    // Only the star detector needs u16. Preserve physical sky, contrast,
+    // and raw cores even when the camera has more than 16 bits of range.
+    let detector_scale = (65535. / limit).min(1.) as f32;
+    let samples: Vec<u16> = pixels
+        .iter()
+        .map(|&v| (v * detector_scale).round() as u16)
+        .collect();
+    if (scale < 1. || detector_scale < 1.)
         && samples.iter().all(|&v| v == samples[0])
         && pixels.iter().any(|&v| v.is_finite() && v != pixels[0])
     {
@@ -403,12 +459,11 @@ fn camera_samples(
         ));
     }
     detector.pixels = Pixels::U16(samples);
-    // Normalized images can retain the camera's original ADU-valued limit.
-    let limit = match saturation {
-        Some(adu) if unit && adu > 1. => Some(adu),
-        _ => saturation.or(ceiling).map(|v| v * scale),
-    };
-    Ok((detector, pixels, limit))
+    Ok(CameraSamples {
+        detector,
+        pixels,
+        limit,
+    })
 }
 
 // Hot-pixel filtering and Bayer interpolation can both hide a clipped core.
@@ -461,6 +516,7 @@ pub fn measure_light_quality(
     }
     let focal = header_focal_length_mm(&image.headers).filter(|v| v.is_finite());
     let field = field(&image, &prior);
+    let has_radius = field.is_some_and(|f| f.radius > 0.);
     let orientation = Orientation::from_image(&image, &prior);
     let preset = classify_pixel_scale(prior.scale_arcsec_px.unwrap_or_default());
     let text = |key: &str| image.header_str(key).unwrap_or_default().trim().to_owned();
@@ -472,11 +528,12 @@ pub fn measure_light_quality(
             .and_then(nonempty)
             .map(str::to_owned),
         preset: preset.as_str().to_owned(),
-        // A panel label alone gives us no angular radius to compare.
-        panel_scale_arcsec_px: if field.is_none() {
-            prior.scale_arcsec_px
-        } else {
+        // Panel-only fields and very coarse scales have no matching radius.
+        // Keep the actual scale so equal centers cannot pool different fields.
+        panel_scale_arcsec_px: if has_radius {
             None
+        } else {
+            prior.scale_arcsec_px
         },
         camera: text("INSTRUME"),
         object: text("OBJECT"),
@@ -484,11 +541,7 @@ pub fn measure_light_quality(
         width,
         height,
         // Keep optics separate when no field size is available for comparison.
-        focal_length: if field.is_some_and(|f| f.radius > 0.) {
-            None
-        } else {
-            focal
-        },
+        focal_length: if has_radius { None } else { focal },
     };
     let channel = options
         .filter
@@ -526,24 +579,28 @@ pub fn measure_light_quality(
     let saturation = saturation_level(&image.headers)
         .filter(|s| s.source != SaturationSource::Encoding)
         .map(|s| f64::from(s.level));
-    let mut detect = |image: &FitsImage, limit: Option<f64>| {
-        if let Some(limit) = limit {
-            params.saturation_threshold = 0.99 * limit.min(65535.);
-        }
+    let mut detect = |image: &FitsImage, limit: f64| {
+        params.saturation_threshold = 0.99 * limit.min(65535.);
         detect_stars_hocus_focus(&seiza_image_io::luma_u16(image), width, height, &params)
     };
-    let (detection, pixels) = if matches!(image.pixels, Pixels::U16(_)) {
-        let detection = detect(&image, saturation.or(ceiling));
-        (detection, image.into_physical_f32())
-    } else {
-        let (detector, pixels, limit) = camera_samples(
-            image,
-            read.xisf_info.and_then(|info| info.bounds),
-            ceiling,
-            saturation,
-        )?;
-        (detect(&detector, limit), pixels)
-    };
+    let (detection, pixels, limit) =
+        if matches!(image.pixels, Pixels::U16(_)) && !byte_limit(saturation) {
+            let limit = saturation.or(ceiling).unwrap_or(65535.).min(65535.);
+            let detection = detect(&image, limit);
+            (detection, image.into_physical_f32(), limit)
+        } else {
+            let CameraSamples {
+                detector,
+                pixels,
+                limit,
+            } = camera_samples(
+                image,
+                read.xisf_info.and_then(|info| info.bounds),
+                ceiling,
+                saturation,
+            )?;
+            (detect(&detector, limit), pixels, limit)
+        };
     let (values, w, h) = sample(&pixels, width, height, bayer);
     let mut finite = values
         .iter()
@@ -576,13 +633,7 @@ pub fn measure_light_quality(
                 && s.snr > 0.
                 && s.fwhm.is_finite()
                 && s.fwhm > 0.
-                && !clipped_core(
-                    &pixels,
-                    width,
-                    s.position,
-                    s.fwhm,
-                    params.saturation_threshold,
-                )
+                && !clipped_core(&pixels, width, s.position, s.fwhm, 0.99 * limit)
         })
         .collect::<Vec<_>>();
     let mut occupancy = [0; 16];
@@ -1151,6 +1202,30 @@ mod tests {
         assert!(top_down.aligned(orientation(&image).unwrap()));
         image.headers.last_mut().unwrap().1 = Text("BOTTOM-UP".into());
         assert!(!top_down.aligned(orientation(&image).unwrap()));
+    }
+
+    #[test]
+    fn wide_containers_preserve_camera_units_and_expanded_clipping_levels() {
+        let adu = [600., 6300.];
+        for max in [f64::from(i32::MAX), f64::from(u32::MAX), u64::MAX as f64] {
+            assert_eq!(wide_sample_scale(max, None, &adu), 1.);
+            for limit in [16000., 65535., 65537., 262143.] {
+                assert_eq!(wide_sample_scale(max, Some(limit), &adu), 1.);
+            }
+            assert_eq!(wide_sample_scale(max, Some(262144.), &[80000., 81000.]), 1.);
+            let multiplier = max / 65535.;
+            let expanded = adu.map(|x| x * multiplier as f32);
+            let partial = f64::from((16000. * multiplier) as f32);
+            for limit in [None, Some(partial)] {
+                assert_eq!(wide_sample_scale(max, limit, &expanded), 65535. / max);
+            }
+            let shift = (max + 1.) / 65536.;
+            let shifted = adu.map(|x| x * shift as f32);
+            assert_eq!(
+                wide_sample_scale(max, Some(16000. * shift), &shifted),
+                1. / shift
+            );
+        }
     }
 
     #[test]
