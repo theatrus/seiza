@@ -22,7 +22,7 @@ pub(crate) trait HostedManifest: Sized {
 pub(crate) struct Hosted {
     pub(crate) cache_dir: PathBuf,
     base_url: String,
-    policy: CachePolicy,
+    pub(crate) policy: CachePolicy,
     client: reqwest::Client,
     /// The cached manifest's file name under `manifests/`.
     manifest_file: String,
@@ -322,7 +322,7 @@ impl Hosted {
         self.cache_dir.join("manifests").join(&self.manifest_file)
     }
 
-    fn object_path(&self, file: &ManifestFile) -> PathBuf {
+    pub(crate) fn object_path(&self, file: &ManifestFile) -> PathBuf {
         self.cache_dir
             .join("objects")
             .join(&file.sha256)

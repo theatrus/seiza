@@ -766,11 +766,11 @@ enum CatalogCommand {
         data: PathBuf,
         #[command(flatten)]
         cone: gaia_dr4::ConeArgs,
-        /// Fetch and cache available regional XP spectra for stars in this cone.
+        /// Fill missing XP from local data, Seiza packs, and then ESA.
         #[arg(long)]
         fetch_xp: bool,
     },
-    /// Read Gaia DR4 mean XP spectra by source ID from the ESA archive or local cache
+    /// Read Gaia DR4 mean XP by source ID from local data, Seiza packs, or ESA
     GaiaDr4Xp {
         /// Gaia DR4 source IDs.
         #[arg(required = true)]

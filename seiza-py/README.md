@@ -1114,13 +1114,11 @@ a pack contains that source. The default release remains the G13 bundle.
 
 `gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
 [regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline. Pass
-`fetch_xp=True` to fill missing spectra from the published XP packs for the
-returned stars. The verified packs are cached for reuse. Sources outside XP
-coverage retain their astrometry and photometry.
+`fetch_xp=True` to fill missing spectra from local data, Seiza's published
+XP packs, and then ESA. A source without XP keeps its astrometry and photometry.
 
-For direct access before a regional pack is published, use
-`seiza.gaia_dr4_xp_live([source_id])`. It reads Gaia DR4 mean XP from the local
-cache or ESA archive and returns `wavelengths_nm` and `spectra`, keyed by
+Use `seiza.gaia_dr4_xp_live([source_id])` to look up XP by source ID through
+the same sources. The result contains `wavelengths_nm` and `spectra`, keyed by
 integer source ID. Missing spectra have no entry. Use
 `gaia_dr4_xp_color(**result["spectra"][source_id])` to calculate XYZ.
 For a star with XP, `gaia_dr4_xp_color(**star["xp"])` returns its CIE XYZ
