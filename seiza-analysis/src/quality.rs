@@ -1,8 +1,9 @@
 //! Advisory, per-light quality checks for mono and raw Bayer data.
 //! Measurement reads one exposure at a time. Classification retains no pixels.
-use seiza_fits::FitsImage;
-use seiza_image_io::{header_focal_length_mm, header_pixel_size_um};
-use seiza_stars::MeasurementOptions;
+use seiza_core::prior::SolvePrior;
+use seiza_fits::{FitsImage, Pixels};
+use seiza_image_io::header_focal_length_mm;
+use seiza_stars::{MeasurementOptions, classify_pixel_scale, detect_stars_hocus_focus};
 use seiza_stats::median_f64 as median;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -32,7 +33,7 @@ pub struct LightMetrics {
     pub fwhm: Option<f64>,
     /// Median fitted eccentricity.
     pub eccentricity: Option<f64>,
-    /// Upper 99.95th percentile minus the background in detector units.
+    /// Upper 99.95th percentile minus the background in camera units.
     pub contrast: f64,
     /// Outer field minus central median, positive for a dark center.
     pub center_drop: Option<f64>,
@@ -48,6 +49,8 @@ struct Setup {
     width: usize,
     height: usize,
     focal_length: Option<f64>,
+    #[serde(default)]
+    preset: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -71,9 +74,8 @@ impl Field {
     }
 }
 
-fn field(image: &FitsImage) -> Option<Field> {
-    let prior = seiza_image_io::solve_prior_from_headers(&image.headers);
-    let (ra, dec) = if let Some(wcs) = prior.wcs {
+fn field(image: &FitsImage, prior: &SolvePrior) -> Option<Field> {
+    let (ra, dec) = if let Some(wcs) = &prior.wcs {
         let (x, y) = seiza_core::image_center(image.width as u32, image.height as u32);
         wcs.pixel_to_world(x, y)
     } else {
@@ -98,6 +100,53 @@ fn field(image: &FitsImage) -> Option<Field> {
     })
 }
 
+// The solved detector axes take precedence. A mechanical rotator angle alone
+// cannot tell us which side of the pier the camera was on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Orientation {
+    angle: f64,
+    mirrored: Option<bool>,
+    east: Option<bool>,
+}
+
+impl Orientation {
+    fn from_image(image: &FitsImage, prior: &SolvePrior) -> Option<Self> {
+        if let Some(wcs) = &prior.wcs {
+            let [[a, b], [c, d]] = wcs.cd;
+            return Some(Self {
+                angle: wcs.rotation_degrees(),
+                mirrored: Some(a * d - b * c < 0.),
+                east: None,
+            });
+        }
+        let east = match image
+            .header_str("PIERSIDE")?
+            .trim()
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "E" | "EAST" => true,
+            "W" | "WEST" => false,
+            _ => return None,
+        };
+        Some(Self {
+            angle: image
+                .header_f64("ROTATOR")
+                .filter(|a| a.is_finite())
+                .unwrap_or(0.),
+            mirrored: None,
+            east: Some(east),
+        })
+    }
+
+    fn aligned(self, other: Self) -> bool {
+        // Five degrees moves even a corner by less than a third of a grid cell.
+        self.mirrored == other.mirrored
+            && self.east == other.east
+            && ((self.angle - other.angle + 180.).rem_euclid(360.) - 180.).abs() <= 5.
+    }
+}
+
 /// Reusable measurements. Keep the complete value for classification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LightMeasurement {
@@ -107,7 +156,7 @@ pub struct LightMeasurement {
     pub channel: Option<String>,
     /// Exposure length in seconds.
     pub seconds: Option<f64>,
-    /// Detector median in physical units.
+    /// Detector median in camera units (unit floats scaled to 0–65535).
     pub sky: f64,
     /// Coherence of stellar major axes from zero to one.
     pub alignment: Option<f64>,
@@ -117,6 +166,8 @@ pub struct LightMeasurement {
     pub dark_center: bool,
     setup: Setup,
     field: Option<Field>,
+    #[serde(default)]
+    orientation: Option<Orientation>,
     occupancy: [usize; 16],
     background: [f64; 16],
 }
@@ -170,7 +221,11 @@ pub struct LightAssessment {
 
 // Bound the statistics grid, averaging complete source pixel areas. Physical
 // units are important here: the camera offset can dwarf the missing signal.
-fn sample(pixels: &[f32], width: usize, height: usize) -> (Vec<f64>, usize, usize) {
+fn sample(pixels: &[f32], stride: usize, rows: usize, bayer: bool) -> (Vec<f64>, usize, usize) {
+    // A whole 2x2 Bayer cell always has the same color mix. Drop odd borders
+    // and incomplete cells so a color imbalance cannot masquerade as noise.
+    let step = if bayer { 2 } else { 1 };
+    let (width, height) = (stride / step, rows / step);
     let factor = (width as f64 / 480.).max(height as f64 / 360.).max(1.);
     let w = (width as f64 / factor).round().max(1.) as usize;
     let h = (height as f64 / factor).round().max(1.) as usize;
@@ -179,9 +234,15 @@ fn sample(pixels: &[f32], width: usize, height: usize) -> (Vec<f64>, usize, usiz
         let mut sums = vec![0.; w];
         let mut counts = vec![0usize; w];
         for y in j * height / h..(j + 1) * height / h {
-            let row = &pixels[y * width..(y + 1) * width];
+            let row = &pixels[y * step * stride..];
             for i in 0..w {
-                for &v in &row[i * width / w..(i + 1) * width / w] {
+                for x in i * width / w..(i + 1) * width / w {
+                    let p = x * step;
+                    let v = if bayer {
+                        (row[p] + row[p + 1] + row[p + stride] + row[p + stride + 1]) * 0.25
+                    } else {
+                        row[p]
+                    };
                     if v.is_finite() {
                         sums[i] += f64::from(v);
                         counts[i] += 1;
@@ -245,14 +306,64 @@ fn center(values: &[f64], w: usize, h: usize) -> (Option<f64>, bool) {
     (Some(drop), dark)
 }
 
+// Convert to fixed camera units, never stretch a frame's brightest star to
+// saturation. FITS lacks XISF's bounds, so recognize unit-range floats when
+// there is no declaration. Permit a few hot pixels outside that interval.
+fn camera_samples(image: FitsImage, bounds: Option<(f64, f64)>) -> (FitsImage, Vec<f32>, f64) {
+    let float = matches!(image.pixels, Pixels::F32(_) | Pixels::F64(_));
+    let byte = matches!(image.pixels, Pixels::U8(_));
+    let mut detector = FitsImage {
+        width: image.width,
+        height: image.height,
+        planes: 1,
+        headers: image.headers.clone(),
+        pixels: Pixels::U16(Vec::new()),
+    };
+    let mut pixels = image.into_physical_f32();
+    let unit = float
+        && match bounds {
+            Some(range) => range == (0., 1.),
+            None => {
+                let mut outside = 0;
+                let mut valid = 0;
+                for &p in pixels.iter().filter(|v| v.is_finite()) {
+                    valid += 1usize;
+                    outside += usize::from(p.abs() > 1.);
+                }
+                valid > 0 && outside * 1000 <= valid
+            }
+        };
+    let scale = if unit {
+        65535.
+    } else if byte {
+        257.
+    } else {
+        1.
+    };
+    if scale != 1. {
+        for v in &mut pixels {
+            *v *= scale;
+        }
+    }
+    detector.pixels = Pixels::U16(pixels.iter().map(|&v| v.round() as u16).collect());
+    (detector, pixels, f64::from(scale))
+}
+
+fn nonempty(s: &str) -> Option<&str> {
+    let text = s.trim();
+    (!text.is_empty()).then_some(text)
+}
+
 /// Read one raw mono or Bayer FITS/XISF light. Unreadable images return an
 /// individual error so the caller can continue and mark that light unscored.
 pub fn measure_light_quality(
     path: &Path,
     options: &LightOptions,
 ) -> Result<LightMeasurement, super::Error> {
-    let (image, _) =
-        seiza_image_io::open_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
+    let read =
+        seiza_image_io::read_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
+    let prior = read.solve_prior();
+    let image = read.image;
     let (width, height) = (image.width, image.height);
     if image.planes != 1 || width == 0 || height == 0 {
         return Err(super::Error::Invalid(
@@ -260,12 +371,18 @@ pub fn measure_light_quality(
         ));
     }
     let focal = header_focal_length_mm(&image.headers).filter(|v| v.is_finite());
-    let pitch = header_pixel_size_um(&image.headers);
-    let field = field(&image);
+    let field = field(&image, &prior);
+    let orientation = Orientation::from_image(&image, &prior);
+    let preset = classify_pixel_scale(prior.scale_arcsec_px.unwrap_or_default());
     let text = |key: &str| image.header_str(key).unwrap_or_default().trim().to_owned();
     let setup = Setup {
         group: options.group.clone(),
-        panel: options.panel.clone(),
+        panel: options
+            .panel
+            .as_deref()
+            .and_then(nonempty)
+            .map(str::to_owned),
+        preset: preset.as_str().to_owned(),
         camera: text("INSTRUME"),
         object: text("OBJECT"),
         gain: image.header_f64("GAIN").filter(|v| v.is_finite()),
@@ -280,22 +397,53 @@ pub fn measure_light_quality(
     };
     let channel = options
         .filter
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| Some(text("FILTER")))
-        .filter(|s| !s.is_empty());
-    let seconds = options
-        .exposure_s
-        .or_else(|| image.header_f64("EXPTIME"))
-        .or_else(|| image.header_f64("EXPOSURE"))
-        .filter(|v| v.is_finite() && *v > 0.);
-    let detection = MeasurementOptions {
-        target_star_count: Some(500),
+        .as_deref()
+        .and_then(nonempty)
+        .or_else(|| image.header_str("FILTER").and_then(nonempty))
+        .or_else(|| {
+            let property = read
+                .xisf_metadata
+                .as_ref()?
+                .property("Instrument:Filter:Name")?;
+            nonempty(property.attribute("value").unwrap_or(&property.text))
+        })
+        .map(str::to_owned);
+    let seconds = [
+        options.exposure_s,
+        image.header_f64("EXPTIME"),
+        image.header_f64("EXPOSURE"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| v.is_finite() && *v > 0.);
+    // One pass per preset. Retrying sparse fields with a different blur would
+    // make both counts and SNR depend on how many stars the first pass found.
+    let mut params = MeasurementOptions {
+        preset: Some(preset),
+        // Blurring erases small, well-focused stars in sparse fields.
+        noise_reduction_radius: Some(0),
         ..Default::default()
     }
-    .with_frame_optics(focal, pitch)
-    .detect(&seiza_image_io::luma_u16(&image), width, height);
-    let (values, w, h) = sample(&image.into_physical_f32(), width, height);
+    .params();
+    let bayer = image.bayer_pattern().is_some();
+    let mut detect = |image: &FitsImage, scale: f64| {
+        if let Some(limit) = image
+            .header_f64("SATURATE")
+            .filter(|v| v.is_finite() && *v > 0.)
+        {
+            params.saturation_threshold = 0.99 * (limit * scale).min(65535.);
+        }
+        detect_stars_hocus_focus(&seiza_image_io::luma_u16(image), width, height, &params)
+    };
+    let (detection, pixels) = if matches!(image.pixels, Pixels::U16(_)) {
+        let detection = detect(&image, 1.);
+        (detection, image.into_physical_f32())
+    } else {
+        let (detector, pixels, scale) =
+            camera_samples(image, read.xisf_info.and_then(|info| info.bounds));
+        (detect(&detector, scale), pixels)
+    };
+    let (values, w, h) = sample(&pixels, width, height, bayer);
     let mut finite = values
         .iter()
         .copied()
@@ -311,7 +459,13 @@ pub fn measure_light_quality(
             cells[(i / w * 4 / h) * 4 + i % w * 4 / w].push(v)
         }
     }
-    let background = cells.map(|c| (median(&c).unwrap_or(sky) - sky) / sky.abs().max(1.));
+    let background = cells.map(|c| {
+        if sky == 0. {
+            0.
+        } else {
+            (median(&c).unwrap_or(sky) - sky) / sky.abs()
+        }
+    });
     let stars = detection
         .stars
         .iter()
@@ -357,6 +511,7 @@ pub fn measure_light_quality(
     Ok(LightMeasurement {
         setup,
         field,
+        orientation,
         channel,
         seconds,
         sky,
@@ -384,8 +539,43 @@ fn adjacent(mask: [bool; 16]) -> bool {
 
 struct Baseline {
     typical: LightMetrics,
+    grids: Vec<Grid>,
+}
+
+struct Grid {
+    orientation: Orientation,
     counts: [f64; 16],
     backgrounds: [f64; 16],
+}
+
+// A meridian flip changes which sky each detector cell covers. Keep the
+// whole-field baseline, but only compare cells at compatible orientations.
+fn spatial_baselines(good: &[&LightMeasurement]) -> Vec<Grid> {
+    let mut groups: Vec<(Orientation, Vec<&LightMeasurement>)> = vec![];
+    for &m in good {
+        let Some(orientation) = m.orientation else {
+            continue;
+        };
+        if let Some((_, group)) = groups.iter_mut().find(|(o, _)| o.aligned(orientation)) {
+            group.push(m);
+        } else {
+            groups.push((orientation, vec![m]));
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, g)| g.len() >= 2)
+        .map(|(orientation, g)| Grid {
+            orientation,
+            counts: std::array::from_fn(|i| {
+                median(&g.iter().map(|m| m.occupancy[i] as f64).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            }),
+            backgrounds: std::array::from_fn(|i| {
+                median(&g.iter().map(|m| m.background[i]).collect::<Vec<_>>()).unwrap_or_default()
+            }),
+        })
+        .collect()
 }
 
 fn baseline(group: &[usize], lights: &[LightMeasurement]) -> Option<Baseline> {
@@ -419,22 +609,9 @@ fn baseline(group: &[usize], lights: &[LightMeasurement]) -> Option<Baseline> {
         eccentricity: mid(|m| m.eccentricity),
         center_drop: mid(|m| m.center_drop),
     };
-    let counts = std::array::from_fn(|i| {
-        median(
-            &good
-                .iter()
-                .map(|m| m.occupancy[i] as f64)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_default()
-    });
-    let backgrounds = std::array::from_fn(|i| {
-        median(&good.iter().map(|m| m.background[i]).collect::<Vec<_>>()).unwrap_or_default()
-    });
     Some(Baseline {
         typical,
-        counts,
-        backgrounds,
+        grids: spatial_baselines(&good),
     })
 }
 
@@ -443,13 +620,19 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
     let v = &m.metrics;
     let mut issues = Vec::new();
     if m.dark_center {
-        issues.push((DarkCenter,"Dark center relative to the outer field. Check for dew, uneven illumination or real sky structure."));
+        issues.push((
+            DarkCenter,
+            "Dark center relative to the outer field. Check for dew, uneven illumination or real sky structure.",
+        ));
     }
-    let darker = |i: usize| base.is_some_and(|b| m.background[i] < b.backgrounds[i] - 0.08);
+    let grid = m
+        .orientation
+        .and_then(|o| base?.grids.iter().find(|g| g.orientation.aligned(o)));
+    let darker = |i: usize| grid.is_some_and(|b| m.background[i] < b.backgrounds[i] - 0.08);
     let blocked = adjacent(std::array::from_fn(|i| {
         let n = m.occupancy[i] as f64;
         let sparse = n <= (v.stars / 80.).max(1.)
-            || base.is_some_and(|b| b.counts[i] >= 5. && n < b.counts[i] * 0.25);
+            || grid.is_some_and(|b| b.counts[i] >= 5. && n < b.counts[i] * 0.25);
         sparse && (m.background[i] < -0.35 || darker(i))
     }));
     if blocked {
@@ -503,7 +686,7 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
         LightStatus::Unscored
     };
     let reason = if status == LightStatus::Unscored {
-        "Need three comparable lights with a known filter and two with usable stars".into()
+        "Need three lights with matching field or panel, setup, filter and exposure, including two with usable stars".into()
     } else {
         issues
             .iter()
@@ -520,33 +703,58 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
     }
 }
 
+impl LightMeasurement {
+    fn comparable(&self, other: &Self) -> bool {
+        self.setup == other.setup
+            && self.seconds.is_some_and(|s| s.is_finite() && s > 0.)
+            && self.seconds == other.seconds
+            && self
+                .channel
+                .as_deref()
+                .and_then(nonempty)
+                .zip(other.channel.as_deref().and_then(nonempty))
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            && match (self.field, other.field) {
+                (Some(a), Some(b)) => a.matches(b),
+                (None, None) => self.setup.panel.as_deref().and_then(nonempty).is_some(),
+                _ => false,
+            }
+    }
+
+    // Only pointings and angles have tolerance-based comparisons. Exact
+    // setup, band and duration ties therefore need no further tie breaker.
+    fn seed_order(&self, other: &Self) -> std::cmp::Ordering {
+        let coords = |m: &Self| m.field.map_or([0.; 3], |f| [f.ra, f.dec, f.radius]);
+        let angle = |m: &Self| m.orientation.map_or(0., |o| o.angle);
+        coords(self)
+            .partial_cmp(&coords(other))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| angle(self).total_cmp(&angle(other)))
+    }
+}
+
 /// Compare like exposures by setup, filter, sky field and exposure. A near
 /// dither can join the seed field, but cannot extend it to another pointing.
 /// A pointing without a usable scale only matches the same unscaled center.
+/// With no pointing, a shared explicit panel is required. Without a valid
+/// filter or exposure length only independent checks can flag a light.
 /// The output order always matches the input, including unscored lights.
 pub fn classify_light_quality(lights: &[LightMeasurement]) -> Vec<LightAssessment> {
     let mut groups: Vec<Vec<usize>> = vec![];
-    let mut assignments = Vec::with_capacity(lights.len());
-    for (i, light) in lights.iter().enumerate() {
+    let mut assignments = vec![0; lights.len()];
+    let mut order = (0..lights.len()).collect::<Vec<_>>();
+    order.sort_unstable_by(|&i, &j| lights[i].seed_order(&lights[j]));
+    for i in order {
+        let light = &lights[i];
         let group = groups
             .iter()
-            .position(|g| {
-                let seed = &lights[g[0]];
-                seed.setup == light.setup
-                    && seed.channel == light.channel
-                    && seed.seconds == light.seconds
-                    && match (seed.field, light.field) {
-                        (Some(a), Some(b)) => a.matches(b),
-                        (None, None) => true,
-                        _ => false,
-                    }
-            })
+            .position(|g| lights[g[0]].comparable(light))
             .unwrap_or_else(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
             });
         groups[group].push(i);
-        assignments.push(group);
+        assignments[i] = group;
     }
     let bases = groups
         .iter()
@@ -571,9 +779,15 @@ mod tests {
                 object: "".into(),
                 gain: Some(100.),
                 focal_length: None,
+                preset: "standard".into(),
                 width: 400,
                 height: 300,
             },
+            orientation: Some(Orientation {
+                angle: 0.,
+                mirrored: Some(false),
+                east: None,
+            }),
             field: Some(Field {
                 ra: 359.99,
                 dec: 30.,
@@ -599,6 +813,12 @@ mod tests {
     }
     #[test]
     fn missing_scale_keeps_the_pointing_and_requires_an_exact_match() {
+        let field = |image: &FitsImage| {
+            super::field(
+                image,
+                &seiza_image_io::solve_prior_from_headers(&image.headers),
+            )
+        };
         use seiza_fits::{HeaderValue::Float, Pixels};
         let mut image = FitsImage {
             width: 400,
@@ -641,6 +861,105 @@ mod tests {
                 .iter()
                 .all(|r| r.status == LightStatus::Ok && r.peers == 3)
         );
+    }
+
+    #[test]
+    fn unknown_exposure_or_field_needs_more_evidence() {
+        let check = |m: &LightMeasurement, expected| {
+            let results = classify_light_quality(&[m.clone(), m.clone(), m.clone()]);
+            assert!(results.iter().all(|r| r.status == expected));
+        };
+        let mut a = light();
+        a.seconds = None;
+        check(&a, LightStatus::Unscored);
+        a.seconds = Some(300.);
+        a.field = None;
+        check(&a, LightStatus::Unscored);
+        a.setup.panel = Some("  ".into());
+        check(&a, LightStatus::Unscored);
+        a.setup.panel = Some("R1C2".into());
+        check(&a, LightStatus::Ok);
+        let mut b = a.clone();
+        b.channel = Some("  HA ".into());
+        let mut c = a.clone();
+        c.channel = Some("ha".into());
+        let mut other = a.clone();
+        other.setup.panel = Some("R1C3".into());
+        let r = classify_light_quality(&[a, other, b, c]);
+        assert_eq!(r.iter().map(|r| r.peers).collect::<Vec<_>>(), [3, 1, 3, 3]);
+    }
+
+    #[test]
+    fn dither_groups_and_output_order_survive_permutations() {
+        let at = |ra| {
+            let mut m = light();
+            m.field = Some(Field {
+                ra,
+                dec: 0.,
+                radius: 0.1,
+            });
+            m
+        };
+        let lights = [at(0.), at(0.09), at(0.18)];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 2, 0],
+            [1, 0, 2],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let results = classify_light_quality(&order.map(|i| lights[i].clone()));
+            for (r, i) in results.iter().zip(order) {
+                assert_eq!(r.peers, [2, 2, 1][i]);
+                assert_eq!(r.status, LightStatus::Unscored);
+            }
+        }
+    }
+
+    #[test]
+    fn spatial_comparisons_need_aligned_grids() {
+        let mut flipped = light();
+        flipped.background[0..2].fill(-0.25);
+        flipped.occupancy[0..2].fill(0);
+        let mut original = flipped.clone();
+        original.background.reverse();
+        original.occupancy.reverse();
+        let compare = |m| {
+            let mut r = classify_light_quality(&[original.clone(), original.clone(), m]);
+            r.pop().unwrap()
+        };
+        for angle in [180., -90.] {
+            flipped.orientation.as_mut().unwrap().angle = angle;
+            let r = compare(flipped.clone());
+            assert_eq!(r.status, LightStatus::Ok);
+            assert_eq!(r.peers, 3);
+        }
+        flipped.orientation.as_mut().unwrap().angle = 359.;
+        assert_eq!(compare(flipped.clone()).flags, [LightFlag::Obstruction]);
+        flipped.orientation.as_mut().unwrap().mirrored = Some(true);
+        assert!(compare(flipped.clone()).flags.is_empty());
+        flipped.orientation = None;
+        assert!(compare(flipped).flags.is_empty());
+    }
+
+    #[test]
+    fn bayer_sampling_preserves_a_small_central_deficit() {
+        // Odd dimensions, large channel offsets, and a partially missing cell.
+        let (w, h) = (723, 483);
+        let mut mosaic = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let r2 = (x as f32 / 361. - 1.).powi(2) + (y as f32 / 241. - 1.).powi(2);
+                let offset = [350., 0., 0., -350.][(y % 2) * 2 + x % 2];
+                mosaic.push(600. + offset - 18. * (-3. * r2).exp());
+            }
+        }
+        mosaic[0] = f32::NAN;
+        let (values, w, h) = sample(&mosaic, w, h, true);
+        assert!(values[0].is_nan());
+        let (drop, dark) = center(&values, w, h);
+        assert!(drop.unwrap() > 10. && dark);
     }
 
     #[test]

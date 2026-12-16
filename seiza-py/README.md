@@ -3266,10 +3266,21 @@ Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
 for unreadable lights and keep their paths separate. Pass complete measurements
 to the classifier in the same order. Use `group` and `panel` to separate rigs
 and pointings, and `filter` or `exposure_s` to override missing header data.
-With a known center but no usable pixel scale, only identical unscaled
-pointings are compared. A known scale also allows small dithers.
+Each frame uses one detection pass for its optical preset. A unit-range
+floating-point light is measured on a 0–65535 scale, so a faint star does
+not become saturated simply because it is the brightest one in the frame.
+For XISF, the astrometric solution and filter can also come from properties.
+
+Small dithers are allowed when the scale is known. Without a scale,
+pointings must match exactly. If both lights lack coordinates, supply a
+shared, nonempty `panel`. The order of the files does not affect grouping.
+Regional comparisons also need compatible camera orientations, determined
+from WCS or pier side and available rotator angle. A meridian flip leaves
+whole-frame comparisons available.
+
 The classifier reports `flags`, `peers` (including the light) and median
-`typical` metrics. Relative checks need at least three comparable lights in a
-known band, including two with usable stars. Absolute checks such as
+`typical` metrics. Relative checks need at least three comparable lights with
+the same known exposure length and filter, including two with usable stars.
+Filter matching ignores case and surrounding spaces. Absolute checks such as
 `dark_center` can still flag a single light. These flags suggest inspection.
 They never change the source, stack membership or calibration.
