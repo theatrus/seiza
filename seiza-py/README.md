@@ -3266,23 +3266,26 @@ Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
 for unreadable lights and keep their paths separate. Pass complete measurements
 to the classifier in the same order. Use `group` and `panel` to separate rigs
 and pointings, and `filter` or `exposure_s` to override missing header data.
-Each frame uses one detection pass for its optical preset. A unit-range
-floating-point light is measured on a 0–65535 scale, so a faint star does
-not become saturated simply because it is the brightest one in the frame.
-For XISF, the astrometric solution and filter can also come from properties.
+Each frame uses one detection pass for its optical preset. Unit-range
+floats and FITS integers scaled to 0–1 are measured on a 0–65535 scale.
+Wide integer images use the full encoding range to keep contrast comparable
+across bit depths. `SATURATE` and `SATLEVEL` set the clipping threshold
+independently. For normalized images, values above 1 are interpreted as
+camera ADU. The detector excludes clipped mono and Bayer cores even when
+filtering or interpolation hides the clipped pixel.
+
 FITS keywords are matched without regard to case, including `XPOSURE` as an
-exposure fallback. The detector respects FITS scaling and uses the camera
-saturation level or integer encoding to scale wide-range data. Supply an
-accurate `SATURATE` or `SATLEVEL` header when the sensor uses only part of
-the encoding range. A star with a clipped raw Bayer core is excluded even
-when its luminance looks unsaturated.
+exposure fallback. XISF accepts quoted and unquoted text keywords. The
+astrometric solution and filter can also come from XISF properties.
 
 Small dithers are allowed when the scale is known. Without a scale,
 pointings must match exactly. If both lights lack coordinates, supply a
-shared, nonempty `panel`. The order of the files does not affect grouping.
+shared, nonempty `panel`. In that case the pixel scales must match exactly
+or both be unknown. The order of the files does not affect grouping.
 Regional comparisons need both a pointing and a compatible orientation
 from WCS or from pier side plus a known angle (`ROTATANG`, `ROTATOR` or
-`ROTPOS`). For the 4×4 grid, a pointing must be within 0.5% of the short
+`ROTPOS`) and matching `ROWORDER` declarations, if present.
+For the 4×4 grid, a pointing must be within 0.5% of the short
 image side of the reference pointing. Larger dithers up to 12% and
 meridian flips can still contribute to whole-frame comparisons.
 

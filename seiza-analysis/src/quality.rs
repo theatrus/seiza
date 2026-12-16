@@ -1,7 +1,7 @@
 //! Advisory, per-light quality checks for mono and raw Bayer data.
 //! Measurement reads one exposure at a time. Classification retains no pixels.
 use seiza_core::prior::SolvePrior;
-use seiza_fits::{FitsImage, Pixels};
+use seiza_fits::{FitsImage, HeaderValue, Pixels, RowOrder};
 use seiza_image_io::{Format, header_focal_length_mm};
 use seiza_stacking::{SaturationSource, saturation_level};
 use seiza_stars::{MeasurementOptions, classify_pixel_scale, detect_stars_hocus_focus};
@@ -50,6 +50,8 @@ struct Setup {
     width: usize,
     height: usize,
     focal_length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panel_scale_arcsec_px: Option<f64>,
     #[serde(default)]
     preset: String,
 }
@@ -112,6 +114,8 @@ struct Orientation {
     angle: f64,
     mirrored: Option<bool>,
     east: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bottom_up: Option<bool>,
 }
 
 impl Orientation {
@@ -122,6 +126,7 @@ impl Orientation {
                 angle: wcs.rotation_degrees(),
                 mirrored: Some(a * d - b * c < 0.),
                 east: None,
+                bottom_up: None,
             });
         }
         let east = match image
@@ -141,6 +146,7 @@ impl Orientation {
                 .find_map(|key| image.header_f64(key).filter(|a| a.is_finite()))?,
             mirrored: None,
             east: Some(east),
+            bottom_up: image.row_order().map(|order| order == RowOrder::BottomUp),
         })
     }
 
@@ -148,6 +154,7 @@ impl Orientation {
         // Five degrees moves even a corner by less than a third of a grid cell.
         self.mirrored == other.mirrored
             && self.east == other.east
+            && self.bottom_up == other.bottom_up
             && ((self.angle - other.angle + 180.).rem_euclid(360.) - 180.).abs() <= 5.
     }
 }
@@ -313,21 +320,25 @@ fn center(values: &[f64], w: usize, h: usize) -> (Option<f64>, bool) {
 
 // FITS integers above eight bits are signed with a physical scale and offset.
 // XISF writes unsigned integers and synthesizes BITPIX without a FITS offset.
-fn camera_limit(image: &FitsImage, format: Format) -> Option<f64> {
-    let limit = saturation_level(&image.headers);
-    if let Some(explicit) = limit.filter(|l| l.source != SaturationSource::Encoding) {
-        return Some(f64::from(explicit.level));
-    }
+// SATURATE and SATLEVEL describe clipping, not the units of the samples.
+fn encoding_ceiling(image: &FitsImage, format: Format) -> Option<f64> {
     let bits = image.header("BITPIX")?.as_i64()?;
-    if format == Format::Xisf && matches!(bits, 8 | 16 | 32 | 64) {
+    if !matches!(bits, 8 | 16 | 32 | 64) {
+        return None;
+    }
+    if format == Format::Xisf {
         return Some(2_f64.powi(bits as i32) - 1.);
     }
-    if bits == 64 {
-        let scale = image.header_f64("BSCALE").unwrap_or(1.);
-        let high = image.header_f64("BZERO").unwrap_or(0.) + scale.abs() * 2_f64.powi(63);
-        return (high.is_finite() && high > 0. && scale != 0.).then_some(high);
-    }
-    limit.map(|l| f64::from(l.level))
+    let scale = image.header_f64("BSCALE").unwrap_or(1.);
+    let offset = image.header_f64("BZERO").unwrap_or(0.);
+    let half = 2_f64.powi(bits as i32 - 1);
+    let (low, high) = if bits == 8 {
+        (0., 255.)
+    } else {
+        (-half, half - 1.)
+    };
+    let ceiling = offset + scale * if scale > 0. { high } else { low };
+    (ceiling.is_finite() && ceiling > 0. && scale != 0.).then_some(ceiling)
 }
 
 // Convert to fixed camera units, never stretch a frame's brightest star to
@@ -336,8 +347,9 @@ fn camera_limit(image: &FitsImage, format: Format) -> Option<f64> {
 fn camera_samples(
     image: FitsImage,
     bounds: Option<(f64, f64)>,
-    limit: Option<f64>,
-) -> Result<(FitsImage, Vec<f32>, f64), super::Error> {
+    ceiling: Option<f64>,
+    saturation: Option<f64>,
+) -> Result<(FitsImage, Vec<f32>, Option<f64>), super::Error> {
     let float = image.header_f64("BITPIX").is_some_and(|b| b < 0.);
     let byte = matches!(image.pixels, Pixels::U8(_))
         && image.header_f64("BSCALE").unwrap_or(1.) == 1.
@@ -350,8 +362,8 @@ fn camera_samples(
         pixels: Pixels::U16(Vec::new()),
     };
     let mut pixels = image.into_physical_f32();
-    let unit = float
-        && match bounds {
+    let unit = if float {
+        match bounds {
             Some(range) => range == (0., 1.),
             None => {
                 let mut outside = 0;
@@ -362,12 +374,16 @@ fn camera_samples(
                 }
                 valid > 0 && outside * 1000 <= valid
             }
-        };
+        }
+    } else {
+        // Use the declared physical range even when a light is nearly black.
+        ceiling.is_some_and(|max| (max - 1.).abs() < 1e-6)
+    };
     let scale = if unit {
         65535.
     } else if byte {
         257.
-    } else if let Some(ceiling) = limit.filter(|&v| v > 65535.) {
+    } else if let Some(ceiling) = ceiling.filter(|&v| v > 65535.) {
         65535. / ceiling
     } else {
         1.
@@ -383,16 +399,20 @@ fn camera_samples(
         && pixels.iter().any(|&v| v.is_finite() && v != pixels[0])
     {
         return Err(super::Error::Invalid(
-            "No contrast at the declared detector range. Check the camera saturation level.".into(),
+            "No contrast at the declared detector range. Check the sample encoding.".into(),
         ));
     }
     detector.pixels = Pixels::U16(samples);
-    Ok((detector, pixels, scale))
+    // Normalized images can retain the camera's original ADU-valued limit.
+    let limit = match saturation {
+        Some(adu) if unit && adu > 1. => Some(adu),
+        _ => saturation.or(ceiling).map(|v| v * scale),
+    };
+    Ok((detector, pixels, limit))
 }
 
-// A clipped red or blue core can be far below saturation after interpolation
-// and averaging to luminance. Inspect the original mosaic within one FWHM
-// of the centroid, covering at least one complete Bayer cell.
+// Hot-pixel filtering and Bayer interpolation can both hide a clipped core.
+// Inspect the original samples within one FWHM, covering at least a Bayer cell.
 fn clipped_core(pixels: &[f32], width: usize, (x, y): (f64, f64), fwhm: f64, limit: f64) -> bool {
     let r = fwhm.max(2.);
     let left = (x - r).ceil() as usize;
@@ -422,8 +442,14 @@ pub fn measure_light_quality(
         seiza_image_io::read_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
     // XISF can preserve mixed-case FITS keywords. Normalize once, including
     // keys used by the WCS, Bayer and physical-sample readers.
-    for (key, _) in &mut read.image.headers {
+    for (key, value) in &mut read.image.headers {
         key.make_ascii_uppercase();
+        // XISF also permits text without FITS string quotes.
+        if read.format == Format::Xisf
+            && let HeaderValue::Raw(text) = value
+        {
+            *value = HeaderValue::String(std::mem::take(text));
+        }
     }
     let prior = read.solve_prior();
     let image = read.image;
@@ -446,6 +472,12 @@ pub fn measure_light_quality(
             .and_then(nonempty)
             .map(str::to_owned),
         preset: preset.as_str().to_owned(),
+        // A panel label alone gives us no angular radius to compare.
+        panel_scale_arcsec_px: if field.is_none() {
+            prior.scale_arcsec_px
+        } else {
+            None
+        },
         camera: text("INSTRUME"),
         object: text("OBJECT"),
         gain: image.header_f64("GAIN").filter(|v| v.is_finite()),
@@ -490,20 +522,27 @@ pub fn measure_light_quality(
     }
     .params();
     let bayer = image.bayer_pattern().is_some();
-    let limit = camera_limit(&image, read.format);
-    let mut detect = |image: &FitsImage, scale: f64| {
+    let ceiling = encoding_ceiling(&image, read.format);
+    let saturation = saturation_level(&image.headers)
+        .filter(|s| s.source != SaturationSource::Encoding)
+        .map(|s| f64::from(s.level));
+    let mut detect = |image: &FitsImage, limit: Option<f64>| {
         if let Some(limit) = limit {
-            params.saturation_threshold = 0.99 * (limit * scale).min(65535.);
+            params.saturation_threshold = 0.99 * limit.min(65535.);
         }
         detect_stars_hocus_focus(&seiza_image_io::luma_u16(image), width, height, &params)
     };
     let (detection, pixels) = if matches!(image.pixels, Pixels::U16(_)) {
-        let detection = detect(&image, 1.);
+        let detection = detect(&image, saturation.or(ceiling));
         (detection, image.into_physical_f32())
     } else {
-        let (detector, pixels, scale) =
-            camera_samples(image, read.xisf_info.and_then(|info| info.bounds), limit)?;
-        (detect(&detector, scale), pixels)
+        let (detector, pixels, limit) = camera_samples(
+            image,
+            read.xisf_info.and_then(|info| info.bounds),
+            ceiling,
+            saturation,
+        )?;
+        (detect(&detector, limit), pixels)
     };
     let (values, w, h) = sample(&pixels, width, height, bayer);
     let mut finite = values
@@ -537,14 +576,13 @@ pub fn measure_light_quality(
                 && s.snr > 0.
                 && s.fwhm.is_finite()
                 && s.fwhm > 0.
-                && !(bayer
-                    && clipped_core(
-                        &pixels,
-                        width,
-                        s.position,
-                        s.fwhm,
-                        params.saturation_threshold,
-                    ))
+                && !clipped_core(
+                    &pixels,
+                    width,
+                    s.position,
+                    s.fwhm,
+                    params.saturation_threshold,
+                )
         })
         .collect::<Vec<_>>();
     let mut occupancy = [0; 16];
@@ -877,6 +915,7 @@ mod tests {
                 object: "".into(),
                 gain: Some(100.),
                 focal_length: None,
+                panel_scale_arcsec_px: None,
                 preset: "standard".into(),
                 width: 400,
                 height: 300,
@@ -885,6 +924,7 @@ mod tests {
                 angle: 0.,
                 mirrored: Some(false),
                 east: None,
+                bottom_up: None,
             }),
             field: Some(Field {
                 ra: 359.99,
@@ -1102,6 +1142,37 @@ mod tests {
         }
         image.headers.push(("ROTATANG".into(), Float(f64::NAN)));
         assert_eq!(orientation(&image).unwrap().angle, 90.);
+        let unknown = orientation(&image).unwrap();
+        image
+            .headers
+            .push(("ROWORDER".into(), Text("TOP-DOWN".into())));
+        let top_down = orientation(&image).unwrap();
+        assert!(!top_down.aligned(unknown));
+        assert!(top_down.aligned(orientation(&image).unwrap()));
+        image.headers.last_mut().unwrap().1 = Text("BOTTOM-UP".into());
+        assert!(!top_down.aligned(orientation(&image).unwrap()));
+    }
+
+    #[test]
+    fn encoding_ceiling_uses_the_bright_end_of_the_stored_range() {
+        use seiza_fits::HeaderValue::{Float, Integer};
+        let mut image = FitsImage {
+            width: 1,
+            height: 1,
+            planes: 1,
+            pixels: Pixels::F32(vec![0.]),
+            headers: vec![
+                ("SATURATE".into(), Float(3500.)),
+                ("BITPIX".into(), Integer(16)),
+                ("BZERO".into(), Float(32767.)),
+                ("BSCALE".into(), Float(-1.)),
+            ],
+        };
+        assert_eq!(encoding_ceiling(&image, Format::Fits), Some(65535.));
+        image.headers[1].1 = Integer(8);
+        assert_eq!(encoding_ceiling(&image, Format::Fits), Some(32767.));
+        image.headers[1].1 = Integer(-32);
+        assert_eq!(encoding_ceiling(&image, Format::Fits), None);
     }
 
     #[test]

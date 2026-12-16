@@ -95,7 +95,8 @@ def test_camera_and_normalized_floats_have_the_same_scale(tmp_path):
     assert seiza.measure_light_quality(path)["metrics"]["stars"] < 8
 
 
-def test_regional_checks_follow_orientation_but_star_counts_use_all_visits(tmp_path):
+@pytest.mark.parametrize("use_wcs", [True, False])
+def test_regional_checks_follow_orientation_but_star_counts_use_all_visits(tmp_path, use_wcs):
     fits = pytest.importorskip("astropy.io.fits")
     y, x = np.ogrid[:320, :320]
     image = np.random.default_rng(44).normal(600, 3, (320, 320))
@@ -111,8 +112,16 @@ def test_regional_checks_follow_orientation_but_star_counts_use_all_visits(tmp_p
             "CD1_1": -0.001 * sign, "CD1_2": 0., "CD2_1": 0., "CD2_2": -0.001 * sign,
             "FILTER": "Ha", "EXPTIME": 300,
         })
+        flipped = image[::-1, ::-1]
+        if not use_wcs:
+            header = fits.Header({
+                "RA": 89., "DEC": 30., "PIXSCALE": 3.6, "PIERSIDE": "East", "ROTATOR": 45.,
+                "ROWORDER": "TOP-DOWN" if sign > 0 else "BOTTOM-UP",
+                "FILTER": "Ha", "EXPTIME": 300,
+            })
+            flipped = image[::-1]
         path = tmp_path / f"visit-{i}.fits"
-        fits.writeto(path, (image if i < 2 else image[::-1, ::-1]).astype("u2"), header)
+        fits.writeto(path, (image if i < 2 else flipped).astype("u2"), header)
         measurements.append(seiza.measure_light_quality(path))
     results = seiza.classify_light_quality(measurements)
     assert all(r["peers"] == 4 for r in results)
@@ -192,15 +201,46 @@ def test_high_range_integer_fits_keeps_star_contrast(tmp_path, bits):
     assert m["metrics"]["stars"] == 16
 
 
-def write_integer_xisf(path, pixels, cards):
+def test_normalized_integer_fits_matches_float(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    pixels = star_field().astype("i4") * 30
+    hdu = fits.PrimaryHDU((pixels - 32768).astype("i2"))
+    hdu.header["BSCALE"] = 1 / 65535
+    hdu.header["BZERO"] = 32768 / 65535
+    hdu.writeto(tmp_path / "scaled.fits")
+    fits.writeto(tmp_path / "float.fits", pixels.astype("f4") / 65535)
+    scaled = seiza.measure_light_quality(tmp_path / "scaled.fits")
+    floating = seiza.measure_light_quality(tmp_path / "float.fits")
+    assert scaled["metrics"]["stars"] == floating["metrics"]["stars"] == 16
+    assert scaled["sky"] == pytest.approx(floating["sky"], abs=0.01)
+    assert scaled["metrics"]["contrast"] == pytest.approx(floating["metrics"]["contrast"], abs=0.01)
+
+
+def test_panel_without_coordinates_matches_pixel_scale(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    path = tmp_path / "panel.fits"
+    measurements = []
+    for scale in [0.61, 1.19, 1.19, None]:
+        header = fits.Header({"EXPTIME": 300, "FILTER": "Ha"})
+        if scale is not None:
+            header["PIXSCALE"] = scale
+        fits.writeto(path, star_field(), header, overwrite=True)
+        measurements.append(seiza.measure_light_quality(path, panel="P1"))
+    results = seiza.classify_light_quality(measurements)
+    assert [r["peers"] for r in results] == [1, 2, 2, 1]
+
+
+def write_xisf(path, pixels, cards):
     raw = pixels.tobytes()
     keys = "".join(f'<FITSKeyword name="{k}" value="{v}"/>' for k, v in cards.items())
     height, width = pixels.shape
+    sample = "Float" if pixels.dtype.kind == "f" else "UInt"
+    bounds = 'bounds="0:1" ' if sample == "Float" else ""
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<xisf version="1.0" xmlns="http://www.pixinsight.com/xisf">'
-        f'<Image geometry="{width}:{height}:1" sampleFormat="UInt{pixels.itemsize * 8}" '
-        f'colorSpace="Gray" location="attachment:4096:{len(raw)}">'
+        f'<Image geometry="{width}:{height}:1" sampleFormat="{sample}{pixels.itemsize * 8}" '
+        f'{bounds}colorSpace="Gray" location="attachment:4096:{len(raw)}">'
         f'{keys}</Image></xisf>'
     ).encode()
     head = b"XISF0100" + len(xml).to_bytes(4, "little") + bytes(4) + xml
@@ -216,29 +256,67 @@ def test_wide_xisf_preserves_stars_metadata_and_saturation(tmp_path, bits):
     pixels = adu.astype(f"<u{bits // 8}") * unit
     cards = {"filter": "'Ha'", "xposure": "300", "instrume": "'Cam A'",
              "exptime": "0", "pierside": "'East'", "rotpos": "45"}
-    write_integer_xisf(path, pixels, cards)
+    write_xisf(path, pixels, cards)
     m = seiza.measure_light_quality(path, panel="P1")
     assert m["channel"] == "Ha" and m["seconds"] == 300
     assert m["setup"]["camera"] == "Cam A" and m["orientation"]["angle"] == 45
     assert m["sky"] == pytest.approx(600)
     assert m["metrics"]["stars"] == 16
-    write_integer_xisf(path, pixels, dict(cards, instrume="'Cam B'", exptime="120"))
+    write_xisf(path, pixels, dict(cards, instrume="'Cam B'", exptime="120"))
     other = seiza.measure_light_quality(path, panel="P1")
     assert other["seconds"] == 120
     other = seiza.measure_light_quality(path, panel="P1", exposure_s=300)
     assert [r["peers"] for r in seiza.classify_light_quality([m, other, m])] == [2, 1, 2]
-    write_integer_xisf(path, pixels, dict(cards, saturate=str(4000 * unit)))
+    write_xisf(path, pixels, dict(cards, saturate=str(4000 * unit)))
     assert seiza.measure_light_quality(path)["metrics"]["stars"] == 0
 
 
-def test_one_clipped_bayer_channel_disqualifies_a_star(tmp_path):
+def test_partial_saturation_does_not_rescale_contrast(tmp_path):
+    path = tmp_path / "partial.xisf"
+    measurements = []
+    for dtype, unit in [("<u2", 1), ("<u4", 65537)]:
+        pixels = star_field().astype(dtype) * (30 * unit)
+        write_xisf(path, pixels, {"FILTER": "'Ha'", "EXPTIME": 300, "SATURATE": 16000 * unit})
+        measurements.append(seiza.measure_light_quality(path, panel="P1"))
+    narrow, wide = measurements
+    assert narrow["metrics"]["contrast"] == pytest.approx(wide["metrics"]["contrast"])
+    results = seiza.classify_light_quality([narrow, wide, wide])
+    assert all(r["status"] == "OK" and r["peers"] == 3 for r in results)
+
+
+def test_unquoted_xisf_text_reaches_pointing_and_setup(tmp_path):
+    path = tmp_path / "text.xisf"
+    cards = {"filter": "Ha", "instrume": "Cam A", "object": "Auriga", "pierside": "East",
+             "rotpos": 45, "roworder": "BOTTOM-UP", "objctra": "06 00 00", "objctdec": "+33 00 00"}
+    write_xisf(path, star_field(), cards)
+    m = seiza.measure_light_quality(path)
+    assert m["channel"] == "Ha"
+    assert m["setup"]["camera"] == "Cam A" and m["setup"]["object"] == "Auriga"
+    assert m["field"]["ra"] == pytest.approx(90)
+    assert m["field"]["dec"] == pytest.approx(33)
+    assert m["orientation"]["east"] and m["orientation"]["bottom_up"]
+
+
+@pytest.mark.parametrize("keyword", ["SATURATE", "SATLEVEL"])
+def test_normalized_xisf_accepts_adu_and_normalized_limits(tmp_path, keyword):
+    path = tmp_path / "normalized.xisf"
+    pixels = star_field().astype("<f4") * 30 / 65535
+    for limit, expected in [(3500, 0), (3500 / 65535, 0), (16000, 16), (16000 / 65535, 16)]:
+        write_xisf(path, pixels, {keyword: limit})
+        assert seiza.measure_light_quality(path)["metrics"]["stars"] == expected
+
+
+@pytest.mark.parametrize("bayer", [False, True])
+def test_one_clipped_raw_sample_disqualifies_a_star(tmp_path, bayer):
     fits = pytest.importorskip("astropy.io.fits")
     path = tmp_path / "raw.fits"
     raw = star_field().astype("u2") * 30
-    # A single clipped red pixel per star stays below the limit in luminance.
+    # Hot-pixel filtering or Bayer interpolation can hide an isolated clipped peak.
     raw[30::60, 30::60] = 20000
     for limit, expected in [(65535, 16), (19000, 0)]:
-        header = fits.Header({"BAYERPAT": "RGGB", "SATURATE": limit})
+        header = fits.Header({"SATURATE": limit})
+        if bayer:
+            header["BAYERPAT"] = "RGGB"
         fits.writeto(path, raw, header, overwrite=True)
         m = seiza.measure_light_quality(path)
         assert m["metrics"]["stars"] == expected
