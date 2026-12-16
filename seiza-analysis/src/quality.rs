@@ -2,7 +2,8 @@
 //! Measurement reads one exposure at a time. Classification retains no pixels.
 use seiza_core::prior::SolvePrior;
 use seiza_fits::{FitsImage, Pixels};
-use seiza_image_io::header_focal_length_mm;
+use seiza_image_io::{Format, header_focal_length_mm};
+use seiza_stacking::{SaturationSource, saturation_level};
 use seiza_stars::{MeasurementOptions, classify_pixel_scale, detect_stars_hocus_focus};
 use seiza_stats::median_f64 as median;
 use serde::{Deserialize, Serialize};
@@ -62,15 +63,19 @@ struct Field {
 
 impl Field {
     fn matches(self, other: Self) -> bool {
+        self.within(other, self.radius.min(other.radius))
+    }
+
+    fn within(self, other: Self, degrees: f64) -> bool {
+        if !self.radius.is_finite() || !other.radius.is_finite() || degrees < 0. {
+            return false;
+        }
         let sep = ((self.dec - other.dec).to_radians() / 2.).sin().powi(2)
             + self.dec.to_radians().cos()
                 * other.dec.to_radians().cos()
                 * ((self.ra - other.ra).to_radians() / 2.).sin().powi(2);
         (self.radius - other.radius).abs() <= 0.02 * self.radius.max(other.radius)
-            && sep
-                <= (self.radius.min(other.radius).to_radians() / 2.)
-                    .sin()
-                    .powi(2)
+            && sep <= (degrees.to_radians() / 2.).sin().powi(2)
     }
 }
 
@@ -130,10 +135,10 @@ impl Orientation {
             _ => return None,
         };
         Some(Self {
-            angle: image
-                .header_f64("ROTATOR")
-                .filter(|a| a.is_finite())
-                .unwrap_or(0.),
+            // Pier side cannot establish a camera angle on its own.
+            angle: ["ROTATANG", "ROTATOR", "ROTPOS"]
+                .into_iter()
+                .find_map(|key| image.header_f64(key).filter(|a| a.is_finite()))?,
             mirrored: None,
             east: Some(east),
         })
@@ -306,12 +311,37 @@ fn center(values: &[f64], w: usize, h: usize) -> (Option<f64>, bool) {
     (Some(drop), dark)
 }
 
+// FITS integers above eight bits are signed with a physical scale and offset.
+// XISF writes unsigned integers and synthesizes BITPIX without a FITS offset.
+fn camera_limit(image: &FitsImage, format: Format) -> Option<f64> {
+    let limit = saturation_level(&image.headers);
+    if let Some(explicit) = limit.filter(|l| l.source != SaturationSource::Encoding) {
+        return Some(f64::from(explicit.level));
+    }
+    let bits = image.header("BITPIX")?.as_i64()?;
+    if format == Format::Xisf && matches!(bits, 8 | 16 | 32 | 64) {
+        return Some(2_f64.powi(bits as i32) - 1.);
+    }
+    if bits == 64 {
+        let scale = image.header_f64("BSCALE").unwrap_or(1.);
+        let high = image.header_f64("BZERO").unwrap_or(0.) + scale.abs() * 2_f64.powi(63);
+        return (high.is_finite() && high > 0. && scale != 0.).then_some(high);
+    }
+    limit.map(|l| f64::from(l.level))
+}
+
 // Convert to fixed camera units, never stretch a frame's brightest star to
 // saturation. FITS lacks XISF's bounds, so recognize unit-range floats when
 // there is no declaration. Permit a few hot pixels outside that interval.
-fn camera_samples(image: FitsImage, bounds: Option<(f64, f64)>) -> (FitsImage, Vec<f32>, f64) {
-    let float = matches!(image.pixels, Pixels::F32(_) | Pixels::F64(_));
-    let byte = matches!(image.pixels, Pixels::U8(_));
+fn camera_samples(
+    image: FitsImage,
+    bounds: Option<(f64, f64)>,
+    limit: Option<f64>,
+) -> Result<(FitsImage, Vec<f32>, f64), super::Error> {
+    let float = image.header_f64("BITPIX").is_some_and(|b| b < 0.);
+    let byte = matches!(image.pixels, Pixels::U8(_))
+        && image.header_f64("BSCALE").unwrap_or(1.) == 1.
+        && image.header_f64("BZERO").unwrap_or(0.) == 0.;
     let mut detector = FitsImage {
         width: image.width,
         height: image.height,
@@ -337,16 +367,44 @@ fn camera_samples(image: FitsImage, bounds: Option<(f64, f64)>) -> (FitsImage, V
         65535.
     } else if byte {
         257.
+    } else if let Some(ceiling) = limit.filter(|&v| v > 65535.) {
+        65535. / ceiling
     } else {
         1.
     };
     if scale != 1. {
         for v in &mut pixels {
-            *v *= scale;
+            *v *= scale as f32;
         }
     }
-    detector.pixels = Pixels::U16(pixels.iter().map(|&v| v.round() as u16).collect());
-    (detector, pixels, f64::from(scale))
+    let samples: Vec<u16> = pixels.iter().map(|&v| v.round() as u16).collect();
+    if scale < 1.
+        && samples.iter().all(|&v| v == samples[0])
+        && pixels.iter().any(|&v| v.is_finite() && v != pixels[0])
+    {
+        return Err(super::Error::Invalid(
+            "No contrast at the declared detector range. Check the camera saturation level.".into(),
+        ));
+    }
+    detector.pixels = Pixels::U16(samples);
+    Ok((detector, pixels, scale))
+}
+
+// A clipped red or blue core can be far below saturation after interpolation
+// and averaging to luminance. Inspect the original mosaic within one FWHM
+// of the centroid, covering at least one complete Bayer cell.
+fn clipped_core(pixels: &[f32], width: usize, (x, y): (f64, f64), fwhm: f64, limit: f64) -> bool {
+    let r = fwhm.max(2.);
+    let left = (x - r).ceil() as usize;
+    let right = ((x + r).floor() as usize).min(width - 1);
+    let top = (y - r).ceil() as usize;
+    let bottom = ((y + r).floor() as usize).min(pixels.len() / width - 1);
+    (top..=bottom).any(|j| {
+        (left..=right).any(|i| {
+            f64::from(pixels[j * width + i]) >= limit
+                && (i as f64 - x).powi(2) + (j as f64 - y).powi(2) <= r * r
+        })
+    })
 }
 
 fn nonempty(s: &str) -> Option<&str> {
@@ -360,8 +418,13 @@ pub fn measure_light_quality(
     path: &Path,
     options: &LightOptions,
 ) -> Result<LightMeasurement, super::Error> {
-    let read =
+    let mut read =
         seiza_image_io::read_astronomy(path).map_err(|e| super::Error::Invalid(e.to_string()))?;
+    // XISF can preserve mixed-case FITS keywords. Normalize once, including
+    // keys used by the WCS, Bayer and physical-sample readers.
+    for (key, _) in &mut read.image.headers {
+        key.make_ascii_uppercase();
+    }
     let prior = read.solve_prior();
     let image = read.image;
     let (width, height) = (image.width, image.height);
@@ -412,6 +475,7 @@ pub fn measure_light_quality(
         options.exposure_s,
         image.header_f64("EXPTIME"),
         image.header_f64("EXPOSURE"),
+        image.header_f64("XPOSURE"),
     ]
     .into_iter()
     .flatten()
@@ -426,11 +490,9 @@ pub fn measure_light_quality(
     }
     .params();
     let bayer = image.bayer_pattern().is_some();
+    let limit = camera_limit(&image, read.format);
     let mut detect = |image: &FitsImage, scale: f64| {
-        if let Some(limit) = image
-            .header_f64("SATURATE")
-            .filter(|v| v.is_finite() && *v > 0.)
-        {
+        if let Some(limit) = limit {
             params.saturation_threshold = 0.99 * (limit * scale).min(65535.);
         }
         detect_stars_hocus_focus(&seiza_image_io::luma_u16(image), width, height, &params)
@@ -440,7 +502,7 @@ pub fn measure_light_quality(
         (detection, image.into_physical_f32())
     } else {
         let (detector, pixels, scale) =
-            camera_samples(image, read.xisf_info.and_then(|info| info.bounds));
+            camera_samples(image, read.xisf_info.and_then(|info| info.bounds), limit)?;
         (detect(&detector, scale), pixels)
     };
     let (values, w, h) = sample(&pixels, width, height, bayer);
@@ -470,7 +532,19 @@ pub fn measure_light_quality(
         .stars
         .iter()
         .filter(|s| {
-            !s.saturated && s.snr.is_finite() && s.snr > 0. && s.fwhm.is_finite() && s.fwhm > 0.
+            !s.saturated
+                && s.snr.is_finite()
+                && s.snr > 0.
+                && s.fwhm.is_finite()
+                && s.fwhm > 0.
+                && !(bayer
+                    && clipped_core(
+                        &pixels,
+                        width,
+                        s.position,
+                        s.fwhm,
+                        params.saturation_threshold,
+                    ))
         })
         .collect::<Vec<_>>();
     let mut occupancy = [0; 16];
@@ -542,31 +616,46 @@ struct Baseline {
     grids: Vec<Grid>,
 }
 
-struct Grid {
+#[derive(Clone, Copy)]
+struct GridPosition {
+    field: Field,
     orientation: Orientation,
+}
+
+impl GridPosition {
+    fn aligned(self, other: Self) -> bool {
+        // A 4x4 cell spans at least 25% of the short side. Allow only 0.5%
+        // to the seed (1% between visits) instead of the whole-field 12%.
+        let limit = self.field.radius.min(other.field.radius) / 24.;
+        self.orientation.aligned(other.orientation) && self.field.within(other.field, limit)
+    }
+}
+
+struct Grid {
+    position: GridPosition,
     counts: [f64; 16],
     backgrounds: [f64; 16],
 }
 
-// A meridian flip changes which sky each detector cell covers. Keep the
-// whole-field baseline, but only compare cells at compatible orientations.
+// The same sky must fall on each detector cell. A dither or meridian flip
+// can still share the whole-field baseline.
 fn spatial_baselines(good: &[&LightMeasurement]) -> Vec<Grid> {
-    let mut groups: Vec<(Orientation, Vec<&LightMeasurement>)> = vec![];
+    let mut groups: Vec<(GridPosition, Vec<&LightMeasurement>)> = vec![];
     for &m in good {
-        let Some(orientation) = m.orientation else {
+        let Some(position) = m.grid_position() else {
             continue;
         };
-        if let Some((_, group)) = groups.iter_mut().find(|(o, _)| o.aligned(orientation)) {
+        if let Some((_, group)) = groups.iter_mut().find(|(p, _)| p.aligned(position)) {
             group.push(m);
         } else {
-            groups.push((orientation, vec![m]));
+            groups.push((position, vec![m]));
         }
     }
     groups
         .into_iter()
         .filter(|(_, g)| g.len() >= 2)
-        .map(|(orientation, g)| Grid {
-            orientation,
+        .map(|(position, g)| Grid {
+            position,
             counts: std::array::from_fn(|i| {
                 median(&g.iter().map(|m| m.occupancy[i] as f64).collect::<Vec<_>>())
                     .unwrap_or_default()
@@ -626,8 +715,8 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
         ));
     }
     let grid = m
-        .orientation
-        .and_then(|o| base?.grids.iter().find(|g| g.orientation.aligned(o)));
+        .grid_position()
+        .and_then(|p| base?.grids.iter().find(|g| g.position.aligned(p)));
     let darker = |i: usize| grid.is_some_and(|b| m.background[i] < b.backgrounds[i] - 0.08);
     let blocked = adjacent(std::array::from_fn(|i| {
         let n = m.occupancy[i] as f64;
@@ -704,6 +793,13 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
 }
 
 impl LightMeasurement {
+    fn grid_position(&self) -> Option<GridPosition> {
+        Some(GridPosition {
+            field: self.field?,
+            orientation: self.orientation?,
+        })
+    }
+
     fn comparable(&self, other: &Self) -> bool {
         self.setup == other.setup
             && self.seconds.is_some_and(|s| s.is_finite() && s > 0.)
@@ -726,9 +822,11 @@ impl LightMeasurement {
     fn seed_order(&self, other: &Self) -> std::cmp::Ordering {
         let coords = |m: &Self| m.field.map_or([0.; 3], |f| [f.ra, f.dec, f.radius]);
         let angle = |m: &Self| m.orientation.map_or(0., |o| o.angle);
-        coords(self)
-            .partial_cmp(&coords(other))
-            .unwrap_or(std::cmp::Ordering::Equal)
+        let [ra, dec, radius] = coords(self);
+        let [other_ra, other_dec, other_radius] = coords(other);
+        ra.total_cmp(&other_ra)
+            .then_with(|| dec.total_cmp(&other_dec))
+            .then_with(|| radius.total_cmp(&other_radius))
             .then_with(|| angle(self).total_cmp(&angle(other)))
     }
 }
@@ -941,6 +1039,79 @@ mod tests {
         assert!(compare(flipped.clone()).flags.is_empty());
         flipped.orientation = None;
         assert!(compare(flipped).flags.is_empty());
+    }
+
+    #[test]
+    fn grid_checks_are_stricter_than_whole_field_comparisons() {
+        let mut shifted = light();
+        shifted.background[5..7].fill(-0.25);
+        shifted.occupancy[5..7].fill(0);
+        // A stationary nebula can move between cells at the dither limit.
+        shifted.field.as_mut().unwrap().dec += 0.09;
+        let compare = |m| {
+            classify_light_quality(&[light(), light(), m])
+                .pop()
+                .unwrap()
+        };
+        let result = compare(shifted.clone());
+        assert_eq!((result.peers, result.status), (3, LightStatus::Ok));
+        shifted.metrics.stars = 25.;
+        let result = compare(shifted.clone());
+        assert_eq!(result.flags, [LightFlag::Stars, LightFlag::Haze]);
+        shifted.field.as_mut().unwrap().dec = 30.001;
+        assert!(compare(shifted).flags.contains(&LightFlag::Obstruction));
+    }
+
+    #[test]
+    fn nonfinite_coordinates_do_not_disturb_seed_order() {
+        let mut invalid = light();
+        invalid.field.as_mut().unwrap().ra = f64::NAN;
+        let a = light();
+        let mut b = a.clone();
+        b.field.as_mut().unwrap().ra = 0.01;
+        assert!(b.seed_order(&a).is_lt());
+        assert!(a.seed_order(&invalid).is_lt());
+        assert!(invalid.seed_order(&b).is_gt());
+        let lights = [a.clone(), invalid, b, a];
+        for order in [[0, 1, 2, 3], [1, 3, 0, 2], [3, 2, 1, 0]] {
+            let rows = classify_light_quality(&order.map(|i| lights[i].clone()));
+            for (r, i) in rows.iter().zip(order) {
+                assert_eq!(r.peers, if i == 1 { 1 } else { 3 });
+            }
+        }
+    }
+
+    #[test]
+    fn pier_side_needs_a_known_camera_angle() {
+        use seiza_fits::HeaderValue::{Float, String as Text};
+        let mut image = FitsImage {
+            width: 2,
+            height: 2,
+            planes: 1,
+            pixels: Pixels::U16(vec![0; 4]),
+            headers: vec![("PIERSIDE".into(), Text("east".into()))],
+        };
+        let orientation =
+            |image: &FitsImage| Orientation::from_image(image, &SolvePrior::default());
+        assert!(orientation(&image).is_none());
+        image.headers.push(("ROTATOR".into(), Float(0.)));
+        let zero = orientation(&image).unwrap();
+        for key in ["ROTATOR", "ROTATANG", "ROTPOS"] {
+            image.headers[1] = (key.into(), Float(90.));
+            assert!(!zero.aligned(orientation(&image).unwrap()));
+        }
+        image.headers.push(("ROTATANG".into(), Float(f64::NAN)));
+        assert_eq!(orientation(&image).unwrap().angle, 90.);
+    }
+
+    #[test]
+    fn clipped_core_is_local_and_respects_image_edges() {
+        let mut pixels = vec![600.; 100];
+        pixels[9] = 30000.;
+        assert!(clipped_core(&pixels, 10, (8.6, 0.4), 2.5, 30000.));
+        assert!(!clipped_core(&pixels, 10, (0., 1.), 3., 30000.));
+        assert!(!clipped_core(&pixels, 10, (7., 2.), 2.5, 30000.));
+        assert!(!clipped_core(&pixels, 10, (9., 0.), 2.5, 65535.));
     }
 
     #[test]

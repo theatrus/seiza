@@ -151,3 +151,96 @@ def test_quality_uses_property_only_xisf_solution_and_filter(tmp_path):
     assert m["field"]["ra"] == pytest.approx(82)
     assert m["field"]["dec"] == pytest.approx(33)
     assert m["field"]["radius"] > 0
+
+
+def star_field():
+    y, x = np.ogrid[:240, :240]
+    image = np.random.default_rng(31).normal(20, 1, (240, 240))
+    for j in range(16):
+        dx, dy = x - (30 + 60 * (j % 4)), y - (30 + 60 * (j // 4))
+        image += 190 * np.exp(-(dx*dx + dy*dy) / 18)
+    return image.round().astype("u1")
+
+
+def test_byte_camera_scaling_applies_exactly_once(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    pixels = star_field()
+    paths = [tmp_path / f"byte-{i}.fits" for i in range(3)]
+    hdu = fits.PrimaryHDU(pixels)
+    hdu.header["BSCALE"] = 4
+    hdu.header["BZERO"] = 600
+    hdu.writeto(paths[0])
+    fits.writeto(paths[1], pixels.astype("u2") * 4 + 600)
+    fits.writeto(paths[2], pixels)
+    scaled, physical, byte = map(seiza.measure_light_quality, paths)
+    assert scaled["sky"] == physical["sky"] == 680
+    assert byte["sky"] == 20 * 257
+    assert scaled["metrics"] == physical["metrics"]
+    assert scaled["metrics"]["stars"] == byte["metrics"]["stars"] == 16
+
+
+@pytest.mark.parametrize("bits", [32, 64])
+def test_high_range_integer_fits_keeps_star_contrast(tmp_path, bits):
+    fits = pytest.importorskip("astropy.io.fits")
+    path = tmp_path / f"wide-{bits}.fits"
+    # FITS uses signed storage and BZERO for unsigned data.
+    unit = (2**bits - 1) // 65535
+    pixels = star_field().astype(f"u{bits // 8}") * (30 * unit)
+    fits.writeto(path, pixels)
+    m = seiza.measure_light_quality(path)
+    assert m["sky"] == pytest.approx(600)
+    assert m["metrics"]["stars"] == 16
+
+
+def write_integer_xisf(path, pixels, cards):
+    raw = pixels.tobytes()
+    keys = "".join(f'<FITSKeyword name="{k}" value="{v}"/>' for k, v in cards.items())
+    height, width = pixels.shape
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<xisf version="1.0" xmlns="http://www.pixinsight.com/xisf">'
+        f'<Image geometry="{width}:{height}:1" sampleFormat="UInt{pixels.itemsize * 8}" '
+        f'colorSpace="Gray" location="attachment:4096:{len(raw)}">'
+        f'{keys}</Image></xisf>'
+    ).encode()
+    head = b"XISF0100" + len(xml).to_bytes(4, "little") + bytes(4) + xml
+    path.write_bytes(head.ljust(4096, b"\0") + raw)
+
+
+@pytest.mark.parametrize("bits", [32, 64])
+def test_wide_xisf_preserves_stars_metadata_and_saturation(tmp_path, bits):
+    path = tmp_path / "wide.xisf"
+    adu = star_field().astype("<u2") * 30
+    # Encode identical 16-bit samples across the declared unsigned range.
+    unit = (2**bits - 1) // 65535
+    pixels = adu.astype(f"<u{bits // 8}") * unit
+    cards = {"filter": "'Ha'", "xposure": "300", "instrume": "'Cam A'",
+             "exptime": "0", "pierside": "'East'", "rotpos": "45"}
+    write_integer_xisf(path, pixels, cards)
+    m = seiza.measure_light_quality(path, panel="P1")
+    assert m["channel"] == "Ha" and m["seconds"] == 300
+    assert m["setup"]["camera"] == "Cam A" and m["orientation"]["angle"] == 45
+    assert m["sky"] == pytest.approx(600)
+    assert m["metrics"]["stars"] == 16
+    write_integer_xisf(path, pixels, dict(cards, instrume="'Cam B'", exptime="120"))
+    other = seiza.measure_light_quality(path, panel="P1")
+    assert other["seconds"] == 120
+    other = seiza.measure_light_quality(path, panel="P1", exposure_s=300)
+    assert [r["peers"] for r in seiza.classify_light_quality([m, other, m])] == [2, 1, 2]
+    write_integer_xisf(path, pixels, dict(cards, saturate=str(4000 * unit)))
+    assert seiza.measure_light_quality(path)["metrics"]["stars"] == 0
+
+
+def test_one_clipped_bayer_channel_disqualifies_a_star(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    path = tmp_path / "raw.fits"
+    raw = star_field().astype("u2") * 30
+    # A single clipped red pixel per star stays below the limit in luminance.
+    raw[30::60, 30::60] = 20000
+    for limit, expected in [(65535, 16), (19000, 0)]:
+        header = fits.Header({"BAYERPAT": "RGGB", "SATURATE": limit})
+        fits.writeto(path, raw, header, overwrite=True)
+        m = seiza.measure_light_quality(path)
+        assert m["metrics"]["stars"] == expected
+        assert sum(m["occupancy"]) == expected
+        assert (m["preview_star"] is None) == (expected == 0)

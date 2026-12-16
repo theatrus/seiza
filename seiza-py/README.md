@@ -3270,13 +3270,21 @@ Each frame uses one detection pass for its optical preset. A unit-range
 floating-point light is measured on a 0–65535 scale, so a faint star does
 not become saturated simply because it is the brightest one in the frame.
 For XISF, the astrometric solution and filter can also come from properties.
+FITS keywords are matched without regard to case, including `XPOSURE` as an
+exposure fallback. The detector respects FITS scaling and uses the camera
+saturation level or integer encoding to scale wide-range data. Supply an
+accurate `SATURATE` or `SATLEVEL` header when the sensor uses only part of
+the encoding range. A star with a clipped raw Bayer core is excluded even
+when its luminance looks unsaturated.
 
 Small dithers are allowed when the scale is known. Without a scale,
 pointings must match exactly. If both lights lack coordinates, supply a
 shared, nonempty `panel`. The order of the files does not affect grouping.
-Regional comparisons also need compatible camera orientations, determined
-from WCS or pier side and available rotator angle. A meridian flip leaves
-whole-frame comparisons available.
+Regional comparisons need both a pointing and a compatible orientation
+from WCS or from pier side plus a known angle (`ROTATANG`, `ROTATOR` or
+`ROTPOS`). For the 4×4 grid, a pointing must be within 0.5% of the short
+image side of the reference pointing. Larger dithers up to 12% and
+meridian flips can still contribute to whole-frame comparisons.
 
 The classifier reports `flags`, `peers` (including the light) and median
 `typical` metrics. Relative checks need at least three comparable lights with
