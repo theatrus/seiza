@@ -8,6 +8,10 @@ updates:
       # A release candidate, pinned exactly: its API changes between candidates,
       # and a new one can raise the Rust floor.
       - dependency-name: "ort"
+      # wgpu-hal sets the windows version Seiza can build with (0.62 for wgpu
+      # 31); a newer one fails to build. Move it when wgpu moves.
+      - dependency-name: "windows"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       cargo-dependencies:
         patterns:
@@ -20,6 +24,8 @@ updates:
       interval: weekly
     ignore:
       - dependency-name: "ort"
+      - dependency-name: "windows"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       seiza-py-dependencies:
         patterns:
