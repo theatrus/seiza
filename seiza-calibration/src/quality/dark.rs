@@ -293,8 +293,9 @@ pub struct DarkScreening {
     /// is below the suspect level excess.
     pub noise: Limits,
     /// The smallest noise a frame adds to the median noise of the frames
-    /// whose level passed that is flagged, in sample steps. Noise sources add in quadrature, so the added noise
-    /// is the square root of the difference of the squares.
+    /// whose level passed that is flagged, in sample steps. Noise sources
+    /// add in quadrature, so the added noise is the square root of the
+    /// difference of the squares.
     pub min_added_noise: f64,
     /// Hot pixel count as a ratio to the median count of the frames whose
     /// level is below the suspect level excess.
@@ -368,6 +369,9 @@ pub(crate) struct LevelReference {
     /// The unit a rise is counted in: the quietest frame's pixel spread
     /// ([`DarkMeasurement::sigma`]), at least one sample step.
     pub scale: f64,
+    /// Whether [`Self::scale`] is the sample step, larger than the quietest
+    /// frame's pixel spread.
+    pub scale_is_step: bool,
     /// The smallest rise that is flagged, in the frames' sample units.
     pub min_rise: f64,
 }
@@ -387,6 +391,7 @@ impl LevelReference {
         let reference = Self {
             level: quietest.screened_level(),
             scale: f64::from(quietest.sigma).max(step),
+            scale_is_step: step > f64::from(quietest.sigma),
             min_rise: screening.min_level_rise * step,
         };
         (reference.scale.is_finite() && reference.scale > 0.0).then_some(reference)

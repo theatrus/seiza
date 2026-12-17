@@ -19,6 +19,7 @@
 mod dark;
 mod flat;
 
+pub(crate) use dark::LevelReference;
 pub use dark::{
     BiasScreening, DarkMeasureOptions, DarkMeasurement, DarkScreening, measure_dark, screen_bias,
     screen_darks,

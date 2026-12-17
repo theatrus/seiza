@@ -79,10 +79,9 @@ What each screen looks for:
   them, and those in more than half the frames mark the master, because a
   median keeps them. A flat's temperature is never judged.
 - **Darks:** a level above the quietest frame's, the mark of stray light, and
-  noise or hot pixels out
-  of line with the frames whose level passed. A rise or added noise of a few
-  sample steps is never flagged: such changes are normal at a dark's low
-  levels.
+  noise or hot pixels out of line with the frames whose level passed. A rise
+  or added noise of a few sample steps is never flagged: such changes are
+  normal at a dark's low levels.
 - **Bias:** a level or noise out of line with the set, and row or column
   banding.
 
