@@ -5,22 +5,27 @@ use std::path::PathBuf;
 /// Measure a single raw light. Pass the complete result to classify_light_quality.
 /// normalized_full_scale gives the camera ADU at 1.0 for normalized clipping limits.
 #[pyfunction]
-#[pyo3(signature = (path, *, group=None, panel=None, filter=None, exposure_s=None, normalized_full_scale=None))]
-fn measure_light_quality(
-    py: Python<'_>,
+#[pyo3(signature = (path, *, group=None, panel=None, filter=None, exposure_s=None, normalized_full_scale=None, background_calibration=None))]
+#[allow(clippy::too_many_arguments)]
+fn measure_light_quality<'py>(
+    py: Python<'py>,
     path: PathBuf,
     group: Option<String>,
     panel: Option<String>,
     filter: Option<String>,
     exposure_s: Option<f64>,
     normalized_full_scale: Option<f64>,
-) -> PyResult<Bound<'_, PyAny>> {
+    background_calibration: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
     let options = seiza_analysis::quality::LightOptions {
         group: group.unwrap_or_default(),
         panel,
         filter,
         exposure_s,
         normalized_full_scale,
+        background_calibration: background_calibration
+            .map(|v| crate::convert::from_python(v, "background_calibration"))
+            .transpose()?,
     };
     let measurement = py
         .detach(|| seiza_analysis::quality::measure_light_quality(&path, &options))

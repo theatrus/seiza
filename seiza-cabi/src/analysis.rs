@@ -59,7 +59,9 @@ struct LightRequest {
 }
 
 /// Measure one raw light. Options include group, panel, filter, exposureS and
-/// normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
+/// normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit),
+/// and backgroundCalibration (bias and flat paths, optional fixedCamera).
+/// The latter adds a calibrated grid for solved mono exposures.
 /// Free the returned JSON string with seiza_string_free.
 ///
 /// # Safety
@@ -416,7 +418,8 @@ mod tests {
         unsafe {
             let mut error = ptr::null_mut();
             let request = CString::new(
-                serde_json::json!({"path":path,"options":{"filter":"H_a","exposureS":300.0,"normalizedFullScale":65535.0}})
+                serde_json::json!({"path":path,"options":{"filter":"H_a","exposureS":300.0,"normalizedFullScale":65535.0,
+                    "backgroundCalibration":{"bias":"bias.fit","flat":"flat.fit","fixedCamera":true}}})
                     .to_string(),
             )
             .unwrap();
@@ -428,6 +431,8 @@ mod tests {
             assert_eq!(m["channel"], "H_a");
             assert_eq!(m["seconds"], 300.);
             assert!(m["metrics"]["centerDrop"].is_number());
+            // A pointing without a WCS cannot supply a registered grid.
+            assert!(m.get("calibratedGrid").is_none());
             assert_eq!(m["field"]["ra"], 80.);
             let mut other = m.clone();
             other["field"]["ra"] = serde_json::json!(96.);

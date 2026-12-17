@@ -9,6 +9,9 @@ use seiza_stats::median_f64 as median;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod illumination;
+pub use illumination::BackgroundCalibration;
+
 /// Optional host metadata. Group separates projects, contributors and rigs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +27,8 @@ pub struct LightOptions {
     /// Camera ADU represented by 1.0 in a normalized light. Used only to
     /// convert an ADU-valued SATURATE or SATLEVEL into normalized units.
     pub normalized_full_scale: Option<f64>,
+    /// Optional masters for an independent, sky-registered background check.
+    pub background_calibration: Option<BackgroundCalibration>,
 }
 
 /// Summary values shared by an exposure and its comparison group.
@@ -185,6 +190,8 @@ pub struct LightMeasurement {
     orientation: Option<Orientation>,
     occupancy: [usize; 16],
     background: [f64; 16],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calibrated_grid: Option<illumination::SkyGrid>,
 }
 
 /// Why a light deserves inspection. Multiple issues may occur together.
@@ -199,6 +206,8 @@ pub enum LightFlag {
     Obstruction,
     /// Unusual background compared with other visits.
     Background,
+    /// A broad change in central illumination compared with repeat exposures.
+    Illumination,
     /// The center is significantly dimmer than its surroundings.
     DarkCenter,
     /// Elongated or aligned stars.
@@ -221,11 +230,12 @@ pub enum LightStatus {
 
 impl LightFlag {
     /// Every flag, in the order `Display` lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Stars,
         Self::Haze,
         Self::Obstruction,
         Self::Background,
+        Self::Illumination,
         Self::DarkCenter,
         Self::Trailing,
         Self::Focus,
@@ -240,6 +250,7 @@ impl std::fmt::Display for LightFlag {
             Self::Haze => "haze",
             Self::Obstruction => "obstruction",
             Self::Background => "background",
+            Self::Illumination => "illumination",
             Self::DarkCenter => "dark_center",
             Self::Trailing => "trailing",
             Self::Focus => "focus",
@@ -256,7 +267,7 @@ impl std::str::FromStr for LightFlag {
             .find(|flag| flag.to_string() == text)
             .ok_or_else(|| {
                 super::Error::Invalid(format!(
-                    "a light flag is stars, haze, obstruction, background, dark_center, \
+                    "a light flag is stars, haze, obstruction, background, illumination, dark_center, \
                      trailing or focus, not {text:?}"
                 ))
             })
@@ -717,6 +728,10 @@ pub fn measure_light_quality(
     }
     .params();
     let bayer = image.bayer_pattern().is_some();
+    let calibrated_grid = match (&options.background_calibration, &prior.wcs) {
+        (Some(calibration), Some(wcs)) => calibration.measure(&image, wcs)?,
+        _ => None,
+    };
     let ceiling = encoding_ceiling(&image, read.format);
     // Keep stacking's keyword precedence, but read the selected value in
     // f64. Its f32 representation rounds a full 32-bit limit up by one.
@@ -828,6 +843,7 @@ pub fn measure_light_quality(
         alignment,
         preview_star,
         dark_center,
+        calibrated_grid,
         background,
         occupancy,
         metrics: LightMetrics {
@@ -871,6 +887,8 @@ struct Grid {
     position: GridPosition,
     counts: [f64; 16],
     backgrounds: [f64; 16],
+    center_changes: Vec<f64>,
+    visits: usize,
 }
 
 // The same sky must fall on each detector cell. A dither or meridian flip
@@ -892,6 +910,11 @@ fn spatial_baselines(good: &[&LightMeasurement]) -> Vec<Grid> {
         .filter(|(_, g)| g.len() >= 2)
         .map(|(position, g)| Grid {
             position,
+            center_changes: g
+                .iter()
+                .filter_map(|m| illumination::center_fraction(m))
+                .collect(),
+            visits: g.len(),
             counts: std::array::from_fn(|i| {
                 median(&g.iter().map(|m| m.occupancy[i] as f64).collect::<Vec<_>>())
                     .unwrap_or_default()
@@ -940,7 +963,12 @@ fn baseline(group: &[usize], lights: &[LightMeasurement]) -> Option<Baseline> {
     })
 }
 
-fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightAssessment {
+fn assess(
+    m: &LightMeasurement,
+    peers: usize,
+    base: Option<&Baseline>,
+    residual: Option<&'static str>,
+) -> LightAssessment {
     use LightFlag::*;
     let v = &m.metrics;
     let mut issues = Vec::new();
@@ -965,11 +993,26 @@ fn assess(m: &LightMeasurement, peers: usize, base: Option<&Baseline>) -> LightA
             Obstruction,
             "Possible obstruction (adjacent dark regions with few stars)",
         ));
+    } else if let Some(reason) = residual {
+        issues.push((Background, reason));
     } else if adjacent(std::array::from_fn(darker)) {
         issues.push((
             Background,
             "Uneven background (darker than comparable frames)",
         ));
+    } else if grid.is_some_and(|b| {
+        b.visits >= 3
+            && adjacent(std::array::from_fn(|i| {
+                m.background[i] > b.backgrounds[i] + 0.08
+            }))
+    }) {
+        issues.push((
+            Background,
+            "Uneven background (brighter than comparable frames)",
+        ));
+    }
+    if let Some(reason) = grid.and_then(|g| illumination::abnormal_center(m, g)) {
+        issues.push((Illumination, reason));
     }
     if v.stars < 8. {
         issues.push((Stars, "Low star count (fewer than eight usable stars)"));
@@ -1094,10 +1137,15 @@ pub fn classify_light_quality(lights: &[LightMeasurement]) -> Vec<LightAssessmen
         .iter()
         .map(|g| baseline(g, lights))
         .collect::<Vec<_>>();
+    let mut residuals = vec![None; lights.len()];
+    for group in &groups {
+        illumination::compare_sky(group, lights, &mut residuals);
+    }
     lights
         .iter()
         .zip(assignments)
-        .map(|(m, g)| assess(m, groups[g].len(), bases[g].as_ref()))
+        .zip(residuals)
+        .map(|((m, g), residual)| assess(m, groups[g].len(), bases[g].as_ref(), residual))
         .collect()
 }
 
@@ -1143,10 +1191,145 @@ mod tests {
             alignment: None,
             preview_star: None,
             dark_center: false,
+            calibrated_grid: None,
             occupancy: [6; 16],
             background: [0.; 16],
         }
     }
+    #[test]
+    fn illumination_needs_aligned_peers_and_consistent_spatial_support() {
+        let stable = light();
+        for sign in [1., -1.] {
+            let mut outlier = stable.clone();
+            outlier.metrics.center_drop = Some(-6. * sign);
+            outlier.background[5] = 0.006 * sign;
+            outlier.background[6] = 0.005 * sign;
+            let mut batch = vec![stable.clone(); 5];
+            batch.push(outlier.clone());
+            let scores = classify_light_quality(&batch);
+            assert!(scores[..5].iter().all(|s| s.status == LightStatus::Ok));
+            assert_eq!(scores[5].flags, [LightFlag::Illumination]);
+            assert!(classify_light_quality(&batch[1..])[4].flags.is_empty());
+            batch[5].background[6] = 0.;
+            assert!(classify_light_quality(&batch)[5].flags.is_empty());
+            batch[5] = outlier;
+            batch[5].orientation.as_mut().unwrap().angle = 180.;
+            assert!(classify_light_quality(&batch)[5].flags.is_empty());
+            batch[5].orientation = None;
+            assert!(classify_light_quality(&batch)[5].flags.is_empty());
+        }
+    }
+
+    #[test]
+    fn stable_bright_center_and_variable_sky_are_not_anomalies() {
+        let mut batch = vec![light(); 9];
+        for (i, m) in batch.iter_mut().enumerate() {
+            m.sky += i as f64 * 10.;
+            m.metrics.center_drop = Some(-15.);
+            m.background[5..7].fill(10. / m.sky);
+        }
+        assert!(
+            classify_light_quality(&batch)
+                .iter()
+                .all(|s| s.status == LightStatus::Ok)
+        );
+        batch[8].background[..2].fill(0.15);
+        assert_eq!(
+            classify_light_quality(&batch)[8].flags,
+            [LightFlag::Background]
+        );
+    }
+
+    #[test]
+    fn calibrated_comparison_registers_repeated_sky_across_a_flip() {
+        use seiza_core::Wcs;
+        let make = |flip, offset: f64, defect: f64| {
+            let mut m = light();
+            let side = 240;
+            let mut pixels = vec![0.; side * side];
+            for (i, p) in pixels.iter_mut().enumerate() {
+                let k = if flip { side * side - 1 - i } else { i };
+                let (x, y) = (k % side, k / side);
+                *p = 150. + offset;
+                // A compact bright nebula stays fixed on the sky.
+                if (40..100).contains(&x) && (40..100).contains(&y) {
+                    *p += 40.;
+                }
+                if (120..180).contains(&x) && (80..140).contains(&y) {
+                    *p += defect;
+                }
+            }
+            let wcs = Wcs::from_center_scale_rotation(
+                (359.99, 30.),
+                (119.5, 119.5),
+                2.,
+                if flip { 180. } else { 0. },
+                false,
+            );
+            m.calibrated_grid =
+                illumination::SkyGrid::measure(&pixels, side, side, side, side, &wcs);
+            assert!(m.calibrated_grid.is_some());
+            m
+        };
+        let mut batch = vec![make(false, 0., 0.); 5];
+        // A weak change in a small part of the field is below the
+        // two-visit illumination allowance.
+        batch.push(make(true, 20., 2.5));
+        batch.push(make(false, 5., -9.));
+        batch.push(make(true, 30., 12.));
+        let result = classify_light_quality(&batch);
+        assert!(result[..6].iter().all(|s| s.status == LightStatus::Ok));
+        assert!(result[6].reason.contains("Dark patch"));
+        assert!(result[7].reason.contains("Bright patch"));
+        batch.reverse();
+        let reversed = classify_light_quality(&batch);
+        for (a, b) in result.iter().zip(reversed.iter().rev()) {
+            assert_eq!(a.reason, b.reason);
+        }
+        for m in &mut batch[2..] {
+            m.calibrated_grid = None;
+        }
+        assert!(
+            classify_light_quality(&batch)
+                .iter()
+                .all(|s| s.status == LightStatus::Ok)
+        );
+    }
+
+    #[test]
+    fn a_fading_patch_is_not_part_of_the_reference_sky() {
+        // Rounded center drop, median sky and four central cell levels (per
+        // thousand) from two visits to an H-alpha panel. The last two exposures
+        // recover. Neither a change of night nor a sky level alone is bad.
+        let visits = [
+            (-6.27, 662.77, [5.23, 7.67, 3.37, 6.27]),
+            (-5.21, 652.67, [5.32, 6.16, 2.86, 3.83]),
+            (-4.92, 649.31, [5.00, 5.70, 2.74, 3.67]),
+            (-4.75, 645.51, [4.96, 5.61, 2.57, 3.57]),
+            (-18.46, 695.88, [15.64, 22.96, 7.39, 18.76]),
+            (-13.38, 688.64, [11.61, 16.64, 5.15, 13.17]),
+            (-8.88, 683.01, [7.22, 10.99, 3.37, 8.86]),
+            (-5.96, 678.83, [4.55, 7.30, 2.25, 5.89]),
+            (-5.06, 672.30, [4.37, 6.06, 2.11, 4.44]),
+        ];
+        let batch = visits.map(|(drop, sky, levels)| {
+            let mut m = light();
+            m.sky = sky;
+            m.metrics.center_drop = Some(drop);
+            for (i, level) in [5, 6, 9, 10].into_iter().zip(levels) {
+                m.background[i] = level / 1000.;
+            }
+            m
+        });
+        for (i, result) in classify_light_quality(&batch).iter().enumerate() {
+            assert_eq!(
+                result.flags.contains(&LightFlag::Illumination),
+                (4..7).contains(&i)
+            );
+            assert_eq!(result.status == LightStatus::Review, (4..7).contains(&i));
+        }
+    }
+
     #[test]
     fn flags_and_statuses_read_back_the_words_serde_writes() {
         // A new variant stops these matches compiling: add it to `ALL` too.
@@ -1156,6 +1339,7 @@ mod tests {
                 | LightFlag::Haze
                 | LightFlag::Obstruction
                 | LightFlag::Background
+                | LightFlag::Illumination
                 | LightFlag::DarkCenter
                 | LightFlag::Trailing
                 | LightFlag::Focus => {}

@@ -4,6 +4,48 @@ import pytest
 import seiza
 
 
+def test_registered_background_uses_matched_masters_and_preserves_raw_metrics(tmp_path):
+    fits = pytest.importorskip("astropy.io.fits")
+    header = fits.Header({
+        "EXPTIME": 300., "FILTER": "Ha", "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN",
+        "CRVAL1": 80., "CRVAL2": 30., "CRPIX1": 200.5, "CRPIX2": 200.5,
+        "CD1_1": -0.00075, "CD1_2": 0., "CD2_1": 0., "CD2_2": 0.00075,
+    })
+    bias = tmp_path / "bias.fits"
+    flat = tmp_path / "flat.fits"
+    path = tmp_path / "light.fits"
+    y, x = np.ogrid[:400, :400]
+    response = np.broadcast_to(0.8 + x / 1000., (400, 400))
+    fits.writeto(bias, np.full((400, 400), 480., dtype="f4"))
+    fits.writeto(flat, response.astype("f4"), fits.Header({"FLATNORM": True}))
+    calibration = dict(bias=str(bias), flat=str(flat), fixed_camera=True)
+    field = 150 + np.random.default_rng(1).normal(0, 3, (400, 400))
+    for j in range(100):
+        dx, dy = x - (30 + 36 * (j % 10)), y - (30 + 36 * (j // 10))
+        field += 800 * np.exp(-(dx*dx + dy*dy) / 5)
+    measured = []
+    for i in range(7):
+        signal = field + i * 3
+        if i == 6:
+            signal[45:150, 45:150] += 24
+        fits.writeto(path, (480 + signal * response).astype("f4"), header, overwrite=True)
+        m = seiza.measure_light_quality(path, background_calibration=calibration)
+        assert m["metrics"]["stars"] >= 8
+        assert "calibrated_grid" in m
+        measured.append(m)
+    raw = seiza.measure_light_quality(path)
+    assert measured[-1]["metrics"] == raw["metrics"]
+    assert "calibrated_grid" not in raw
+    scores = seiza.classify_light_quality(measured)
+    assert all(r["status"] == "OK" for r in scores[:-1])
+    assert "Bright patch" in scores[-1]["reason"]
+    assert "background" in scores[-1]["flags"]
+    with pytest.raises(ValueError, match="background calibration"):
+        seiza.measure_light_quality(path, background_calibration=dict(calibration, bias="missing.fit"))
+    fits.writeto(path, field.astype("f4"), overwrite=True)
+    assert "calibrated_grid" not in seiza.measure_light_quality(path, background_calibration=calibration)
+
+
 def test_quality_errors_and_empty_batch(tmp_path):
     assert seiza.classify_light_quality([]) == []
     with pytest.raises(ValueError):

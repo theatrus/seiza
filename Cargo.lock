@@ -3401,6 +3401,7 @@ dependencies = [
 name = "seiza-analysis"
 version = "0.32.0"
 dependencies = [
+ "seiza-calibration",
  "seiza-core",
  "seiza-fits",
  "seiza-image-io",
