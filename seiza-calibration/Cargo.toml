@@ -12,6 +12,7 @@ keywords = ["astronomy", "astrophotography", "calibration", "flat-field"]
 categories = ["science", "multimedia::images"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 chrono.workspace = true
 nalgebra.workspace = true
 rayon.workspace = true
@@ -24,6 +25,9 @@ seiza-stats.workspace = true
 thiserror.workspace = true
 
 [features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs", "seiza-stats/ts"]
 # The C ABI's JSON calls (`library::json`) and their JSON Schema. Only
 # seiza-cabi enables it: Rust hosts call the native API, and Python binds it.
 json = ["dep:schemars"]

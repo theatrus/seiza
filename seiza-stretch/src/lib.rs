@@ -307,6 +307,7 @@ fn robust_sample_range(
 
 /// How one or more channels share analysis and transfer curves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum ColorStrategy {
     /// Use one analysis distribution and one curve for every channel.
@@ -325,6 +326,7 @@ pub enum ColorStrategy {
 /// Stretch PixInsight process. Black and white provide an explicit input range;
 /// the remaining values describe the normalized GHS transfer curve.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GhsParams {
     /// Logarithmic stretch factor `S = ln(D + 1)`, in `[0, 20]`.
     pub stretch_factor: f64,
@@ -357,6 +359,7 @@ pub struct GhsParams {
     /// [`HdrTail::resolve`]. A [`StretchPlan`] gives values from 0 to 1 and
     /// is the same with or without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub headroom_start: Option<f64>,
     /// How far into the picture's headroom the brightest sample
     /// ([`HdrTailParams::white`]) goes, in `[0, 1]`: the share of
@@ -373,6 +376,7 @@ pub struct GhsParams {
         default = "full_headroom_strength",
         skip_serializing_if = "is_full_headroom_strength"
     )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub headroom_strength: f64,
 }
 
@@ -408,6 +412,7 @@ impl GhsParams {
 /// In JSON every field may be left out and takes its default; an explicit
 /// `"black_point_sigma": null` uses the image minimum.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct MedianAnchorParams {
     /// Where the background median lands, in `(0, 1)` (default 0.25).
@@ -442,6 +447,7 @@ impl Default for MedianAnchorParams {
 
 /// A parameterized stretch request, before image-dependent values are resolved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum StretchModel {
     /// Clamp already display-referred samples to `[0, 1]`.
@@ -547,6 +553,7 @@ impl ImageShape {
 
 /// Complete pipeline request for analysis and stretch resolution.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StretchConfig {
     pub model: StretchModel,
     pub color_strategy: ColorStrategy,
@@ -1009,6 +1016,7 @@ impl StretchConfig {
 
 /// Parameters for the existing median/MAD Auto-MTF model.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StretchParams {
     /// Where the median should land in the output (N.I.N.A. default 0.2).
     pub target_median: f64,
@@ -1027,6 +1035,7 @@ impl Default for StretchParams {
 
 /// Robust statistics estimated from the bounded analysis sample.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RobustStatistics {
     pub min: f64,
     pub max: f64,

@@ -259,6 +259,7 @@ impl Event {
 /// at different angles shot within one flat session window.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Default, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AngleTerm {
     pub pairs: usize,
     pub dust: f64,
@@ -390,6 +391,7 @@ pub use super::evidence::Side;
 /// How a light was put on one side of an event.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Placement {
     /// Its capture time is outside the event's window.

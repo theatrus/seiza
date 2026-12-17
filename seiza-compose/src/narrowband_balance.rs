@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// Aesthetic midtone balance, with H-alpha as the reference.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, deny_unknown_fields)]
 pub struct NarrowbandBalanceOptions {
     /// Whether the third plane is physical SII. For HOO, pass OIII in the
@@ -39,6 +40,7 @@ impl Default for NarrowbandBalanceOptions {
 
 /// Statistics and the applied curve for one physical emission channel.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NarrowbandChannelBalance {
     /// Physical filter, independent of the eventual RGB palette.
@@ -56,6 +58,7 @@ pub struct NarrowbandChannelBalance {
 
 /// Resolved display curves; a skipped channel is left unchanged.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct NarrowbandBalanceReport {
     pub channels: Vec<NarrowbandChannelBalance>,
     pub masked_pixels: usize,

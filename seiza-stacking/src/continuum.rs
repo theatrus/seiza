@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The sample transfer of one prepared input, declared by its producer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuumTransfer {
     Linear,
@@ -23,6 +24,7 @@ pub enum ContinuumTransfer {
 /// a physical ceiling where Seiza needs every clipped sample, as automatic
 /// PSF matching does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuumClippingOrigin {
     /// Recorded by the stacker that made the samples.
@@ -63,6 +65,7 @@ impl std::str::FromStr for ContinuumClippingOrigin {
 
 /// Identity and physical saturation level of the exact prepared samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ContinuumSource {
     pub name: String,
@@ -71,6 +74,7 @@ pub struct ContinuumSource {
     pub transfer: ContinuumTransfer,
     /// Saturation in these samples' units, never an observed image maximum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub saturation: Option<f64>,
     /// Exact clipping-mask revision when the source has a clipping mask.
     #[serde(
@@ -79,6 +83,7 @@ pub struct ContinuumSource {
         alias = "clipping_revision",
         skip_serializing_if = "Option::is_none"
     )]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub clipping_revision: Option<String>,
     /// Where the clipping mask came from: the stacker unless it was
     /// measured from the finished stack. Applies only with a clipping
@@ -89,6 +94,7 @@ pub struct ContinuumSource {
         alias = "clipping_origin",
         skip_serializing_if = "ContinuumClippingOrigin::is_producer"
     )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub clipping_origin: ContinuumClippingOrigin,
 }
 
@@ -104,6 +110,7 @@ impl ContinuumSource {
 
 /// Common grid and concrete sources. Reference order defines coefficient order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ContinuumSources {
     pub width: usize,
@@ -136,32 +143,45 @@ pub struct ContinuumStar {
 
 /// Conservative automatic-fit controls. There is no image-pedestal fit.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuumFitOptions {
     #[serde(alias = "minimum_stars")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub minimum_stars: usize,
     #[serde(alias = "max_stars")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_stars: usize,
     #[serde(alias = "rejection_sigma")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub rejection_sigma: f64,
     #[serde(alias = "max_iterations")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_iterations: usize,
     #[serde(alias = "max_fractional_error")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_fractional_error: f64,
     /// Both training and held-out stars must retain this fraction after clipping.
     #[serde(alias = "minimum_inlier_fraction")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub minimum_inlier_fraction: f64,
     #[serde(alias = "max_condition_number")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_condition_number: f64,
     #[serde(alias = "max_psf_ratio")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_psf_ratio: f64,
     #[serde(alias = "max_centroid_offset")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_centroid_offset: f64,
     #[serde(alias = "minimum_snr")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub minimum_snr: f64,
     #[serde(alias = "saturation_fraction")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub saturation_fraction: f64,
     #[serde(alias = "fallback_to_single")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub fallback_to_single: bool,
 }
 impl Default for ContinuumFitOptions {
@@ -185,24 +205,31 @@ impl Default for ContinuumFitOptions {
 
 /// Aperture and sky-annulus radii in pixels on the common grid.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuumPhotometryOptions {
     #[serde(alias = "aperture_radius")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub aperture_radius: f64,
     #[serde(alias = "annulus_inner")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub annulus_inner: f64,
     #[serde(alias = "annulus_outer")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub annulus_outer: f64,
     /// Maximum noise-adjusted absolute pixel residual / stellar flux at the
     /// 90th percentile of held-out stars. None disables this independent gate.
     #[serde(alias = "max_pixel_residual")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub max_pixel_residual: Option<f64>,
     /// Explicit Gaussian broadening on copies, before measurement/subtraction.
     #[serde(alias = "psf_matching")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub psf_matching: Option<ContinuumPsfOptions>,
     /// What the fitted plan will be subtracted from. With
     /// [`ContinuumTarget::Starless`] the pixel check still runs and is
     /// reported, but does not refuse the fit.
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub target: ContinuumTarget,
 }
 
@@ -214,6 +241,7 @@ pub struct ContinuumPhotometryOptions {
 /// photometric checks alone decide. The weights are fitted on the images
 /// with their stars either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuumTarget {
     /// Images that still have their stars. A failed pixel check refuses the
@@ -266,15 +294,18 @@ impl Default for ContinuumPhotometryOptions {
 /// Broaden all continuum planes to a common Gaussian-equivalent FWHM.
 /// No deconvolution is performed. Real profile wings still require validation.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuumPsfOptions {
     /// None chooses 1.05 times the largest measured FWHM, in common-grid pixels.
     #[serde(alias = "target_fwhm")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub target_fwhm: Option<f64>,
 }
 
 /// The exact deterministic preparation replayed when applying a fitted plan.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuumPsfMatch {
     pub measured_stars: usize,
@@ -287,6 +318,7 @@ pub struct ContinuumPsfMatch {
 
 /// A rejected stellar measurement or an automatic-fit skip, not an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuumSkipReason {
     NoStars,
@@ -310,6 +342,7 @@ pub enum ContinuumSkipReason {
 
 /// Resolved stellar residuals for inspection; validation stars are held out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ContinuumStarDiagnostic {
     pub x: f64,
@@ -323,6 +356,7 @@ pub struct ContinuumStarDiagnostic {
 
 /// Fit quality on stars, with separate training and held-out errors.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ContinuumDiagnostics {
     pub candidate_stars: usize,
@@ -349,14 +383,17 @@ pub struct ContinuumDiagnostics {
     pub stars: Vec<ContinuumStarDiagnostic>,
     /// Independent held-out profile validation, absent for premeasured fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub pixel_validation: Option<ContinuumPixelValidation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub psf_matching: Option<Box<ContinuumPsfMatch>>,
 }
 
 /// Noise-adjusted profile errors on held-out stars. Fractions use each
 /// star's NB aperture flux; core and halo are signed and cannot cancel in L1.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ContinuumPixelValidation {
     pub expected_stars: usize,
@@ -379,6 +416,7 @@ pub struct ContinuumPixelValidation {
 
 /// How the coefficients were obtained. Manual plans have no fit diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ContinuumOrigin {
     Fitted,
@@ -388,6 +426,7 @@ pub enum ContinuumOrigin {
 
 /// A linear model tied to exact prepared source identities and scales.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContinuumPlan {
     pub schema_version: u32,
@@ -399,6 +438,7 @@ pub struct ContinuumPlan {
         skip_serializing_if = "Vec::is_empty",
         alias = "reference_flux_ratios"
     )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub reference_flux_ratios: Vec<f64>,
     pub origin: ContinuumOrigin,
     pub diagnostics: Option<ContinuumDiagnostics>,
@@ -407,6 +447,7 @@ pub struct ContinuumPlan {
         skip_serializing_if = "Option::is_none",
         alias = "psf_matching"
     )]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub psf_matching: Option<Box<ContinuumPsfMatch>>,
 }
 

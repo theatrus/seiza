@@ -79,6 +79,7 @@ pub struct GroupOverrideRow {
 /// Which side of a change, or which group, a person put a light on.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum LightChoice {
     Before,

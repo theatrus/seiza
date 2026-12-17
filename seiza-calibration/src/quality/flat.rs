@@ -140,6 +140,7 @@ pub type FlatFeature = dust::DustFeature;
 /// broad shadows.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct IlluminationProfile {
     /// Cells across.
     pub columns: usize,
@@ -153,6 +154,7 @@ pub struct IlluminationProfile {
 /// What [`measure_flat`] found in one flat frame.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FlatMeasurement {
     /// [`FLAT_QUALITY_ALGORITHM_VERSION`] when this was measured; 1 when
     /// stored without one.

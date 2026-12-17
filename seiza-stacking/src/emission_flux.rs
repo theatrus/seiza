@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 /// The producer includes exposure, gain, throughput, extinction and line/doublet
 /// assumptions in the calibration revision. Source identities must match plans.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EmissionFluxCalibration {
     pub revision: String,

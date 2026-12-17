@@ -311,6 +311,7 @@ impl Default for ColorCalibrationOptions {
 
 /// How a calibration found its gains.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ColorCalibrationModel {
     /// Lines of instrumental colour against BP − RP, with no curves.

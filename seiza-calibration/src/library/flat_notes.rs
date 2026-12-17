@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 /// A change as a light's account names it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct EventNote {
     pub key: String,
     /// The window it happened in, Unix seconds.
@@ -25,6 +26,7 @@ pub struct EventNote {
     /// A split a person made where the flats measure alike, not a
     /// measured change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub by_hand: bool,
 }
 
@@ -141,6 +143,7 @@ pub fn describe_spots(spots: &[metric::Spot], dust: f64, broad: f64) -> String {
 /// from the other side of a change, carried across it by the change's map.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FlatCorrection {
     pub event: String,
     /// The before and after sessions the map is measured from.
@@ -156,6 +159,7 @@ pub struct FlatCorrection {
 /// Why a light's flats are the ones they are.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum FlatBasis {
     /// No measured change touches the light: the nearest flats, as always.
@@ -201,6 +205,7 @@ pub enum FlatBasis {
         /// another angle's flats or a correction: its flats and gate are
         /// that one's, and the light keeps its Check for this one.
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         then: Option<Box<FlatBasis>>,
     },
     /// A person chose the group its flats come from, over every change.
@@ -210,6 +215,7 @@ pub enum FlatBasis {
 /// A group of one family, as a light's account names it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GroupNote {
     /// The family's label: "R at 104.0°".
     pub family: String,
@@ -259,10 +265,12 @@ pub fn family_label(book: &Book, family: usize) -> String {
 /// A person's choice for a light, as its account shows it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ChoiceNote {
     pub choice: overrides::LightChoice,
     /// The change it is about, as recorded; none for a group.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub change_key: Option<String>,
     /// What it was about, in words.
     pub label: String,
@@ -270,6 +278,7 @@ pub struct ChoiceNote {
     /// Why it does not apply, when it finds nothing to apply to. It stays
     /// recorded until a person resets it.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub orphaned: Option<String>,
 }
 
@@ -403,6 +412,8 @@ impl FlatBasis {
 /// light to for it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "FlatFamilyNote"))]
 pub struct FlatFamily {
     /// The family's key (`model::Family::key`).
     pub key: String,
@@ -415,6 +426,7 @@ pub struct FlatFamily {
     /// The family its lights pointed to, when that move was not confirmed
     /// (`disputed`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub pointed: Option<String>,
     /// Whether the family has flats at the light's recorded angle.
     pub at_recorded: bool,
@@ -432,6 +444,7 @@ pub struct FlatFamily {
     /// When those flats lie at another angle inside a span the family's
     /// flats measure alike across: the span and its evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub alike_range: Option<AlikeRangeNote>,
 }
 
@@ -459,6 +472,7 @@ pub fn place_light(
 /// A family's [`model::AlikeRange`] as a light's account names it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AlikeRangeNote {
     /// The angle of the flats the light's master is built from.
     pub flats_angle: f64,
