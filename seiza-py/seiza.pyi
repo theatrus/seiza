@@ -2930,7 +2930,7 @@ def screen_bias(
 def screen_darks(
     measurements: Sequence[DarkMeasurement],
     *,
-    level_rise: tuple[float, float] | None = None,
+    level_excess: tuple[float, float] | None = None,
     min_level_rise: float | None = None,
     noise: tuple[float, float] | None = None,
     min_added_noise: float | None = None,

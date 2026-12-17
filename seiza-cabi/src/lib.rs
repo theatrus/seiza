@@ -16882,7 +16882,7 @@ mod tests {
         // A limit the host gives replaces the default.
         let lenient = call_json(
             seiza_calibration_screen_darks_json,
-            &json!({"measurements": darks, "levelRise": {"suspect": 1.0e9, "poor": 2.0e9}}),
+            &json!({"measurements": darks, "levelExcess": {"suspect": 1.0e9, "poor": 2.0e9}}),
         )
         .unwrap();
         assert!(
@@ -16906,15 +16906,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(high_minimum["frames"][3]["grade"], "ok");
-        // An unknown limit is refused rather than ignored, including the
-        // stray-light limit of older releases, which counted in other units.
+        // An unknown limit is refused rather than ignored.
         let refused = call_json(
             seiza_calibration_screen_bias_json,
-            &json!({"measurements": darks, "levelRise": {"suspect": 1.0, "poor": 2.0}}),
-        );
-        assert!(refused.unwrap_err().contains("levelRise"));
-        let refused = call_json(
-            seiza_calibration_screen_darks_json,
             &json!({"measurements": darks, "levelExcess": {"suspect": 1.0, "poor": 2.0}}),
         );
         assert!(refused.unwrap_err().contains("levelExcess"));
@@ -24184,7 +24178,7 @@ struct BiasScreeningRequest {
 struct DarkScreeningRequest {
     measurements: Vec<DarkMeasurementJson>,
     #[serde(default)]
-    level_rise: Option<seiza_calibration::Limits>,
+    level_excess: Option<seiza_calibration::Limits>,
     #[serde(default)]
     min_level_rise: Option<f64>,
     #[serde(default)]
@@ -24410,16 +24404,14 @@ pub unsafe extern "C" fn seiza_calibration_screen_bias_json(
 ///
 /// `request_json` holds `measurements`, each as
 /// [`seiza_calibration_measure_dark_json`] returned it, and optional limits
-/// `levelRise`, `noise`, `hotPixels` and `banding`, each `{"suspect":
+/// `levelExcess`, `noise`, `hotPixels` and `banding`, each `{"suspect":
 /// ..., "poor": ...}` (higher is worse), with `minLevelRise` (5 by default)
 /// and `minAddedNoise` (1 by default), in the camera's sample steps. With
-/// three or more frames each frame's level is compared with the set's
-/// median level, in units of how much the set's levels scatter, and only a
-/// rise of at least `minLevelRise` steps is flagged, since light can only
-/// add to a dark; of two frames, the higher is compared with the lower in
-/// units of the lower frame's pixel noise. With three or more, noise and hot pixels are
-/// compared with the median of the frames whose level passed, or of all
-/// frames when fewer than half passed, and noise only when it adds at least
+/// two or more frames each frame's level is compared with the quietest
+/// frame's, in units of that frame's pixel spread, since light can only add
+/// to a dark; a rise of fewer than `minLevelRise` steps is never flagged.
+/// With three or more, noise and hot pixels are compared with the median of
+/// the frames whose level passed, and noise only when it adds at least
 /// `minAddedNoise` steps in quadrature. The response is shaped as
 /// [`seiza_calibration_screen_bias_json`]'s, with the codes `level_excess`,
 /// `noise`, `hot_pixels`, `row_banding` and `column_banding`. Free it with
@@ -24435,8 +24427,8 @@ pub unsafe extern "C" fn seiza_calibration_screen_darks_json(
     ffi_result(error_out, || {
         let request: DarkScreeningRequest = parse_request(request_json, "dark screening")?;
         let mut screening = seiza_calibration::DarkScreening::default();
-        if let Some(limits) = request.level_rise {
-            screening.level_rise = limits;
+        if let Some(limits) = request.level_excess {
+            screening.level_excess = limits;
         }
         if let Some(steps) = request.min_level_rise {
             screening.min_level_rise = steps;

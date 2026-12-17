@@ -24,10 +24,10 @@ struct FlatSessionKey {
 /// Peers are the frames that should agree. A bias or dark is judged against
 /// every frame that could stand in for it: same kind, rig and sensor
 /// settings, matching exposure and temperature, from any night, so a morning
-/// whose darks all caught light is still caught when clean darks from other
-/// nights outnumber it. Flats are judged within their session: one night,
-/// rig, filter, rotation and sensor mode. Give only current measurements;
-/// their order does not matter. Masters and measurements of the wrong kind are skipped.
+/// whose darks all caught light is still caught by a clean set from another
+/// night. Flats are judged within their session: one night, rig, filter,
+/// rotation and sensor mode. Give only current measurements; their order
+/// does not matter. Masters and measurements of the wrong kind are skipped.
 pub fn grade<'a>(
     measured: impl IntoIterator<Item = (&'a CalibrationFrame, &'a StoredMeasurement)>,
     rules: &RuleBook,
@@ -143,7 +143,7 @@ fn judge_darks(
                 continue;
             };
             let stray_light = (kind != CalibrationKind::Bias)
-                .then(|| stray_light_text(&verdict, &set, index, dark_screening))
+                .then(|| stray_light_text(&verdict, &set, index))
                 .flatten();
             judged.insert(
                 entry.frame.frame_uuid.clone(),
@@ -156,28 +156,23 @@ fn stray_light_text(
     verdict: &FrameVerdict,
     set: &[DarkMeasurement],
     index: usize,
-    screening: &DarkScreening,
 ) -> Option<String> {
     let finding = verdict
         .findings
         .iter()
         .find(|finding| finding.code == FindingCode::LevelExcess && finding.grade == Grade::Poor)?;
-    let reference = crate::quality::LevelReference::of(set, screening)?;
+    let quietest = set
+        .iter()
+        .min_by(|a, b| a.screened_level().total_cmp(&b.screened_level()))?;
     let level = set.get(index)?.screened_level();
-    let rise = level - reference.level;
-    Some(if reference.pair {
-        format!(
-            "stray light: level {level:.1} sits {rise:.1} above the other dark's {:.1}, {:.1} \
-             times that dark's pixel noise of {:.2}",
-            reference.level, finding.value, reference.scale
-        )
-    } else {
-        format!(
-            "stray light: level {level:.1} sits {rise:.1} above its peers' median of {:.1}, \
-             {:.1} times the scatter of their levels ({:.2})",
-            reference.level, finding.value, reference.scale
-        )
-    })
+    Some(format!(
+        "stray light: level {:.1} sits {:.1} above the quietest dark, {:.1} times its pixel \
+         spread of {:.1}",
+        level,
+        level - quietest.screened_level(),
+        finding.value,
+        quietest.sigma
+    ))
 }
 fn judge_flats(
     measured: &[Measured],
@@ -304,22 +299,30 @@ pub fn describe_finding(finding: &Finding, kind: CalibrationKind) -> String {
             None => format!("level {value:.1} times the noise from {peers}"),
         },
         FindingCode::LevelExcess => match finding.reference {
-            Some(level) => format!(
-                "level {value:.1} times the scatter of dark levels above its peers' {level:.1}"
-            ),
-            None => format!("level {value:.1} times the scatter of dark levels above {peers}"),
+            Some(level) => {
+                format!("level {value:.2} times its spread above the quietest dark's {level:.1}")
+            }
+            None => format!("level {value:.2} times its spread above the quietest dark"),
         },
-        // A dark's noise and hot pixels are compared with its peers without
-        // stray light when they are at least half the set, otherwise with
-        // the whole set.
+        // A dark's noise and hot pixels are compared only with its peers
+        // without stray light, which may be fewer than its session.
         FindingCode::Noise => match finding.reference {
-            Some(noise) => format!("noise {value:.2} times its peers' median of {noise:.2}"),
+            Some(noise) if kind == CalibrationKind::Bias => {
+                format!("noise {value:.2} times its peers' median of {noise:.2}")
+            }
+            Some(noise) => format!(
+                "noise {value:.2} times the median of {noise:.2} among its peers without stray \
+                 light"
+            ),
             None => format!("noise {value:.2} times that of {peers}"),
         },
         FindingCode::RowBanding => format!("row banding {value:.2} of the noise"),
         FindingCode::ColumnBanding => format!("column banding {value:.2} of the noise"),
         FindingCode::HotPixels => match finding.reference {
-            Some(count) => format!("{value:.1} times its peers' median of {count:.0} hot pixels"),
+            Some(count) => format!(
+                "{value:.1} times the median of {count:.0} hot pixels among its peers without \
+                 stray light"
+            ),
             None => format!("{value:.1} times the hot pixels of {peers}"),
         },
     }

@@ -2091,7 +2091,7 @@
           "type": "number"
         },
         "reference": {
-          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level,\nnoise or hot pixel count of its peers, or the lower dark's level in a\nset of two. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
+          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level or\nnoise of its peers, the quietest dark's level, or the hot pixel count\nof its peers. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
           "format": "double",
           "type": [
             "number",
@@ -2157,7 +2157,7 @@
         },
         {
           "const": "level_excess",
-          "description": "Dark: how far this frame's level rises above the median level of its\nset, in units of the robust scatter of the set's levels, at least one\nsample step. In a set of two, the lower level and its frame's pixel\nnoise stand in. Light reaching the sensor lifts the level.",
+          "description": "Dark: how far this frame's level sits above the quietest frame's, in\nunits of that frame's robust pixel spread. Light reaching the sensor\nlifts the level.",
           "type": "string"
         },
         {
@@ -7289,7 +7289,7 @@
         "grade_bias_level",
         "grade_bias_noise",
         "grade_bias_banding",
-        "grade_dark_level_rise",
+        "grade_dark_level",
         "grade_dark_noise",
         "grade_dark_hot_pixels",
         "grade_dark_banding",

@@ -279,27 +279,25 @@ pub fn screen_bias(frames: &[DarkMeasurement], screening: &BiasScreening) -> Vec
 /// suspect and then poor; for each, higher is worse. The two minimums count
 /// in the camera's sample step ([`DarkMeasurement::sample_step`]), so a
 /// change of a few ADU, normal at the low levels of a dark, is never flagged
-/// however steady the rest of the set is.
+/// however quiet the quietest dark is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DarkScreening {
-    /// How far a frame's level rises above the median level of its set, in
-    /// units of the robust scatter of the set's levels, at least one sample
-    /// step. A level below the median is never flagged: light can only add
-    /// to a dark.
-    pub level_rise: Limits,
-    /// The smallest rise above the set's median level that is flagged, in
-    /// sample steps.
+    /// How far a frame's level sits above the quietest frame's, in units of
+    /// that frame's [`DarkMeasurement::sigma`].
+    pub level_excess: Limits,
+    /// The smallest rise above the quietest frame's level that is flagged,
+    /// in sample steps.
     pub min_level_rise: f64,
     /// Pixel noise as a ratio to the median noise of the frames whose level
-    /// passed, or of the whole set when fewer than half passed.
+    /// is below the suspect level excess.
     pub noise: Limits,
-    /// The smallest noise a frame adds to its set's median that is flagged,
-    /// in sample steps. Noise sources add in quadrature, so the added noise
+    /// The smallest noise a frame adds to the median noise of the frames
+    /// whose level passed that is flagged, in sample steps. Noise sources add in quadrature, so the added noise
     /// is the square root of the difference of the squares.
     pub min_added_noise: f64,
     /// Hot pixel count as a ratio to the median count of the frames whose
-    /// level passed, or of the whole set when fewer than half passed.
+    /// level is below the suspect level excess.
     pub hot_pixels: Limits,
     /// Row or column banding as a ratio to the frame's own pixel noise.
     pub banding: Limits,
@@ -308,10 +306,10 @@ pub struct DarkScreening {
 impl Default for DarkScreening {
     fn default() -> Self {
         Self {
-            // Levels that drift steadily through a session lie within about
-            // 1.4 scatters of their median; stray light lifts a frame by
-            // tens of ADU.
-            level_rise: Limits::new(3.0, 5.0),
+            // A session's levels drift by a few ADU as the sensor settles;
+            // stray light that matters lifts a frame by tens of ADU, several
+            // pixel spreads.
+            level_excess: Limits::new(2.0, 4.0),
             min_level_rise: 5.0,
             noise: Limits::new(1.1, 1.3),
             // One step is about 3.5 times the noise rounding to whole steps
@@ -361,74 +359,37 @@ fn set_step(frames: &[DarkMeasurement]) -> f64 {
     }
 }
 
-/// What [`screen_darks`] compares each dark's level with.
+/// What [`screen_darks`] compares each dark's level with: the quietest
+/// dark of the set.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LevelReference {
-    /// The median level of three or more frames; of two, the lower level.
+    /// The quietest frame's level ([`DarkMeasurement::screened_level`]).
     pub level: f64,
-    /// The unit a rise is counted in: the robust scatter of the levels, at
-    /// least one sample step. Two frames give no scatter, so the lower
-    /// frame's pixel noise stands in for it, at least one step.
+    /// The unit a rise is counted in: the quietest frame's pixel spread
+    /// ([`DarkMeasurement::sigma`]), at least one sample step.
     pub scale: f64,
     /// The smallest rise that is flagged, in the frames' sample units.
     pub min_rise: f64,
-    /// Whether two frames set the reference, rather than a set's median.
-    pub pair: bool,
 }
 
 impl LevelReference {
     /// The reference for a set of darks; `None` for fewer than two frames or
-    /// levels that give no scale.
+    /// a quietest frame that gives no scale.
     pub(crate) fn of(frames: &[DarkMeasurement], screening: &DarkScreening) -> Option<Self> {
+        if frames.len() < 2 {
+            return None;
+        }
         let step = set_step(frames);
-        let min_rise = screening.min_level_rise * step;
-        let reference = match frames.len() {
-            0 | 1 => return None,
-            2 => {
-                let lower = frames
-                    .iter()
-                    .min_by(|a, b| a.screened_level().total_cmp(&b.screened_level()))?;
-                Self {
-                    level: lower.screened_level(),
-                    scale: f64::from(lower.noise).max(step),
-                    min_rise,
-                    pair: true,
-                }
-            }
-            _ => {
-                let mut levels: Vec<f64> = frames
-                    .iter()
-                    .map(DarkMeasurement::screened_level)
-                    .filter(|level| level.is_finite())
-                    .collect();
-                // Frames that rise past the poor limit are set aside and the
-                // median and scatter measured again from the rest, until no
-                // more are set aside. When light reached half a set, the
-                // first median sits among the lit frames; the brightest are
-                // set aside first, and the median falls back to the clean
-                // frames.
-                loop {
-                    let level = median_of(levels.iter().copied());
-                    let scatter = seiza_stats::robust_sigma_f64(&levels, level).unwrap_or(0.0);
-                    let scale = scatter.max(step);
-                    let limit = (screening.level_rise.poor * scale).max(min_rise);
-                    let before = levels.len();
-                    if before > 2 {
-                        levels.retain(|frame| *frame <= level || *frame - level < limit);
-                    }
-                    if levels.len() == before || levels.len() < 2 {
-                        break Self {
-                            level,
-                            scale,
-                            min_rise,
-                            pair: false,
-                        };
-                    }
-                }
-            }
+        let quietest = frames
+            .iter()
+            .filter(|frame| frame.screened_level().is_finite())
+            .min_by(|a, b| a.screened_level().total_cmp(&b.screened_level()))?;
+        let reference = Self {
+            level: quietest.screened_level(),
+            scale: f64::from(quietest.sigma).max(step),
+            min_rise: screening.min_level_rise * step,
         };
-        (reference.level.is_finite() && reference.scale.is_finite() && reference.scale > 0.0)
-            .then_some(reference)
+        (reference.scale.is_finite() && reference.scale > 0.0).then_some(reference)
     }
 
     /// How far `frame`'s level rises above the reference, in units of
@@ -443,43 +404,29 @@ impl LevelReference {
 /// Judge a set of darks that should match: one camera mode, one exposure,
 /// one sensor temperature.
 ///
-/// Banding is judged on each frame alone. With three or more frames, each
+/// Banding is judged on each frame alone. With two or more frames, each
 /// frame's level ([`DarkMeasurement::mean_level`]) is compared with the
-/// set's median level, in units of how much the set's levels scatter: a
-/// session's levels drift by a few ADU with the sensor's temperature and
-/// bias, and the quietest frame is only the far end of that drift. Only a
-/// rise is flagged, since light can only add to a dark, and only one of at
-/// least [`DarkScreening::min_level_rise`] sample steps. Frames past the
-/// poor limit are set aside and the median measured again from the rest, so
-/// a set where light reached half the frames, such as darks shot as dawn
-/// came, falls back to its clean frames. A set where most frames caught
-/// light moves its median with them, so those frames no longer stand out;
-/// a host that grades darks against matching darks from other nights
-/// catches them there.
-///
-/// Two frames give no scatter: the higher is compared with the lower, in
-/// units of the lower frame's pixel noise.
+/// quietest frame's, in units of that frame's pixel spread. Light can only
+/// add to a dark, so the quietest frame is the one to trust, even on a
+/// night when most darks caught light. A rise of fewer than
+/// [`DarkScreening::min_level_rise`] sample steps is never flagged: a
+/// session's levels drift by a few ADU as the sensor settles.
 ///
 /// With three or more frames, noise and hot pixels are compared with the
-/// median of the frames whose level passed, or of the whole set when fewer
-/// than half passed, so a few quiet frames do not set the reference for all.
-/// Light raises the noise and so the hot pixel threshold; leaving the frames
-/// that caught light out keeps them from making the good ones look hot.
-/// Returns one verdict per frame, in input order.
+/// median of the frames whose level passed. Light raises the noise and so
+/// the hot pixel threshold, and a set where most frames caught light would
+/// otherwise make its good frames look hot. Noise that adds less than
+/// [`DarkScreening::min_added_noise`] sample steps is never flagged. Returns
+/// one verdict per frame, in input order.
 pub fn screen_darks(frames: &[DarkMeasurement], screening: &DarkScreening) -> Vec<FrameVerdict> {
     let reference = LevelReference::of(frames, screening);
     let rise = |frame: &DarkMeasurement| reference.and_then(|reference| reference.rise(frame));
     let clean: Vec<&DarkMeasurement> = frames
         .iter()
-        .filter(|frame| rise(frame).is_none_or(|rise| rise < screening.level_rise.suspect))
+        .filter(|frame| rise(frame).is_none_or(|rise| rise < screening.level_excess.suspect))
         .collect();
-    let peers: Vec<&DarkMeasurement> = if clean.len() * 2 >= frames.len() {
-        clean
-    } else {
-        frames.iter().collect()
-    };
-    let noise = median_of(peers.iter().map(|frame| f64::from(frame.noise)));
-    let hot = median_of(peers.iter().map(|frame| frame.hot_pixels as f64));
+    let noise = median_of(clean.iter().map(|frame| f64::from(frame.noise)));
+    let hot = median_of(clean.iter().map(|frame| frame.hot_pixels as f64));
     let min_added_noise = screening.min_added_noise * set_step(frames);
     let enough = frames.len() >= MIN_PEERS;
     frames
@@ -487,7 +434,7 @@ pub fn screen_darks(frames: &[DarkMeasurement], screening: &DarkScreening) -> Ve
         .map(|frame| {
             let mut findings = Vec::new();
             if let Some(value) = rise(frame) {
-                screening.level_rise.check_above_against(
+                screening.level_excess.check_above_against(
                     &mut findings,
                     FindingCode::LevelExcess,
                     value,
@@ -815,9 +762,9 @@ mod tests {
     fn dark_hot_pixels_and_stray_light_stand_out() {
         let mut frames: Vec<Vec<f32>> = (0..5).map(|seed| frame(seed, 600.0, 5.0, 200)).collect();
         frames[1] = frame(11, 600.0, 5.0, 900);
-        // Frame 3 caught light: its level rose by two pixel spreads.
+        // Frame 3 caught light: its level rose by five pixel spreads.
         for sample in &mut frames[3] {
-            *sample += 10.0;
+            *sample += 25.0;
         }
         let measurements: Vec<DarkMeasurement> = frames.iter().map(|data| measure(data)).collect();
         assert_eq!(measurements[0].hot_pixels, 200);
@@ -853,7 +800,7 @@ mod tests {
             (600.0, 5.0),
             (600.0, 5.0),
             (600.0, 5.0),
-            (610.0, 8.0),
+            (625.0, 8.0),
             (650.0, 20.0),
         ];
         let frames: Vec<Vec<f32>> = settings
@@ -876,7 +823,7 @@ mod tests {
             assert_eq!(verdict.grade, Grade::Poor, "{verdict:?}");
             assert!(codes(verdict).contains(&(FindingCode::LevelExcess, Grade::Poor)));
             assert!(codes(verdict).contains(&(FindingCode::Noise, Grade::Poor)));
-            // The level is measured from the set's median, and the noise
+            // The level is measured from the quietest frame, and the noise
             // against the frames without stray light.
             let reference = |code| {
                 verdict
@@ -901,13 +848,14 @@ mod tests {
     }
 
     #[test]
-    fn a_drifting_set_of_quiet_darks_is_clean() {
+    fn a_drifting_set_of_quiet_darks_is_never_poor() {
         // Twenty 300 s darks from a 16-bit camera: the level drifts by ten
         // ADU through the session, dark current differs a little from frame
         // to frame, and the noise rises with the level from 3.9 to 6 ADU.
-        // None caught light. The highest frames once read as stray light
-        // against the quietest one, and as noisy against the few quiet
-        // frames that passed.
+        // None caught light. The highest frames once read as poor for stray
+        // light half a spread above the quietest one, and as noisy against
+        // the few quiet frames that passed. Now the highest are suspect at
+        // most, and their noise is compared with most of the set.
         let noises = [
             3.9, 4.2, 4.5, 4.8, 5.0, 5.2, 5.3, 5.4, 5.45, 5.5, 5.5, 5.55, 5.6, 5.65, 5.7, 5.75,
             5.8, 5.85, 5.9, 6.0,
@@ -936,9 +884,17 @@ mod tests {
         assert!((mean(1) - mean(0) - 0.5 - 0.3 * (1.7_f32.sin())).abs() < 0.1);
         let verdicts = screen_darks(&measurements, &DarkScreening::default());
         for (index, verdict) in verdicts.iter().enumerate() {
+            assert_ne!(verdict.grade, Grade::Poor, "{index}: {verdict:?}");
+            let level_only = codes(verdict)
+                .iter()
+                .all(|(code, _)| *code == FindingCode::LevelExcess);
+            assert!(level_only, "{index}: {verdict:?}");
+        }
+        // The lower half of the drift stays well under two spreads.
+        for (index, verdict) in verdicts[..10].iter().enumerate() {
             assert_eq!(verdict.grade, Grade::Ok, "{index}: {verdict:?}");
         }
-        // Light that lifts one frame by 25 ADU still stands out.
+        // Light that lifts one frame by 30 ADU still stands out.
         let mut lit = camera_frame(140, 185.0, 5.4, 1.0);
         let samples = lit.len();
         for hot in 0..210 {
@@ -952,7 +908,7 @@ mod tests {
             vec![(FindingCode::LevelExcess, Grade::Poor)]
         );
         for (index, verdict) in verdicts.iter().enumerate().filter(|(i, _)| *i != 7) {
-            assert_eq!(verdict.grade, Grade::Ok, "{index}: {verdict:?}");
+            assert_ne!(verdict.grade, Grade::Poor, "{index}: {verdict:?}");
         }
     }
 
@@ -961,7 +917,8 @@ mod tests {
         // A 300 s set where the roof opened at dawn: three clean frames,
         // then frames lifted by 85, 271 and 669 ADU, each noisier than the
         // last from the light's own shot noise. Half the set caught light,
-        // so the set's median sits among the lit frames.
+        // so a set's median would sit among the lit frames; the quietest
+        // frame does not.
         let settings = [
             (504.0, 5.0),
             (504.0, 5.0),
@@ -992,18 +949,20 @@ mod tests {
     #[test]
     fn a_twelve_bit_camera_counts_its_own_steps() {
         // A 12-bit camera writes 16-bit files in steps of 16, so its whole
-        // ADU are 16 apart. A saturated hot pixel written at full scale does
-        // not hide the step.
+        // ADU are 16 apart. Its read noise is under one step, so the step
+        // sets the unit a rise is counted in. A saturated hot pixel written
+        // at full scale does not hide the step.
         let measure_at = |seed: u64, level: f32| {
-            let mut data = camera_frame(seed, level, 40.0, 16.0);
+            let mut data = camera_frame(seed, level, 10.0, 16.0);
             data[17] = 65535.0;
             measure(&data)
         };
         let mut measurements: Vec<DarkMeasurement> =
             (0..8).map(|seed| measure_at(seed, 1600.0)).collect();
         assert_eq!(measurements[0].sample_step, Some(16.0));
-        // Three camera ADU above an otherwise steady set: under the minimum
-        // rise of five steps, so not flagged.
+        // Three camera ADU above an otherwise steady set: three steps,
+        // above the suspect limit but under the minimum rise of five steps,
+        // so not flagged.
         measurements.push(measure_at(20, 1648.0));
         // Seven camera ADU above it: flagged.
         measurements.push(measure_at(21, 1712.0));

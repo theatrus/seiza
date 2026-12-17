@@ -18,11 +18,10 @@ They capture candidate UUIDs, coherent counts, full gates and flat basis/family.
 
 `grading.json` adapts the native measurements and expected grades/eligibility
 captured for seiza-mac#92, at the same PSF Guard revision. Only schema casing,
-synthetic identifiers and timestamps are adapted; measurement numbers, grades
-and selected source names are unchanged. When Seiza raised
-`FRAME_QUALITY_ALGORITHM_VERSION` to 2 and began comparing a dark's level with
-its peers' median, the stored versions were raised to 2 so the measurements
-are still graded, and the stray-light reason was updated to the new wording. The capture source is in
+synthetic identifiers and timestamps are adapted; measurement numbers, grades,
+reasons and selected source names are unchanged. When Seiza raised
+`FRAME_QUALITY_ALGORITHM_VERSION` to 2, the stored versions were raised to 2 so
+the measurements are still graded. The capture source is in
 `theatrus/seiza-mac` branch `codex/stack-calibration-plan`,
 `Tests/Fixtures/CalibrationParity/capture.rs`.
 

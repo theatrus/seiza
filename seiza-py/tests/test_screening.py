@@ -43,12 +43,10 @@ def test_darks_are_measured_from_files_and_screened_as_a_set(tmp_path):
     assert (finding.code, finding.grade) == ("level_excess", "poor")
     assert finding.value >= finding.limit
 
-    lenient = seiza.screen_darks(darks, level_rise=(1.0e9, 2.0e9))
+    lenient = seiza.screen_darks(darks, level_excess=(1.0e9, 2.0e9))
     assert all(finding.code != "level_excess" for finding in lenient[3].findings)
     # A rise under the minimum, in sample steps, is never flagged.
     assert seiza.screen_darks(darks, min_level_rise=1.0e9)[3].grade == "ok"
-    with pytest.raises(TypeError):
-        seiza.screen_darks(darks, level_excess=(0.5, 1.0))
     assert seiza.screen_bias(darks)[3].findings[0].code == "level"
 
     # A measurement keeps as JSON and judges the same when read back.

@@ -700,7 +700,7 @@
           "frame_uuid": "dark-3.fits",
           "grade": "poor",
           "code": "level_excess",
-          "kept_out": "stray light: level 900.0 sits 397.0 above its peers' median of 503.0, 600.2 times the scatter of their levels (0.66)"
+          "kept_out": "stray light: level 900.0 sits 397.0 above the quietest dark, 133.9 times its pixel spread of 3.0"
         }
       ],
       "use_anyway": {

@@ -626,14 +626,14 @@ fn screen_bias(
 }
 
 /// Judge a set of darks that should match. Each limit is a ``(suspect,
-/// poor)`` pair; higher is worse. ``level_rise`` counts in the scatter of the
-/// set's levels; ``min_level_rise`` and ``min_added_noise`` are the smallest
+/// poor)`` pair; higher is worse. ``level_excess`` counts in the quietest dark's
+/// pixel spread; ``min_level_rise`` and ``min_added_noise`` are the smallest
 /// level rise and added noise flagged, in the camera's sample steps.
 #[pyfunction]
 #[pyo3(signature = (
     measurements,
     *,
-    level_rise=None,
+    level_excess=None,
     min_level_rise=None,
     noise=None,
     min_added_noise=None,
@@ -642,7 +642,7 @@ fn screen_bias(
 ))]
 fn screen_darks(
     measurements: Vec<PyRef<'_, PyDarkMeasurement>>,
-    level_rise: Option<(f64, f64)>,
+    level_excess: Option<(f64, f64)>,
     min_level_rise: Option<f64>,
     noise: Option<(f64, f64)>,
     min_added_noise: Option<f64>,
@@ -650,7 +650,7 @@ fn screen_darks(
     banding: Option<(f64, f64)>,
 ) -> Vec<PyFrameVerdict> {
     let mut screening = DarkScreening::default();
-    limits(level_rise, &mut screening.level_rise);
+    limits(level_excess, &mut screening.level_excess);
     if let Some(steps) = min_level_rise {
         screening.min_level_rise = steps;
     }
