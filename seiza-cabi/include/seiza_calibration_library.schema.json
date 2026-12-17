@@ -2074,6 +2074,14 @@
           "format": "double",
           "type": "number"
         },
+        "reference": {
+          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level or\nnoise of its peers, the quietest dark's level, or the hot pixel count\nof its peers. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "value": {
           "description": "The measured value, in the unit [`Self::code`] names.",
           "format": "double",

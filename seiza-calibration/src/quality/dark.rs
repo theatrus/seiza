@@ -227,15 +227,17 @@ pub fn screen_bias(frames: &[DarkMeasurement], screening: &BiasScreening) -> Vec
         .map(|frame| {
             let mut findings = Vec::new();
             if peers {
-                screening.level.check_above(
+                screening.level.check_above_against(
                     &mut findings,
                     FindingCode::Level,
                     (f64::from(frame.level) - level).abs() / noise,
+                    Some(level),
                 );
-                screening.noise.check_above(
+                screening.noise.check_above_against(
                     &mut findings,
                     FindingCode::Noise,
                     f64::from(frame.noise) / noise,
+                    Some(noise),
                 );
             }
             check_banding(&mut findings, screening.banding, frame);
@@ -306,26 +308,31 @@ pub fn screen_darks(frames: &[DarkMeasurement], screening: &DarkScreening) -> Ve
         .iter()
         .map(|frame| {
             let mut findings = Vec::new();
-            if frames.len() >= 2 && quietest.is_some_and(|(_, sigma)| sigma > 0.0) {
-                screening.level_excess.check_above(
+            if let Some((level, sigma)) = quietest.filter(|_| frames.len() >= 2)
+                && sigma > 0.0
+            {
+                screening.level_excess.check_above_against(
                     &mut findings,
                     FindingCode::LevelExcess,
                     excess(frame),
+                    Some(f64::from(level)),
                 );
             }
             if peers && noise > 0.0 {
-                screening.noise.check_above(
+                screening.noise.check_above_against(
                     &mut findings,
                     FindingCode::Noise,
                     f64::from(frame.noise) / noise,
+                    Some(noise),
                 );
             }
             if peers && hot.is_finite() {
                 // One hot pixel against none is no evidence; count from one.
-                screening.hot_pixels.check_above(
+                screening.hot_pixels.check_above_against(
                     &mut findings,
                     FindingCode::HotPixels,
                     frame.hot_pixels as f64 / hot.max(1.0),
+                    Some(hot),
                 );
             }
             check_banding(&mut findings, screening.banding, frame);
@@ -584,6 +591,13 @@ mod tests {
         );
         assert_eq!(codes(&verdicts[3]), vec![(FindingCode::Level, Grade::Poor)]);
         assert_eq!(codes(&verdicts[4]), vec![(FindingCode::Noise, Grade::Poor)]);
+        // Each records what it was compared with: the set's median level and
+        // noise. Banding is judged on the frame alone and records nothing.
+        let level = verdicts[3].findings[0].reference.unwrap();
+        assert!((level - 500.0).abs() < 0.5, "{level}");
+        let noise = verdicts[4].findings[0].reference.unwrap();
+        assert!((noise - 4.0).abs() < 0.3, "{noise}");
+        assert_eq!(verdicts[1].findings[0].reference, None);
     }
 
     #[test]
@@ -641,6 +655,24 @@ mod tests {
             assert_eq!(verdict.grade, Grade::Poor, "{verdict:?}");
             assert!(codes(verdict).contains(&(FindingCode::LevelExcess, Grade::Poor)));
             assert!(codes(verdict).contains(&(FindingCode::Noise, Grade::Poor)));
+            // The level is measured from the quietest dark, and the noise
+            // against the one frame without stray light, not the set's median.
+            let reference = |code| {
+                verdict
+                    .findings
+                    .iter()
+                    .find(|finding| finding.code == code)
+                    .and_then(|finding| finding.reference)
+                    .unwrap()
+            };
+            assert_eq!(
+                reference(FindingCode::LevelExcess),
+                f64::from(measurements[0].level)
+            );
+            assert_eq!(
+                reference(FindingCode::Noise),
+                f64::from(measurements[0].noise)
+            );
         }
     }
 
