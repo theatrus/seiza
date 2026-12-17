@@ -24,6 +24,27 @@ pub const MAX_DARK_TEMPERATURE_C: f64 = 20.0;
 /// One layer of settings: key to value, as the registry keeps it.
 pub type RuleValues = BTreeMap<String, Value>;
 
+/// A setting's value as TypeScript describes it: a number, an on or off
+/// toggle, a choice's or a check's text, or a grade's two limits. The
+/// values themselves stay JSON; this type only declares their shape.
+#[cfg(feature = "ts")]
+#[derive(ts_rs::TS)]
+#[ts(untagged)]
+pub enum RuleValue {
+    Number(f64),
+    Toggle(bool),
+    Text(String),
+    Limits(GradeLimits),
+}
+
+/// A frame grade's two limits as a setting stores them, `null` for never.
+#[cfg(feature = "ts")]
+#[derive(ts_rs::TS)]
+pub struct GradeLimits {
+    pub suspect: Option<f64>,
+    pub poor: Option<f64>,
+}
+
 /// Flats further than this from a light are worth a look, though they are
 /// within the age limit that makes a light one that cannot be calibrated.
 pub const DEFAULT_FLAT_CHECK_AGE_DAYS: f64 = 30.0;
@@ -42,6 +63,7 @@ pub const DEFAULT_FLAT_SPLIT_DUST_PCT: f64 = 1.0;
 pub const DEFAULT_FLAT_SPLIT_PATTERN_PCT: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 /// Which darks a light takes when several sets would serve.
 pub enum DarkChoice {
@@ -56,6 +78,7 @@ words!(DarkChoice {
     Nearest => "nearest",
 });
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 /// How masters another program integrated stand in for raw frames.
 pub enum ExternalMasterPolicy {
@@ -76,6 +99,7 @@ words!(ExternalMasterPolicy {
 
 /// What a light check does when it finds something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CheckMode {
     /// At the check's own level: poor where the light cannot be calibrated
@@ -395,6 +419,7 @@ impl<'de> Deserialize<'de> for SettingKey {
 /// Which layer a value came from.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleSource {
     /// The built-in default.
@@ -413,6 +438,7 @@ words!(RuleSource {
 /// What changing a setting changes.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     /// Which frames a light's masters take: stacks build new masters.
@@ -428,6 +454,7 @@ pub enum Effect {
 /// Where the panel shows a setting.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     Matching,
@@ -470,6 +497,8 @@ words!(FlatGrouping {
 
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "RuleChoiceOption"))]
 pub struct ChoiceOption {
     pub value: &'static str,
     pub label: &'static str,
@@ -478,6 +507,7 @@ pub struct ChoiceOption {
 /// What kind of value a setting holds, with its range.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FieldKind {
     Number {
@@ -487,6 +517,7 @@ pub enum FieldKind {
         unit: &'static str,
         /// What zero means, when it means something other than zero.
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         zero: Option<&'static str>,
     },
     Count {
@@ -519,13 +550,17 @@ pub enum FieldKind {
 /// One setting.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FieldSpec {
+    /// The setting's name, such as `dark_choice` or `check_old_flats`.
+    #[cfg_attr(feature = "ts", ts(as = "String"))]
     pub key: SettingKey,
     pub group: Group,
     pub label: &'static str,
     pub help: &'static str,
     pub effect: Effect,
     pub kind: FieldKind,
+    #[cfg_attr(feature = "ts", ts(as = "RuleValue"))]
     pub default: Value,
 }
 
@@ -1368,9 +1403,13 @@ pub struct RigLabel {
 /// One setting that differs from its default for a light, and who set it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RuleNote {
+    /// The setting's name, such as `dark_choice` or `check_old_flats`.
+    #[cfg_attr(feature = "ts", ts(as = "String"))]
     pub key: SettingKey,
     pub label: &'static str,
+    #[cfg_attr(feature = "ts", ts(as = "RuleValue"))]
     pub value: Value,
     /// The value in words.
     pub text: String,

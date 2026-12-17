@@ -18,6 +18,7 @@ pub use multiscale::fit_background_against_reference;
 
 /// Parameters for estimating a smooth background from linear image samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct BackgroundConfig {
     /// Smooth surface family fitted to accepted background samples.
@@ -69,6 +70,7 @@ impl BackgroundConfig {
 /// Image-relative bounds that protect known targets or extended structures.
 /// Coordinates and radii are fractions of image width and height.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProtectedRegion {
@@ -113,6 +115,7 @@ impl ProtectedRegion {
 
 /// Surface families available to the background estimator.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ModelConfig {
@@ -231,6 +234,7 @@ impl Default for ModelConfig {
 
 /// How a fitted background is removed from the input.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CorrectionMode {
     /// Remove an additive gradient while retaining the robust background level.
@@ -242,6 +246,7 @@ pub enum CorrectionMode {
 
 /// Why a candidate sample was retained or rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SampleStatus {
     Accepted,
@@ -251,6 +256,7 @@ pub enum SampleStatus {
 
 /// One measured background window, useful for diagnostics and overlays.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BackgroundSample {
     /// Zero-indexed sample center in the input image.
     pub x: usize,
@@ -266,6 +272,7 @@ pub struct BackgroundSample {
 
 /// Counts and resolved parameters from background fitting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FitDiagnostics {
     pub candidate_samples: usize,
     pub accepted_samples: usize,
@@ -277,15 +284,18 @@ pub struct FitDiagnostics {
     pub protected_regions: usize,
     /// Candidate validation scores when automatic model selection was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub model_selection: Option<ModelSelectionDiagnostics>,
     /// For a fit against a reference image, the factor per channel that
     /// brings the reference's brightness to the image's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reference_scale: Option<Vec<f64>>,
 }
 
 /// Held-out errors and the selected surface from automatic model selection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ModelSelectionDiagnostics {
     pub selected: String,
     pub candidates: Vec<ModelCandidateDiagnostics>,
@@ -293,6 +303,7 @@ pub struct ModelSelectionDiagnostics {
 
 /// One surface considered by automatic model selection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ModelCandidateDiagnostics {
     pub model: String,
     /// Median absolute held-out residual, normalized per channel.
@@ -301,6 +312,7 @@ pub struct ModelCandidateDiagnostics {
 
 /// A compact surface fitted independently for each channel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FittedModel {
@@ -347,6 +359,7 @@ impl FittedModel {
 
 /// A fitted background, small enough to retain without a full image-sized map.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BackgroundFit {
     pub width: usize,
     pub height: usize,

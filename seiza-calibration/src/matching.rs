@@ -152,6 +152,7 @@ pub struct MatchTolerances {
 /// "degrees": 82.2}` or `{"basis": "unknown"}`.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum LightRotation {
     /// The angle the light recorded, as for any frame.

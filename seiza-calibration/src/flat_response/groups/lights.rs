@@ -161,6 +161,7 @@ pub type FamilyEvidence = HashMap<String, Vec<FamilyEvidenceRow>>;
 /// How a light's response family was chosen.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum FamilyBasis {
     /// The only candidate, at the light's recorded angle.
@@ -173,6 +174,7 @@ pub enum FamilyBasis {
         targets: Vec<String>,
         moved: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
         corroborated: Option<String>,
     },
     /// Two or more candidates, and its lights could not tell them apart

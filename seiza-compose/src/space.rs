@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 /// Spelled `srgb`, `display_p3` and `rec2020` ([`std::str::FromStr`],
 /// [`std::fmt::Display`] and serde).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum WorkingSpace {
     /// sRGB's, the narrowest: what a picture is in unless its host says

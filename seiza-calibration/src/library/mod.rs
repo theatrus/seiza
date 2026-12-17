@@ -96,6 +96,7 @@ const DARK_SESSION_SECONDS: u64 = 86400;
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CalibrationKind {
     #[default]
@@ -143,6 +144,7 @@ impl CalibrationKind {
 /// on the other side of it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ValidDirection {
     /// Only lights captured at or after this frame.
@@ -797,6 +799,7 @@ impl QualityIndex {
 
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum QualityOverride {
     Use,
@@ -809,6 +812,7 @@ words!(QualityOverride {
 /// What was measured on one frame, as stored.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StoredMeasurement {
     /// A bias, dark or dark-flat.
@@ -821,10 +825,12 @@ pub enum StoredMeasurement {
 /// the measurement's own fields plus `optics`.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FlatRecord {
     #[serde(flatten)]
     pub measurement: FlatMeasurement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub optics: Option<crate::dust::Optics>,
 }
 impl std::ops::Deref for FlatRecord {

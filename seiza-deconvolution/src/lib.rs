@@ -40,6 +40,7 @@ pub const ALGORITHM_VERSION: u32 = 1;
 
 /// Settings for [`deconvolve`] with a fixed, circular Gaussian PSF.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeconvolutionConfig {
     /// Measured stellar full width at half maximum, in pixels.
     pub psf_fwhm_pixels: f32,
@@ -134,6 +135,7 @@ pub(crate) trait Blur: Sync {
 
 /// One channel's light and peak before and after restoration.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ChannelDiagnostics {
     pub input_flux: f64,
     pub output_flux: f64,

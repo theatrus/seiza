@@ -1942,7 +1942,8 @@
           "type": "string"
         },
         "key": {
-          "$ref": "#/$defs/SettingKey"
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's name, such as `dark_choice` or `check_old_flats`."
         },
         "kind": {
           "$ref": "#/$defs/FieldKind"
@@ -6791,7 +6792,8 @@
       "description": "One setting that differs from its default for a light, and who set it.",
       "properties": {
         "key": {
-          "$ref": "#/$defs/SettingKey"
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's name, such as `dark_choice` or `check_old_flats`."
         },
         "label": {
           "type": "string"

@@ -55,6 +55,7 @@ impl Default for DarkMeasureOptions {
 /// frame's own sample units.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DarkMeasurement {
     /// [`super::FRAME_QUALITY_ALGORITHM_VERSION`] when this was measured.
     #[serde(default = "frame_quality_algorithm_version")]
