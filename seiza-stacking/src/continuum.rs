@@ -161,7 +161,8 @@ pub struct ContinuumFitOptions {
     #[serde(alias = "max_fractional_error")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub max_fractional_error: f64,
-    /// Both training and held-out stars must retain this fraction after clipping.
+    /// Both the fitted and the held-out stars must retain this fraction after
+    /// clipping.
     #[serde(alias = "minimum_inlier_fraction")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub minimum_inlier_fraction: f64,
@@ -354,7 +355,8 @@ pub struct ContinuumStarDiagnostic {
     pub rejection: Option<ContinuumSkipReason>,
 }
 
-/// Fit quality on stars, with separate training and held-out errors.
+/// Fit quality on stars, with separate errors for the fitted and the held-out
+/// stars.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

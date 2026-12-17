@@ -322,9 +322,9 @@ pub enum ColorStrategy {
 
 /// Parameters for a deterministic Generalized Hyperbolic Stretch (GHS).
 ///
-/// These follow the parameterization documented by the Generalized Hyperbolic
-/// Stretch PixInsight process. Black and white provide an explicit input range;
-/// the remaining values describe the normalized GHS transfer curve.
+/// These follow the usual parameterization of the Generalized Hyperbolic
+/// Stretch. Black and white provide an explicit input range; the remaining
+/// values describe the normalized GHS transfer curve.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GhsParams {
