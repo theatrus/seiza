@@ -148,6 +148,13 @@ pub struct Finding {
     pub value: f64,
     /// The limit it reached.
     pub limit: f64,
+    /// What the frame was compared with, in the frame's own sample units,
+    /// for a check that compares it with other frames: the median level or
+    /// noise of its peers, the quietest dark's level, or the hot pixel count
+    /// of its peers. `None` for a check that judges the frame alone, and in
+    /// findings stored before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<f64>,
 }
 
 /// One frame's result: its worst grade and every limit it crossed.
@@ -191,6 +198,19 @@ impl Limits {
     /// Record a finding when `value` reaches a limit, a higher value being
     /// worse. A non-finite value says nothing and is skipped.
     fn check_above(self, findings: &mut Vec<Finding>, code: FindingCode, value: f64) {
+        self.check_above_against(findings, code, value, None);
+    }
+
+    /// [`Self::check_above`] for a value measured against other frames:
+    /// `reference` is what the frame was compared with, recorded in the
+    /// finding when it is finite.
+    fn check_above_against(
+        self,
+        findings: &mut Vec<Finding>,
+        code: FindingCode,
+        value: f64,
+        reference: Option<f64>,
+    ) {
         if !value.is_finite() {
             return;
         }
@@ -206,6 +226,7 @@ impl Limits {
             grade,
             value,
             limit,
+            reference: reference.filter(|reference| reference.is_finite()),
         });
     }
 
@@ -227,6 +248,7 @@ impl Limits {
             grade,
             value,
             limit,
+            reference: None,
         });
     }
 }
@@ -282,6 +304,7 @@ mod tests {
             grade,
             value: 1.0,
             limit: 1.0,
+            reference: None,
         };
         let verdict =
             FrameVerdict::from_findings(vec![finding(Grade::Suspect), finding(Grade::Poor)]);

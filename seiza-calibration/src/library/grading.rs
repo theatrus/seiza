@@ -290,13 +290,38 @@ pub fn describe_finding(finding: &Finding, kind: CalibrationKind) -> String {
         FindingCode::Features => format!("{value:.0} clear spots"),
         FindingCode::ChangingFeatures => format!("{value:.0} spots that change across {peers}"),
         FindingCode::CarriedFeatures => format!("{value:.0} changing spots in most frames"),
-        FindingCode::Level => format!("level {value:.1} times the noise from {peers}"),
-        FindingCode::LevelExcess => {
-            format!("level {value:.2} times its spread above the quietest dark")
-        }
-        FindingCode::Noise => format!("noise {value:.2} times that of {peers}"),
+        FindingCode::Level => match finding.reference {
+            Some(level) => {
+                format!("level {value:.1} times the noise from its peers' median of {level:.1}")
+            }
+            None => format!("level {value:.1} times the noise from {peers}"),
+        },
+        FindingCode::LevelExcess => match finding.reference {
+            Some(level) => {
+                format!("level {value:.2} times its spread above the quietest dark's {level:.1}")
+            }
+            None => format!("level {value:.2} times its spread above the quietest dark"),
+        },
+        // A dark's noise and hot pixels are compared only with its peers
+        // without stray light, which may be fewer than its session.
+        FindingCode::Noise => match finding.reference {
+            Some(noise) if kind == CalibrationKind::Bias => {
+                format!("noise {value:.2} times its peers' median of {noise:.2}")
+            }
+            Some(noise) => format!(
+                "noise {value:.2} times the median of {noise:.2} among its peers without stray \
+                 light"
+            ),
+            None => format!("noise {value:.2} times that of {peers}"),
+        },
         FindingCode::RowBanding => format!("row banding {value:.2} of the noise"),
         FindingCode::ColumnBanding => format!("column banding {value:.2} of the noise"),
-        FindingCode::HotPixels => format!("{value:.1} times the hot pixels of {peers}"),
+        FindingCode::HotPixels => match finding.reference {
+            Some(count) => format!(
+                "{value:.1} times the median of {count:.0} hot pixels among its peers without \
+                 stray light"
+            ),
+            None => format!("{value:.1} times the hot pixels of {peers}"),
+        },
     }
 }

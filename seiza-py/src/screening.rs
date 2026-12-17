@@ -408,14 +408,21 @@ impl PyFinding {
     fn limit(&self) -> f64 {
         self.inner.limit
     }
+    /// What the frame was compared with, in its own sample units, for a
+    /// check that compares it with other frames; ``None`` otherwise.
+    #[getter]
+    fn reference(&self) -> Option<f64> {
+        self.inner.reference
+    }
 
     fn __repr__(&self) -> String {
         format!(
-            "Finding(code={:?}, grade={:?}, value={}, limit={})",
+            "Finding(code={:?}, grade={:?}, value={}, limit={}, reference={:?})",
             self.code(),
             self.grade(),
             self.inner.value,
-            self.inner.limit
+            self.inner.limit,
+            self.inner.reference
         )
     }
 }

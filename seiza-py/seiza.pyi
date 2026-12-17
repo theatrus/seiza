@@ -621,6 +621,7 @@ class Finding:
     grade: str
     value: float
     limit: float
+    reference: float | None
 
 class FrameVerdict:
     grade: str
