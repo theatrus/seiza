@@ -188,10 +188,16 @@ def test_only_verified_candidates_receive_psf_guards_master_input_cap():
 
 def test_legacy_dark_screening_uses_psf_guards_current_grade_or_override_rule():
     request = copy.deepcopy(cases('psf-guard.json')[0]['request'])
+    # Grades count only when they come from measurements of the current
+    # FRAME_QUALITY_ALGORITHM_VERSION.
     request['quality'] = [
         {'frame_uuid': f['frame_uuid'], 'source_fingerprint': f['source_fingerprint'],
-         'algorithm_version': 1, 'grade': 'ok'} for f in request['frames']
+         'algorithm_version': 2, 'grade': 'ok'} for f in request['frames']
     ]
+    stale = copy.deepcopy(request)
+    for entry in stale['quality']:
+        entry['algorithm_version'] = 1
+    assert plan(stale)['sessions'][0].recipes[2]['dark_level_screening'] is True
     dark = lambda: plan(request)['sessions'][0].recipes[2]
     assert dark()['dark_level_screening'] is False
     request['quality'][2]['source_fingerprint'] = 'stale'
