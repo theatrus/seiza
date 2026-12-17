@@ -42,6 +42,19 @@ def test_registered_background_uses_matched_masters_and_preserves_raw_metrics(tm
     assert "background" in scores[-1]["flags"]
     with pytest.raises(ValueError, match="background calibration"):
         seiza.measure_light_quality(path, background_calibration=dict(calibration, bias="missing.fit"))
+    # The host's filter is authoritative even when FILTER is missing or stale.
+    fits.writeto(flat, response.astype("f4"), fits.Header({"FLATNORM": True, "FILTER": "OIII"}),
+                 overwrite=True)
+    corrected = seiza.measure_light_quality(path, filter="OIII", background_calibration=calibration)
+    assert corrected["channel"] == "OIII" and "calibrated_grid" in corrected
+    for label in ("OIII", None):
+        if label is None:
+            del header["FILTER"]
+        else:
+            header["FILTER"] = label
+        fits.writeto(path, (480 + field * response).astype("f4"), header, overwrite=True)
+        with pytest.raises(ValueError, match="filter"):
+            seiza.measure_light_quality(path, filter="Ha", background_calibration=calibration)
     fits.writeto(path, field.astype("f4"), overwrite=True)
     assert "calibrated_grid" not in seiza.measure_light_quality(path, background_calibration=calibration)
 

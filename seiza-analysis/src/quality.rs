@@ -729,7 +729,7 @@ pub fn measure_light_quality(
     .params();
     let bayer = image.bayer_pattern().is_some();
     let calibrated_grid = match (&options.background_calibration, &prior.wcs) {
-        (Some(calibration), Some(wcs)) => calibration.measure(&image, wcs)?,
+        (Some(calibration), Some(wcs)) => calibration.measure(&image, wcs, channel.as_deref())?,
         _ => None,
     };
     let ceiling = encoding_ceiling(&image, read.format);

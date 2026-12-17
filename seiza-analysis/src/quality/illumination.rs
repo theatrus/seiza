@@ -4,7 +4,7 @@ use super::{Grid, LightMeasurement, median, sample};
 use crate::Error;
 use seiza_calibration::{LightRotation, MatchTolerances};
 use seiza_core::Wcs;
-use seiza_fits::FitsImage;
+use seiza_fits::{FitsImage, HeaderValue};
 use seiza_stacking::{CalibrationMasters, FitsFrame};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -82,7 +82,12 @@ pub(super) struct SkyGrid {
 }
 
 impl BackgroundCalibration {
-    pub(super) fn measure(&self, image: &FitsImage, wcs: &Wcs) -> Result<Option<SkyGrid>, Error> {
+    pub(super) fn measure(
+        &self,
+        image: &FitsImage,
+        wcs: &Wcs,
+        channel: Option<&str>,
+    ) -> Result<Option<SkyGrid>, Error> {
         if image.bayer_pattern().is_some() || image.width.min(image.height) < SIDE * 8 {
             return Ok(None);
         }
@@ -94,6 +99,14 @@ impl BackgroundCalibration {
             CalibrationMasters::from_fits_paths(Some(&self.bias), None, Some(&self.flat), None)
                 .map_err(invalid)?;
         let mut frame = FitsFrame::from_fits(image.clone(), None).map_err(invalid)?;
+        // The host can correct a stale FILTER, or an XISF property can supply
+        // a missing one. Match the flat to the same band we will compare.
+        if let Some(filter) = channel {
+            frame.headers.retain(|(key, _)| key != "FILTER");
+            frame
+                .headers
+                .push(("FILTER".into(), HeaderValue::String(filter.into())));
+        }
         let mut tolerances = MatchTolerances::default();
         if self.fixed_camera {
             tolerances.light_rotation = LightRotation::Unknown;
