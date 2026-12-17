@@ -157,6 +157,7 @@ pub struct Finding {
     /// of its peers. `None` for a check that judges the frame alone, and in
     /// findings stored before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reference: Option<f64>,
 }
 
