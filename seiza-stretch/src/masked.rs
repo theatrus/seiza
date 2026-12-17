@@ -42,6 +42,7 @@ pub const MASKED_MAX_ITERATIONS: u32 = 1000;
 /// The samples are on 0 to 1. In JSON every field may be left out and takes
 /// its default.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct MaskedParams {
     /// The level the background is brought to, above 0 and below 1

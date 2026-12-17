@@ -12,9 +12,15 @@ keywords = ["astronomy", "astrophotography", "deconvolution", "image-processing"
 categories = ["science", "multimedia::images"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 multiversion.workspace = true
 rayon.workspace = true
 rustfft.workspace = true
 seiza-stars.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs", "seiza-stars/ts"]

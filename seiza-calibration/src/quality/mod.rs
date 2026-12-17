@@ -57,6 +57,7 @@ const MIN_PEERS: usize = 3;
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Grade {
     /// Nothing crossed a limit.
@@ -78,6 +79,7 @@ words!(Grade {
 /// variant says what [`Finding::value`] holds.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FindingCode {
@@ -139,6 +141,7 @@ impl FindingCode {
 /// One measurement that crossed a limit, with the numbers behind it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Finding {
     /// What was measured.
     pub code: FindingCode,
@@ -159,6 +162,7 @@ pub struct Finding {
 
 /// One frame's result: its worst grade and every limit it crossed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameVerdict {
     /// The worst grade among the findings; [`Grade::Ok`] when there are none.
     pub grade: Grade,

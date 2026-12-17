@@ -74,6 +74,7 @@ pub struct RcAstroCli {
 
 /// One tool's live contract, read from `rc-astro <tool> --json`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExternalToolSchema {
     /// Contract version of the document (v3 through v6 are known).
     pub schema_version: u32,
@@ -98,6 +99,7 @@ pub struct ExternalToolSchema {
 
 /// One schema parameter.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExternalToolParameter {
     /// Stable-ish name used to request a value, e.g. "stars".
     pub name: String,
@@ -113,6 +115,7 @@ pub struct ExternalToolParameter {
 
 /// A parameter's type with its default and range.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExternalParameterKind {
     /// A float with an inclusive range.
@@ -142,6 +145,7 @@ pub enum ExternalParameterKind {
 
 /// A requested parameter value, matched against the schema by name.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum ExternalParameterValue {
     /// For [`ExternalParameterKind::Bool`] parameters.

@@ -10,6 +10,7 @@ type ScoredTransform = (usize, f64, SimilarityTransform, Vec<(usize, usize)>);
 /// A source-to-reference mapping combining uniform scale, rotation, and
 /// translation.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SimilarityTransform {
     /// Uniform scale factor.
     pub scale: f64,
@@ -25,6 +26,7 @@ pub struct SimilarityTransform {
 /// can represent a parity flip or unequal axis scales, which are needed when
 /// a solved image is resampled onto a canonical sky grid.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AffineTransform {
     /// Linear source-to-reference coordinate transform.
     pub matrix: [[f64; 2]; 2],
@@ -36,6 +38,7 @@ pub struct AffineTransform {
 
 /// A rectangular region on the reference image's pixel grid.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReferenceRegion {
     /// Horizontal origin in reference pixels.
     pub x: usize,

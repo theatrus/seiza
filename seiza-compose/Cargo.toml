@@ -12,6 +12,9 @@ keywords = ["astronomy", "astrophotography", "color", "image"]
 categories = ["science", "multimedia::images"]
 
 [features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs", "seiza-stats/ts", "seiza-stretch/ts", "seiza-stacking/ts"]
 default = ["gpu"]
 # The compositor on the GPU, through wgpu: a fast render of a picture for a
 # canvas, held to the CPU render by tests. Without it only the CPU render is
@@ -19,6 +22,7 @@ default = ["gpu"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:half"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }

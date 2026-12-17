@@ -12,6 +12,7 @@ keywords = ["astronomy", "astrophotography", "image", "stretch"]
 categories = ["science", "multimedia::images"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 rayon.workspace = true
 seiza-stats.workspace = true
 serde.workspace = true
@@ -19,3 +20,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs", "seiza-stats/ts"]

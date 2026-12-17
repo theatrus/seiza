@@ -39,6 +39,7 @@ use crate::{
 ///
 /// In JSON every field may be left out and takes its default.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct LayeredParams {
     /// Where the background median lands, in `(0, 1)` (default 0.15).
@@ -110,6 +111,7 @@ impl Default for LayeredParams {
 ///
 /// In JSON every field may be left out and takes its default.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct LayeredHdr {
     /// How far above SDR white the brightest structure reaches, in stops,
@@ -147,6 +149,7 @@ impl Default for LayeredHdr {
 /// HDR adds. The layered stretch's dynamic range compression of star cores
 /// is not used: the core compression takes its place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct LayeredHdrParams {
     #[serde(flatten)]

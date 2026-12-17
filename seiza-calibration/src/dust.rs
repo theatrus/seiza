@@ -115,6 +115,7 @@ const INSIDE_SHADOW_DEPTH: f32 = 1.5;
 /// sits.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Optics {
     /// Focal ratio at the sensor, with any reducer or extender.
@@ -176,6 +177,7 @@ impl Optics {
 /// What a dust feature looks like.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DustShape {
@@ -214,6 +216,7 @@ impl DustShape {
 /// be added without a major version.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[non_exhaustive]
 pub struct DustFeature {
     /// Centre column: the centroid of a compact dip, the rim's centre of a
@@ -245,22 +248,26 @@ pub struct DustFeature {
     /// A donut's hole: the radius of its bright centre as a fraction of
     /// [`Self::radius`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub hole: Option<f32>,
     /// How far in front of the sensor the dust sits, in millimetres, from
     /// the shadow's diameter and the [`Optics`]; only for disks and donuts
     /// measured with optics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub distance_mm: Option<f32>,
     /// In how many of a session's flats it shows, where it was found on the
     /// session's stack ([`find_session_dust`]). Dust holds still across
     /// flats shot a minute apart; noise does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub seen_in: Option<SeenIn>,
 }
 
 /// In how many flats of a session a feature shows.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SeenIn {
     /// Flats it shows in.
     pub frames: u32,
@@ -310,6 +317,7 @@ impl DustFeature {
 /// Which part of the border a vignetting shadow hangs from.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Edge {
@@ -327,6 +335,7 @@ pub enum Edge {
 /// prism, a filter holder, a dew shield. Not dust.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Vignetting {
     /// The edge or corner it hangs from.
     pub edge: Edge,
