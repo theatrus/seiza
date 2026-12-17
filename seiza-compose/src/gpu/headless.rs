@@ -15,7 +15,12 @@ pub struct GpuContext {
 
 impl GpuContext {
     /// A device on the system's GPU, or `None` when it has none wgpu can
-    /// use.
+    /// use. Of the adapters that can draw the compositor's textures (see
+    /// [`Self::adapter_is_usable`]), the fastest kind: a discrete GPU, then
+    /// an integrated one, then a virtual one, then a CPU. Not simply
+    /// wgpu's choice: on Linux it prefers an integrated GPU through OpenGL,
+    /// which cannot render to full floats, to Mesa's software Vulkan, which
+    /// can.
     ///
     /// On Windows, build wgpu with its `static-dxc` feature, or have
     /// `dxcompiler.dll` on the path. Without either, wgpu compiles the
@@ -24,14 +29,18 @@ impl GpuContext {
         pollster::block_on(async {
             let instance = wgpu::Instance::default();
             let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: None,
-                    force_fallback_adapter: false,
-                    ..Default::default()
-                })
+                .enumerate_adapters(wgpu::Backends::all())
                 .await
-                .ok()?;
+                .into_iter()
+                .filter(Self::adapter_is_usable)
+                // A stable sort: within a kind, wgpu's own order of backends.
+                .min_by_key(|adapter| match adapter.get_info().device_type {
+                    wgpu::DeviceType::DiscreteGpu => 0,
+                    wgpu::DeviceType::IntegratedGpu => 1,
+                    wgpu::DeviceType::VirtualGpu => 2,
+                    wgpu::DeviceType::Cpu => 3,
+                    wgpu::DeviceType::Other => 4,
+                })?;
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("seiza compose"),
@@ -42,6 +51,36 @@ impl GpuContext {
                 .ok()?;
             Some(Self { device, queue })
         })
+    }
+
+    /// Whether `adapter` can draw what the compositor draws: half-float
+    /// masks it renders, blends and filters, full-float pictures and
+    /// measurements it renders and reads, and the full-float layered maps it
+    /// reads. Not every adapter can: Mesa's software OpenGL (llvmpipe), for
+    /// one, cannot render to full floats, and wgpu then panics on the first
+    /// draw. [`Self::new`] checks; check a host's adapter before
+    /// [`Self::from_device`].
+    pub fn adapter_is_usable(adapter: &wgpu::Adapter) -> bool {
+        use wgpu::{TextureFormatFeatureFlags as Flags, TextureUsages as Usages};
+        let has = |format: wgpu::TextureFormat, usages: Usages, flags: Flags| {
+            let features = adapter.get_texture_format_features(format);
+            features.allowed_usages.contains(usages) && features.flags.contains(flags)
+        };
+        let drawn = Usages::RENDER_ATTACHMENT | Usages::TEXTURE_BINDING;
+        [
+            super::MASK_FORMAT,
+            super::SMOOTHED_FORMAT,
+            super::HEALED_FORMAT,
+        ]
+        .into_iter()
+        .all(|format| has(format, drawn, Flags::BLENDABLE | Flags::FILTERABLE))
+            && has(super::COMBINED_FORMAT, drawn, Flags::empty())
+            && has(super::LOCAL_FORMAT, drawn, Flags::empty())
+            && has(
+                super::LAYERED_MAP_FORMAT,
+                Usages::TEXTURE_BINDING | Usages::COPY_DST,
+                Flags::empty(),
+            )
     }
 
     /// The device and queue, for this crate's own GPU checks.

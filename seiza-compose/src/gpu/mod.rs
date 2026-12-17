@@ -95,6 +95,8 @@ const COMBINED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// The local passes' measurements and means. Full floats: a window's
 /// variance is the difference of two means, which half floats would lose.
 const LOCAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// The layered stretches' maps, read by the layer passes.
+const LAYERED_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 /// The most layers with a layered stretch one draw stretches on the GPU;
 /// another is drawn with its curve alone and named in `left_out`.
 pub const MAX_LAYERED: usize = 12;
@@ -726,7 +728,7 @@ fn layered_maps_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rg32Float,
+        format: LAYERED_MAP_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
