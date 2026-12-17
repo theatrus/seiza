@@ -396,18 +396,34 @@ impl LevelReference {
                 }
             }
             _ => {
-                let levels: Vec<f64> = frames
+                let mut levels: Vec<f64> = frames
                     .iter()
                     .map(DarkMeasurement::screened_level)
                     .filter(|level| level.is_finite())
                     .collect();
-                let level = median_of(levels.iter().copied());
-                let scatter = seiza_stats::robust_sigma_f64(&levels, level).unwrap_or(0.0);
-                Self {
-                    level,
-                    scale: scatter.max(step),
-                    min_rise,
-                    pair: false,
+                // Frames that rise past the poor limit are set aside and the
+                // median and scatter measured again from the rest, until no
+                // more are set aside. When light reached half a set, the
+                // first median sits among the lit frames; the brightest are
+                // set aside first, and the median falls back to the clean
+                // frames.
+                loop {
+                    let level = median_of(levels.iter().copied());
+                    let scatter = seiza_stats::robust_sigma_f64(&levels, level).unwrap_or(0.0);
+                    let scale = scatter.max(step);
+                    let limit = (screening.level_rise.poor * scale).max(min_rise);
+                    let before = levels.len();
+                    if before > 2 {
+                        levels.retain(|frame| *frame <= level || *frame - level < limit);
+                    }
+                    if levels.len() == before || levels.len() < 2 {
+                        break Self {
+                            level,
+                            scale,
+                            min_rise,
+                            pair: false,
+                        };
+                    }
                 }
             }
         };
@@ -433,10 +449,13 @@ impl LevelReference {
 /// session's levels drift by a few ADU with the sensor's temperature and
 /// bias, and the quietest frame is only the far end of that drift. Only a
 /// rise is flagged, since light can only add to a dark, and only one of at
-/// least [`DarkScreening::min_level_rise`] sample steps. A set where most
-/// frames caught light moves its median with them, so the frames that
-/// caught light no longer stand out; a host that grades darks against
-/// matching darks from other nights catches them there.
+/// least [`DarkScreening::min_level_rise`] sample steps. Frames past the
+/// poor limit are set aside and the median measured again from the rest, so
+/// a set where light reached half the frames, such as darks shot as dawn
+/// came, falls back to its clean frames. A set where most frames caught
+/// light moves its median with them, so those frames no longer stand out;
+/// a host that grades darks against matching darks from other nights
+/// catches them there.
 ///
 /// Two frames give no scatter: the higher is compared with the lower, in
 /// units of the lower frame's pixel noise.
@@ -934,6 +953,39 @@ mod tests {
         );
         for (index, verdict) in verdicts.iter().enumerate().filter(|(i, _)| *i != 7) {
             assert_eq!(verdict.grade, Grade::Ok, "{index}: {verdict:?}");
+        }
+    }
+
+    #[test]
+    fn darks_that_brighten_with_dawn_are_caught_without_other_nights() {
+        // A 300 s set where the roof opened at dawn: three clean frames,
+        // then frames lifted by 85, 271 and 669 ADU, each noisier than the
+        // last from the light's own shot noise. Half the set caught light,
+        // so the set's median sits among the lit frames.
+        let settings = [
+            (504.0, 5.0),
+            (504.0, 5.0),
+            (505.0, 5.0),
+            (588.0, 7.0),
+            (774.0, 12.0),
+            (1172.0, 20.0),
+        ];
+        let measurements: Vec<DarkMeasurement> = settings
+            .iter()
+            .enumerate()
+            .map(|(seed, &(level, noise))| {
+                measure(&camera_frame(seed as u64 + 300, level, noise, 1.0))
+            })
+            .collect();
+        let verdicts = screen_darks(&measurements, &DarkScreening::default());
+        for verdict in &verdicts[..3] {
+            assert_eq!(verdict.grade, Grade::Ok, "{verdict:?}");
+        }
+        for verdict in &verdicts[3..] {
+            assert!(
+                codes(verdict).contains(&(FindingCode::LevelExcess, Grade::Poor)),
+                "{verdict:?}"
+            );
         }
     }
 
