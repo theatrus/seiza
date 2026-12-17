@@ -136,10 +136,10 @@
           {
             "frame_uuid": "bias-100-0.fits",
             "source_fingerprint": "bias-100-0.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -154,10 +154,10 @@
           {
             "frame_uuid": "bias-100-1.fits",
             "source_fingerprint": "bias-100-1.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -172,10 +172,10 @@
           {
             "frame_uuid": "bias-100-2.fits",
             "source_fingerprint": "bias-100-2.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -190,10 +190,10 @@
           {
             "frame_uuid": "bias-200-0.fits",
             "source_fingerprint": "bias-200-0.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -208,10 +208,10 @@
           {
             "frame_uuid": "bias-200-1.fits",
             "source_fingerprint": "bias-200-1.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -226,10 +226,10 @@
           {
             "frame_uuid": "bias-200-2.fits",
             "source_fingerprint": "bias-200-2.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -481,10 +481,10 @@
           {
             "frame_uuid": "bias-100-0.fits",
             "source_fingerprint": "bias-100-0.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -499,10 +499,10 @@
           {
             "frame_uuid": "bias-100-1.fits",
             "source_fingerprint": "bias-100-1.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -517,10 +517,10 @@
           {
             "frame_uuid": "bias-100-2.fits",
             "source_fingerprint": "bias-100-2.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -535,10 +535,10 @@
           {
             "frame_uuid": "dark-0.fits",
             "source_fingerprint": "dark-0.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -553,10 +553,10 @@
           {
             "frame_uuid": "dark-1.fits",
             "source_fingerprint": "dark-1.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -571,10 +571,10 @@
           {
             "frame_uuid": "dark-2.fits",
             "source_fingerprint": "dark-2.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -589,10 +589,10 @@
           {
             "frame_uuid": "dark-3.fits",
             "source_fingerprint": "dark-3.fits",
-            "algorithm_version": 1,
+            "algorithm_version": 2,
             "measurement": {
               "type": "dark",
-              "algorithm_version": 1,
+              "algorithm_version": 2,
               "column_banding": 0.04633125,
               "height": 64,
               "hot_pixels": 0,
@@ -700,7 +700,7 @@
           "frame_uuid": "dark-3.fits",
           "grade": "poor",
           "code": "level_excess",
-          "kept_out": "stray light: level 900.0 sits 397.0 above the quietest dark, 133.9 times its pixel spread of 3.0"
+          "kept_out": "stray light: level 900.0 sits 397.0 above its peers' median of 503.0, 600.2 times the scatter of their levels (0.66)"
         }
       ],
       "use_anyway": {

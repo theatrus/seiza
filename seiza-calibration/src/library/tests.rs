@@ -447,14 +447,14 @@ fn a_finding_states_what_it_was_compared_with() {
         limit: 1.3,
         reference,
     };
-    // A dark's noise is compared with its peers without stray light, which
-    // can sit well below its session's median; the text gives that number.
+    // A dark's noise is compared with its peers without stray light when
+    // they are at least half the set; the text gives that number.
     assert_eq!(
         describe_finding(
-            &finding(FindingCode::Noise, 1.52, Some(3.95)),
+            &finding(FindingCode::Noise, 1.09, Some(5.51)),
             CalibrationKind::Dark
         ),
-        "noise 1.52 times the median of 3.95 among its peers without stray light"
+        "noise 1.09 times its peers' median of 5.51"
     );
     assert_eq!(
         describe_finding(
@@ -465,10 +465,17 @@ fn a_finding_states_what_it_was_compared_with() {
     );
     assert_eq!(
         describe_finding(
-            &finding(FindingCode::LevelExcess, 2.02, Some(155.0)),
+            &finding(FindingCode::LevelExcess, 6.2, Some(160.0)),
             CalibrationKind::Dark
         ),
-        "level 2.02 times its spread above the quietest dark's 155.0"
+        "level 6.2 times the scatter of dark levels above its peers' 160.0"
+    );
+    assert_eq!(
+        describe_finding(
+            &finding(FindingCode::HotPixels, 3.4, Some(212.0)),
+            CalibrationKind::Dark
+        ),
+        "3.4 times its peers' median of 212 hot pixels"
     );
     // A finding stored before references were kept reads as before.
     assert_eq!(

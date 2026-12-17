@@ -765,7 +765,7 @@
       "properties": {
         "algorithmVersion": {
           "default": 1,
-          "description": "[`super::FRAME_QUALITY_ALGORITHM_VERSION`] when this was measured.",
+          "description": "[`super::FRAME_QUALITY_ALGORITHM_VERSION`] when this was measured; 1\nin a measurement stored before measurements carried a version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -793,9 +793,17 @@
           "type": "number"
         },
         "level": {
-          "description": "Median of every sixteenth sample: the estimator\n`seiza_stacking::DarkLevel` uses.",
+          "description": "Median of every sixteenth sample: the estimator\n`seiza_stacking::DarkLevel` uses. On whole-number samples it moves in\nwhole steps; [`Self::mean_level`] does not.",
           "format": "float",
           "type": "number"
+        },
+        "meanLevel": {
+          "description": "Mean of every sample within five pixel spreads of [`Self::level`], so\nhot pixels and cosmic rays are left out. It follows a drift smaller\nthan one sample step, which the median cannot. Screening compares\nlevels by it. `None` in a measurement made before version 2.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "noise": {
           "description": "Pixel-scale noise from second differences, along whichever axis is\nquieter so banding does not inflate it. Outliers are clipped, and the\nrest give a root mean square, which moves smoothly even on integer\nsamples.",
@@ -806,6 +814,14 @@
           "description": "Robust spread of row means once a slow trend is removed.",
           "format": "float",
           "type": "number"
+        },
+        "sampleStep": {
+          "description": "The spacing of the sample values the camera writes, from the values\nnear the level: 1 for 16-bit data, 16 for 12-bit data written as\n16-bit, 4 for 14-bit. `None` when those values are not whole numbers,\nas in a frame that was scaled or calibrated, and in a measurement made\nbefore version 2.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "sigma": {
           "description": "Normal-equivalent median absolute deviation of those samples around\nthe level. It includes glow and pattern as well as noise.",
@@ -2075,7 +2091,7 @@
           "type": "number"
         },
         "reference": {
-          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level or\nnoise of its peers, the quietest dark's level, or the hot pixel count\nof its peers. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
+          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level,\nnoise or hot pixel count of its peers, or the lower dark's level in a\nset of two. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
           "format": "double",
           "type": [
             "number",
@@ -2141,7 +2157,7 @@
         },
         {
           "const": "level_excess",
-          "description": "Dark: how far this frame's level sits above the quietest frame's, in\nunits of that frame's robust pixel spread. Light reaching the sensor\nlifts the level.",
+          "description": "Dark: how far this frame's level rises above the median level of its\nset, in units of the robust scatter of the set's levels, at least one\nsample step. In a set of two, the lower level and its frame's pixel\nnoise stand in. Light reaching the sensor lifts the level.",
           "type": "string"
         },
         {
@@ -7273,7 +7289,7 @@
         "grade_bias_level",
         "grade_bias_noise",
         "grade_bias_banding",
-        "grade_dark_level",
+        "grade_dark_level_rise",
         "grade_dark_noise",
         "grade_dark_hot_pixels",
         "grade_dark_banding",

@@ -568,6 +568,8 @@ class DarkMeasurement:
     width: int
     height: int
     level: float
+    mean_level: float | None
+    sample_step: float | None
     sigma: float
     noise: float
     row_banding: float
@@ -2928,8 +2930,10 @@ def screen_bias(
 def screen_darks(
     measurements: Sequence[DarkMeasurement],
     *,
-    level_excess: tuple[float, float] | None = None,
+    level_rise: tuple[float, float] | None = None,
+    min_level_rise: float | None = None,
     noise: tuple[float, float] | None = None,
+    min_added_noise: float | None = None,
     hot_pixels: tuple[float, float] | None = None,
     banding: tuple[float, float] | None = None,
 ) -> list[FrameVerdict]: ...

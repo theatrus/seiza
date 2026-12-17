@@ -4628,11 +4628,17 @@ char *seiza_calibration_screen_bias_json(const char *request_json, char **error_
 
  `request_json` holds `measurements`, each as
  [`seiza_calibration_measure_dark_json`] returned it, and optional limits
- `levelExcess`, `noise`, `hotPixels` and `banding`, each `{"suspect":
- ..., "poor": ...}` (higher is worse). With two or more frames each
- frame's level is compared with the quietest frame's, since light can only
- add to a dark; with three or more, noise and hot pixels are compared with
- the median of the frames whose level passed. The response is shaped as
+ `levelRise`, `noise`, `hotPixels` and `banding`, each `{"suspect":
+ ..., "poor": ...}` (higher is worse), with `minLevelRise` (5 by default)
+ and `minAddedNoise` (1 by default), in the camera's sample steps. With
+ three or more frames each frame's level is compared with the set's
+ median level, in units of how much the set's levels scatter, and only a
+ rise of at least `minLevelRise` steps is flagged, since light can only
+ add to a dark; of two frames, the higher is compared with the lower in
+ units of the lower frame's pixel noise. With three or more, noise and hot pixels are
+ compared with the median of the frames whose level passed, or of all
+ frames when fewer than half passed, and noise only when it adds at least
+ `minAddedNoise` steps in quadrature. The response is shaped as
  [`seiza_calibration_screen_bias_json`]'s, with the codes `level_excess`,
  `noise`, `hot_pixels`, `row_banding` and `column_banding`. Free it with
  [`seiza_string_free`].

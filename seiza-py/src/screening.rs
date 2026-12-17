@@ -67,6 +67,20 @@ impl PyDarkMeasurement {
     fn level(&self) -> f32 {
         self.inner.level
     }
+    /// Mean of the samples near the level, hot pixels left out. It follows a
+    /// drift smaller than one sample step; screening compares levels by it.
+    /// ``None`` in a measurement made before version 2.
+    #[getter]
+    fn mean_level(&self) -> Option<f32> {
+        self.inner.mean_level
+    }
+    /// The spacing of the sample values the camera writes: 1 for 16-bit
+    /// data, 16 for 12-bit data written as 16-bit. ``None`` when the values
+    /// are not whole numbers, and in a measurement made before version 2.
+    #[getter]
+    fn sample_step(&self) -> Option<f32> {
+        self.inner.sample_step
+    }
     /// Robust spread of those samples around the level, glow and pattern
     /// included.
     #[getter]
@@ -612,19 +626,38 @@ fn screen_bias(
 }
 
 /// Judge a set of darks that should match. Each limit is a ``(suspect,
-/// poor)`` pair; higher is worse.
+/// poor)`` pair; higher is worse. ``level_rise`` counts in the scatter of the
+/// set's levels; ``min_level_rise`` and ``min_added_noise`` are the smallest
+/// level rise and added noise flagged, in the camera's sample steps.
 #[pyfunction]
-#[pyo3(signature = (measurements, *, level_excess=None, noise=None, hot_pixels=None, banding=None))]
+#[pyo3(signature = (
+    measurements,
+    *,
+    level_rise=None,
+    min_level_rise=None,
+    noise=None,
+    min_added_noise=None,
+    hot_pixels=None,
+    banding=None,
+))]
 fn screen_darks(
     measurements: Vec<PyRef<'_, PyDarkMeasurement>>,
-    level_excess: Option<(f64, f64)>,
+    level_rise: Option<(f64, f64)>,
+    min_level_rise: Option<f64>,
     noise: Option<(f64, f64)>,
+    min_added_noise: Option<f64>,
     hot_pixels: Option<(f64, f64)>,
     banding: Option<(f64, f64)>,
 ) -> Vec<PyFrameVerdict> {
     let mut screening = DarkScreening::default();
-    limits(level_excess, &mut screening.level_excess);
+    limits(level_rise, &mut screening.level_rise);
+    if let Some(steps) = min_level_rise {
+        screening.min_level_rise = steps;
+    }
     limits(noise, &mut screening.noise);
+    if let Some(steps) = min_added_noise {
+        screening.min_added_noise = steps;
+    }
     limits(hot_pixels, &mut screening.hot_pixels);
     limits(banding, &mut screening.banding);
     let measurements: Vec<DarkMeasurement> = measurements

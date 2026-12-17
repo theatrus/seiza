@@ -19,6 +19,7 @@
 mod dark;
 mod flat;
 
+pub(crate) use dark::LevelReference;
 pub use dark::{
     BiasScreening, DarkMeasureOptions, DarkMeasurement, DarkScreening, measure_dark, screen_bias,
     screen_darks,
@@ -32,14 +33,20 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when equal dark or bias frames and options may measure differently,
 /// so a host can tell its stored measurements are stale.
-pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 1;
+///
+/// Version 2 adds [`DarkMeasurement::mean_level`] and
+/// [`DarkMeasurement::sample_step`], which screening needs to judge small
+/// level changes fairly.
+pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
 /// The same for flats ([`measure_flat`]), whose dust measures change on
 /// their own: a new one need not re-measure every dark.
 pub const FLAT_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
-const fn frame_quality_algorithm_version() -> u32 {
-    FRAME_QUALITY_ALGORITHM_VERSION
+/// A dark measurement stored before measurements carried a version was made
+/// by the first.
+const fn first_frame_quality_algorithm_version() -> u32 {
+    1
 }
 
 /// A flat measurement stored before measurements carried a version was made
@@ -103,9 +110,10 @@ pub enum FindingCode {
     /// Bias: distance of this frame's level from the set median, in units of
     /// the set's median pixel noise.
     Level,
-    /// Dark: how far this frame's level sits above the quietest frame's, in
-    /// units of that frame's robust pixel spread. Light reaching the sensor
-    /// lifts the level.
+    /// Dark: how far this frame's level rises above the median level of its
+    /// set, in units of the robust scatter of the set's levels, at least one
+    /// sample step. In a set of two, the lower level and its frame's pixel
+    /// noise stand in. Light reaching the sensor lifts the level.
     LevelExcess,
     /// Bias or dark: pixel noise as a ratio to the set median.
     Noise,
@@ -152,9 +160,9 @@ pub struct Finding {
     /// The limit it reached.
     pub limit: f64,
     /// What the frame was compared with, in the frame's own sample units,
-    /// for a check that compares it with other frames: the median level or
-    /// noise of its peers, the quietest dark's level, or the hot pixel count
-    /// of its peers. `None` for a check that judges the frame alone, and in
+    /// for a check that compares it with other frames: the median level,
+    /// noise or hot pixel count of its peers, or the lower dark's level in a
+    /// set of two. `None` for a check that judges the frame alone, and in
     /// findings stored before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]

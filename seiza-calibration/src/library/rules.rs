@@ -188,7 +188,7 @@ pub enum GradeCheck {
     BiasLevel,
     BiasNoise,
     BiasBanding,
-    DarkLevel,
+    DarkLevelRise,
     DarkNoise,
     DarkHotPixels,
     DarkBanding,
@@ -206,7 +206,7 @@ impl GradeCheck {
         GradeCheck::BiasLevel,
         GradeCheck::BiasNoise,
         GradeCheck::BiasBanding,
-        GradeCheck::DarkLevel,
+        GradeCheck::DarkLevelRise,
         GradeCheck::DarkNoise,
         GradeCheck::DarkHotPixels,
         GradeCheck::DarkBanding,
@@ -224,7 +224,7 @@ impl GradeCheck {
             GradeCheck::BiasLevel => "grade_bias_level",
             GradeCheck::BiasNoise => "grade_bias_noise",
             GradeCheck::BiasBanding => "grade_bias_banding",
-            GradeCheck::DarkLevel => "grade_dark_level",
+            GradeCheck::DarkLevelRise => "grade_dark_level_rise",
             GradeCheck::DarkNoise => "grade_dark_noise",
             GradeCheck::DarkHotPixels => "grade_dark_hot_pixels",
             GradeCheck::DarkBanding => "grade_dark_banding",
@@ -254,7 +254,7 @@ impl GradeCheck {
             GradeCheck::BiasLevel => bias.level,
             GradeCheck::BiasNoise => bias.noise,
             GradeCheck::BiasBanding => bias.banding,
-            GradeCheck::DarkLevel => dark.level_excess,
+            GradeCheck::DarkLevelRise => dark.level_rise,
             GradeCheck::DarkNoise => dark.noise,
             GradeCheck::DarkHotPixels => dark.hot_pixels,
             GradeCheck::DarkBanding => dark.banding,
@@ -1049,9 +1049,9 @@ static FIELDS: LazyLock<Vec<FieldSpec>> = LazyLock::new(|| {
             false,
         ),
         grade(
-            GradeCheck::DarkLevel,
+            GradeCheck::DarkLevelRise,
             "Dark stray light",
-            "How much the dark frame's level exceeds the quietest matching dark, measured in units of that dark's spread. Light leaks raise this value.",
+            "How far a dark's level rises above the median level of its matching darks, in units of how much their levels scatter. A rise of fewer than five sample steps (5 ADU in 16-bit data) is never flagged. Light leaks raise this value.",
             (1000.0, 0.1),
             "σ",
             false,
@@ -1059,7 +1059,7 @@ static FIELDS: LazyLock<Vec<FieldSpec>> = LazyLock::new(|| {
         grade(
             GradeCheck::DarkNoise,
             "Dark noise",
-            "A dark's noise as a ratio to its peers'.",
+            "A dark's noise as a ratio to the median of its matching darks, leaving out those with stray light unless more than half have it. Noise that adds less than one sample step (1 ADU in 16-bit data) is never flagged.",
             (100.0, 0.05),
             "×",
             false,
@@ -1506,10 +1506,11 @@ impl Rules {
             banding: limits(GradeCheck::BiasBanding),
         };
         let dark = DarkScreening {
-            level_excess: limits(GradeCheck::DarkLevel),
+            level_rise: limits(GradeCheck::DarkLevelRise),
             noise: limits(GradeCheck::DarkNoise),
             hot_pixels: limits(GradeCheck::DarkHotPixels),
             banding: limits(GradeCheck::DarkBanding),
+            ..DarkScreening::default()
         };
         let flat = FlatScreening {
             clipped: limits(GradeCheck::FlatClipped),
@@ -1752,6 +1753,9 @@ impl RuleBook {
                     key: key.clone(),
                     problem,
                 };
+                if RETIRED_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
                 let setting: SettingKey =
                     key.parse().map_err(|_| refuse(SettingProblem::Unknown))?;
                 field(setting)
@@ -1896,6 +1900,16 @@ impl std::fmt::Display for SettingError {
 }
 
 impl std::error::Error for SettingError {}
+
+/// Keys of settings this build no longer reads. A stored layer may still
+/// hold one: [`RuleBook::validated`] accepts it and resolution ignores it, so
+/// the check it set falls back to its default.
+///
+/// - `grade_dark_level` held the dark stray-light limits in units of the
+///   quietest dark's pixel spread. `grade_dark_level_rise` measures in units
+///   of how much the set's levels scatter, so an old value would mean
+///   something else.
+pub const RETIRED_KEYS: [&str; 1] = ["grade_dark_level"];
 
 /// Matching settings that grading reads too: a dark is graded against the
 /// darks within its rig's temperature tolerance, and a flat against the
@@ -2301,6 +2315,30 @@ mod tests {
                     RuleSource::Rig
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn an_old_dark_level_limit_falls_back_to_the_new_default() {
+        // The old stray-light limit counted in the quietest dark's pixel
+        // spread. A layer that still holds it is accepted, and the new check
+        // keeps its default rather than read the old number in new units.
+        let old = values(&[("grade_dark_level", json!({"suspect": 0.5, "poor": 1.0}))]);
+        let book = RuleBook::validated(old, BTreeMap::new()).unwrap();
+        assert_eq!(
+            book.global().dark.level_rise,
+            DarkScreening::default().level_rise
+        );
+        assert!(!check_setting("grade_dark_level", &json!({"suspect": 0.5, "poor": 1.0})).valid);
+        let new = values(&[(
+            "grade_dark_level_rise",
+            json!({"suspect": 4.0, "poor": 8.0}),
+        )]);
+        let book = RuleBook::validated(new, BTreeMap::new()).unwrap();
+        assert_eq!(book.global().dark.level_rise, Limits::new(4.0, 8.0));
+        assert_eq!(
+            book.global().dark.min_level_rise,
+            DarkScreening::default().min_level_rise
         );
     }
 }
