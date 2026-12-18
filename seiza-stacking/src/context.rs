@@ -303,6 +303,7 @@ fn write_version(path: &Path, state: ContextWriteState<'_>, format_version: u32)
         metadata.calibration.bias_signature = None;
         metadata.calibration.dark_signature = None;
         metadata.calibration.flat_signature = None;
+        metadata.calibration.flat_pier_side = None;
         metadata.calibration.dark_scaling_safe = false;
     }
     let metadata = serde_json::to_vec(&metadata)

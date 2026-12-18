@@ -24,10 +24,19 @@ fn card<'a>(frame: &'a FitsFrame, name: &str) -> Option<&'a HeaderValue> {
 }
 
 pub(crate) fn pier_side(frame: &FitsFrame) -> Option<PierSide> {
-    if card(frame, "ROTPOS").is_some() {
+    if mechanical_angle(&frame.headers) {
         return Some(PierSide::Blocked);
     }
     recorded_side(&frame.headers)
+}
+
+// The master writer canonicalizes ROTPOS as ROTATANG. Retain its origin
+// so that reloading a master cannot turn a mechanical angle into a sky angle.
+pub(crate) fn mechanical_angle(headers: &[(String, HeaderValue)]) -> bool {
+    headers.iter().any(|(k, value)| {
+        k.eq_ignore_ascii_case("ROTPOS")
+            || (k.eq_ignore_ascii_case("SEIZAMEC") && value.as_bool() != Some(false))
+    })
 }
 
 pub(crate) fn recorded_side(headers: &[(String, HeaderValue)]) -> Option<PierSide> {
@@ -134,9 +143,12 @@ fn consistent_sky_angle(frame: &FitsFrame, angle: f64) -> bool {
                     MatchTolerances::default().rotation_deg,
                 )
         }
-        None => !["CTYPE1", "CTYPE2", "CD1_1", "CRVAL1"]
-            .iter()
-            .any(|key| card(frame, key).is_some()),
+        None => ![
+            "CTYPE1", "CTYPE2", "CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CD1_1", "CD1_2", "CD2_1",
+            "CD2_2", "PC1_1", "PC1_2", "PC2_1", "PC2_2", "CDELT1", "CDELT2", "CROTA2",
+        ]
+        .iter()
+        .any(|key| card(frame, key).is_some()),
     }
 }
 
@@ -303,7 +315,7 @@ mod tests {
             .headers
             .push(("CREATOR".into(), HeaderValue::String("ZWO 2600AIR".into())));
         masters.validate_light_frame(&light).unwrap();
-        for key in ["ROTPOS", "ROTATANG", "CTYPE1"] {
+        for key in ["ROTPOS", "ROTATANG", "CTYPE1", "CD2_2", "CRPIX2"] {
             let mut bad = light.clone();
             bad.headers.push((key.into(), HeaderValue::Float(180.)));
             assert!(matches!(

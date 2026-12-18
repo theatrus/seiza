@@ -465,7 +465,9 @@ the configured tolerance. The light and flat must report opposite
 `PIERSIDE` values. When a side is missing, ASIAIR mono lights with a sky
 angle in `ROTATOR` can also qualify if their bias-subtracted pixel pattern
 agrees with the native flat. A conflicting sky solution, an explicit
-`ROTPOS`, or conflicting pier data blocks the exception.
+`ROTPOS`, or conflicting pier data blocks the exception. A flat master built
+from any accepted input with a mechanical position carries `SEIZAMEC=T`
+so normalizing the angle card to `ROTATANG` preserves this restriction.
 
 A flip turns the sky on the sensor. Calibration still divides by the
 original flat before registration. Header-only planning stays strict.

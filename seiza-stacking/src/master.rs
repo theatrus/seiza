@@ -564,6 +564,7 @@ fn build_master(
 
     let mut reference_signature = None;
     let mut reference_headers = Vec::new();
+    let mut mechanical_angle = false;
     let mut reference_bayer = None;
     let mut dark_exposure = None;
     let mut mean = Vec::<f32>::new();
@@ -632,6 +633,10 @@ fn build_master(
                     mean.resize(prepared.image.sample_count(), 0.0);
                     m2.resize(prepared.image.sample_count(), 0.0);
                 }
+            }
+            if kind == MasterFrameKind::Flat {
+                mechanical_angle |=
+                    crate::calibration::meridian::mechanical_angle(&prepared.headers);
             }
             // The first flat's side is meaningful only if the whole
             // accepted set agrees. Never infer a flip from a mixed set.
@@ -719,6 +724,11 @@ fn build_master(
                 accepted.len(),
             );
         }
+    }
+
+    if mechanical_angle {
+        reference_headers.retain(|(key, _)| !key.eq_ignore_ascii_case("SEIZAMEC"));
+        reference_headers.push(("SEIZAMEC".into(), HeaderValue::Logical(true)));
     }
 
     // Tolerating odd frames must not quietly produce a master from one frame:
@@ -1917,6 +1927,49 @@ mod tests {
         swapped[2] = directory.path().join("elsewhere.fits");
         let error = master.accepted_inputs(&swapped).unwrap_err();
         assert!(error.to_string().contains("occurs 0 times"), "{error}");
+    }
+
+    #[test]
+    fn conflicting_side_or_mechanical_position_on_a_later_flat_survives_master_io() {
+        use crate::calibration::meridian::{PierSide, pier_side};
+        let directory = tempfile::tempdir().unwrap();
+        let paths = [
+            directory.path().join("first.fits"),
+            directory.path().join("second.fits"),
+        ];
+        let image = LinearImage::new(2, 2, 1, vec![80.0, 100.0, 120.0, 100.0]).unwrap();
+        for mechanical in [false, true] {
+            for (i, path) in paths.iter().enumerate() {
+                let side = if i == 0 || mechanical { "East" } else { "West" };
+                let key = if i == 1 && mechanical {
+                    "ROTPOS"
+                } else {
+                    "ROTATOR"
+                };
+                write_processed_image_fits_f32(
+                    path,
+                    &image,
+                    &[],
+                    &[
+                        WriteHeaderCard::new("IMAGETYP", HeaderValue::String("FLAT".into())),
+                        WriteHeaderCard::new("PIERSIDE", HeaderValue::String(side.into())),
+                        WriteHeaderCard::new(key, HeaderValue::Float(45.0)),
+                    ],
+                )
+                .unwrap();
+            }
+            let master = build_master_from_fits(
+                &paths,
+                MasterFrameKind::Flat,
+                &MasterBuildOptions::default(),
+            )
+            .unwrap();
+            let output = directory.path().join("master.fits");
+            write_master_fits_f32(&output, &master).unwrap();
+            let reopened = FitsFrame::open(&output).unwrap();
+            assert_eq!(reopened.metadata().signature.rotation_deg, Some(45.0));
+            assert_eq!(pier_side(&reopened), Some(PierSide::Blocked));
+        }
     }
 
     #[test]
