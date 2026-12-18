@@ -100,6 +100,18 @@ On success the notes report the worst supported overlap in a 3 by 3 grid on
 each panel start (at least 12 retained star pairs per cell). Rows and columns
 count from one in sensor storage order. These are residuals of the fitted
 stars, so they say nothing about gaps or regions without matches.
+`ExpandedLens::sensor_regions` gives the same grid in row-major order.
+Each supported cell reports how many panel starts qualify and the highest
+local RMS among them, with that panel's pair count. A missing cell lacks
+support. A reopened context has no grid.
+
+![Auriga fitted star residuals by sensor position](../docs/images/mosaic/auriga-sensor-grid.png)
+
+In the 116-light Auriga regression, the right edge had the highest supported
+RMS (0.447 pixels over 65 pairs). No panel had 12 pairs in its central
+cell. This describes where overlaps constrain the lens fit on the detector.
+It cannot locate missing coverage on the sky.
+
 Later planned frames match stars through that geometric prediction before
 refining their warp. A similarity alone can miss stars near the edges of a
 wide tangent plane even when its central matches have small residuals.

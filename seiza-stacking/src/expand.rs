@@ -1488,10 +1488,10 @@ pub(crate) fn plan_prepared(
             &mut progress,
         ) {
             Ok(rebuilt) => {
-                if let Some(region) = fit.worst_region {
+                if let Some(region) = fit.worst_region() {
                     let start = &plan.record.starts[region.frame];
                     let name = start.path.file_name().unwrap_or_default().to_string_lossy();
-                    let rms = scale.native_length(region.rms);
+                    let rms = scale.native_length(region.stats.rms_pixels);
                     let warning = if rms >= 1.0 {
                         " Inspect this overlap for doubled stars."
                     } else {
@@ -1500,7 +1500,7 @@ pub(crate) fn plan_prepared(
                     planning_notes.push(format!(
                         "Lens fit across {} panel starts: {:.2}px RMS over matched stars. Worst supported region: {name}, sensor row {}, column {} of 3x3, {rms:.2}px RMS over {} pairs.{warning}",
                         fit.poses.len(), scale.native_length(fit.overall_rms),
-                        region.row + 1, region.column + 1, region.pairs,
+                        region.row + 1, region.column + 1, region.stats.pairs,
                     ));
                 }
                 summary = Some(measured);

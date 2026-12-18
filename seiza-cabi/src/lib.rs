@@ -5288,6 +5288,24 @@ struct PipelineMemoryResponse {
     sequential_bytes: usize,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LensResidualCellResponse {
+    panels: usize,
+    rms_pixels: f64,
+    pairs: usize,
+}
+
+impl From<seiza_stacking::LensResidualCell> for LensResidualCellResponse {
+    fn from(cell: seiza_stacking::LensResidualCell) -> Self {
+        Self {
+            panels: cell.panels,
+            rms_pixels: cell.rms_pixels,
+            pairs: cell.pairs,
+        }
+    }
+}
+
 /// The lens distortion an expanded canvas was planned through.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -5302,6 +5320,7 @@ struct ExpandedLensResponse {
     overlap_rms_pixels: Option<f64>,
     undistorted_overlap_rms_pixels: Option<f64>,
     focal_length_pixels: Option<f64>,
+    sensor_regions: Option<[Option<LensResidualCellResponse>; 9]>,
 }
 
 #[unsafe(no_mangle)]
@@ -5320,7 +5339,11 @@ struct ExpandedLensResponse {
 /// overlap, through the lens and fitted without it (null for a reopened
 /// context); and `focalLengthPixels`, by which panels were placed on the
 /// anchor's tangent plane, when the anchor's headers gave one (null
-/// otherwise). Free the string with [`seiza_string_free`].
+/// otherwise). `sensorRegions` is a row-major 3 by 3 sensor grid, null on
+/// resume. Each cell gives the number of panel starts with at least 12
+/// inlier pairs (`panels`), the worst local `rmsPixels` in native anchor
+/// pixels and its `pairs` count. Unsupported cells are null.
+/// Free the string with [`seiza_string_free`].
 ///
 /// # Safety
 /// `stacker` must be a live `SeizaLiveStacker` pointer, with this read
@@ -5333,23 +5356,23 @@ pub unsafe extern "C" fn seiza_live_stacker_expanded_lens_json(
     clear_error(error_out);
     ffi_result(error_out, || {
         let stacker = unsafe { required_live_stacker(stacker)? };
-        owned_json(
-            &stacker
-                .stacker
-                .expanded_lens()
-                .map(|lens| ExpandedLensResponse {
-                    schema_version: 1,
-                    center_x: lens.center_x,
-                    center_y: lens.center_y,
-                    decenter_pixels: lens.decenter_pixels,
-                    k1: lens.k1,
-                    k2: lens.k2,
-                    largest_shift_pixels: lens.largest_shift_pixels,
-                    overlap_rms_pixels: lens.overlap_rms_pixels,
-                    undistorted_overlap_rms_pixels: lens.undistorted_overlap_rms_pixels,
-                    focal_length_pixels: lens.focal_length_pixels,
-                }),
-        )
+        owned_json(&stacker.stacker.expanded_lens().map(|lens| {
+            ExpandedLensResponse {
+                schema_version: 1,
+                center_x: lens.center_x,
+                center_y: lens.center_y,
+                decenter_pixels: lens.decenter_pixels,
+                k1: lens.k1,
+                k2: lens.k2,
+                largest_shift_pixels: lens.largest_shift_pixels,
+                overlap_rms_pixels: lens.overlap_rms_pixels,
+                undistorted_overlap_rms_pixels: lens.undistorted_overlap_rms_pixels,
+                focal_length_pixels: lens.focal_length_pixels,
+                sensor_regions: lens
+                    .sensor_regions
+                    .map(|cells| cells.map(|cell| cell.map(Into::into))),
+            }
+        }))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -13804,6 +13827,20 @@ mod tests {
         assert!(invalid.is_null());
         assert!(!error.is_null());
         unsafe { seiza_string_free(error) };
+    }
+
+    #[test]
+    fn lens_cell_keeps_support_and_native_pixel_units() {
+        let cell = seiza_stacking::LensResidualCell {
+            panels: 3,
+            pairs: 17,
+            rms_pixels: 0.25,
+        };
+        let response = LensResidualCellResponse::from(cell);
+        assert_eq!(
+            serde_json::to_value([Some(response), None]).unwrap(),
+            serde_json::json!([{"panels":3, "pairs":17, "rmsPixels":0.25}, null])
+        );
     }
 
     #[test]
