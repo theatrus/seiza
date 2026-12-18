@@ -3325,3 +3325,35 @@ the same known exposure length and filter, including two with usable stars.
 Filter matching ignores case and surrounding spaces. Absolute checks such as
 `dark_center` can still flag a single light. These flags suggest inspection.
 They never change the source, stack membership or calibration.
+
+The `illumination` flag compares center-to-ring differences across at least
+six tightly aligned visits with usable stars. A change must also appear in
+neighboring central cells. Stable vignetting and a bright nebula common to
+all visits should not trigger it. A stronger change across neighboring
+regions anywhere in the field can trigger `background`.
+
+For solved mono lights you can also compare the same sky after flat correction.
+Use matching master bias and flat paths, in the same detector units as the
+lights. A bias-corrected flat must carry its calibration metadata.
+
+```python
+masters = {"bias": str(bias_path), "flat": str(flat_path)}
+measurements = [
+    seiza.measure_light_quality(p, group="scope A", background_calibration=masters)
+    for p in paths
+]
+results = seiza.classify_light_quality(measurements)
+```
+
+Set `fixed_camera=True` in the masters dictionary only if the camera stayed
+fixed on the scope as the sky rotated. Master compatibility errors raise
+`ValueError`. The original star and illumination measurements stay on the
+raw light. The optional `calibrated_grid` holds 12 × 12 cell medians relative
+to the frame's overall level and the sky geometry. It is absent for Bayer,
+unsolved or undersampled images. The classifier registers these grids by WCS,
+including across meridian flips. A coherent bright or dark patch compared
+with at least five other usable visits can flag `background`. Four neighboring
+cells must agree in sign and exceed both the scatter across visits and a
+noise allowance of at least 2% of the calibrated sky level. Keep different
+calibration setups in separate groups. A persistent defect shared by the
+whole group can go undetected.

@@ -4944,7 +4944,9 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
 
 /*
  Measure one raw light. Options include group, panel, filter, exposureS and
- normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit).
+ normalizedFullScale (camera ADU at 1.0 for a normalized light's clipping limit),
+ and backgroundCalibration (bias and flat paths, optional fixedCamera).
+ The latter adds a calibrated grid for solved mono exposures.
  Free the returned JSON string with seiza_string_free.
 
  # Safety

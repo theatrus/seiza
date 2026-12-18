@@ -51,6 +51,7 @@ def measure_light_quality(
     path: str | Path, *, group: str | None = None, panel: str | None = None,
     filter: str | None = None, exposure_s: float | None = None,
     normalized_full_scale: float | None = None,
+    background_calibration: Mapping[str, str | bool] | None = None,
 ) -> dict[str, Any]:
     """Measure one raw light. Keep the complete measurement for classification."""
     ...
