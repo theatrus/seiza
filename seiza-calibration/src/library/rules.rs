@@ -1051,7 +1051,7 @@ static FIELDS: LazyLock<Vec<FieldSpec>> = LazyLock::new(|| {
         grade(
             GradeCheck::DarkLevel,
             "Dark stray light",
-            "How much the dark frame's level exceeds the quietest matching dark, measured in units of that dark's spread. Light leaks raise this value.",
+            "How far a dark's level sits above the quietest matching dark, in units of that dark's pixel spread. A rise of fewer than five sample steps (5 ADU in 16-bit data) is never flagged. Light leaks raise this value.",
             (1000.0, 0.1),
             "σ",
             false,
@@ -1059,7 +1059,7 @@ static FIELDS: LazyLock<Vec<FieldSpec>> = LazyLock::new(|| {
         grade(
             GradeCheck::DarkNoise,
             "Dark noise",
-            "A dark's noise as a ratio to its peers'.",
+            "A dark's noise as a ratio to the median of its matching darks without stray light. Noise that adds less than one sample step (1 ADU in 16-bit data) is never flagged.",
             (100.0, 0.05),
             "×",
             false,
@@ -1510,6 +1510,7 @@ impl Rules {
             noise: limits(GradeCheck::DarkNoise),
             hot_pixels: limits(GradeCheck::DarkHotPixels),
             banding: limits(GradeCheck::DarkBanding),
+            ..DarkScreening::default()
         };
         let flat = FlatScreening {
             clipped: limits(GradeCheck::FlatClipped),

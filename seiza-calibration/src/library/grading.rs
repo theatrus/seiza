@@ -143,7 +143,7 @@ fn judge_darks(
                 continue;
             };
             let stray_light = (kind != CalibrationKind::Bias)
-                .then(|| stray_light_text(&verdict, &set, index))
+                .then(|| stray_light_text(&verdict, &set, index, dark_screening))
                 .flatten();
             judged.insert(
                 entry.frame.frame_uuid.clone(),
@@ -156,20 +156,27 @@ fn stray_light_text(
     verdict: &FrameVerdict,
     set: &[DarkMeasurement],
     index: usize,
+    screening: &DarkScreening,
 ) -> Option<String> {
     let finding = verdict
         .findings
         .iter()
         .find(|finding| finding.code == FindingCode::LevelExcess && finding.grade == Grade::Poor)?;
-    let quietest = set.iter().min_by(|a, b| a.level.total_cmp(&b.level))?;
-    let frame = set.get(index)?;
+    // The rise was counted in the unit screening used: the quietest dark's
+    // pixel spread, or the camera's sample step when that is larger.
+    let reference = crate::quality::LevelReference::of(set, screening)?;
+    let level = set.get(index)?.screened_level();
     Some(format!(
-        "stray light: level {:.1} sits {:.1} above the quietest dark, {:.1} times its pixel \
-         spread of {:.1}",
-        frame.level,
-        frame.level - quietest.level,
+        "stray light: level {:.1} sits {:.1} above the quietest dark, {:.1} times its {} of {:.1}",
+        level,
+        level - reference.level,
         finding.value,
-        quietest.sigma
+        if reference.scale_is_step {
+            "sample step"
+        } else {
+            "pixel spread"
+        },
+        reference.scale
     ))
 }
 fn judge_flats(
@@ -323,5 +330,49 @@ pub fn describe_finding(finding: &Finding, kind: CalibrationKind) -> String {
             ),
             None => format!("{value:.1} times the hot pixels of {peers}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dark(level: f32, sigma: f32, sample_step: Option<f32>) -> DarkMeasurement {
+        serde_json::from_value(serde_json::json!({
+            "algorithm_version": crate::FRAME_QUALITY_ALGORITHM_VERSION,
+            "width": 300, "height": 200, "level": level, "mean_level": level,
+            "sample_step": sample_step, "sigma": sigma, "noise": sigma,
+            "row_banding": 0.1, "column_banding": 0.1, "hot_pixels": 0,
+            "hot_threshold": level + 8.0 * sigma,
+        }))
+        .unwrap()
+    }
+
+    fn text(set: &[DarkMeasurement]) -> String {
+        let screening = DarkScreening::default();
+        let index = set.len() - 1;
+        let verdict = crate::screen_darks(set, &screening).swap_remove(index);
+        stray_light_text(&verdict, set, index, &screening).unwrap()
+    }
+
+    #[test]
+    fn stray_light_text_gives_the_unit_the_rise_was_counted_in() {
+        // A 16-bit camera: the rise counts in the quietest dark's spread.
+        let mut set = vec![dark(500.0, 4.0, Some(1.0)); 4];
+        set.push(dark(540.0, 4.0, Some(1.0)));
+        assert_eq!(
+            text(&set),
+            "stray light: level 540.0 sits 40.0 above the quietest dark, 10.0 times its pixel \
+             spread of 4.0"
+        );
+        // A 12-bit camera written as 16-bit, with a spread under its step of
+        // 16: the rise counts in steps, and the text says so.
+        let mut set = vec![dark(1600.0, 10.0, Some(16.0)); 8];
+        set.push(dark(1712.0, 10.0, Some(16.0)));
+        assert_eq!(
+            text(&set),
+            "stray light: level 1712.0 sits 112.0 above the quietest dark, 7.0 times its sample \
+             step of 16.0"
+        );
     }
 }

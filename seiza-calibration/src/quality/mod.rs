@@ -19,6 +19,7 @@
 mod dark;
 mod flat;
 
+pub(crate) use dark::LevelReference;
 pub use dark::{
     BiasScreening, DarkMeasureOptions, DarkMeasurement, DarkScreening, measure_dark, screen_bias,
     screen_darks,
@@ -32,14 +33,20 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when equal dark or bias frames and options may measure differently,
 /// so a host can tell its stored measurements are stale.
-pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 1;
+///
+/// Version 2 adds [`DarkMeasurement::mean_level`] and
+/// [`DarkMeasurement::sample_step`], which screening needs to judge small
+/// level changes fairly.
+pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
 /// The same for flats ([`measure_flat`]), whose dust measures change on
 /// their own: a new one need not re-measure every dark.
 pub const FLAT_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
-const fn frame_quality_algorithm_version() -> u32 {
-    FRAME_QUALITY_ALGORITHM_VERSION
+/// A dark measurement stored before measurements carried a version was made
+/// by the first.
+const fn first_frame_quality_algorithm_version() -> u32 {
+    1
 }
 
 /// A flat measurement stored before measurements carried a version was made

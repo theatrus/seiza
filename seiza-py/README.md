@@ -2208,6 +2208,12 @@ A flat is measured against `full_scale` (65535 by default), and is read as a
 raw colour frame when its header records a Bayer pattern (`cfa=` decides
 otherwise). Each limit is a `(suspect, poor)` pair.
 
+A dark's level is compared with the quietest dark's, in units of that dark's
+pixel spread (`level_excess`). A rise of fewer than `min_level_rise` sample
+steps (5 by default), or noise that adds fewer than `min_added_noise` steps
+(1 by default), is never flagged: a step is 1 ADU in 16-bit data and 16 for a
+12-bit camera written as 16-bit, as `DarkMeasurement.sample_step` reports.
+
 ### Residual flat responses
 
 A flat cannot correct dust that moved after it was taken. Given crops of

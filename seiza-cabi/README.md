@@ -336,8 +336,11 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   `grade` (`ok`, `suspect` or `poor`) and the `findings` behind it, each with
   its `code`, measured `value` and the `limit` it reached. Flats also get a
   verdict on the master they would make. Each limit is a `{suspect, poor}`
-  pair the request may replace. The verdicts say what the pixels show, never
-  why.
+  pair the request may replace. A dark's level is compared with the quietest
+  dark's, in units of that dark's pixel spread (`levelExcess`); a rise of
+  fewer than `minLevelRise` sample steps, or noise that adds fewer than
+  `minAddedNoise` steps, is never flagged. The verdicts say what the pixels
+  show, never why.
 - **Residual flat responses** — `seiza_calibration_build_residual_flat_json`
   takes crops of several lights cut at one place on the detector, writes the
   light most of them lose into the caller's buffer as a response (1 where
