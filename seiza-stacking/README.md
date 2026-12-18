@@ -458,6 +458,20 @@ return it, and `save_context` will not write such a context.
 `MatchTolerances::validate` is the same check for a host's own input. A
 rotation of 180 already accepts any angle.
 
+When a decoded light differs from a supplied flat by a half-turn, Core checks
+for a meridian flip. This requires a matching camera and telescope, the
+ordinary metadata checks, and a difference within the smaller of 2° and
+the configured tolerance. The light and flat must report opposite
+`PIERSIDE` values. When a side is missing, ASIAIR mono lights with a sky
+angle in `ROTATOR` can also qualify if their bias-subtracted pixel pattern
+agrees with the native flat. A conflicting sky solution, an explicit
+`ROTPOS`, or conflicting pier data blocks the exception.
+
+A flip turns the sky on the sensor. Calibration still divides by the
+original flat before registration. Header-only planning stays strict.
+A matching sensor pattern cannot rule out an unrecorded mechanical turn
+of that same camera. Use a measured mechanical angle when available.
+
 A light's recorded rotator angle can be wrong for the question a flat asks:
 a rotator that re-homed reads the same angle for another position, and two
 angles far apart can share one light path. A host that measured which flats a

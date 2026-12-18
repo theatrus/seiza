@@ -1657,6 +1657,14 @@ stacker.set_match_tolerances(seiza.MatchTolerances(light_rotation=3.5))
 stacker.match_tolerances().light_rotation        # 3.5
 ```
 
+With the default recorded angles, a decoded light can use the same flat
+after a meridian flip. Core checks opposite pier sides or, for ASIAIR mono
+lights without both sides recorded, the sky angle and the detector pattern
+against the bias and flat. The flat stays in sensor coordinates. This
+applies to stacking and calibrated background checks. Metadata-only
+planning stays strict. A physical camera turn that went unrecorded can
+still be ambiguous. Supply the measured mechanical angle when available.
+
 For a completed batch, `stacker.finish_reintegration(sigma_low=3.0,
 sigma_high=3.0, scratch_directory=None)` consumes the stack and returns the
 same `StackSnapshot` and per-frame diagnostics as `reintegrate()`. It releases

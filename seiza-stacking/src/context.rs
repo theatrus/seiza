@@ -203,6 +203,8 @@ struct CalibrationMetadata {
     sky_flat_pedestal_adu: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     flat_signature: Option<FrameSignature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flat_pier_side: Option<crate::calibration::meridian::PierSide>,
     flat_bayer: Option<BayerMetadata>,
     #[serde(default, skip_serializing_if = "is_false")]
     flat_dark_subtracted: bool,
@@ -709,6 +711,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
         flat_response,
         sky_flat_pedestal_adu: metadata.calibration.sky_flat_pedestal_adu,
         flat_signature: metadata.calibration.flat_signature.clone(),
+        flat_pier_side: metadata.calibration.flat_pier_side,
         flat_dark_subtracted: metadata.calibration.flat_dark_subtracted,
         flat_bayer: metadata
             .calibration
@@ -988,6 +991,7 @@ impl From<&CalibrationMasters> for CalibrationMetadata {
             sky_flat_pedestal_adu: calibration.sky_flat_pedestal_adu,
             flat_response: calibration.flat_response.as_ref().map(ImageMetadata::from),
             flat_signature: calibration.flat_signature.clone(),
+            flat_pier_side: calibration.flat_pier_side,
             flat_dark_subtracted: calibration.flat_dark_subtracted,
             flat_bayer: calibration.flat_bayer.map(BayerMetadata::from),
         }

@@ -633,6 +633,16 @@ fn build_master(
                     m2.resize(prepared.image.sample_count(), 0.0);
                 }
             }
+            // The first flat's side is meaningful only if the whole
+            // accepted set agrees. Never infer a flip from a mixed set.
+            if kind == MasterFrameKind::Flat && !accepted.is_empty() {
+                use crate::calibration::meridian::recorded_side;
+                if recorded_side(&reference_headers) != recorded_side(&prepared.headers) {
+                    reference_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("PIERSIDE"));
+                    reference_headers
+                        .push(("PIERSIDE".into(), HeaderValue::String("Unknown".into())));
+                }
+            }
             accepted.push(path);
             if kind == MasterFrameKind::Dark
                 && let Some(correction) = prepared.overscan.clone()
@@ -1937,6 +1947,7 @@ mod tests {
                     WriteHeaderCard::new("FOCAL", HeaderValue::Float(1200.0)),
                     WriteHeaderCard::new("ROTATOR", HeaderValue::Float(101.99)),
                     WriteHeaderCard::new("EXPTIME", HeaderValue::Float(0.0)),
+                    WriteHeaderCard::new("PIERSIDE", HeaderValue::String("East".into())),
                     WriteHeaderCard::new("EXPOSURE", HeaderValue::Float(exposure)),
                     WriteHeaderCard::new("SET-TEMP", HeaderValue::Float(-10.0)),
                     WriteHeaderCard::new("DATE-AVG", HeaderValue::String(captured.into())),
@@ -2001,6 +2012,15 @@ mod tests {
             CalibrationMasters::from_fits_paths(None, None, Some(&master_path), None).unwrap();
         let mut light = FitsFrame::open(&light_path).unwrap();
         calibration.validate_light_frame(&light).unwrap();
+        let mut flipped = light.clone();
+        for (key, value) in &mut flipped.headers {
+            match key.as_str() {
+                "PIERSIDE" => *value = HeaderValue::String("West".into()),
+                "ROTATOR" => *value = HeaderValue::Float(281.99),
+                _ => {}
+            }
+        }
+        calibration.validate_light_frame(&flipped).unwrap();
         calibration
             .apply(&mut light.image, light.exposure_seconds, light.bayer)
             .unwrap();

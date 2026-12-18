@@ -901,6 +901,38 @@ def test_compatible_calibration_names_what_a_light_could_accept():
     assert seiza.optics_match(light, flat, wide)
 
 
+def test_flat_pier_side_survives_live_stack_resume(tmp_path):
+    image = synthetic_star_field()
+
+    def write(name, pixels, angle, side, kind):
+        path = tmp_path / name
+        header = fits.Header()
+        header["IMAGETYP"] = kind
+        header["INSTRUME"] = "camera"
+        header["TELESCOP"] = "scope"
+        header["PIERSIDE"] = side
+        header["ROTATOR"] = angle
+        if kind == "FLAT":
+            header["SEIZAMST"] = kind
+            header["FLATNORM"] = True
+        fits.writeto(path, pixels, header)
+        return path
+
+    reference = write("first.fits", image, 88, "East", "LIGHT")
+    flat = write("flat.fits", np.ones_like(image), 88, "East", "FLAT")
+    flipped = write("flipped.fits", image, 268, "West", "LIGHT")
+    rotated = write("rotated.fits", image, 268, "East", "LIGHT")
+    stacker = seiza.LiveStacker(reference, flat=flat, options=no_adjustment_options())
+    context = tmp_path / "pier.seiza-stack"
+    stacker.save_context(context)
+    restored = seiza.LiveStacker.open_context(context)
+    assert restored.state().configuration_fingerprint == (
+        stacker.state().configuration_fingerprint
+    )
+    assert restored.push_fits(flipped).accepted
+    assert not restored.push_fits(rotated).accepted
+
+
 def test_validate_calibration_honors_the_callers_tolerances(tmp_path):
     """A flat from 3.2 degrees, chosen on purpose for a light at 113.8.
 
