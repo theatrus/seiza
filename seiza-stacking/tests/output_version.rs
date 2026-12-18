@@ -6165,7 +6165,26 @@ const FORCED_APERTURE: &[f64] = &[
 /// its stars: here two and a half pixels a minute, on frames a minute apart.
 #[test]
 fn a_comet_stack_keeps_its_output() {
-    let frame = |index: usize| {
+    check_comet_stack(vec![(
+        "DATE-AVG".into(),
+        HeaderValue::String("2025-10-12T12:00:00".into()),
+    )]);
+}
+
+#[test]
+fn a_comet_stack_with_conflicting_reference_exposures_keeps_its_output() {
+    check_comet_stack(vec![
+        (
+            "DATE-OBS".into(),
+            HeaderValue::String("2025-10-12T11:59:45".into()),
+        ),
+        ("EXPTIME".into(), HeaderValue::Float(10.0)),
+        ("XPOSURE".into(), HeaderValue::Float(30.0)),
+    ]);
+}
+
+fn check_comet_stack(reference_headers: Vec<(String, HeaderValue)>) {
+    let frame = |index: usize, headers| {
         let (dx, dy) = SHIFTS[index];
         let mut image = mono_field(dx, dy, 0.96 + 0.01 * index as f32, index);
         // The coma, moving against the stars.
@@ -6179,17 +6198,14 @@ fn a_comet_stack_keeps_its_output() {
         }
         FitsFrame {
             image,
-            headers: vec![(
-                "DATE-AVG".into(),
-                HeaderValue::String(format!("2025-10-12T12:{index:02}:00")),
-            )],
+            headers,
             exposure_seconds: Some(30.0),
             bayer: None,
             source: None,
             bounds: None,
         }
     };
-    let reference = frame(0);
+    let reference = frame(0, reference_headers);
     let track = seiza_stacking::CometTrack::from_rate(
         seiza_stacking::CometPosition {
             julian_date: reference.mid_exposure_julian_date().unwrap(),
@@ -6206,7 +6222,11 @@ fn a_comet_stack_keeps_its_output() {
     };
     let mut stacker = LiveStacker::new(reference, CalibrationMasters::default(), options).unwrap();
     for index in 1..SHIFTS.len() {
-        admit(stacker.push(frame(index)).unwrap());
+        let headers = vec![(
+            "DATE-AVG".into(),
+            HeaderValue::String(format!("2025-10-12T12:{index:02}:00")),
+        )];
+        admit(stacker.push(frame(index, headers)).unwrap());
     }
     let image = stacker.snapshot().unwrap().image;
     // The coma is where the reference has it.
