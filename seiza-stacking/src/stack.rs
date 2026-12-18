@@ -3156,6 +3156,15 @@ fn stack_configuration_fingerprint(
     hash_optional_image(&mut hasher, calibration.flat_response.as_ref());
     hash_optional_signature(&mut hasher, calibration.flat_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.flat_bayer);
+    if let Some(side) = calibration.flat_pier_side {
+        use crate::calibration::meridian::PierSide;
+        hasher.update(b"flat-pier-side-v1\0");
+        hasher.update([match side {
+            PierSide::East => 1,
+            PierSide::West => 2,
+            PierSide::Blocked => 3,
+        }]);
+    }
     if let Some(plan) = file_sessions {
         hasher.update(b"file-calibration-sessions-v1\0");
         hash_bytes(&mut hasher, &plan.fingerprint_bytes()?);

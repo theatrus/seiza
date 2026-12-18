@@ -564,6 +564,7 @@ fn build_master(
 
     let mut reference_signature = None;
     let mut reference_headers = Vec::new();
+    let mut mechanical_angle = false;
     let mut reference_bayer = None;
     let mut dark_exposure = None;
     let mut mean = Vec::<f32>::new();
@@ -631,6 +632,20 @@ fn build_master(
                 if flat_scratch.is_none() {
                     mean.resize(prepared.image.sample_count(), 0.0);
                     m2.resize(prepared.image.sample_count(), 0.0);
+                }
+            }
+            if kind == MasterFrameKind::Flat {
+                mechanical_angle |=
+                    crate::calibration::meridian::mechanical_angle(&prepared.headers);
+            }
+            // The first flat's side is meaningful only if the whole
+            // accepted set agrees. Never infer a flip from a mixed set.
+            if kind == MasterFrameKind::Flat && !accepted.is_empty() {
+                use crate::calibration::meridian::recorded_side;
+                if recorded_side(&reference_headers) != recorded_side(&prepared.headers) {
+                    reference_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("PIERSIDE"));
+                    reference_headers
+                        .push(("PIERSIDE".into(), HeaderValue::String("Unknown".into())));
                 }
             }
             accepted.push(path);
@@ -709,6 +724,11 @@ fn build_master(
                 accepted.len(),
             );
         }
+    }
+
+    if mechanical_angle {
+        reference_headers.retain(|(key, _)| !key.eq_ignore_ascii_case("SEIZAMEC"));
+        reference_headers.push(("SEIZAMEC".into(), HeaderValue::Logical(true)));
     }
 
     // Tolerating odd frames must not quietly produce a master from one frame:
@@ -1910,6 +1930,49 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_side_or_mechanical_position_on_a_later_flat_survives_master_io() {
+        use crate::calibration::meridian::{PierSide, pier_side};
+        let directory = tempfile::tempdir().unwrap();
+        let paths = [
+            directory.path().join("first.fits"),
+            directory.path().join("second.fits"),
+        ];
+        let image = LinearImage::new(2, 2, 1, vec![80.0, 100.0, 120.0, 100.0]).unwrap();
+        for mechanical in [false, true] {
+            for (i, path) in paths.iter().enumerate() {
+                let side = if i == 0 || mechanical { "East" } else { "West" };
+                let key = if i == 1 && mechanical {
+                    "ROTPOS"
+                } else {
+                    "ROTATOR"
+                };
+                write_processed_image_fits_f32(
+                    path,
+                    &image,
+                    &[],
+                    &[
+                        WriteHeaderCard::new("IMAGETYP", HeaderValue::String("FLAT".into())),
+                        WriteHeaderCard::new("PIERSIDE", HeaderValue::String(side.into())),
+                        WriteHeaderCard::new(key, HeaderValue::Float(45.0)),
+                    ],
+                )
+                .unwrap();
+            }
+            let master = build_master_from_fits(
+                &paths,
+                MasterFrameKind::Flat,
+                &MasterBuildOptions::default(),
+            )
+            .unwrap();
+            let output = directory.path().join("master.fits");
+            write_master_fits_f32(&output, &master).unwrap();
+            let reopened = FitsFrame::open(&output).unwrap();
+            assert_eq!(reopened.metadata().signature.rotation_deg, Some(45.0));
+            assert_eq!(pier_side(&reopened), Some(PierSide::Blocked));
+        }
+    }
+
+    #[test]
     fn written_flat_master_preserves_matching_metadata_and_reloads_for_its_light() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("flat-001.fits");
@@ -1937,6 +2000,7 @@ mod tests {
                     WriteHeaderCard::new("FOCAL", HeaderValue::Float(1200.0)),
                     WriteHeaderCard::new("ROTATOR", HeaderValue::Float(101.99)),
                     WriteHeaderCard::new("EXPTIME", HeaderValue::Float(0.0)),
+                    WriteHeaderCard::new("PIERSIDE", HeaderValue::String("East".into())),
                     WriteHeaderCard::new("EXPOSURE", HeaderValue::Float(exposure)),
                     WriteHeaderCard::new("SET-TEMP", HeaderValue::Float(-10.0)),
                     WriteHeaderCard::new("DATE-AVG", HeaderValue::String(captured.into())),
@@ -2001,6 +2065,15 @@ mod tests {
             CalibrationMasters::from_fits_paths(None, None, Some(&master_path), None).unwrap();
         let mut light = FitsFrame::open(&light_path).unwrap();
         calibration.validate_light_frame(&light).unwrap();
+        let mut flipped = light.clone();
+        for (key, value) in &mut flipped.headers {
+            match key.as_str() {
+                "PIERSIDE" => *value = HeaderValue::String("West".into()),
+                "ROTATOR" => *value = HeaderValue::Float(281.99),
+                _ => {}
+            }
+        }
+        calibration.validate_light_frame(&flipped).unwrap();
         calibration
             .apply(&mut light.image, light.exposure_seconds, light.bayer)
             .unwrap();

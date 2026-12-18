@@ -112,6 +112,7 @@ impl FileCalibrationSession {
                 flat.image.channels,
                 vec![pedestal; flat.image.sample_count()],
             )?;
+            let flat_pier_side = crate::calibration::meridian::pier_side(&flat);
             let flat = crate::MasterFlat::from_fits_frame(flat)?;
             if !flat.calibrated {
                 return Err(error(
@@ -122,6 +123,7 @@ impl FileCalibrationSession {
             // the file's optical metadata as well as the synthesized pixels.
             let mut masters = CalibrationMasters::new(Some(bias), None, Some(flat))?;
             masters.flat_signature = Some(metadata.signature);
+            masters.flat_pier_side = flat_pier_side;
             // As `from_fits_paths` records it: the gate lets a flat whose
             // dark was removed differ from the light in gain and offset
             // when the light's tolerances allow it.
