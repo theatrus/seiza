@@ -1936,6 +1936,7 @@ mod tests {
                     // must not carry this contradictory alias beside it.
                     WriteHeaderCard::new("FOCAL", HeaderValue::Float(1200.0)),
                     WriteHeaderCard::new("ROTATOR", HeaderValue::Float(101.99)),
+                    WriteHeaderCard::new("EXPTIME", HeaderValue::Float(0.0)),
                     WriteHeaderCard::new("EXPOSURE", HeaderValue::Float(exposure)),
                     WriteHeaderCard::new("SET-TEMP", HeaderValue::Float(-10.0)),
                     WriteHeaderCard::new("DATE-AVG", HeaderValue::String(captured.into())),
@@ -1970,6 +1971,7 @@ mod tests {
         write_master_fits_f32(&master_path, &master).unwrap();
 
         let written = FitsFrame::open(&master_path).unwrap();
+        assert_eq!(written.exposure_seconds, Some(2.0));
         assert_eq!(
             header(&written.headers, "REJMETH").and_then(HeaderValue::as_str),
             Some("NONE")
