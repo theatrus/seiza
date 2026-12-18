@@ -283,7 +283,7 @@ fn inspect(path: &Path, cache: &Path, light: bool, cancel: &CancelSignal) -> Res
     // The measurement generation participates in cache identity. Settings only
     // regrade cached measurements, never force another pixel measurement.
     let cache_key = digest(format!(
-        "measurement-1-{light}-{}-{}-{}",
+        "measurement-2-{light}-{}-{}-{}",
         source.fingerprint,
         seiza_calibration::FRAME_QUALITY_ALGORITHM_VERSION,
         seiza_calibration::FLAT_QUALITY_ALGORITHM_VERSION

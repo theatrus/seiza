@@ -359,14 +359,7 @@ pub(crate) fn mid_exposure_julian_date(
     time("DATE-AVG").or_else(|| {
         let start = time("DATE-OBS").or_else(|| time("DATE-BEG"))?;
         let exposure = exposure_seconds
-            .or_else(|| {
-                ["EXPTIME", "EXPOSURE", "XPOSURE"].iter().find_map(|key| {
-                    headers
-                        .iter()
-                        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-                        .and_then(|(_, value)| value.as_f64())
-                })
-            })
+            .or_else(|| crate::fits::header_exposure_seconds(headers))
             .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
             .unwrap_or(0.0);
         Some(start + exposure / 2.0 / 86_400.0)
@@ -735,6 +728,12 @@ mod tests {
         );
         let from_start =
             mid_exposure_julian_date(std::slice::from_ref(&start), Some(30.0)).unwrap();
+        let reference = [
+            start.clone(),
+            ("EXPTIME".into(), HeaderValue::Float(0.0)),
+            ("EXPOSURE".into(), HeaderValue::Float(30.0)),
+        ];
+        assert_eq!(mid_exposure_julian_date(&reference, None), Some(from_start));
         let from_middle = mid_exposure_julian_date(&[start, middle], Some(30.0)).unwrap();
         // NINA's midpoint includes the readout, a fraction of a second.
         assert!(((from_start - from_middle) * 86_400.0).abs() < 0.5);

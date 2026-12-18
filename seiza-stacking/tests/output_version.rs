@@ -1338,6 +1338,34 @@ fn a_dark_master_keeps_its_output() {
     check("DARK_MASTER", &summary(&master.image), DARK_MASTER);
 }
 
+const DARK_EXPOSURE_ALIASES: &[f64] = &[3.0000000e0, 1.0000000e2];
+
+#[test]
+fn a_dark_master_with_exposure_aliases_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = [(98.0, 30.0), (100.0, 30.0), (102.0, 0.0)].map(|(level, exptime)| {
+        let path = directory.path().join(format!("dark-{level}.fits"));
+        let image = LinearImage::new(2, 2, 1, vec![level; 4]).unwrap();
+        let cards = [
+            WriteHeaderCard::new("EXPTIME", HeaderValue::Float(exptime)),
+            WriteHeaderCard::new("EXPOSURE", HeaderValue::Float(30.0)),
+        ];
+        write_processed_image_fits_f32(&path, &image, &[], &cards).unwrap();
+        path
+    });
+    let master = build_master_from_fits(
+        &paths,
+        MasterFrameKind::Dark,
+        &MasterBuildOptions::default(),
+    )
+    .unwrap();
+    check(
+        "DARK_EXPOSURE_ALIASES",
+        &[master.input_frames as f64, f64::from(master.image.data[0])],
+        DARK_EXPOSURE_ALIASES,
+    );
+}
+
 #[test]
 fn a_flat_master_keeps_its_output() {
     let directory = tempfile::tempdir().unwrap();
