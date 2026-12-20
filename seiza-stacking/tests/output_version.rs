@@ -6506,6 +6506,108 @@ const MULTIRESOLUTION_FUSION: &[f64] = &[
     8.2167832e-2,
 ];
 
+#[test]
+fn weak_panel_start_keeps_its_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut paths = lens_panels(
+        &directory,
+        (0.02, 0.004),
+        5.0,
+        4000,
+        1,
+        (&[0, 300, 600], 1),
+        0.58,
+    );
+    // The last panel still registers, but its first exposure has too
+    // few reliable pairs in the overlap to constrain the shared lens.
+    let mut frame = FitsFrame::open(&paths[4]).unwrap();
+    for (i, value) in frame.image.data.iter_mut().enumerate() {
+        *value = 100.0 + (*value - 100.0) * 0.05 + noise(i, 4, 5.0);
+    }
+    paths[4] = directory.path().join("sparse.fits");
+    write_processed_image_fits_f32(&paths[4], &frame.image, &frame.headers, &[]).unwrap();
+    let mut options = StackOptions::default();
+    options.acceptance.minimum_overlap_fraction = 0.05;
+    let plan = |paths: &[PathBuf]| {
+        LiveStacker::with_expanding_reference(
+            paths,
+            CalibrationMasters::default(),
+            options.clone(),
+            usize::MAX,
+            |_, _, _, _| Continue::Yes,
+        )
+        .unwrap()
+    };
+    // No other panel can stand in for the missing sibling.
+    let original = plan(&paths[..5]);
+    assert!(original.expanded_lens().is_none());
+    assert!(
+        original
+            .expansion_planning_notes()
+            .iter()
+            .any(|note| note.contains("panel start 3") && note.contains("needs 30"))
+    );
+    let mut stacker = plan(&paths);
+    assert!(stacker.expanded_lens().unwrap().overlap_rms_pixels.unwrap() < 0.1);
+    assert!(
+        stacker
+            .expansion_planning_notes()
+            .iter()
+            .any(|note| note.contains("sparse.fits") && note.contains("lens-2-1.fits"))
+    );
+    for path in paths {
+        assert!(
+            matches!(
+                stacker.push_fits(&path).unwrap(),
+                FrameDisposition::Accepted(_)
+            ),
+            "lost {}",
+            path.display()
+        );
+    }
+    let mut snapshot = stacker.snapshot().unwrap();
+    for p in &mut snapshot.image.data {
+        if !p.is_finite() {
+            *p = 0.0;
+        }
+    }
+    let mut fingerprint = summary(&snapshot.image);
+    fingerprint.push(f64::from(snapshot.accepted_frames));
+    check("WEAK_PANEL", &fingerprint, WEAK_PANEL);
+}
+
+const WEAK_PANEL: &[f64] = &[
+    1.0245121e2,
+    1.2033390e2,
+    4.1541455e3,
+    0.0000000e0,
+    1.0947534e2,
+    1.0802146e2,
+    9.9570953e1,
+    0.0000000e0,
+    0.0000000e0,
+    1.0058233e2,
+    9.7796631e1,
+    1.0116544e2,
+    0.0000000e0,
+    0.0000000e0,
+    2.0001968e2,
+    1.0028112e2,
+    1.0619945e2,
+    0.0000000e0,
+    0.0000000e0,
+    9.7957932e1,
+    1.2825012e2,
+    9.9015610e1,
+    0.0000000e0,
+    1.0042703e2,
+    1.0406981e2,
+    1.0082256e2,
+    9.9333527e1,
+    9.9874657e1,
+    6.0000000e0,
+];
+
 /// At the far panel a cubic misses by 0.022 px, formerly discarding the whole lens fit.
 #[test]
 fn wide_mosaic_keeps_its_output() {

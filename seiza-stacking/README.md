@@ -85,7 +85,14 @@ opposite ways, which those similarities cannot follow, so once every frame
 has joined, one radial distortion (two coefficients about an axis that may lie
 off the sensor's center) is fitted where the panels' first frames overlap,
 with each panel's camera rotation onto the anchor's tangent plane when the
-anchor's `FOCALLEN` and `XPIXSZ` give its focal length. When it explains what
+anchor's `FOCALLEN` and `XPIXSZ` give its focal length.
+If a non-anchor panel has fewer than 30 retained pairs, planning can retry
+once with another exposure of that pointing. It looks for the most detected
+stars among frames registered to that panel with centers within 10% of
+the short side. The replacement must have more stars at native resolution
+and pass the same fit checks. The notes name both exposures on a retry.
+The original exposure still goes through normal registration.
+When the lens explains what
 the similarities leave, the canvas is planned again on undistorted grids, and
 every frame's warp leads through the lens onto its own pixels;
 `LiveStacker::expanded_lens` reports what was measured. Panel starts approximate

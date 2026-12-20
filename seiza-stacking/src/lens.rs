@@ -347,6 +347,14 @@ const MINIMUM_IMPROVEMENT_PIXELS: f64 = 0.05;
 const MAXIMUM_SHIFT_FRACTION: f64 = 0.05;
 const MAXIMUM_DECENTER_FRACTION: f64 = 0.25;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FitError {
+    #[error("registration failed: panel start {} has {count} matched star pairs, needs {MINIMUM_PAIRS}", index + 1)]
+    TooFewPairs { index: usize, count: usize },
+    #[error(transparent)]
+    Other(#[from] Error),
+}
+
 /// Fit one radial distortion and every frame's pose to the stars where the
 /// frames overlap. `frames[0]` is the anchor. Refuse unless every other frame
 /// pairs enough stars and the distortion explains the residual a similarity
@@ -356,9 +364,9 @@ pub(crate) fn estimate(
     width: usize,
     height: usize,
     focal: Option<f64>,
-) -> Result<LensFit> {
+) -> std::result::Result<LensFit, FitError> {
     if frames.len() < 2 {
-        return Err(Error::Registration("a shared lens needs two panels".into()));
+        return Err(Error::Registration("a shared lens needs two panels".into()).into());
     }
     let projection = focal
         .filter(|f| f.is_finite() && *f > 0.0)
@@ -423,17 +431,18 @@ pub(crate) fn estimate(
         .min_by_key(|&(_, count)| count)
         && *count < MINIMUM_PAIRS
     {
-        return Err(Error::Registration(format!(
-            "panel start {} has {count} matched star pairs, needs {MINIMUM_PAIRS}",
-            index + 1
-        )));
+        return Err(FitError::TooFewPairs {
+            index,
+            count: *count,
+        });
     }
     if !(overall_rms <= MAXIMUM_RESIDUAL_RATIO * undistorted_rms
         && undistorted_rms - overall_rms >= MINIMUM_IMPROVEMENT_PIXELS)
     {
         return Err(Error::Registration(format!(
             "insufficient improvement in overlap RMS ({undistorted_rms:.3}px to {overall_rms:.3}px)"
-        )));
+        ))
+        .into());
     }
     let shift = distortion.largest_shift();
     if !(shift <= MAXIMUM_SHIFT_FRACTION * distortion.radius
@@ -441,7 +450,8 @@ pub(crate) fn estimate(
     {
         return Err(Error::Registration(format!(
             "implausible lens geometry ({shift:.2}px shift, {decenter:.2}px decenter)"
-        )));
+        ))
+        .into());
     }
     Ok(LensFit {
         distortion,

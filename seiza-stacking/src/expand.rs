@@ -16,7 +16,7 @@
 //! through the lens onto its own pixels.
 
 use crate::binning::Scale;
-use crate::lens::{LensDistortion, LensFit, LensFrame};
+use crate::lens::{FitError, LensDistortion, LensFit, LensFrame};
 use crate::{
     CalibrationMasters, Continue, Error, FitsFrame, FrameMetadata, LinearImage, NormalizationMap,
     NormalizationMode, PolynomialWarp, ReferenceRegion, Registrar, RegistrationOptions,
@@ -1076,6 +1076,25 @@ struct Record {
     joined: Vec<Joined>,
 }
 
+impl Record {
+    // Keep the window and its parent in place for rebuild. The former
+    // start registers against the replacement like its other siblings.
+    fn replace_start(&mut self, index: usize, candidate: usize, stars: Vec<DetectedStar>) {
+        let start = &mut self.starts[index];
+        let window = self.joined[candidate].window;
+        let old = self
+            .joined
+            .iter_mut()
+            .find(|j| j.path == start.path)
+            .expect("a non-anchor start joined the canvas");
+        old.starts_panel = false;
+        old.window = window;
+        self.joined[candidate].starts_panel = true;
+        start.path.clone_from(&self.joined[candidate].path);
+        start.stars = stars;
+    }
+}
+
 struct Start {
     path: PathBuf,
     /// Up to [`LENS_STARS`] of its brightest stars, on its own sensor.
@@ -1474,6 +1493,7 @@ pub(crate) fn plan_prepared(
             &|path, channels| prepare_at(path, channels, 1).map(|(image, _, _)| image),
             options,
             &mut planning_notes,
+            &mut progress,
         )?
     } else {
         None
@@ -2082,6 +2102,38 @@ impl Plan {
         )
     }
 
+    // Only replace the exposure that created this window. A neighboring
+    // pointing can also register to the window, so require its center to
+    // agree within a tenth of the short side, allowing dithers and flips.
+    fn stronger_start(&self, index: usize) -> Option<usize> {
+        let start = &self.record.starts[index];
+        if !start.creates_window {
+            return None;
+        }
+        let window = self.record.starts[..index]
+            .iter()
+            .filter(|s| s.creates_window)
+            .count();
+        let (w, h) = self.record.anchor_size;
+        let center = |path: &Path| {
+            Some(
+                self.placement(path)?
+                    .apply((w - 1) as f64 / 2.0, (h - 1) as f64 / 2.0),
+            )
+        };
+        let (x, y) = center(&start.path)?;
+        self.record
+            .joined
+            .iter()
+            .enumerate()
+            .filter(|(_, j)| !j.starts_panel && j.window == window)
+            .filter(|(_, j)| {
+                center(&j.path).is_some_and(|(u, v)| (x - u).hypot(y - v) <= w.min(h) as f64 * 0.1)
+            })
+            .max_by_key(|(_, j)| j.stars.len())
+            .map(|(i, _)| i)
+    }
+
     /// Measure the lens where the anchor and the frames that started panels
     /// overlap. `None` unless every frame has the same dimensions and the lens
     /// explains what their similarities leave. Returns the fit on the
@@ -2094,10 +2146,11 @@ impl Plan {
     /// the centroid noise of a few binned pixels. The fit then carries back
     /// to the binned grid exactly.
     fn estimate_lens(
-        &self,
+        &mut self,
         native: &dyn Fn(&Path, usize) -> Result<LinearImage>,
         options: &StackOptions,
         notes: &mut Vec<String>,
+        progress: &mut dyn FnMut(&Path, usize, usize, usize) -> Continue,
     ) -> Result<Option<(LensFit, crate::ExpandedLens)>> {
         let (width, height) = self.record.anchor_size;
         if self.record.starts.len() < 2
@@ -2127,69 +2180,107 @@ impl Plan {
             return Ok(None);
         };
         let focal = focal_length_pixels(&self.record.anchor_headers);
-        let mut accepted = |result: Result<LensFit>| match result {
-            Ok(fit) => Some(fit),
-            Err(error) => {
-                notes.push(format!("No shared lens correction applied ({error}). Check overlaps for displaced stars."));
-                None
-            }
+        let bin = options.bin_factor as usize;
+        let factor = bin as f64;
+        let detect = |path: &Path| {
+            let image = native(path, self.image.channels)?;
+            Ok(crate::registration::detect_stars(
+                &image,
+                &options.registration,
+                LENS_STARS,
+                Scale::NATIVE,
+                &options.gpu,
+            ))
         };
-        let bin = options.bin_factor;
-        if bin == 1 {
-            let frames = self
-                .record
-                .starts
-                .iter()
-                .zip(placements)
-                .map(|(start, placement)| LensFrame {
-                    stars: &start.stars,
-                    placement,
-                })
-                .collect::<Vec<_>>();
-            return Ok(
-                accepted(crate::lens::estimate(&frames, width, height, focal)).map(|fit| {
-                    let measured = crate::ExpandedLens::new(&fit.distortion, Some(&fit));
-                    (fit, measured)
-                }),
-            );
-        }
-        // The binned grid spans `bin` sensor pixels per pixel, its focal
-        // length and placements with it.
-        let factor = f64::from(bin);
-        let stars = self
+        // Keep the native detections across a retry. A binned plan still
+        // fits at sensor resolution, then brings the poses back to its grid.
+        let native_stars = (bin != 1)
+            .then(|| {
+                self.record
+                    .starts
+                    .iter()
+                    .map(|s| detect(&s.path))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
+        let mut frames = self
             .record
             .starts
             .iter()
-            .map(|start| {
-                let image = native(&start.path, self.image.channels)?;
-                Ok(crate::registration::detect_stars(
-                    &image,
-                    &options.registration,
-                    LENS_STARS,
-                    Scale::NATIVE,
-                    &options.gpu,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let frames = stars
-            .iter()
             .zip(placements)
-            .map(|(stars, placement)| LensFrame {
-                stars,
+            .enumerate()
+            .map(|(i, (start, placement))| LensFrame {
+                stars: native_stars
+                    .as_ref()
+                    .map_or(&start.stars, |stars| &stars[i]),
                 placement: placement.rescaled(factor),
             })
             .collect::<Vec<_>>();
-        let (native_width, native_height) = (width * bin as usize, height * bin as usize);
-        Ok(accepted(crate::lens::estimate(
-            &frames,
-            native_width,
-            native_height,
-            focal.map(|focal| focal * factor),
-        ))
-        .map(|fit| {
-            let measured = crate::ExpandedLens::new(&fit.distortion, Some(&fit));
-            (fit.rescaled(1.0 / factor), measured)
-        }))
+        let estimate = |frames: &[LensFrame<'_>]| {
+            crate::lens::estimate(frames, width * bin, height * bin, focal.map(|f| f * factor))
+        };
+        let mut result = estimate(&frames);
+        // One bounded retry. The anchor defines the canvas and is never
+        // reported as the weak start. Leave the original plan intact unless
+        // the replacement passes every lens check.
+        if let Err(FitError::TooFewPairs { index, count }) = result
+            && let Some(candidate) = self.stronger_start(index)
+        {
+            let joined = &self.record.joined[candidate];
+            if progress(
+                &joined.path,
+                self.registrations.len(),
+                self.image.width,
+                self.image.height,
+            ) == Continue::No
+            {
+                return Err(Error::Cancelled);
+            }
+            let stars = detect(&joined.path)?;
+            if stars.len() > frames[index].stars.len() {
+                let placement = self
+                    .placement(&joined.path)
+                    .expect("joined frame has a placement");
+                frames[index] = LensFrame {
+                    stars: &stars,
+                    placement: placement.then(to_anchor).rescaled(factor),
+                };
+                result = estimate(&frames);
+                let start = &self.record.starts[index];
+                notes.push(format!(
+                    "Retried lens fit for {} ({count} matched pairs) with {}.",
+                    start.path.file_name().unwrap_or_default().to_string_lossy(),
+                    joined
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ));
+                if result.is_ok() {
+                    let working_stars = if bin == 1 {
+                        stars
+                    } else {
+                        joined.stars.clone()
+                    };
+                    self.record.replace_start(index, candidate, working_stars);
+                }
+            }
+        }
+        match result {
+            Ok(fit) => {
+                let measured = crate::ExpandedLens::new(&fit.distortion, Some(&fit));
+                let working = if bin == 1 {
+                    fit
+                } else {
+                    fit.rescaled(1.0 / factor)
+                };
+                Ok(Some((working, measured)))
+            }
+            Err(error) => {
+                notes.push(format!("No shared lens correction applied ({error}). Check overlaps for displaced stars."));
+                Ok(None)
+            }
+        }
     }
 
     /// Plan the canvas again on the undistorted grids `fit` measured: the
