@@ -121,7 +121,25 @@ from .store import Store
 # with the field's own stamp. A bank may also put a share of its windows
 # over the clean sky's own crowds of catalogued galaxies (`cut`'s
 # `crowded`, `window_corners`); a bank cut without is 19's all the same.
+# And it may fit a share of its composites from a shorter list than all
+# their sources (`cut`'s `short_lists`, `list_depth`); a bank cut without is
+# 19's all the same too.
 BANK_VERSION = 19
+# Every composite lists all the sources it holds, as a catalogue deeper than
+# its stack would: X74, trained so, takes out little of a star its list
+# lacks, and the runtime is often given less, the standard Gaia DR4 bundle
+# (to G 13), a Tycho-2 catalogue, or an image with no plate solution, whose
+# stars are its detector's alone (2026-12-15). So a share of a bank's
+# composites (`cut`'s `short_lists`) is fitted from a shorter list:
+# `SHORT_UNSOLVED` of them list nothing and know no catalogued galaxy, as an
+# image with no solution; the rest list their sources (stars and galaxies'
+# alike, on the stack's catalogue's G scale) to a magnitude drawn evenly in
+# `SHORT_DEPTH`. Drawn apart from the composite (`SHORT_STREAM`), so the
+# composites are those of a bank cut without, but for the draws that would
+# have been a comet stack's.
+SHORT_UNSOLVED = 0.25
+SHORT_DEPTH = (11.0, 16.0)
+SHORT_STREAM = 1
 # The fit takes no halo about a star where the made galaxies' light is over
 # this many times the noise, nor within a catalogue galaxy's ellipse: as the
 # runtime knows the catalogue's galaxies (`starless_sky.clean_sky`'s
@@ -1299,8 +1317,20 @@ def trailed_window(sky: np.ndarray, table: np.ndarray, summary: dict[str, Any], 
                       "comet": comet}}
 
 
+def list_depth(rng: np.random.Generator, share: float) -> float | None:
+    """How far a composite's catalogue lists its sources, for `share` of
+    composites short of all of them: None for all, `-inf` for none (an image
+    with no plate solution, `SHORT_UNSOLVED` of the short), else a magnitude
+    drawn evenly in `SHORT_DEPTH`."""
+    if not share or rng.random() >= share:
+        return None
+    if rng.random() < SHORT_UNSOLVED:
+        return -math.inf
+    return float(rng.uniform(*SHORT_DEPTH))
+
+
 def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None = None,
-           galaxy_mask: np.ndarray | None = None) -> dict[str, Any]:
+           galaxy_mask: np.ndarray | None = None, listed_to: float | None = None) -> dict[str, Any]:
     """The catalogue fit of a composite, as the runtime fits an image
     (`starless_sky.runtime_fit`): of the catalogue's sources, its stars at
     the places they were put and the galaxies' listed sources, those a
@@ -1313,8 +1343,17 @@ def fitted(made: dict[str, Any], noise: np.ndarray, galaxies: np.ndarray | None 
     and clip level measured on the composite and bright stars carried on
     past their stamps. No halo is taken about a star within a galaxy, made
     (`HALO_FREE_GALAXY`) or in `galaxy_mask` and `galaxies`. The stars
-    taken are `taken`, as (x, y, magnitude)."""
+    taken are `taken`, as (x, y, magnitude).
+
+    With `listed_to` (`list_depth`), the catalogue lists only the sources
+    no fainter than that magnitude; at `-inf` the image has no plate
+    solution: no source is listed, no galaxy is known, and halos are taken
+    wherever the fit finds them, as the runtime fits such an image."""
+    if listed_to == -math.inf:
+        return starless_sky.runtime_fit(made["input"], [], noise=noise)
     sources = catalogued(made)
+    if listed_to is not None:
+        sources = sources[sources[:, 2] <= listed_to]
     listed = [(float(x), float(y), float(m)) for x, y, m, _ in sources]
     halo_free = np.nan_to_num(made["galaxies"]) > HALO_FREE_GALAXY * noise
     if galaxy_mask is not None:
@@ -1401,9 +1440,10 @@ def source_telescope(store: Store, product: dict[str, Any], rng: np.random.Gener
 
 def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, draws: int, windows: int,
              side: int, seed: int, share: float = 0.0, sharpeners: tuple[str, ...] = ("deconvolve",),
-             clusters: float = 0.0, crowded: float = 0.0) -> dict[str, Any]:
+             clusters: float = 0.0, crowded: float = 0.0, short_lists: float = 0.0) -> dict[str, Any]:
     """`draws` composites of one cleaned product, `share` of them sharpened
-    by one of `sharpeners` (`sharpened`), each fitted, and up to `windows`
+    by one of `sharpeners` (`sharpened`), each fitted, `short_lists` of them
+    from a shorter list (`list_depth`), and up to `windows`
     windows of each, `clusters` of them holding a cluster of galaxies
     (`cluster_places`) and `crowded` of them over a crowd of the clean
     sky's catalogued galaxies, where it has one (`window_corners`): their
@@ -1432,12 +1472,16 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
         # learned. A composite is finite where its sky is.
         valid = np.isfinite(sky) & ~mask
         for draw in range(draws):
-            rng = np.random.default_rng([seed, int(hashlib.sha256(product["id"].encode()).hexdigest()[:8], 16), draw])
+            key = [seed, int(hashlib.sha256(product["id"].encode()).hexdigest()[:8], 16), draw]
+            rng = np.random.default_rng(key)
+            listed_to = list_depth(np.random.default_rng([*key, SHORT_STREAM]), short_lists)
             # The windows first, so that large galaxies can be put in some.
             corners = window_corners(valid, side, windows, rng, known, crowded)
             held = dict(zip(corners, catalogued_in(corners, side, known).tolist()))
             telescope = source_telescope(store, product, rng, fwhm)
-            if not share and not clusters and not crowded and rng.random() < TRAILED_SHARE:
+            # A comet stack's draw is drawn for with short lists too, so the
+            # composites are a bank's cut without but for those draws.
+            if not share and not clusters and not crowded and rng.random() < TRAILED_SHARE and not short_lists:
                 # A comet stack's draw, a window at a time.
                 for top, left in corners:
                     window = trailed_window(sky, table, summary, telescope, rng, noise_sky, top, left, side,
@@ -1461,7 +1505,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                 sharpen, sharpening = sharpener(str(rng.choice(sharpeners)))(rng, fwhm)
                 made = sharpened(made, sharpen)
             noise = image_sigma(made["input"]).astype(np.float32)
-            fit = fitted(made, noise, known, galaxy_mask)
+            fit = fitted(made, noise, known, galaxy_mask, listed_to)
             taken = np.array([(x, y, m, 0.0) for x, y, m in fit["taken"]], dtype=np.float64).reshape(-1, 4)
             plane = points_plane(taken, sky.shape)
             full = {"input": made["input"], "starless": made["starless"], "fit_starless": fit["sky"],
@@ -1476,6 +1520,9 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
                                          "stars": int(len(made["placed"])), "telescope_kind":
                                              "pupil" if telescope.field is None else "field",
                                          "sharpened": sharpening, "trailed": None,
+                                         "unsolved": listed_to == -math.inf,
+                                         "listed_to": (listed_to if listed_to is not None
+                                                       and math.isfinite(listed_to) else None),
                                          "catalogued": held[(top, left)],
                                          "clusters": [cluster for cluster in made["clusters"]
                                                       if top <= cluster["y"] < top + side
@@ -1489,7 +1536,7 @@ def prepared(store_root: str, scratch: str | None, product: dict[str, Any], *, d
 def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int = 2, windows: int = 8,
         side: int = 512, seed: int = 0, workers: int = 2, sharpened: float = 0.0,
         sharpeners: tuple[str, ...] = ("deconvolve",), clusters: float = 0.0,
-        crowded: float = 0.0) -> dict[str, Any]:
+        crowded: float = 0.0, short_lists: float = 0.0) -> dict[str, Any]:
     """Cut a bank of composites of `products` (cleaned by the clean-sky
     pass) under `work`, named by a hash of what went into it: `draws`
     composites a product, up to `windows` windows of `side` a composite.
@@ -1500,7 +1547,9 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
     `clusters` of the windows hold a cluster of galaxies (`cluster_places`)
     and `crowded` lie over a crowd of the clean sky's catalogued galaxies
     where it has one (`window_corners`; with either, no draw is a comet
-    stack's). A finished bank is not cut again."""
+    stack's), and `short_lists` of the composites are fitted from a shorter
+    list (`list_depth`; with it, a draw that would be a comet stack's is a
+    composite). A finished bank is not cut again."""
     parts = [BANK_VERSION, seed, draws, windows, side, [product["id"] for product in products]]
     if sharpened:
         parts += [sharpened, list(sharpeners)]
@@ -1508,6 +1557,8 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
         parts += ["clusters", clusters]
     if crowded:
         parts += ["crowded", crowded]
+    if short_lists:
+        parts += ["short_lists", short_lists]
     name = "starless-" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
     directory = work / name
     if (directory / "done.json").exists():
@@ -1520,7 +1571,7 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
     records, dropped, count = [], [], 0
     task = functools.partial(prepared, str(store.root), str(store.scratch), draws=draws, windows=windows, side=side,
                              seed=seed, share=sharpened, sharpeners=tuple(sharpeners), clusters=clusters,
-                             crowded=crowded)
+                             crowded=crowded, short_lists=short_lists)
     from .noise_model import in_order
 
     began = time.monotonic()
@@ -1547,6 +1598,10 @@ def cut(store: Store, products: list[dict[str, Any]], *, work: Path, draws: int 
                "clusters": clusters, "cluster_windows": sum(1 for record in records if record.get("clusters")),
                "crowded": crowded, "crowded_windows": sum(1 for record in records
                                                           if (record.get("catalogued") or 0) >= CROWD_LEAST),
+               "short_lists": short_lists,
+               "short_list_windows": sum(1 for record in records
+                                         if record.get("unsolved") or record.get("listed_to") is not None),
+               "unsolved_windows": sum(1 for record in records if record.get("unsolved")),
                "telescopes": {kind: sum(1 for record in records if record["telescope_kind"] == kind)
                               for kind in ("field", "pupil")}}
     (directory / "done.json").write_text(json.dumps(summary, indent=2))

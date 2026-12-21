@@ -272,6 +272,41 @@ def test_a_composite_is_fitted_as_the_runtime_fits_an_image(monkeypatch):
     assert float(np.nanstd(left)) < 1.6 * float(np.median(noise))
 
 
+def test_a_short_list_fits_only_the_sources_to_its_depth_and_none_without_a_solution(monkeypatch):
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED", 0.0)
+    monkeypatch.setattr(bank, "GALAXY_CATALOGUED_SHARP", 0.0)
+    rng = np.random.default_rng(7)
+    sky, table, summary, noise = clean_sky_case(rng, size=(500, 500), count=260, faintest=17.0)
+    telescope = bank.Telescope(stamp=stars.moffat_stamp(bank.WIDE_STAMP, 4.0, 3.0), fwhm=4.0)
+    made = bank.composite(sky, table, summary, telescope, rng, noise)
+    whole = bank.fitted(made, noise)
+    # To G 15: the runtime's fit from the sources to it, galaxies known.
+    short = bank.fitted(made, noise, listed_to=15.0)
+    listed = [(x, y, m) for x, y, m, _ in bank.catalogued(made) if m <= 15.0]
+    free = np.nan_to_num(made["galaxies"]) > bank.HALO_FREE_GALAXY * noise
+    twin = ss.runtime_fit(made["input"], listed, noise=noise, galaxies=made["catalogued"], halo_free=free)
+    np.testing.assert_array_equal(short["sky"], twin["sky"])
+    assert short["taken"] == twin["taken"]
+    assert 0 < short["listed"] == len(listed) < whole["listed"]
+    # No solution: nothing listed, no galaxy known, the detector's stars.
+    unsolved = bank.fitted(made, noise, listed_to=-math.inf)
+    alone = ss.runtime_fit(made["input"], [], noise=noise)
+    np.testing.assert_array_equal(unsolved["sky"], alone["sky"])
+    assert unsolved["listed"] == unsolved["shown"] == 0 < unsolved["detected"]
+
+
+def test_a_short_list_s_depth_is_drawn_for_its_share_a_quarter_of_them_none():
+    rng = np.random.default_rng(3)
+    assert all(bank.list_depth(rng, 0.0) is None for _ in range(100))
+    depths = [bank.list_depth(rng, 0.5) for _ in range(4000)]
+    whole = sum(depth is None for depth in depths)
+    none = sum(depth == -math.inf for depth in depths)
+    drawn = [depth for depth in depths if depth is not None and math.isfinite(depth)]
+    assert abs(whole / 4000 - 0.5) < 0.03
+    assert abs(none / (4000 - whole) - bank.SHORT_UNSOLVED) < 0.04
+    assert bank.SHORT_DEPTH[0] <= min(drawn) and max(drawn) <= bank.SHORT_DEPTH[1]
+
+
 def test_a_listed_galaxy_may_carry_more_sources_about_its_middle(monkeypatch):
     monkeypatch.setattr(bank, "GALAXY_DENSITY", (60.0, 60.0))
     monkeypatch.setattr(bank, "GALAXY_LISTED", 1.0)
@@ -427,6 +462,45 @@ def test_a_bank_holds_windows_whose_truth_adds_back_and_whose_mask_is_the_clean_
     # A finished bank is opened, not cut again.
     assert bank.cut(store, [{"id": "abc/deep"}], work=tmp_path / "banks", draws=2, windows=3, side=128, seed=4,
                     workers=1) == done
+
+
+def test_a_bank_with_short_lists_fits_the_same_composites_from_them(tmp_path, monkeypatch):
+    from seiza_training.store import Store
+
+    monkeypatch.setattr(bank, "PUPIL_SHARE", 1.0)
+    monkeypatch.setattr(bank, "GALAXY_DENSITY", (0.0, 0.0))
+    monkeypatch.setattr(bank, "LARGE_SHARE", 0.0)
+    monkeypatch.setattr(bank, "TRAILED_SHARE", 0.0)
+    rng = np.random.default_rng(11)
+    sky, table, summary, noise = clean_sky_case(rng, size=(400, 400), count=200, faintest=17.0)
+    store = Store(tmp_path / "store", tmp_path / "scratch")
+    here = ss.directory(store, "abc/deep")
+    here.mkdir(parents=True)
+    np.save(here / "sky.npy", sky)
+    np.save(here / "mask.npy", np.zeros(sky.shape, bool))
+    np.savez_compressed(here / "stars.npz", stars=table, columns=np.array(ss.STAR_COLUMNS))
+    (here / "sky.json").write_text(json.dumps({**summary, "version": ss.CLEAN_SKY_VERSION}))
+    cut = {"work": tmp_path / "banks", "draws": 3, "windows": 2, "side": 128, "seed": 4, "workers": 1}
+    plain = bank.cut(store, [{"id": "abc/deep"}], **cut)
+    short = bank.cut(store, [{"id": "abc/deep"}], short_lists=1.0, **cut)
+    assert short["name"] != plain["name"] and plain["short_list_windows"] == 0
+    assert short["short_list_windows"] == short["windows"] == plain["windows"] == 6
+
+    def opened(done):
+        directory = tmp_path / "banks" / done["name"]
+        planes = {name: np.load(directory / f"{name}.npy", mmap_mode="r")[:done["windows"]] for name in bank.PLANES}
+        return planes, json.loads((directory / "sources.json").read_text())
+
+    (plain_planes, plain_records), (short_planes, short_records) = opened(plain), opened(short)
+    # The same composites and truths, fitted from shorter lists.
+    for name in ("input", "starless", "halos", "valid"):
+        np.testing.assert_array_equal(short_planes[name], plain_planes[name])
+    assert not np.array_equal(short_planes["points"], plain_planes["points"])
+    for record in plain_records:
+        assert not record["unsolved"] and record["listed_to"] is None
+    for record in short_records:
+        assert record["unsolved"] != (record["listed_to"] is not None)
+        assert record["unsolved"] or bank.SHORT_DEPTH[0] <= record["listed_to"] <= bank.SHORT_DEPTH[1]
 
 
 def test_a_plain_bank_s_comet_stack_draws_hold_trailed_windows_with_nothing_fitted(tmp_path, monkeypatch):
