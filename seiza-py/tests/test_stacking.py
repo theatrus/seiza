@@ -46,7 +46,9 @@ def no_adjustment_options():
 
 def test_mosaic_matching_is_independent_of_normalization():
     assert not seiza.StackOptions().match_mosaic_backgrounds
-    options = seiza.StackOptions(match_mosaic_backgrounds=True)
+    assert not seiza.StackOptions().correct_mosaic_gradient
+    options = seiza.StackOptions(match_mosaic_backgrounds=True, correct_mosaic_gradient=True)
+    assert options.correct_mosaic_gradient
     assert options.match_mosaic_backgrounds
     assert options.normalization == "global"
 
@@ -897,6 +899,38 @@ def test_compatible_calibration_names_what_a_light_could_accept():
     # a rotation gap, and the match itself flips.
     wide = seiza.MatchTolerances(rotation_deg=5.0)
     assert seiza.optics_match(light, flat, wide)
+
+
+def test_flat_pier_side_survives_live_stack_resume(tmp_path):
+    image = synthetic_star_field()
+
+    def write(name, pixels, angle, side, kind):
+        path = tmp_path / name
+        header = fits.Header()
+        header["IMAGETYP"] = kind
+        header["INSTRUME"] = "camera"
+        header["TELESCOP"] = "scope"
+        header["PIERSIDE"] = side
+        header["ROTATOR"] = angle
+        if kind == "FLAT":
+            header["SEIZAMST"] = kind
+            header["FLATNORM"] = True
+        fits.writeto(path, pixels, header)
+        return path
+
+    reference = write("first.fits", image, 88, "East", "LIGHT")
+    flat = write("flat.fits", np.ones_like(image), 88, "East", "FLAT")
+    flipped = write("flipped.fits", image, 268, "West", "LIGHT")
+    rotated = write("rotated.fits", image, 268, "East", "LIGHT")
+    stacker = seiza.LiveStacker(reference, flat=flat, options=no_adjustment_options())
+    context = tmp_path / "pier.seiza-stack"
+    stacker.save_context(context)
+    restored = seiza.LiveStacker.open_context(context)
+    assert restored.state().configuration_fingerprint == (
+        stacker.state().configuration_fingerprint
+    )
+    assert restored.push_fits(flipped).accepted
+    assert not restored.push_fits(rotated).accepted
 
 
 def test_validate_calibration_honors_the_callers_tolerances(tmp_path):
@@ -2008,9 +2042,9 @@ def test_registered_frames_drizzle_from_their_sources(tmp_path):
     # A drizzle takes the mosaic's panels as the integration does.
     panels = [0, 0, 0, 1, 1]
     stack, drizzled, _ = seiza.integrate_and_drizzle_registered_frames(
-        images, sources, mappings, mosaic_panels=panels
+        images, sources, mappings, mosaic_panels=panels, correct_mosaic_gradient=True
     )
-    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels)
+    alone, _ = seiza.integrate_registered_frames(images, mosaic_panels=panels, correct_mosaic_gradient=True)
     assert np.array_equal(stack.image, alone.image, equal_nan=True)
     assert drizzled.image.shape == (size, size)
 

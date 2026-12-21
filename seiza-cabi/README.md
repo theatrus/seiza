@@ -194,6 +194,13 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   calibrated panels with matching photometric gains; vignetting cannot be
   inferred from overlaps. This applies to full, selected-frame, consuming and
   full-resolution reintegration; the live pass is unchanged.
+
+  Optional `"correctMosaicGradient": true` applies only with panel matching,
+  on replay or registered integration. It defaults to off. A pair of additional fits of
+  the same overlaps checks for a broad tilt along one edge. Only a consistent
+  improvement across several strips allows a smooth offset shared by all
+  panels. Real diffuse emission can resemble drift. Compare both settings
+  at the same stretch before using the result for photometry.
   `seiza_live_stacker_reintegrate_drizzled` also drizzles the
   frames onto a grid 1 to 4 times finer, as WBPP's DrizzleIntegration does,
   and returns a `SeizaDrizzleResult` (image, weight, scale, and
@@ -329,8 +336,11 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   `grade` (`ok`, `suspect` or `poor`) and the `findings` behind it, each with
   its `code`, measured `value` and the `limit` it reached. Flats also get a
   verdict on the master they would make. Each limit is a `{suspect, poor}`
-  pair the request may replace. The verdicts say what the pixels show, never
-  why.
+  pair the request may replace. A dark's level is compared with the quietest
+  dark's, in units of that dark's pixel spread (`levelExcess`); a rise of
+  fewer than `minLevelRise` sample steps, or noise that adds fewer than
+  `minAddedNoise` steps, is never flagged. The verdicts say what the pixels
+  show, never why.
 - **Residual flat responses** — `seiza_calibration_build_residual_flat_json`
   takes crops of several lights cut at one place on the detector, writes the
   light most of them lose into the caller's buffer as a response (1 where
@@ -425,6 +435,25 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   `<input stem>-<tool>.<input extension>`, and answers `runs` in the order
   of `inputs`; it refuses two inputs with the same stem, and an output that
   would overwrite an input, before the CLI starts.
+- **Learned models** — `seiza_model_catalog_json`, `seiza_model_download_json`,
+  `seiza_model_install_json`, `seiza_model_list_json`, `seiza_model_verify`
+  and `seiza_model_remove` manage the store, and `seiza_model_backends_json`
+  says which backends run here. `seiza_noise_model_*` and
+  `seiza_sharpen_model_*` open and run the noise and sharpening models, on an
+  array or a file. `seiza_starless_model_open` opens a star-removal model
+  (`starless-v1-x74` is published), and `seiza_starless_model_remove_stars`
+  takes the stars out of an array, with the stars, galaxies and comet track
+  the caller gives. `seiza_starless_kept` then makes the starless image,
+  stars, spikes and galaxies at any shares of the halos and galaxies, with no
+  second inference, and `seiza_starless_report_json` says what ran.
+  `seiza_starless_inputs_json` finds those inputs in a linear FITS or XISF
+  file as the models were trained with: the star catalogue's stars over the
+  TAN plate solution in its headers, the object catalogue's galaxies and a
+  comet stack's track from its `CMT` cards, with `notes` where they fall
+  short. `seiza_starless_model_remove_stars_file` runs the whole of it from a
+  file and writes the layers asked for as linear FITS, given `outputs`,
+  `kept` and `sources`. Python's `StarlessModel`, `starless_inputs` and
+  `StarlessModel.remove_stars_file` do the same.
 - **PixInsight MLDenoise** — `seiza_pixinsight_locate` finds PixInsight in
   its standard install location or on `PATH` (null without an error when
   absent). `seiza_pixinsight_ml_denoise_model_json` reads an MLDenoise model

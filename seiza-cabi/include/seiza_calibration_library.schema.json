@@ -765,7 +765,7 @@
       "properties": {
         "algorithmVersion": {
           "default": 1,
-          "description": "[`super::FRAME_QUALITY_ALGORITHM_VERSION`] when this was measured.",
+          "description": "[`super::FRAME_QUALITY_ALGORITHM_VERSION`] when this was measured; 1\nin a measurement stored before measurements carried a version.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -793,9 +793,17 @@
           "type": "number"
         },
         "level": {
-          "description": "Median of every sixteenth sample: the estimator\n`seiza_stacking::DarkLevel` uses.",
+          "description": "Median of every sixteenth sample: the estimator\n`seiza_stacking::DarkLevel` uses. On whole-number samples it moves in\nwhole steps; [`Self::mean_level`] does not.",
           "format": "float",
           "type": "number"
+        },
+        "meanLevel": {
+          "description": "Mean of every sample within five pixel spreads of [`Self::level`], so\nhot pixels and cosmic rays are left out. It follows a drift smaller\nthan one sample step, which the median cannot. Screening compares\nlevels by it. `None` in a measurement made before version 2.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "noise": {
           "description": "Pixel-scale noise from second differences, along whichever axis is\nquieter so banding does not inflate it. Outliers are clipped, and the\nrest give a root mean square, which moves smoothly even on integer\nsamples.",
@@ -806,6 +814,14 @@
           "description": "Robust spread of row means once a slow trend is removed.",
           "format": "float",
           "type": "number"
+        },
+        "sampleStep": {
+          "description": "The spacing of the sample values the camera writes, from the values\nnear the level: 1 for 16-bit data, 16 for 12-bit data written as\n16-bit, 4 for 14-bit. `None` when those values are not whole numbers,\nas in a frame that was scaled or calibrated, and in a measurement made\nbefore version 2.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "sigma": {
           "description": "Normal-equivalent median absolute deviation of those samples around\nthe level. It includes glow and pattern as well as noise.",
@@ -1942,7 +1958,8 @@
           "type": "string"
         },
         "key": {
-          "$ref": "#/$defs/SettingKey"
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's name, such as `dark_choice` or `check_old_flats`."
         },
         "kind": {
           "$ref": "#/$defs/FieldKind"
@@ -2072,6 +2089,14 @@
           "description": "The limit it reached.",
           "format": "double",
           "type": "number"
+        },
+        "reference": {
+          "description": "What the frame was compared with, in the frame's own sample units,\nfor a check that compares it with other frames: the median level or\nnoise of its peers, the quietest dark's level, or the hot pixel count\nof its peers. `None` for a check that judges the frame alone, and in\nfindings stored before this field existed.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "value": {
           "description": "The measured value, in the unit [`Self::code`] names.",
@@ -6791,7 +6816,8 @@
       "description": "One setting that differs from its default for a light, and who set it.",
       "properties": {
         "key": {
-          "$ref": "#/$defs/SettingKey"
+          "$ref": "#/$defs/SettingKey",
+          "description": "The setting's name, such as `dark_choice` or `check_old_flats`."
         },
         "label": {
           "type": "string"

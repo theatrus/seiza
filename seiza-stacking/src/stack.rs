@@ -182,6 +182,10 @@ pub struct StackOptions {
     /// The default is omitted to preserve existing context fingerprints.
     #[serde(rename = "matchMosaicBackgrounds", skip_serializing_if = "is_false")]
     pub match_mosaic_backgrounds: bool,
+    /// During panel matching, test for a broad edge gradient using two extra
+    /// overlap fits. Off by default. A real sky gradient can mimic drift.
+    #[serde(rename = "correctMosaicGradient", skip_serializing_if = "is_false")]
+    pub correct_mosaic_gradient: bool,
     /// Per-sample rejection rule.
     pub rejection: RejectionMode,
     /// Whole-frame admission gates.
@@ -314,6 +318,7 @@ impl Default for StackOptions {
             registration: RegistrationOptions::default(),
             normalization: NormalizationMode::default(),
             match_mosaic_backgrounds: false,
+            correct_mosaic_gradient: false,
             rejection: RejectionMode::default(),
             acceptance: FrameAcceptanceCriteria::default(),
             cosmetic: None,
@@ -2004,6 +2009,10 @@ impl LiveStacker {
                     &restored.options.gpu,
                 )
                 .and_then(|canvas| canvas.with_projections(restored.expanded_panel_projections))
+                .map(|canvas| match restored.expanded_frame_size {
+                    Some(size) => canvas.with_largest_frame(size),
+                    None => canvas,
+                })
             })
             .transpose()
             .map_err(read_error)?;
@@ -2140,6 +2149,10 @@ impl LiveStacker {
                     .as_ref()
                     .map(crate::expand::CanvasRegistrar::panel_projections)
                     .unwrap_or_default(),
+                expanded_frame_size: self
+                    .canvas_registrar
+                    .as_ref()
+                    .and_then(crate::expand::CanvasRegistrar::planned_frame_size),
                 expanded_lens: self
                     .canvas_registrar
                     .as_ref()
@@ -3143,6 +3156,15 @@ fn stack_configuration_fingerprint(
     hash_optional_image(&mut hasher, calibration.flat_response.as_ref());
     hash_optional_signature(&mut hasher, calibration.flat_signature.as_ref())?;
     hash_optional_bayer(&mut hasher, calibration.flat_bayer);
+    if let Some(side) = calibration.flat_pier_side {
+        use crate::calibration::meridian::PierSide;
+        hasher.update(b"flat-pier-side-v1\0");
+        hasher.update([match side {
+            PierSide::East => 1,
+            PierSide::West => 2,
+            PierSide::Blocked => 3,
+        }]);
+    }
     if let Some(plan) = file_sessions {
         hasher.update(b"file-calibration-sessions-v1\0");
         hash_bytes(&mut hasher, &plan.fingerprint_bytes()?);
@@ -6435,6 +6457,7 @@ mod tests {
                 input_mode: stacker.input_mode,
                 ledger: &stacker.ledger,
                 expanded_panels: &[],
+                expanded_frame_size: None,
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),
                 expanded_lens: None,
@@ -6560,6 +6583,7 @@ mod tests {
                 input_mode: stacker.input_mode,
                 ledger: &stacker.ledger,
                 expanded_panels: &canvas.regions(),
+                expanded_frame_size: None,
                 // As written before panels kept their stars.
                 expanded_panel_stars: Vec::new(),
                 expanded_panel_projections: Vec::new(),

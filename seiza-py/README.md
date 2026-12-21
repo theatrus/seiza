@@ -978,6 +978,36 @@ it:
 result = model.remove_stars(comet_stack, stars, track=((-40.0, 12.5), (35.0, -11.0)))
 ```
 
+Seiza can find the stars, galaxies and track itself, as the models were trained
+with. `seiza.starless_inputs(path)` reads a linear FITS or XISF file and lists
+the star catalogue's stars over the TAN plate solution in its headers (every
+star within the field's half diagonal, and a twentieth more, that falls on the
+image or within a comet track's reach of it), the object catalogue's galaxies,
+and a comet stack's track from its `CMT` cards. `stars`, `star_data`,
+`objects`, `nucleus` and `comet_path` replace what it would find or use. An
+image with no solution and no `stars` gives none, and `notes` says so: the run
+then takes out the stars its detector finds.
+
+```python
+inputs = seiza.starless_inputs("stack.fits")
+for note in inputs.notes:
+    print(note)
+result = model.remove_stars(stack, inputs.stars, galaxies=inputs.galaxies, track=inputs.track)
+```
+
+`model.remove_stars_file(path, output)` does all of it from one linear file to
+FITS files: the starless image to `output`, and the other layers to
+`stars_output`, `spikes_output` and `galaxies_output` when given, at the shares
+`halos_kept` and `galaxies_kept`, each the model's own when left out. Each file
+keeps the input's geometry and says in its header what ran and which layer it
+is. It returns a `StarlessFileReport`: the run's `report`, the shares written
+and the `notes`.
+
+```python
+done = model.remove_stars_file("stack.fits", "starless.fits", stars_output="stars.fits")
+print(done.report.channels[0].fit, done.notes)
+```
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and
@@ -1084,13 +1114,11 @@ a pack contains that source. The default release remains the G13 bundle.
 
 `gaia_dr4_catalog_cone(path, ra, dec, radius_deg, max_mag=20.0)` reads a
 [regional Gaia DR4 science catalog](../docs/design/gaia-dr4.md) offline. Pass
-`fetch_xp=True` to fill missing spectra from the published XP packs for the
-returned stars. The verified packs are cached for reuse. Sources outside XP
-coverage retain their astrometry and photometry.
+`fetch_xp=True` to fill missing spectra from local data, Seiza's published
+XP packs, and then ESA. A source without XP keeps its astrometry and photometry.
 
-For direct access before a regional pack is published, use
-`seiza.gaia_dr4_xp_live([source_id])`. It reads Gaia DR4 mean XP from the local
-cache or ESA archive and returns `wavelengths_nm` and `spectra`, keyed by
+Use `seiza.gaia_dr4_xp_live([source_id])` to look up XP by source ID through
+the same sources. The result contains `wavelengths_nm` and `spectra`, keyed by
 integer source ID. Missing spectra have no entry. Use
 `gaia_dr4_xp_color(**result["spectra"][source_id])` to calculate XYZ.
 For a star with XP, `gaia_dr4_xp_color(**star["xp"])` returns its CIE XYZ
@@ -1629,6 +1657,14 @@ stacker.set_match_tolerances(seiza.MatchTolerances(light_rotation=3.5))
 stacker.match_tolerances().light_rotation        # 3.5
 ```
 
+With the default recorded angles, a decoded light can use the same flat
+after a meridian flip. Core checks opposite pier sides or, for ASIAIR mono
+lights without both sides recorded, the sky angle and the detector pattern
+against the bias and flat. The flat stays in sensor coordinates. This
+applies to stacking and calibrated background checks. Metadata-only
+planning stays strict. A physical camera turn that went unrecorded can
+still be ambiguous. Supply the measured mechanical angle when available.
+
 For a completed batch, `stacker.finish_reintegration(sigma_low=3.0,
 sigma_high=3.0, scratch_directory=None)` consumes the stack and returns the
 same `StackSnapshot` and per-frame diagnostics as `reintegrate()`. It releases
@@ -1756,6 +1792,13 @@ This defaults to `False`, independently of normalization, and applies to
 reintegration, selected-frame replay and full-resolution replay. Use calibrated
 panels with matching photometric gains; the matcher cannot distinguish
 vignetting from sky gradients. The live pass is unchanged.
+
+Optional `correct_mosaic_gradient=True` applies only with panel matching,
+on replay or registered integration. It defaults to off. A pair of additional fits of
+the same overlaps checks for a broad tilt along one edge. Only a consistent
+improvement across several strips allows a smooth offset shared by all
+panels. Real diffuse emission can resemble drift. Compare both settings
+at the same stretch before using the result for photometry.
 
 For registered mosaic panels, pass `mosaic_panels=[0, 0, 1, 1]` when the
 first two inputs cover one panel and the next two cover another. Seiza matches
@@ -2172,6 +2215,12 @@ print(report.master.grade, report.changing_features)
 A flat is measured against `full_scale` (65535 by default), and is read as a
 raw colour frame when its header records a Bayer pattern (`cfa=` decides
 otherwise). Each limit is a `(suspect, poor)` pair.
+
+A dark's level is compared with the quietest dark's, in units of that dark's
+pixel spread (`level_excess`). A rise of fewer than `min_level_rise` sample
+steps (5 by default), or noise that adds fewer than `min_added_noise` steps
+(1 by default), is never flagged: a step is 1 ADU in 16-bit data and 16 for a
+12-bit camera written as 16-bit, as `DarkMeasurement.sample_step` reports.
 
 ### Residual flat responses
 
@@ -3215,3 +3264,104 @@ for native Rust/C examples, cache identities, cancellation, and source rules.
 ## License
 
 Apache-2.0
+
+### Review raw lights before stacking
+
+```python
+measurements = [seiza.measure_light_quality(p, group="scope A") for p in paths]
+for path, result in zip(paths, seiza.classify_light_quality(measurements)):
+    if result["status"] != "OK":
+        print(path, result["status"], result["reason"])
+```
+
+Each measurement reads one mono or raw Bayer exposure. Catch `ValueError`
+for unreadable lights and keep their paths separate. Pass complete measurements
+to the classifier in the same order. Use `group` and `panel` to separate rigs
+and pointings, and `filter` or `exposure_s` to override missing header data.
+Each frame uses one detection pass for its optical preset. The detector
+uses 16-bit samples. A camera with a higher declared saturation level keeps
+its physical sky and contrast measurements while the detector scales its
+own copy. Clipped mono and Bayer cores are excluded even when filtering or
+interpolation hides the clipped pixel.
+
+For comparison, unit-range images and 8-bit camera data use a 0–65535
+scale. This includes FITS integers normalized by 65535 or 65536. Supply
+`SATURATE` or `SATLEVEL` when the camera uses only part of the storage
+range. Floating-point FITS with samples above 65535 ADU also needs one
+of these keywords. Without a known range, measurement raises `ValueError`
+so the detector cannot silently clip the stars.
+
+For normalized images, limits up to 1 are already in normalized units.
+Larger limits are in camera ADU. Use `normalized_full_scale` to specify
+the original ADU value represented by 1.0. For example, an 18-bit image
+divided by 262143 with `SATURATE=200000` has a clipping limit of
+200000/262143. Pass `normalized_full_scale=262143` for that image.
+This option affects only the clipping limit on normalized inputs.
+
+Without an override, normalized integer FITS uses its `BSCALE` step.
+For normalized floats, conventional full-range limits such as 255, 65535
+and 262143 represent 1.0. A partial limit between 255 and 65535 uses
+65535 when the pixels round-trip to whole 16-bit counts. For other
+ambiguous limits the reader raises `ValueError` and requests the divisor.
+
+For wide integer files, a limit of 65535 or less identifies unexpanded ADU.
+For larger values the reader checks whether the samples represent
+16-bit counts expanded by a bit shift or across the full integer range.
+If neither fits, a declared limit keeps the data in camera units.
+Without a limit, values beyond the 16-bit range use the full storage
+range. These checks tolerate up to 0.1% outliers among finite samples.
+
+FITS keywords are matched without regard to case, including `XPOSURE` as an
+exposure fallback. XISF accepts quoted and unquoted text keywords. The
+astrometric solution and filter can also come from XISF properties.
+
+Small dithers are allowed at scales below 120 arcseconds per pixel.
+At coarser scales both pointing and scale must match exactly. Without a
+scale, pointings must match exactly. If both lights lack coordinates, supply a
+shared, nonempty `panel`. In that case the pixel scales must match exactly
+or both be unknown. The order of the files does not affect grouping.
+Regional comparisons need both a pointing and a compatible orientation
+from WCS or from pier side plus a known angle (`ROTATANG`, `ROTATOR` or
+`ROTPOS`) and matching `ROWORDER` declarations, if present.
+For the 4×4 grid, a pointing must be within 0.5% of the short
+image side of the reference pointing. Larger dithers up to 12% and
+meridian flips can still contribute to whole-frame comparisons.
+
+The classifier reports `flags`, `peers` (including the light) and median
+`typical` metrics. Relative checks need at least three comparable lights with
+the same known exposure length and filter, including two with usable stars.
+Filter matching ignores case and surrounding spaces. Absolute checks such as
+`dark_center` can still flag a single light. These flags suggest inspection.
+They never change the source, stack membership or calibration.
+
+The `illumination` flag compares center-to-ring differences across at least
+six tightly aligned visits with usable stars. A change must also appear in
+neighboring central cells. Stable vignetting and a bright nebula common to
+all visits should not trigger it. A stronger change across neighboring
+regions anywhere in the field can trigger `background`.
+
+For solved mono lights you can also compare the same sky after flat correction.
+Use matching master bias and flat paths, in the same detector units as the
+lights. A bias-corrected flat must carry its calibration metadata.
+
+```python
+masters = {"bias": str(bias_path), "flat": str(flat_path)}
+measurements = [
+    seiza.measure_light_quality(p, group="scope A", background_calibration=masters)
+    for p in paths
+]
+results = seiza.classify_light_quality(measurements)
+```
+
+Set `fixed_camera=True` in the masters dictionary only if the camera stayed
+fixed on the scope as the sky rotated. Master compatibility errors raise
+`ValueError`. The original star and illumination measurements stay on the
+raw light. The optional `calibrated_grid` holds 12 × 12 cell medians relative
+to the frame's overall level and the sky geometry. It is absent for Bayer,
+unsolved or undersampled images. The classifier registers these grids by WCS,
+including across meridian flips. A coherent bright or dark patch compared
+with at least five other usable visits can flag `background`. Four neighboring
+cells must agree in sign and exceed both the scatter across visits and a
+noise allowance of at least 2% of the calibrated sky level. Keep different
+calibration setups in separate groups. A persistent defect shared by the
+whole group can go undetected.

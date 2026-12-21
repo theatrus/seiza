@@ -15,12 +15,12 @@ categories = ["science", "multimedia::images"]
 
 [features]
 downloads = ["dep:seiza-download"]
-live-xp = ["dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:tempfile", "dep:tokio"]
+live-xp = ["downloads", "dep:bytes", "dep:futures-util", "dep:parquet", "dep:reqwest", "dep:tempfile", "dep:tokio"]
 
 [dependencies]
 bytes = { version = "1", optional = true }
 futures-util = { workspace = true, optional = true }
-parquet = { version = "57.3", default-features = false, features = ["snap", "zstd"], optional = true }
+parquet = { version = "60.2", default-features = false, features = ["snap", "zstd"], optional = true }
 reqwest = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true }
 tokio = { workspace = true, optional = true }
@@ -29,7 +29,9 @@ healpix = "0.3.3"
 directories.workspace = true
 image.workspace = true
 thiserror.workspace = true
-seiza-download = { workspace = true, optional = true }
+# Not the workspace pin: live XP calls CatalogManager::cache_policy, new in
+# seiza-download 0.16.1. Go back to `workspace = true` once the pin reaches it.
+seiza-download = { path = "../seiza-download", version = "0.16.1", optional = true }
 seiza-calibration.workspace = true
 seiza-core.workspace = true
 seiza-fits.workspace = true

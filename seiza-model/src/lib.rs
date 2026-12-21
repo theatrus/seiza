@@ -53,6 +53,8 @@ mod sky;
 mod starless;
 mod starless_fit;
 mod starless_galaxies;
+#[cfg(feature = "files")]
+mod starless_inputs;
 #[cfg(test)]
 mod starless_parity;
 mod stats;
@@ -86,6 +88,8 @@ pub use starless::{
     StarlessModel, StarlessOptions, StarlessReport,
 };
 pub use starless_fit::GalaxyEllipse;
+#[cfg(feature = "files")]
+pub use starless_inputs::{COMET_CARDS, StarlessInputs, StarlessNote, StarlessSources};
 pub use store::ModelStore;
 #[cfg(feature = "download")]
 pub use store::Published;

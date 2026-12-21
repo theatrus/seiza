@@ -50,6 +50,7 @@ pub(crate) struct ContextWriteState<'a> {
     pub input_mode: FrameInputMode,
     pub ledger: &'a Ledger,
     pub expanded_panels: &'a [ReferenceRegion],
+    pub expanded_frame_size: Option<(usize, usize)>,
     /// Each panel's matching stars, on its own grid.
     pub expanded_panel_stars: Vec<Vec<seiza::DetectedStar>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
@@ -84,6 +85,7 @@ pub(crate) struct RestoredContext {
     /// `None` for a context saved before ledgers existed.
     pub ledger: Option<Ledger>,
     pub expanded_panels: Vec<ReferenceRegion>,
+    pub expanded_frame_size: Option<(usize, usize)>,
     /// `None` for a context saved before panels kept their stars.
     pub expanded_panel_stars: Option<Vec<Vec<seiza::DetectedStar>>>,
     pub expanded_panel_projections: Vec<Option<crate::expand::PanelProjection>>,
@@ -143,6 +145,9 @@ struct ContextMetadata {
     /// Panel footprints an expanded canvas registers frames through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     expanded_panels: Vec<ReferenceRegion>,
+    /// Maximum input width and height on the binned grid, before projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expanded_frame_size: Option<(usize, usize)>,
     /// The lens distortion an expanded canvas is undistorted from. Readers
     /// that predate it refuse the field rather than register new frames
     /// onto the canvas with distorted stars.
@@ -198,6 +203,8 @@ struct CalibrationMetadata {
     sky_flat_pedestal_adu: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     flat_signature: Option<FrameSignature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flat_pier_side: Option<crate::calibration::meridian::PierSide>,
     flat_bayer: Option<BayerMetadata>,
     #[serde(default, skip_serializing_if = "is_false")]
     flat_dark_subtracted: bool,
@@ -296,6 +303,7 @@ fn write_version(path: &Path, state: ContextWriteState<'_>, format_version: u32)
         metadata.calibration.bias_signature = None;
         metadata.calibration.dark_signature = None;
         metadata.calibration.flat_signature = None;
+        metadata.calibration.flat_pier_side = None;
         metadata.calibration.dark_scaling_safe = false;
     }
     let metadata = serde_json::to_vec(&metadata)
@@ -704,6 +712,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
         flat_response,
         sky_flat_pedestal_adu: metadata.calibration.sky_flat_pedestal_adu,
         flat_signature: metadata.calibration.flat_signature.clone(),
+        flat_pier_side: metadata.calibration.flat_pier_side,
         flat_dark_subtracted: metadata.calibration.flat_dark_subtracted,
         flat_bayer: metadata
             .calibration
@@ -753,6 +762,7 @@ pub(crate) fn read(path: &Path) -> Result<RestoredContext> {
         input_mode: metadata.input_mode,
         ledger,
         expanded_panels: metadata.expanded_panels,
+        expanded_frame_size: metadata.expanded_frame_size,
         expanded_panel_stars,
         expanded_panel_projections: metadata.expanded_panel_projections,
         expanded_lens: metadata.expanded_lens,
@@ -821,6 +831,7 @@ impl ContextMetadata {
                 Vec::new()
             },
             expanded_panels: state.expanded_panels.to_vec(),
+            expanded_frame_size: state.expanded_frame_size,
             expanded_lens: state.expanded_lens,
             comet_reference_shift: state.comet_reference_shift,
             expanded_panel_stars: !state.expanded_panel_stars.is_empty(),
@@ -879,6 +890,14 @@ impl ContextMetadata {
             && (!self.external_reference || self.alignment_reference.is_some())
         {
             return Err("expanded-canvas context has an integrated or separate reference".into());
+        }
+        if let Some((width, height)) = self.expanded_frame_size {
+            if self.expanded_panels.is_empty() {
+                return Err("context holds a frame size but no expanded canvas".into());
+            }
+            if width == 0 || height == 0 || width.checked_mul(height).is_none() {
+                return Err("expanded canvas has invalid frame dimensions".into());
+            }
         }
         if self.expanded_panel_stars && self.expanded_panels.is_empty() {
             return Err("context holds panel stars but no expanded canvas".into());
@@ -973,6 +992,7 @@ impl From<&CalibrationMasters> for CalibrationMetadata {
             sky_flat_pedestal_adu: calibration.sky_flat_pedestal_adu,
             flat_response: calibration.flat_response.as_ref().map(ImageMetadata::from),
             flat_signature: calibration.flat_signature.clone(),
+            flat_pier_side: calibration.flat_pier_side,
             flat_dark_subtracted: calibration.flat_dark_subtracted,
             flat_bayer: calibration.flat_bayer.map(BayerMetadata::from),
         }

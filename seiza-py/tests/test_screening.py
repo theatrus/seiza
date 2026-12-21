@@ -31,8 +31,10 @@ def test_darks_are_measured_from_files_and_screened_as_a_set(tmp_path):
     assert first.noise > 0.0
     assert first.hot_pixels == 0
     assert first.algorithm_version >= 1
-    for name in ("sigma", "row_banding", "column_banding", "hot_threshold"):
+    for name in ("sigma", "row_banding", "column_banding", "hot_threshold", "mean_level"):
         assert np.isfinite(getattr(first, name))
+    # Scaled samples are not whole numbers, so the frame has no step.
+    assert first.sample_step is None
 
     verdicts = seiza.screen_darks(darks)
     assert [verdict.grade for verdict in verdicts[:3]] == ["ok", "ok", "ok"]
@@ -43,6 +45,8 @@ def test_darks_are_measured_from_files_and_screened_as_a_set(tmp_path):
 
     lenient = seiza.screen_darks(darks, level_excess=(1.0e9, 2.0e9))
     assert all(finding.code != "level_excess" for finding in lenient[3].findings)
+    # A rise under the minimum, in sample steps, is never flagged.
+    assert seiza.screen_darks(darks, min_level_rise=1.0e9)[3].grade == "ok"
     assert seiza.screen_bias(darks)[3].findings[0].code == "level"
 
     # A measurement keeps as JSON and judges the same when read back.

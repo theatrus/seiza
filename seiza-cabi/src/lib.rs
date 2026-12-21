@@ -3731,8 +3731,8 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_json(
 }
 
 #[unsafe(no_mangle)]
-/// Query local DR4 science and optionally fetch verified regional XP packs for the
-/// returned stars. A cell with no published pack still returns its science rows.
+/// Query local DR4 science and optionally fill missing XP from the local cache,
+/// Seiza's published packs, and then ESA. Sources without XP keep their science rows.
 /// With fetching enabled this synchronous call should run off the UI thread.
 ///
 /// # Safety
@@ -3784,7 +3784,7 @@ pub unsafe extern "C" fn seiza_gaia_dr4_catalog_cone_with_xp_json(
 }
 
 #[unsafe(no_mangle)]
-/// Read Gaia DR4 mean XP spectra from the local cache or ESA archive by source ID.
+/// Read mean XP by Gaia DR4 source ID from local data, Seiza packs, or ESA.
 /// Pass a JSON array of integer source IDs. The owned result contains
 /// `wavelengthsNm` and `spectra`, keyed by source ID. Sources without XP are
 /// omitted. Free the result or error with [`seiza_string_free`]. Run this
@@ -6727,7 +6727,8 @@ pub type SeizaStackReintegrateProgressCallback =
 /// takes part.
 ///
 /// Expanded canvases match panel backgrounds only when the stack was opened
-/// with `matchMosaicBackgrounds: true`. This is independent of normalization
+/// with `matchMosaicBackgrounds: true`. Add `correctMosaicGradient: true`
+/// to test for broad edge drift during matching. This is independent of normalization
 /// and defaults to false; use calibrated panels with matching photometric gains.
 /// The live stacker is not changed and may keep integrating afterwards. The
 /// stack must be replayable: `reintegrationUnavailable` in
@@ -12955,13 +12956,18 @@ mod tests {
     fn stack_options_can_select_mosaic_matching_independently() {
         assert!(!stack_options(ptr::null()).unwrap().match_mosaic_backgrounds);
         for enabled in [false, true] {
-            let json = CString::new(format!(r#"{{"matchMosaicBackgrounds":{enabled}}}"#)).unwrap();
+            let json = CString::new(format!(
+                r#"{{"matchMosaicBackgrounds":{enabled},"correctMosaicGradient":{enabled}}}"#
+            ))
+            .unwrap();
             let options = stack_options(json.as_ptr()).unwrap();
             assert_eq!(options.match_mosaic_backgrounds, enabled);
             assert_eq!(options.normalization, StackOptions::default().normalization);
             let saved = serde_json::to_string(&options).unwrap();
             let restored: StackOptions = serde_json::from_str(&saved).unwrap();
             assert_eq!(restored.match_mosaic_backgrounds, enabled);
+            assert_eq!(restored.correct_mosaic_gradient, enabled);
+            assert_eq!(saved.contains("correctMosaicGradient"), enabled);
             assert_eq!(saved.contains("matchMosaicBackgrounds"), enabled);
         }
         let invalid = CString::new(r#"{"matchMosaicBackgrounds":"true"}"#).unwrap();
@@ -16893,6 +16899,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bias["frames"][3]["findings"][0]["code"], "level");
+        // So does a minimum rise: one larger than the light's lift hides it.
+        let high_minimum = call_json(
+            seiza_calibration_screen_darks_json,
+            &json!({"measurements": darks, "minLevelRise": 1.0e9}),
+        )
+        .unwrap();
+        assert_eq!(high_minimum["frames"][3]["grade"], "ok");
         // An unknown limit is refused rather than ignored.
         let refused = call_json(
             seiza_calibration_screen_bias_json,
@@ -17358,7 +17371,7 @@ mod tests {
             inputs.push(path);
         }
         let request = CString::new(
-            json!({"inputs":inputs,"mosaicPanels":[0,0,1,1],"gpu":{"enabled":false}}).to_string(),
+            json!({"inputs":inputs,"correctMosaicGradient":true,"mosaicPanels":[0,0,1,1],"gpu":{"enabled":false}}).to_string(),
         )
         .unwrap();
         let mut error = ptr::null_mut();
@@ -23956,11 +23969,15 @@ fn optics(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DarkMeasurementJson {
-    #[serde(default = "frame_quality_algorithm_version")]
+    #[serde(default = "first_frame_quality_algorithm_version")]
     algorithm_version: u32,
     width: usize,
     height: usize,
     level: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mean_level: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sample_step: Option<f32>,
     sigma: f32,
     noise: f32,
     row_banding: f32,
@@ -24054,8 +24071,10 @@ impl From<FlatFeatureJson> for seiza_calibration::FlatFeature {
     }
 }
 
-const fn frame_quality_algorithm_version() -> u32 {
-    seiza_calibration::FRAME_QUALITY_ALGORITHM_VERSION
+/// A dark measurement stored before measurements carried a version was made
+/// by the first.
+const fn first_frame_quality_algorithm_version() -> u32 {
+    1
 }
 
 const fn first_flat_quality_algorithm_version() -> u32 {
@@ -24069,6 +24088,8 @@ impl From<seiza_calibration::DarkMeasurement> for DarkMeasurementJson {
             width: measurement.width,
             height: measurement.height,
             level: measurement.level,
+            mean_level: measurement.mean_level,
+            sample_step: measurement.sample_step,
             sigma: measurement.sigma,
             noise: measurement.noise,
             row_banding: measurement.row_banding,
@@ -24086,6 +24107,8 @@ impl From<DarkMeasurementJson> for seiza_calibration::DarkMeasurement {
             width: measurement.width,
             height: measurement.height,
             level: measurement.level,
+            mean_level: measurement.mean_level,
+            sample_step: measurement.sample_step,
             sigma: measurement.sigma,
             noise: measurement.noise,
             row_banding: measurement.row_banding,
@@ -24157,7 +24180,11 @@ struct DarkScreeningRequest {
     #[serde(default)]
     level_excess: Option<seiza_calibration::Limits>,
     #[serde(default)]
+    min_level_rise: Option<f64>,
+    #[serde(default)]
     noise: Option<seiza_calibration::Limits>,
+    #[serde(default)]
+    min_added_noise: Option<f64>,
     #[serde(default)]
     hot_pixels: Option<seiza_calibration::Limits>,
     #[serde(default)]
@@ -24378,10 +24405,14 @@ pub unsafe extern "C" fn seiza_calibration_screen_bias_json(
 /// `request_json` holds `measurements`, each as
 /// [`seiza_calibration_measure_dark_json`] returned it, and optional limits
 /// `levelExcess`, `noise`, `hotPixels` and `banding`, each `{"suspect":
-/// ..., "poor": ...}` (higher is worse). With two or more frames each
-/// frame's level is compared with the quietest frame's, since light can only
-/// add to a dark; with three or more, noise and hot pixels are compared with
-/// the median of the frames whose level passed. The response is shaped as
+/// ..., "poor": ...}` (higher is worse), with `minLevelRise` (5 by default)
+/// and `minAddedNoise` (1 by default), in the camera's sample steps. With
+/// two or more frames each frame's level is compared with the quietest
+/// frame's, in units of that frame's pixel spread, since light can only add
+/// to a dark; a rise of fewer than `minLevelRise` steps is never flagged.
+/// With three or more, noise and hot pixels are compared with the median of
+/// the frames whose level passed, and noise only when it adds at least
+/// `minAddedNoise` steps in quadrature. The response is shaped as
 /// [`seiza_calibration_screen_bias_json`]'s, with the codes `level_excess`,
 /// `noise`, `hot_pixels`, `row_banding` and `column_banding`. Free it with
 /// [`seiza_string_free`].
@@ -24399,8 +24430,14 @@ pub unsafe extern "C" fn seiza_calibration_screen_darks_json(
         if let Some(limits) = request.level_excess {
             screening.level_excess = limits;
         }
+        if let Some(steps) = request.min_level_rise {
+            screening.min_level_rise = steps;
+        }
         if let Some(limits) = request.noise {
             screening.noise = limits;
+        }
+        if let Some(steps) = request.min_added_noise {
+            screening.min_added_noise = steps;
         }
         if let Some(limits) = request.hot_pixels {
             screening.hot_pixels = limits;
@@ -24764,6 +24801,8 @@ struct RegisteredIntegrationRequest {
     #[serde(default)]
     mosaic_panels: Option<Vec<u32>>,
     #[serde(default)]
+    correct_mosaic_gradient: bool,
+    #[serde(default)]
     scratch_directory: Option<String>,
     #[serde(default)]
     gpu: seiza_stacking::GpuOptions,
@@ -24863,6 +24902,7 @@ pub unsafe extern "C" fn seiza_stack_integrate_registered_json(
                 .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
             frame_weights: request.frame_weights,
             mosaic_panels: request.mosaic_panels,
+            correct_mosaic_gradient: request.correct_mosaic_gradient,
             scratch_directory: request.scratch_directory.map(PathBuf::from),
             gpu: request.gpu,
             ..seiza_stacking::BatchStackOptions::default()
@@ -24946,6 +24986,8 @@ struct RegisteredDrizzleRequest {
     frame_weights: Option<Vec<Vec<f32>>>,
     #[serde(default)]
     mosaic_panels: Option<Vec<u32>>,
+    #[serde(default)]
+    correct_mosaic_gradient: bool,
     #[serde(default)]
     scratch_directory: Option<String>,
     #[serde(default)]
@@ -25032,6 +25074,7 @@ pub unsafe extern "C" fn seiza_stack_integrate_and_drizzle_registered_json(
                 .map(|signal| CancelSignal::from(Arc::clone(&signal.cancelled))),
             frame_weights: request.frame_weights,
             mosaic_panels: request.mosaic_panels,
+            correct_mosaic_gradient: request.correct_mosaic_gradient,
             scratch_directory: request.scratch_directory.map(PathBuf::from),
             gpu: request.gpu,
             ..seiza_stacking::BatchStackOptions::default()

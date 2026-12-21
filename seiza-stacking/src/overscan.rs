@@ -101,6 +101,7 @@ impl SensorRegion {
 /// How the overscan level is measured and subtracted.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum OverscanLevel {
     /// One median of every overscan sample, subtracted from the whole

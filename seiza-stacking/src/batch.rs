@@ -61,6 +61,10 @@ pub struct BatchStackOptions {
     /// overlap cell. The whole-frame path reads each input once more to fit
     /// backgrounds before its passes.
     pub mosaic_panels: Option<Vec<u32>>,
+    /// With panel matching, allow two extra overlap fits to correct one
+    /// coherent edge gradient. Off by default because extended emission
+    /// can mimic drift. Has no effect without panel matching.
+    pub correct_mosaic_gradient: bool,
     /// Where [`crate::LiveStacker::reintegrate`] keeps each frame's prepared
     /// image between passes, or `None` for the system temporary directory.
     /// An explicitly selected directory must exist and be writable; failure
@@ -113,6 +117,7 @@ impl Default for BatchStackOptions {
             cancel: None,
             frame_weights: None,
             mosaic_panels: None,
+            correct_mosaic_gradient: false,
             scratch_directory: None,
             band_memory_bytes: DEFAULT_BAND_MEMORY_BYTES,
             gpu: crate::GpuOptions::default(),

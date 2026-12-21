@@ -1,3 +1,4 @@
+pub(crate) mod meridian;
 mod sky_flat;
 
 use crate::{BayerLayout, Error, FitsFrame, FrameSourceRole, LinearImage, Result};
@@ -94,6 +95,7 @@ pub struct CalibrationMasters {
     // stores the residual electronic pedestal to exclude from the sky level.
     pub(crate) sky_flat_pedestal_adu: Option<f32>,
     pub(crate) flat_signature: Option<FrameSignature>,
+    pub(crate) flat_pier_side: Option<meridian::PierSide>,
     pub(crate) flat_bayer: Option<BayerLayout>,
     pub(crate) flat_dark_subtracted: bool,
 }
@@ -153,6 +155,7 @@ impl CalibrationMasters {
         dark_exposure_seconds: Option<f64>,
         sky_flat_pedestal_adu: Option<f32>,
     ) -> Result<Self> {
+        let flat_pier_side = flat.as_ref().and_then(meridian::pier_side);
         let flat_dark_subtracted = flat
             .as_ref()
             .is_some_and(|frame| header_bool(frame, "DARKSUB") == Some(true));
@@ -186,6 +189,7 @@ impl CalibrationMasters {
         masters.bias_signature = bias_signature;
         masters.dark_signature = dark_signature;
         masters.flat_signature = flat_signature;
+        masters.flat_pier_side = flat_pier_side;
         masters.flat_dark_subtracted = flat_dark_subtracted;
         masters.validate_master_set_signatures()?;
         Ok(masters)
@@ -322,6 +326,7 @@ impl CalibrationMasters {
             flat_signature,
             flat_bayer,
             sky_flat_pedestal_adu,
+            flat_pier_side: None,
             flat_dark_subtracted: false,
         })
     }
@@ -417,6 +422,11 @@ impl CalibrationMasters {
     /// from the nearest other rotator angle on purpose. A live stack judges
     /// its lights this way under [`crate::StackOptions::match_tolerances`].
     ///
+    /// With recorded rotation, a decoded light can also establish a
+    /// meridian flip from opposite pier sides or supporting ASIAIR sky
+    /// and detector evidence. The flat stays in detector coordinates.
+    /// Signature-only matching and explicit angle overrides are unchanged.
+    ///
     /// Refuses tolerances [`MatchTolerances::validate`] refuses, before
     /// looking at the light.
     pub fn validate_light_frame_with(
@@ -460,7 +470,14 @@ impl CalibrationMasters {
                 applied.join(", ")
             )));
         }
-        self.validate_light_signature_with(&metadata.signature, tolerances)
+        match self.validate_light_signature_with(&metadata.signature, tolerances) {
+            Err(Error::FlatRotation(_))
+                if meridian::matches(self, frame, &metadata.signature, tolerances) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     /// The subset of these masters this light can actually accept, with a
@@ -523,6 +540,7 @@ impl CalibrationMasters {
                     kept.flat_response = None;
                     kept.sky_flat_pedestal_adu = None;
                     kept.flat_signature = None;
+                    kept.flat_pier_side = None;
                     kept.flat_bayer = None;
                     kept.flat_dark_subtracted = false;
                 }

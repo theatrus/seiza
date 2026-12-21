@@ -26,6 +26,7 @@ use std::collections::HashMap;
 /// `center + (ideal - center) * (1 + k1 q + k2 q²)`, where `q` is the squared
 /// distance of `ideal` from `center` over `radius` squared.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LensDistortion {
     /// The sensor it was measured on.
@@ -39,6 +40,10 @@ pub(crate) struct LensDistortion {
 }
 
 impl LensDistortion {
+    pub(crate) fn sensor_size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
     /// No distortion about the center of a `width` by `height` frame.
     pub(crate) fn none(width: usize, height: usize) -> Self {
         Self {

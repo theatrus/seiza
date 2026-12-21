@@ -766,11 +766,11 @@ enum CatalogCommand {
         data: PathBuf,
         #[command(flatten)]
         cone: gaia_dr4::ConeArgs,
-        /// Fetch and cache available regional XP spectra for stars in this cone.
+        /// Fill missing XP from local data, Seiza packs, and then ESA.
         #[arg(long)]
         fetch_xp: bool,
     },
-    /// Read Gaia DR4 mean XP spectra by source ID from the ESA archive or local cache
+    /// Read Gaia DR4 mean XP by source ID from local data, Seiza packs, or ESA
     GaiaDr4Xp {
         /// Gaia DR4 source IDs.
         #[arg(required = true)]
@@ -3275,7 +3275,9 @@ fn resolve_single_exposure_from_headers(
     let date_obs = header_text(headers, "DATE-OBS");
     let header_duration = ["XPOSURE", "EXPTIME", "EXPOSURE"]
         .into_iter()
-        .find_map(|key| header_number(headers, key));
+        .find_map(|key| {
+            header_number(headers, key).filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        });
 
     if let Some(start) = explicit_start {
         let start = UtcTimestamp::parse(start)?;
@@ -5492,6 +5494,52 @@ mod cli_tests {
             ExposureProvenance::FitsDateObsAndExposure
         );
         assert!((exposure.duration_seconds() - 45.5).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn satellite_exposure_skips_zero_exptime() {
+        use seiza_fits::HeaderValue::{Float, String as Text};
+
+        for (key, provenance) in [
+            ("DATE-OBS", ExposureProvenance::FitsDateObsAndExposure),
+            ("DATE-BEG", ExposureProvenance::FitsDateObsAndExposure),
+            ("DATE-AVG", ExposureProvenance::FitsDateAvgAndExposure),
+            ("DATE-END", ExposureProvenance::FitsEndAndExposure),
+        ] {
+            let headers = [
+                (key.into(), Text("2024-05-29T21:12:39.265".into())),
+                ("EXPTIME".into(), Float(0.0)),
+                ("EXPOSURE".into(), Float(3.2e-5)),
+                ("SITELAT".into(), Float(37.3)),
+                ("SITELONG".into(), Float(-122.0)),
+            ];
+            let exposure =
+                resolve_single_exposure_from_headers(&headers, None, None, None, None, None)
+                    .unwrap();
+            assert_eq!(exposure.provenance, provenance);
+            assert!((exposure.duration_seconds() - 3.2e-5).abs() < 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn satellite_exposure_uses_fits_bounds_with_explicit_time_and_invalid_duration() {
+        use seiza_fits::HeaderValue::{Float, String as Text};
+
+        let start = "2024-05-02T13:00:00Z";
+        for seconds in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            let headers = [
+                ("DATE-BEG".into(), Text("2024-05-02T12:00:00".into())),
+                ("DATE-END".into(), Text("2024-05-02T12:00:30".into())),
+                ("EXPTIME".into(), Float(seconds)),
+                ("SITELAT".into(), Float(37.3)),
+                ("SITELONG".into(), Float(-122.0)),
+            ];
+            let exposure =
+                resolve_single_exposure_from_headers(&headers, Some(start), None, None, None, None)
+                    .unwrap();
+            assert_eq!(exposure.start_utc, UtcTimestamp::parse(start).unwrap());
+            assert!((exposure.duration_seconds() - 30.0).abs() < 1.0e-6);
+        }
     }
 
     #[test]

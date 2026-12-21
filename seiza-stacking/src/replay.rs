@@ -2304,6 +2304,68 @@ impl MastersCache {
     }
 }
 
+// Planning needs enough landmarks to register each light. One region can
+// therefore contain several distinct pointings. A shared sky correction
+// cannot remove a step where one of those pointings stops contributing.
+//
+// Keep small dithers together. Bound the diagonal of the entire group of
+// centres to prevent a chain of small shifts spanning a large fraction of
+// the sensor. Scan in sky position order so the numbers of the new groups
+// depend on neither the input order nor the original region labels.
+fn split_pointings(
+    panels: Vec<u32>,
+    distinct: usize,
+    centres: &[(f64, f64)],
+    limit: f64,
+) -> Vec<u32> {
+    struct Group {
+        panel: u32,
+        left: f64,
+        low: f64,
+        high: f64,
+    }
+
+    let mut order: Vec<_> = (0..panels.len()).collect();
+    order.sort_unstable_by(|&i, &j| {
+        centres[i]
+            .0
+            .total_cmp(&centres[j].0)
+            .then(centres[i].1.total_cmp(&centres[j].1))
+    });
+    let mut groups = Vec::<Group>::new();
+    let mut result = vec![0; panels.len()];
+    for i in order {
+        let (x, y) = centres[i];
+        let panel = panels[i];
+        let id = groups.iter().position(|g| {
+            g.panel == panel && (x - g.left).hypot(g.high.max(y) - g.low.min(y)) <= limit
+        });
+        if let Some(id) = id {
+            let g = &mut groups[id];
+            g.low = g.low.min(y);
+            g.high = g.high.max(y);
+            result[i] = id as u32;
+        } else {
+            // A split must never push a valid plan over the solver's limit.
+            if groups.len() == crate::batch::MAXIMUM_MOSAIC_PANELS {
+                return panels;
+            }
+            result[i] = groups.len() as u32;
+            groups.push(Group {
+                panel,
+                left: x,
+                low: y,
+                high: y,
+            });
+        }
+    }
+    if groups.len() == distinct {
+        panels
+    } else {
+        result
+    }
+}
+
 impl LiveStacker {
     /// Keep each frame this stack admits from now on in a scratch file,
     /// registered but not normalized, so [`Self::reintegrate`] and
@@ -2991,6 +3053,7 @@ impl LiveStacker {
             );
         }
         options.mosaic_panels = self.canvas_panels(selected);
+        options.correct_mosaic_gradient |= self.options.correct_mosaic_gradient;
         let options = &options;
         let count = ledger.frames.len();
         let masters = MastersCache::default();
@@ -3134,9 +3197,28 @@ impl LiveStacker {
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
             .len();
-        (2..=crate::batch::MAXIMUM_MOSAIC_PANELS)
-            .contains(&distinct)
-            .then_some(panels)
+        if !(2..=crate::batch::MAXIMUM_MOSAIC_PANELS).contains(&distinct) {
+            return None;
+        }
+        // Preserve the existing fit (including its panel order) when
+        // no planning region contains more than one pointing.
+        if distinct == panels.len() {
+            return Some(panels);
+        }
+        let x = (width as f64 - 1.0) * 0.5;
+        let y = (height as f64 - 1.0) * 0.5;
+        let centres = selected
+            .iter()
+            .map(|&i| self.ledger.frames[i].mapping.transform().apply(x, y))
+            .collect::<Vec<_>>();
+        // One sixteenth of the short side accommodates dithers while
+        // keeping the overlapping footprints close to coincident.
+        Some(split_pointings(
+            panels,
+            distinct,
+            &centres,
+            width.min(height) as f64 / 16.0,
+        ))
     }
 
     /// The reference a spatially normalized replay matches backgrounds to:
@@ -3750,6 +3832,41 @@ impl LiveStacker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointing_groups_follow_geometry_across_renumbering_and_reversal() {
+        let mut centres = [(70., 0.), (2., 0.), (0., 0.), (71., 1.), (32., 0.)];
+        let forward = split_pointings(vec![1, 1, 1, 1, 0], 2, &centres, 10.);
+        assert_eq!(forward, [2, 0, 0, 2, 1]);
+        centres.reverse();
+        let mut backward = split_pointings(vec![8, 5, 5, 5, 5], 2, &centres, 10.);
+        backward.reverse();
+        assert_eq!(backward, forward);
+    }
+
+    #[test]
+    fn small_shifts_cannot_chain_or_merge_planning_regions() {
+        let centres = [(0., 0.), (1., 0.), (0., 8.), (8., 8.)];
+        assert_eq!(
+            split_pointings(vec![0, 1, 0, 0], 2, &centres, 10.),
+            [0, 1, 0, 2]
+        );
+        assert_eq!(
+            split_pointings(vec![7, 4, 7, 7], 2, &centres, 12.),
+            [7, 4, 7, 7]
+        );
+    }
+
+    #[test]
+    fn too_many_pointings_keep_the_original_plan() {
+        let centres: Vec<_> = (0..=crate::batch::MAXIMUM_MOSAIC_PANELS)
+            .map(|i| (i as f64, 0.))
+            .collect();
+        let mut panels = vec![1; centres.len()];
+        panels[0] = 0;
+        assert_eq!(split_pointings(panels.clone(), 2, &centres, 0.5), panels);
+    }
+
     #[test]
     fn binned_drizzle_bounds_native_source_reads() {
         let mib = 1024 * 1024;

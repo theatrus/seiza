@@ -47,6 +47,17 @@ those calls on it besides the tools' versions and parameters."""
 
 StarInput = Union["Star", tuple[float, float, float]]
 
+def measure_light_quality(
+    path: str | Path, *, group: str | None = None, panel: str | None = None,
+    filter: str | None = None, exposure_s: float | None = None,
+    normalized_full_scale: float | None = None,
+    background_calibration: Mapping[str, str | bool] | None = None,
+) -> dict[str, Any]:
+    """Measure one raw light. Keep the complete measurement for classification."""
+    ...
+def classify_light_quality(measurements: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return one advisory assessment per light, in input order."""
+    ...
 def analyze_project(
     inputs: Sequence[str | Path], *, samples: int = 262144,
     filter: str | None = None, max_frames: int | None = None,
@@ -558,6 +569,8 @@ class DarkMeasurement:
     width: int
     height: int
     level: float
+    mean_level: float | None
+    sample_step: float | None
     sigma: float
     noise: float
     row_banding: float
@@ -611,6 +624,7 @@ class Finding:
     grade: str
     value: float
     limit: float
+    reference: float | None
 
 class FrameVerdict:
     grade: str
@@ -684,6 +698,7 @@ class GpuOptions:
 class StackOptions:
     track_clipping: bool
     match_mosaic_backgrounds: bool
+    correct_mosaic_gradient: bool
     normalization: str
     local_tile_size: int | None
     demosaic: str
@@ -734,6 +749,7 @@ class StackOptions:
         interpolation: str = "bilinear",
         track_clipping: bool = True,
         match_mosaic_backgrounds: bool = False,
+        correct_mosaic_gradient: bool = False,
         comet: CometTrack | None = None,
     ) -> None: ...
     @property
@@ -2122,6 +2138,57 @@ class StarlessModel:
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> Starless: ...
+    def remove_stars_file(
+        self,
+        path: str | Path,
+        output: str | Path,
+        *,
+        stars_output: str | Path | None = None,
+        spikes_output: str | Path | None = None,
+        galaxies_output: str | Path | None = None,
+        halos_kept: float | None = None,
+        galaxies_kept: float | None = None,
+        stars: Sequence[tuple[float, float, float]] | None = None,
+        star_data: str | Path | None = None,
+        objects: str | Path | None = None,
+        nucleus: tuple[float, float] | None = None,
+        comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        progress: Callable[[int, int, int, int], object] | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> StarlessFileReport:
+        """Take the stars out of a whole linear FITS or XISF file and write
+        the outputs as linear 32-bit FITS. The run takes out what
+        `starless_inputs` finds."""
+
+class StarlessInputs:
+    """What a star removal of a file takes out, for
+    `StarlessModel.remove_stars`, with notes on where it falls short."""
+
+    stars: list[tuple[float, float, float]]
+    galaxies: list[tuple[float, float, float, float, float]]
+    track: tuple[tuple[float, float], tuple[float, float]] | None
+    notes: list[str]
+
+class StarlessFileReport:
+    """What a star removal of a file ran, the shares it wrote and the notes
+    on its inputs."""
+
+    report: StarlessReport
+    halos_kept: float
+    galaxies_kept: float
+    notes: list[str]
+
+def starless_inputs(
+    path: str | Path,
+    *,
+    stars: Sequence[tuple[float, float, float]] | None = None,
+    star_data: str | Path | None = None,
+    objects: str | Path | None = None,
+    nucleus: tuple[float, float] | None = None,
+    comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> StarlessInputs:
+    """The stars over a file's plate solution, its galaxies and a comet
+    stack's track, found as the star removal models were trained with."""
 
 MODEL_OUTPUT_VERSION: str
 
@@ -2625,6 +2692,7 @@ def integrate_registered_frames(
     minimum_sigma: float | None = None,
     frame_weights: Sequence[Sequence[float]] | None = None,
     mosaic_panels: Sequence[int] | None = None,
+    correct_mosaic_gradient: bool = False,
     scratch_directory: str | Path | None = None,
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
@@ -2641,6 +2709,7 @@ def integrate_and_drizzle_registered_frames(
     minimum_sigma: float | None = None,
     frame_weights: Sequence[Sequence[float]] | None = None,
     mosaic_panels: Sequence[int] | None = None,
+    correct_mosaic_gradient: bool = False,
     scratch_directory: str | Path | None = None,
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
@@ -2863,7 +2932,9 @@ def screen_darks(
     measurements: Sequence[DarkMeasurement],
     *,
     level_excess: tuple[float, float] | None = None,
+    min_level_rise: float | None = None,
     noise: tuple[float, float] | None = None,
+    min_added_noise: float | None = None,
     hot_pixels: tuple[float, float] | None = None,
     banding: tuple[float, float] | None = None,
 ) -> list[FrameVerdict]: ...
@@ -3041,13 +3112,13 @@ def gaia_photometry_cone(
 ) -> list[dict[str, float | None]]: ...
 def tint_dr4_stars(image: npt.NDArray[np.float32], wcs: Wcs, catalog: str | Path, *, spectral: SpectralModel | None = None, white_bp_rp: float = 0.82, epoch: float | None = None, amount: float = 1.0) -> tuple[npt.NDArray[np.float32], int, int]: ...
 def gaia_dr4_xp_live(source_ids: Sequence[int]) -> dict[str, Any]:
-    """Return the wavelength grid and cached or live ESA spectra keyed by source ID."""
+    """Return the wavelength grid and spectra from local data, Seiza packs, or ESA."""
     ...
 
 def gaia_dr4_catalog_cone(
     path: str | Path, ra: float, dec: float, radius_deg: float, max_mag: float = 20.0, *, fetch_xp: bool = False
 ) -> dict[str, Any]:
-    """Return the bounding cone, optional HEALPix cell, epoch, wavelengths and stars."""
+    """Return the cone and its stars, optionally filling XP from Seiza packs and ESA."""
     ...
 def gaia_photometry_catalog_cone(
     path: str | Path,

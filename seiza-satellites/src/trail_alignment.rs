@@ -19,6 +19,7 @@ const COARSE_TILT_SEARCH_RADIUS_WORKING_PX: f64 = 32.0;
 
 /// Whether the predicted path was tested and supported by image pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum PixelTrailAlignmentStatus {
@@ -29,6 +30,7 @@ pub enum PixelTrailAlignmentStatus {
 
 /// Why a prediction could not be evaluated for pixel evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum PixelTrailNotEvaluatedReason {
@@ -81,6 +83,7 @@ impl Default for PixelTrailAlignmentConfig {
 /// structure. It is populated only for a detection; the original prediction
 /// remains unchanged.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PixelTrailAlignment {
     pub status: PixelTrailAlignmentStatus,
@@ -88,11 +91,13 @@ pub struct PixelTrailAlignment {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub not_evaluated_reason: Option<PixelTrailNotEvaluatedReason>,
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub aligned_segments: Vec<PixelSegment>,
     pub start_normal_offset_px: f64,
     pub end_normal_offset_px: f64,
@@ -1027,5 +1032,20 @@ mod tests {
         );
 
         assert!(score.is_none());
+    }
+}
+
+#[cfg(all(test, feature = "ts"))]
+mod ts_tests {
+    use super::*;
+    use ts_rs::{Config, TS};
+
+    #[test]
+    fn the_declarations_use_the_serialized_names() {
+        let config = Config::new();
+        assert_eq!(
+            PixelTrailAlignmentStatus::inline(&config),
+            r#""detected" | "not_detected" | "not_evaluated""#
+        );
     }
 }

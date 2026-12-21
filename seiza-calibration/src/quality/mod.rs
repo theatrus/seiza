@@ -19,6 +19,7 @@
 mod dark;
 mod flat;
 
+pub(crate) use dark::LevelReference;
 pub use dark::{
     BiasScreening, DarkMeasureOptions, DarkMeasurement, DarkScreening, measure_dark, screen_bias,
     screen_darks,
@@ -32,14 +33,20 @@ use serde::{Deserialize, Serialize};
 
 /// Bump when equal dark or bias frames and options may measure differently,
 /// so a host can tell its stored measurements are stale.
-pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 1;
+///
+/// Version 2 adds [`DarkMeasurement::mean_level`] and
+/// [`DarkMeasurement::sample_step`], which screening needs to judge small
+/// level changes fairly.
+pub const FRAME_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
 /// The same for flats ([`measure_flat`]), whose dust measures change on
 /// their own: a new one need not re-measure every dark.
 pub const FLAT_QUALITY_ALGORITHM_VERSION: u32 = 2;
 
-const fn frame_quality_algorithm_version() -> u32 {
-    FRAME_QUALITY_ALGORITHM_VERSION
+/// A dark measurement stored before measurements carried a version was made
+/// by the first.
+const fn first_frame_quality_algorithm_version() -> u32 {
+    1
 }
 
 /// A flat measurement stored before measurements carried a version was made
@@ -57,6 +64,7 @@ const MIN_PEERS: usize = 3;
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Grade {
     /// Nothing crossed a limit.
@@ -78,6 +86,7 @@ words!(Grade {
 /// variant says what [`Finding::value`] holds.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FindingCode {
@@ -139,6 +148,7 @@ impl FindingCode {
 /// One measurement that crossed a limit, with the numbers behind it.
 #[cfg_attr(feature = "json", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Finding {
     /// What was measured.
     pub code: FindingCode,
@@ -148,10 +158,19 @@ pub struct Finding {
     pub value: f64,
     /// The limit it reached.
     pub limit: f64,
+    /// What the frame was compared with, in the frame's own sample units,
+    /// for a check that compares it with other frames: the median level or
+    /// noise of its peers, the quietest dark's level, or the hot pixel count
+    /// of its peers. `None` for a check that judges the frame alone, and in
+    /// findings stored before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reference: Option<f64>,
 }
 
 /// One frame's result: its worst grade and every limit it crossed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FrameVerdict {
     /// The worst grade among the findings; [`Grade::Ok`] when there are none.
     pub grade: Grade,
@@ -191,6 +210,19 @@ impl Limits {
     /// Record a finding when `value` reaches a limit, a higher value being
     /// worse. A non-finite value says nothing and is skipped.
     fn check_above(self, findings: &mut Vec<Finding>, code: FindingCode, value: f64) {
+        self.check_above_against(findings, code, value, None);
+    }
+
+    /// [`Self::check_above`] for a value measured against other frames:
+    /// `reference` is what the frame was compared with, recorded in the
+    /// finding when it is finite.
+    fn check_above_against(
+        self,
+        findings: &mut Vec<Finding>,
+        code: FindingCode,
+        value: f64,
+        reference: Option<f64>,
+    ) {
         if !value.is_finite() {
             return;
         }
@@ -206,6 +238,7 @@ impl Limits {
             grade,
             value,
             limit,
+            reference: reference.filter(|reference| reference.is_finite()),
         });
     }
 
@@ -227,6 +260,7 @@ impl Limits {
             grade,
             value,
             limit,
+            reference: None,
         });
     }
 }
@@ -282,6 +316,7 @@ mod tests {
             grade,
             value: 1.0,
             limit: 1.0,
+            reference: None,
         };
         let verdict =
             FrameVerdict::from_findings(vec![finding(Grade::Suspect), finding(Grade::Poor)]);

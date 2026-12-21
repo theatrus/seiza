@@ -14,7 +14,9 @@
 //!   variable that resolves to nothing is an error, not a fallback), a
 //!   `seiza.toml` or data file next to the executable, then the shared
 //!   catalog directories `seiza setup` installs into ([`CATALOG_DIR_ENV`]
-//!   and the platform data dirs).
+//!   and the platform data dirs). There the first directory's catalog is
+//!   taken, except by [`deepest_star_data`], which takes the one that
+//!   lists the most stars.
 //!
 //! An application that keeps every catalog in one directory needs a
 //! single configured path:
@@ -87,6 +89,60 @@ pub fn star_data(arg: Option<&Path>) -> Result<PathBuf, DataPathError> {
         STAR_DATA_NAMES,
         None,
     )
+}
+
+/// A catalog in a later shared directory is taken over the one found first
+/// only when it lists more than this many times its stars: a deeper
+/// catalog, not the same depth again (G 13 to G 17 is about twentyfold).
+const DEEPER_STARS: u64 = 2;
+
+/// The star catalog for work that lists every star over an image rather
+/// than solving it: star removal fits each star the catalog lists, and its
+/// models were trained with catalogs to G 17 and deeper.
+///
+/// As [`star_data`] when a catalog is given, named by `SEIZA_STAR_DATA` or
+/// found beside the executable. Among the shared catalog directories, where
+/// [`star_data`] takes the first directory's catalog (the standard Gaia DR4
+/// bundle, to G 13, ahead of a deeper catalog installed beside it), this
+/// takes the one that lists the most stars, so a deep catalog anywhere in
+/// them is used. A later directory's catalog replaces the first one found
+/// only when it lists more than twice its stars.
+pub fn deepest_star_data(arg: Option<&Path>) -> Result<PathBuf, DataPathError> {
+    let first = star_data(arg)?;
+    let pinned =
+        arg.is_some() || std::env::var_os("SEIZA_STAR_DATA").is_some_and(|value| !value.is_empty());
+    let dirs = search_dirs();
+    if pinned
+        || !first
+            .parent()
+            .is_some_and(|dir| dirs.iter().any(|d| d == dir))
+    {
+        return Ok(first);
+    }
+    Ok(deepest_among(first, &dirs))
+}
+
+/// `first`, or the star catalog in one of `dirs` that lists more than
+/// [`DEEPER_STARS`] times as many stars as the one kept so far.
+fn deepest_among(first: PathBuf, dirs: &[PathBuf]) -> PathBuf {
+    let mut kept = (listed_stars(&first), first);
+    for dir in dirs {
+        if let Some(path) = find_in_dir(dir, STAR_DATA_NAMES, None)
+            && path != kept.1
+        {
+            let stars = listed_stars(&path);
+            if stars > kept.0.saturating_mul(DEEPER_STARS) {
+                kept = (stars, path);
+            }
+        }
+    }
+    kept.1
+}
+
+/// How many stars the star catalog at `path` lists, from its header; 0 for
+/// a file that cannot be read as one.
+fn listed_stars(path: &Path) -> u64 {
+    crate::catalog::TileCatalog::open(path).map_or(0, |catalog| catalog.star_count())
 }
 
 /// Gaia photometry for colour calibration. A directory can contain
@@ -559,6 +615,49 @@ mod tests {
             picked.ends_with("stars-deep-gaia20.bin"),
             "prefers the optional deepest G20 catalog when present"
         );
+    }
+
+    /// A star catalog of `count` stars at `path`.
+    fn catalog_of(path: &Path, count: usize) {
+        let mut builder = crate::catalog::TileSetBuilder::new(45, 2016.0, "test");
+        for star in 0..count {
+            builder.add(150.0, -60.0 + star as f64 * 0.01, 12.0);
+        }
+        builder.write_to(path).unwrap();
+    }
+
+    #[test]
+    fn the_deepest_catalog_is_the_one_listing_far_more_stars() {
+        // The standard bundle's directory comes first, as `search_dirs`
+        // puts it; a deep catalog sits in the directory after it.
+        let standard = tempfile::tempdir().unwrap();
+        let legacy = tempfile::tempdir().unwrap();
+        let dirs = [standard.path().to_path_buf(), legacy.path().to_path_buf()];
+        let shallow = standard.path().join("stars-gaia.bin");
+        catalog_of(&shallow, 10);
+
+        // About as many stars is the same depth: the first stays.
+        let same = legacy.path().join("stars-deep-gaia17.bin");
+        catalog_of(&same, 15);
+        assert_eq!(deepest_among(shallow.clone(), &dirs), shallow);
+
+        // Over twice as many is deeper.
+        catalog_of(&same, 40);
+        assert_eq!(deepest_among(shallow.clone(), &dirs), same);
+
+        // A first file that is no catalog gives way to one that is.
+        std::fs::write(&shallow, b"not a catalog").unwrap();
+        catalog_of(&same, 1);
+        assert_eq!(deepest_among(shallow, &dirs), same);
+    }
+
+    #[test]
+    fn a_given_star_catalog_is_kept_however_shallow() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = dir.path().join("stars-lite-tycho2.bin");
+        catalog_of(&given, 3);
+        assert_eq!(deepest_star_data(Some(&given)).unwrap(), given);
+        assert_eq!(deepest_star_data(Some(dir.path())).unwrap(), given);
     }
 
     #[test]

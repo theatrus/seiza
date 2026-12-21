@@ -725,6 +725,8 @@ seiza_stack_report_html = "stack_report_html"
 seiza_stack_collection_html = "stack_collection_html"
 seiza_prepare_stack_report_json = "prepare_stack_report"
 seiza_analyze_project_json = "analyze_project"
+seiza_measure_light_quality_json = "measure_light_quality"
+seiza_classify_light_quality_json = "classify_light_quality"
 seiza_analysis_html = "analysis_html"
 
 # --- constellation figures --------------------------------------------------
@@ -1006,6 +1008,8 @@ seiza_starless_model_free = { none = "frees a C handle; Python's garbage collect
 seiza_starless_kept = "Starless.kept"
 seiza_starless_report_json = "Starless.report"
 seiza_starless_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
+seiza_starless_inputs_json = "starless_inputs"
+seiza_starless_model_remove_stars_file = "StarlessModel.remove_stars_file"
 seiza_model_backends_json = "model_backends"
 seiza_model_catalog_json = "model_catalog"
 seiza_onnxruntime_installed_json = "installed_onnxruntime"
@@ -1374,6 +1378,16 @@ CatalogSetupProgressResponse = { none = "download progress for the apps' setup s
 "CometFrameResponse.shift_y" = { python = "comet_shift" }
 "CometFrameResponse.nucleus_offset_x" = { python = "comet_nucleus_offset" }
 "CometFrameResponse.nucleus_offset_y" = { python = "comet_nucleus_offset" }
+
+# star removal from a file: Python gives each galaxy and the track as one
+# tuple, and takes each output path as its own argument
+"GalaxyEllipseResponse.semi_major" = { none = "Python's StarlessInputs.galaxies gives each galaxy as (x, y, semi_major, semi_minor, angle_deg)" }
+"GalaxyEllipseResponse.semi_minor" = { none = "Python's StarlessInputs.galaxies gives each galaxy as (x, y, semi_major, semi_minor, angle_deg)" }
+"StarTrackResponse.x1" = { python = "track" }
+"StarTrackResponse.y1" = { python = "track" }
+"StarTrackResponse.x2" = { python = "track" }
+"StarTrackResponse.y2" = { python = "track" }
+"StarlessFileRequest.outputs" = { none = "StarlessModel.remove_stars_file takes output, stars_output, spikes_output and galaxies_output as arguments" }
 
 "*.schema_version" = { none = "versions the JSON for C hosts; Python returns objects" }
 "*.core_version" = { python = "__version__" }

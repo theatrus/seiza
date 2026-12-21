@@ -7,6 +7,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push to a pull request cancels its older run; on main a run is never
+# stopped mid-way, though a queued one gives way to a newer push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -29,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         # The self-hosted VM keeps target/ itself; GitHub's cache would only overwrite it.
         if: runner.environment == 'github-hosted'
-      - uses: taiki-e/install-action@v2.90.14
+      - uses: taiki-e/install-action@v2.91.1
         with:
           tool: cargo-nextest
       # nextest runs the tests of every binary in parallel, where cargo test runs

@@ -198,10 +198,7 @@ impl FitsFrame {
         let bayer_pattern = fits.bayer_pattern_in_storage_order();
         let x_offset = fits.header_f64("XBAYROFF").unwrap_or(0.0).max(0.0) as usize;
         let y_offset = fits.header_f64("YBAYROFF").unwrap_or(0.0).max(0.0) as usize;
-        let exposure_seconds = EXPOSURE_HEADER_KEYS
-            .iter()
-            .find_map(|key| fits.header_f64(key))
-            .filter(|value| value.is_finite() && *value > 0.0);
+        let exposure_seconds = header_exposure_seconds(&fits.headers);
         let (width, height, planes) = (fits.width, fits.height, fits.planes);
         let headers = fits.headers.clone();
         let physical = fits.into_physical_f32_with(crate::recycle::take);
@@ -408,9 +405,7 @@ fn metadata_from_headers(
     } else {
         fallback_channels
     };
-    let exposure_seconds = header_f64(headers, EXPOSURE_HEADER_KEYS)
-        .filter(|value| *value > 0.0)
-        .or(fallback_exposure);
+    let exposure_seconds = header_exposure_seconds(headers).or(fallback_exposure);
     let declared_master = header_text(headers, &["SEIZAMST"]);
     let raw_image_type = header_text(headers, &["IMAGETYP", "OBSTYPE", "FRAME"]);
     let role_source = declared_master.as_deref().or(raw_image_type.as_deref());
@@ -499,6 +494,18 @@ fn header_f64(headers: &[(String, HeaderValue)], keys: &[&str]) -> Option<f64> {
     header_value(headers, keys)?
         .as_f64()
         .filter(|value| value.is_finite())
+}
+
+fn exposure_card(headers: &[(String, HeaderValue)]) -> Option<(&HeaderValue, f64)> {
+    EXPOSURE_HEADER_KEYS.iter().find_map(|key| {
+        let value = header_value(headers, &[key])?;
+        let seconds = value.as_f64()?;
+        (seconds.is_finite() && seconds > 0.0).then_some((value, seconds))
+    })
+}
+
+pub(crate) fn header_exposure_seconds(headers: &[(String, HeaderValue)]) -> Option<f64> {
+    exposure_card(headers).map(|(_, seconds)| seconds)
 }
 
 fn header_i64(headers: &[(String, HeaderValue)], keys: &[&str]) -> Option<i64> {
@@ -927,16 +934,13 @@ pub fn write_master_fits_f32(path: impl AsRef<Path>, master: &MasterFrame) -> Re
         if cards.iter().any(|card| card.keyword() == output_key) {
             continue;
         }
-        let Some(value) = aliases.iter().find_map(|alias| {
-            master
-                .reference_headers
-                .iter()
-                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(alias))
-                .map(|(_, value)| value)
-        }) else {
-            continue;
-        };
-        if let Some(card) = value_card(output_key, value) {
+        let headers = &master.reference_headers;
+        let value = match output_key {
+            "EXPTIME" => exposure_card(headers).map(|(value, _)| value),
+            _ => None,
+        }
+        .or_else(|| header_value(headers, aliases));
+        if let Some(card) = value.and_then(|value| value_card(output_key, value)) {
             cards.push(card);
         }
     }
@@ -1184,6 +1188,8 @@ const MASTER_METADATA_HEADER_GROUPS: &[(&str, &[&str])] = &[
     ("FILTER", &["FILTER"]),
     ("FOCALLEN", FOCAL_LENGTH_HEADER_KEYS),
     ("ROTATANG", ROTATION_HEADER_KEYS),
+    ("PIERSIDE", &["PIERSIDE"]),
+    ("SEIZAMEC", &["SEIZAMEC"]),
     ("EXPTIME", EXPOSURE_HEADER_KEYS),
     ("DATE-OBS", CAPTURE_TIME_HEADER_KEYS),
     ("BAYERPAT", &["BAYERPAT"]),
@@ -1635,6 +1641,46 @@ mod tests {
             .unwrap();
             assert_eq!(frame.image.data, [expected]);
         }
+    }
+
+    #[test]
+    fn a_zero_exptime_does_not_hide_the_frame_exposure() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = LinearImage::new(2, 2, 1, vec![100.0; 4]).unwrap();
+        let cards = [
+            WriteHeaderCard::new("STACKCNT", HeaderValue::Integer(50)),
+            WriteHeaderCard::new("EXPOSURE", HeaderValue::Float(3.2e-5)),
+            WriteHeaderCard::new("EXPTIME", HeaderValue::Float(0.0)),
+        ];
+        for extension in ["fits", "xisf"] {
+            let path = directory.path().join(format!("asilive.{extension}"));
+            write_processed_image_fits_f32(&path, &image, &[], &cards).unwrap();
+            let probe = crate::probe_frame(&path).unwrap();
+            let frame = FitsFrame::open(&path).unwrap();
+            assert_eq!(probe.metadata.signature.exposure_seconds, Some(3.2e-5));
+            assert_eq!(frame.exposure_seconds, Some(3.2e-5));
+            assert_eq!(frame.acquisition().total_exposure_seconds, None);
+        }
+    }
+
+    #[test]
+    fn exposure_uses_the_first_positive_finite_value_in_priority_order() {
+        for (xposure, exptime, expected) in [
+            (12.0, 15.0, 12.0),
+            (-1.0, 15.0, 15.0),
+            (f64::INFINITY, f64::NAN, 30.0),
+        ] {
+            let headers = cards_of(&[
+                ("EXPOSURE", HeaderValue::Float(30.0)),
+                ("EXPTIME", HeaderValue::Float(exptime)),
+                ("XPOSURE", HeaderValue::Float(xposure)),
+            ]);
+            let metadata = FrameMetadata::from_headers(&headers);
+            assert_eq!(metadata.signature.exposure_seconds, Some(expected));
+        }
+        let headers = cards_of(&[("EXPTIME", HeaderValue::Float(0.0))]);
+        let metadata = FrameMetadata::from_headers(&headers);
+        assert_eq!(metadata.signature.exposure_seconds, None);
     }
 
     #[test]

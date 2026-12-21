@@ -1,7 +1,7 @@
 [package]
 name = "seiza-stats"
 description = "Shared robust statistics for astrophotography pipelines"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,4 +12,10 @@ keywords = ["astronomy", "astrophotography", "statistics", "median"]
 categories = ["science", "mathematics"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 bytemuck.workspace = true
+
+[features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs"]

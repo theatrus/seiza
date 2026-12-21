@@ -1,6 +1,6 @@
 [package]
 name = "seiza-stars"
-version = "0.7.7"
+version = "0.7.8"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ keywords = ["astronomy", "astrophotography", "star-detection", "psf"]
 categories = ["science", "computer-vision"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 seiza-imgproc = { workspace = true, features = ["parallel"] }
 nalgebra = { workspace = true }
 rayon = { workspace = true }
@@ -18,3 +19,8 @@ serde = { workspace = true }
 
 [dev-dependencies]
 seiza-fits = { workspace = true }
+
+[features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs"]

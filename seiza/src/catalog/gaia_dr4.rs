@@ -223,6 +223,10 @@ pub enum GaiaDr4QueryError {
     #[cfg(feature = "downloads")]
     #[error(transparent)]
     Download(#[from] seiza_download::Error),
+    /// The XP lookup could not complete.
+    #[cfg(feature = "live-xp")]
+    #[error(transparent)]
+    Xp(#[from] GaiaDr4XpError),
     /// A selected tile could not be decoded.
     #[error("invalid Gaia DR4 tile: {0}")]
     InvalidTile(#[from] postcard::Error),
@@ -472,8 +476,10 @@ impl GaiaDr4Catalog {
         Ok(stars)
     }
 
-    /// Query the local science data, filling missing spectra from published regional
-    /// packs in the download manager's cache. Unpublished spectra remain absent.
+    /// Query local science data and fill missing XP from Seiza's published packs.
+    /// With the `live-xp` feature, use the local spectrum cache and request
+    /// any spectra still missing from ESA. An offline manager uses local data.
+    /// Stars without available spectra keep their science rows.
     #[cfg(feature = "downloads")]
     pub async fn cone_search_with_xp(
         &self,
@@ -481,19 +487,36 @@ impl GaiaDr4Catalog {
         manager: &seiza_download::CatalogManager,
     ) -> Result<Vec<GaiaDr4Star>, GaiaDr4QueryError> {
         let mut stars = self.cone_search(query)?;
-        let mut brightest = std::collections::BTreeMap::<u16, f32>::new();
-        for star in stars.iter().filter(|s| s.xp.is_none()) {
-            brightest
-                .entry((star.source_id >> 53) as u16)
-                .and_modify(|g| *g = g.min(star.g))
-                .or_insert(star.g);
+        #[cfg(feature = "live-xp")]
+        if stars.iter().any(|star| star.xp.is_none()) {
+            let requested = stars
+                .iter()
+                .filter(|star| star.xp.is_none())
+                .map(|star| (star.source_id, star.g))
+                .collect();
+            let mut spectra = GaiaDr4XpClient::new()?
+                .resolve(requested, Some(manager))
+                .await?;
+            for star in stars.iter_mut().filter(|star| star.xp.is_none()) {
+                star.xp = spectra.remove(&star.source_id);
+            }
         }
-        let paths = manager.ensure_dr4_xp(&brightest).await?;
-        if !paths.is_empty() {
-            let count = paths.len();
-            let packs = xp::Packs::from_paths(paths, count)?;
-            for star in stars.iter_mut().filter(|s| s.xp.is_none()) {
-                star.xp = packs.get(star.source_id)?;
+        #[cfg(not(feature = "live-xp"))]
+        {
+            let mut brightest = std::collections::BTreeMap::<u16, f32>::new();
+            for star in stars.iter().filter(|s| s.xp.is_none()) {
+                brightest
+                    .entry((star.source_id >> 53) as u16)
+                    .and_modify(|g| *g = g.min(star.g))
+                    .or_insert(star.g);
+            }
+            let paths = manager.ensure_dr4_xp(&brightest).await?;
+            if !paths.is_empty() {
+                let count = paths.len();
+                let packs = xp::Packs::from_paths(paths, count)?;
+                for star in stars.iter_mut().filter(|s| s.xp.is_none()) {
+                    star.xp = packs.get(star.source_id)?;
+                }
             }
         }
         Ok(stars)

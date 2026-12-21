@@ -461,7 +461,15 @@ The G20 solver downloads the 400 order-3 NESTED cells with positive-area coverag
 
 To build a science file alone, use `build-data gaia-dr4-bundle --compact --science-only --cell 3/PIXEL --input G20_RAW --output DIRECTORY`. The publisher archives the input partitions on S3 and Barium and updates the existing v6 inventory. The shared G17 blind index and optional G20 verification catalog serve solving across science regions.
 
-For spectra, add `--fetch-xp` to `seiza catalog gaia-dr4` or `fetch_xp=True` to Python's `gaia_dr4_catalog_cone`. Rust hosts call `GaiaDr4Catalog::cone_search_with_xp` with a `CatalogManager`. The query uses the source IDs and magnitudes of the returned stars to select matching XP packs from v6, including across cell boundaries in an all-sky catalog. An uncovered star keeps its science row with an absent spectrum. Downloaded packs stay in the verified catalog cache and the science file can be read-only. The default cone search reads local data. Installing a G20 science cell does not imply G20 spectral coverage.
+For spectra, add `--fetch-xp` to `seiza catalog gaia-dr4` or pass
+`fetch_xp=True` to Python's `gaia_dr4_catalog_cone`. Rust hosts enable
+`live-xp` and call `GaiaDr4Catalog::cone_search_with_xp`. The lookup uses
+locally installed spectra and the per-source cache, then downloads Seiza's
+published v6 XP packs for the remaining sources, then queries ESA for IDs
+still missing. The science catalog supplies the rows and magnitudes.
+Sources without available spectra keep their science rows. The default
+cone search reads local data. A Rust host can use an offline catalog manager
+for a cache-only lookup.
 
 
 ### Southern science and XP reference colors
@@ -487,9 +495,10 @@ The CLI and C results include `wavelengthsNm` and `spectra`, with source IDs as
 JSON object keys. In Python, pass the spectrum to color calibration with
 `seiza.gaia_dr4_xp_color(**result["spectra"][source_id])`.
 
-Seiza checks its per-source cache before contacting the
-[ESA bulk XP archive](https://cdn.gea.esac.esa.int/Gaia/gdr4/Spectroscopy/XpContinuousMeanSpectrum/).
-For a cache miss it reads the necessary Parquet metadata and row groups by
+Seiza looks in its per-source cache and installed catalog directories,
+then uses available regional XP packs from the v6 manifest. Seiza fetches
+IDs still missing from the [ESA bulk XP archive](https://cdn.gea.esac.esa.int/Gaia/gdr4/Spectroscopy/XpContinuousMeanSpectrum/).
+At ESA it reads the necessary Parquet metadata and row groups by
 HTTP range. Sources absent from a successful lookup have no entry. An archive
 or decoding failure returns an error. Successful spectra are kept in the local
 Seiza cache and can be reused offline. Regional XP packs still provide bulk

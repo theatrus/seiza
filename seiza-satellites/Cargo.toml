@@ -1,7 +1,7 @@
 [package]
 name = "seiza-satellites"
 description = "Time- and observer-aware satellite track prediction across a plate-solved image"
-version = "0.30.0"
+version = "0.30.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ keywords = ["astronomy", "satellite", "sgp4", "astrometry"]
 categories = ["science"]
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 directories.workspace = true
 fs2.workspace = true
 reqwest.workspace = true
@@ -24,6 +25,9 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [features]
+# TypeScript declarations of the serialized types, for a browser that
+# reads them.
+ts = ["dep:ts-rs", "serde"]
 ## Serialize/Deserialize on the prediction result types for API embedding.
 serde = []
 

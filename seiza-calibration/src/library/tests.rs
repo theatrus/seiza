@@ -436,3 +436,55 @@ fn prefer_takes_a_flat_master_within_the_age_limit_else_the_raw_flats() {
     // Fallback still builds from raw flats when it can, whatever the limit.
     assert_eq!(adopted(frames, rules("fallback", 1.0)), None);
 }
+
+#[test]
+fn a_finding_states_what_it_was_compared_with() {
+    use crate::{Finding, FindingCode, Grade};
+    let finding = |code, value, reference| Finding {
+        code,
+        grade: Grade::Poor,
+        value,
+        limit: 1.3,
+        reference,
+    };
+    // A dark's noise is compared with its peers without stray light, which
+    // can sit well below its session's median; the text gives that number.
+    assert_eq!(
+        describe_finding(
+            &finding(FindingCode::Noise, 1.52, Some(3.95)),
+            CalibrationKind::Dark
+        ),
+        "noise 1.52 times the median of 3.95 among its peers without stray light"
+    );
+    assert_eq!(
+        describe_finding(
+            &finding(FindingCode::Noise, 1.4, Some(4.0)),
+            CalibrationKind::Bias
+        ),
+        "noise 1.40 times its peers' median of 4.00"
+    );
+    assert_eq!(
+        describe_finding(
+            &finding(FindingCode::LevelExcess, 2.02, Some(155.0)),
+            CalibrationKind::Dark
+        ),
+        "level 2.02 times its spread above the quietest dark's 155.0"
+    );
+    // A finding stored before references were kept reads as before.
+    assert_eq!(
+        describe_finding(
+            &finding(FindingCode::Noise, 1.52, None),
+            CalibrationKind::Dark
+        ),
+        "noise 1.52 times that of its peers"
+    );
+    let stored: Finding =
+        serde_json::from_str(r#"{"code":"noise","grade":"poor","value":1.52,"limit":1.3}"#)
+            .unwrap();
+    assert_eq!(stored.reference, None);
+    assert!(
+        !serde_json::to_string(&stored)
+            .unwrap()
+            .contains("reference")
+    );
+}

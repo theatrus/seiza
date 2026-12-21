@@ -412,6 +412,7 @@ impl PyStackOptions {
         interpolation="bilinear",
         track_clipping=true,
         match_mosaic_backgrounds=false,
+        correct_mosaic_gradient=false,
         comet=None
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -450,6 +451,7 @@ impl PyStackOptions {
         interpolation: &str,
         track_clipping: bool,
         match_mosaic_backgrounds: bool,
+        correct_mosaic_gradient: bool,
         comet: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let interpolation = match interpolation {
@@ -532,6 +534,7 @@ impl PyStackOptions {
             defects: defects.map(|defects| defects.inner.clone()),
             track_clipping,
             match_mosaic_backgrounds,
+            correct_mosaic_gradient,
             comet: comet
                 .as_ref()
                 .filter(|value| !value.is_none())
@@ -597,6 +600,12 @@ impl PyStackOptions {
     #[getter]
     fn match_mosaic_backgrounds(&self) -> bool {
         self.inner.match_mosaic_backgrounds
+    }
+
+    /// Whether panel matching checks for a broad edge gradient.
+    #[getter]
+    fn correct_mosaic_gradient(&self) -> bool {
+        self.inner.correct_mosaic_gradient
     }
 
     #[getter]
@@ -3870,6 +3879,7 @@ impl PyIntegratedFrame {
     minimum_sigma=None,
     frame_weights=None,
     mosaic_panels=None,
+    correct_mosaic_gradient=false,
     scratch_directory=None,
     cancel=None,
     gpu=None
@@ -3883,6 +3893,7 @@ fn integrate_registered_frames(
     minimum_sigma: Option<f32>,
     frame_weights: Option<Vec<Vec<f32>>>,
     mosaic_panels: Option<Vec<u32>>,
+    correct_mosaic_gradient: bool,
     scratch_directory: Option<PathBuf>,
     cancel: Option<Py<PyAny>>,
     gpu: Option<PyGpuOptions>,
@@ -3892,6 +3903,7 @@ fn integrate_registered_frames(
     options.cancel = Some(signal);
     options.frame_weights = frame_weights;
     options.mosaic_panels = mosaic_panels;
+    options.correct_mosaic_gradient = correct_mosaic_gradient;
     options.gpu = PyGpuOptions::or_default(gpu);
     if let Some(minimum_sigma) = minimum_sigma {
         options.minimum_sigma = minimum_sigma;
@@ -3973,6 +3985,7 @@ fn integrate_registered_frames(
     minimum_sigma=None,
     frame_weights=None,
     mosaic_panels=None,
+    correct_mosaic_gradient=false,
     scratch_directory=None,
     cancel=None,
     gpu=None
@@ -3990,6 +4003,7 @@ fn integrate_and_drizzle_registered_frames(
     minimum_sigma: Option<f32>,
     frame_weights: Option<Vec<Vec<f32>>>,
     mosaic_panels: Option<Vec<u32>>,
+    correct_mosaic_gradient: bool,
     scratch_directory: Option<PathBuf>,
     cancel: Option<Py<PyAny>>,
     gpu: Option<PyGpuOptions>,
@@ -4019,6 +4033,7 @@ fn integrate_and_drizzle_registered_frames(
     options.cancel = Some(signal);
     options.frame_weights = frame_weights;
     options.mosaic_panels = mosaic_panels;
+    options.correct_mosaic_gradient = correct_mosaic_gradient;
     options.gpu = PyGpuOptions::or_default(gpu);
     if let Some(minimum_sigma) = minimum_sigma {
         options.minimum_sigma = minimum_sigma;

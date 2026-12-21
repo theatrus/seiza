@@ -3,10 +3,10 @@
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use seiza_model::{
-    Backend, BackendOptions, DenoiseOptions, FileError, GalaxyEllipse, KeptShares, ModelBundle,
-    ModelError, ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published,
-    RestorationArea, RestorationImage, SharpenModel, SharpenOptions, StarTrack, StarlessFiles,
-    StarlessLayer, StarlessModel, StarlessOptions, Task, runtime_info,
+    Backend, BackendOptions, DenoiseOptions, FileError, KeptShares, ModelBundle, ModelError,
+    ModelStore, NoiseBands, NoiseModel, Precision, Progress, Published, RestorationArea,
+    RestorationImage, SharpenModel, SharpenOptions, StarlessFiles, StarlessLayer, StarlessModel,
+    StarlessNote, StarlessOptions, StarlessSources, Task, runtime_info,
 };
 use seiza_stars::CatalogueStar;
 use std::io::Write;
@@ -186,16 +186,17 @@ struct StarlessArgs {
     #[arg(long, value_name = "SHARE")]
     galaxies_kept: Option<f32>,
     /// A star catalogue's stars over the image, as CSV rows of x, y and
-    /// magnitude in pixels from 0 (default: the installed catalogue's, over
-    /// the astrometric solution in the image's headers; with neither, the
-    /// stars the image's own detector finds). The stars the image shows are
-    /// taken out of them, so give the catalogue's whole list down to its
-    /// faint end, not stars already chosen: a first fit chooses again, and
-    /// with fewer faint stars beside them it drops more.
+    /// magnitude in pixels from 0 (default: the deepest installed
+    /// catalogue's, over the astrometric solution in the image's headers;
+    /// with neither, the stars the image's own detector finds). The stars
+    /// the image shows are taken out of them, so give the catalogue's whole
+    /// list down to its faint end, not stars already chosen: a first fit
+    /// chooses again, and with fewer faint stars beside them it drops more.
     #[arg(long, value_name = "CSV")]
     star_list: Option<PathBuf>,
     /// The star catalogue listed over the image's solution (default: the
-    /// installed one)
+    /// installed one that lists the most stars; the model was trained with
+    /// catalogues to G 17 and deeper)
     #[arg(long, value_name = "PATH")]
     data: Option<PathBuf>,
     /// The comet's nucleus in a comet stack, whose stars trailed (default:
@@ -473,34 +474,46 @@ fn starless(args: StarlessArgs) -> Result<()> {
     };
 
     let input = RestorationImage::open(&args.input, RestorationArea::Full)?;
-    let (width, height) = (input.width(), input.height());
-    let wcs = headers_wcs(&input);
-    let track = comet_track(&args, &input)?;
-    let stars = match (&args.star_list, &wcs) {
-        (Some(path), _) => read_star_list(path)?,
-        (None, Some(wcs)) => catalogue_stars(
-            wcs,
-            width,
-            height,
-            track.map_or(0.0, |track| track.reach()),
-            args.data.as_deref(),
-        )?,
-        (None, None) if track.is_some() => anyhow::bail!(
-            "the input is a comet stack, whose trailed stars the detector cannot list, and has \
-             no TAN astrometric solution in its headers; plate-solve it, or give --star-list"
-        ),
-        (None, None) => {
-            eprintln!(
+    let star_list = args.star_list.as_deref().map(read_star_list).transpose()?;
+    let inputs = input
+        .starless_inputs(&StarlessSources {
+            stars: star_list.as_deref(),
+            star_data: args.data.as_deref(),
+            objects: args.objects.as_deref(),
+            nucleus: args.nucleus.as_ref().map(|at| (at[0], at[1])),
+            comet_path: args
+                .comet_path
+                .as_ref()
+                .map(|ends| [(ends[0], ends[1]), (ends[2], ends[3])]),
+        })
+        .map_err(|error| {
+            let hint = match &error {
+                FileError::UnsolvedComet => "plate-solve it, or give --star-list",
+                FileError::CometNucleus => "give --nucleus with --comet-path",
+                FileError::CometPath => "give --comet-path with --nucleus",
+                FileError::NoStarCatalog(_) | FileError::StarCatalog { .. } => {
+                    "give --data or --star-list"
+                }
+                _ => "could not read the image's stars",
+            };
+            anyhow::Error::new(error).context(hint)
+        })?;
+    for note in &inputs.notes {
+        match note {
+            StarlessNote::Unsolved => eprintln!(
                 "the input has no TAN astrometric solution in its headers, so its stars are the \
                  ones its detector finds; plate-solve it, or give --star-list, for the catalogue's"
-            );
-            Vec::new()
+            ),
+            StarlessNote::ShallowCatalogue { faintest } => eprintln!(
+                "the star catalogue lists stars over the input only to G {faintest:.1}, and the \
+                 model was trained with catalogues to G 17 and deeper, so many fainter stars stay \
+                 in the starless image; install one with `seiza setup --preset gaia-dr4-g17`, or \
+                 give --data"
+            ),
+            note => eprintln!("{note}"),
         }
-    };
-    let galaxies = match &wcs {
-        Some(wcs) => galaxies_over(wcs, width, height, args.objects.as_deref()),
-        None => Vec::new(),
-    };
+    }
+    let track = inputs.track;
     // A starless model is not fetched here: one is named, or installed once
     // by its published name or from a bundle's directory.
     let bundle = ModelStore::default_store()?
@@ -569,9 +582,9 @@ fn starless(args: StarlessArgs) -> Result<()> {
     };
     let result = input.remove_stars(
         &mut model,
-        &stars,
+        &inputs.stars,
         &StarlessOptions {
-            galaxies: &galaxies,
+            galaxies: &inputs.galaxies,
             fit: None,
             track,
             progress: Some(&progress),
@@ -682,125 +695,6 @@ fn parse_star_list(text: &str) -> Result<Vec<CatalogueStar>> {
         }
     }
     Ok(stars)
-}
-
-/// The TAN astrometric solution in the image's headers, if it has one.
-fn headers_wcs(input: &RestorationImage) -> Option<seiza::Wcs> {
-    let headers = input.headers().unwrap_or_default();
-    let header = |key: &str| {
-        headers
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
-    seiza::Wcs::from_fits_values(
-        |key| header(key).and_then(seiza_fits::HeaderValue::as_f64),
-        |key| header(key).and_then(|value| value.as_str().map(str::to_owned)),
-    )
-}
-
-/// The object catalogue's galaxies over an image of `width` × `height` that
-/// `wcs` solves, as ellipses in its pixels; none, with a note, where no
-/// object catalogue is found.
-fn galaxies_over(
-    wcs: &seiza::Wcs,
-    width: usize,
-    height: usize,
-    objects: Option<&Path>,
-) -> Vec<GalaxyEllipse> {
-    let dimensions = (
-        u32::try_from(width).unwrap_or(u32::MAX),
-        u32::try_from(height).unwrap_or(u32::MAX),
-    );
-    let found = seiza::field_objects::field_objects(objects, wcs, dimensions, None);
-    if let Some(error) = &found.object_catalog_error {
-        eprintln!("no galaxies are kept apart from the stars: {error}");
-    }
-    found
-        .objects
-        .iter()
-        .filter(|object| object.kind == "galaxy")
-        .map(|object| GalaxyEllipse {
-            x: object.x,
-            y: object.y,
-            semi_major: object.semi_major_px,
-            semi_minor: object.semi_minor_px,
-            angle_deg: object.angle_deg.unwrap_or(0.0),
-        })
-        .collect()
-}
-
-/// The track a comet stack's stars drew: from `--nucleus` and
-/// `--comet-path`, or the cards `seiza stack --comet` wrote. None for a
-/// stack with neither, held on the stars.
-fn comet_track(args: &StarlessArgs, input: &RestorationImage) -> Result<Option<StarTrack>> {
-    let stacked = input
-        .headers()
-        .and_then(crate::comet::StackedComet::from_headers);
-    let nucleus = match (&args.nucleus, stacked) {
-        (Some(at), _) => Some((at[0], at[1])),
-        (None, Some(stacked)) => Some(stacked.nucleus),
-        (None, None) => None,
-    };
-    let path = match (&args.comet_path, stacked) {
-        (Some(ends), _) => Some([(ends[0], ends[1]), (ends[2], ends[3])]),
-        (None, Some(stacked)) => Some(stacked.path),
-        (None, None) => None,
-    };
-    match (nucleus, path) {
-        (Some(nucleus), Some(path)) => Ok(Some(StarTrack::of_comet(nucleus, path))),
-        (None, None) => Ok(None),
-        (None, Some(_)) => anyhow::bail!(
-            "{} has no CMTNUCX and CMTNUCY cards; give --nucleus with --comet-path",
-            args.input.display()
-        ),
-        (Some(_), None) => anyhow::bail!(
-            "{} has no CMTPTH cards; give --comet-path with --nucleus",
-            args.input.display()
-        ),
-    }
-}
-
-/// The star catalogue's stars over an image of `width` × `height` that
-/// `wcs` solves, at their places in its pixels: every star within the
-/// field's half diagonal, and a twentieth more, that falls on it or within
-/// `margin` pixels of it, as the models were trained with. The run takes
-/// out those the image shows; a comet stack's, whose stars trailed as far
-/// as `margin`, marks them all.
-fn catalogue_stars(
-    wcs: &seiza::Wcs,
-    width: usize,
-    height: usize,
-    margin: f64,
-    data: Option<&Path>,
-) -> Result<Vec<CatalogueStar>> {
-    use seiza::catalog::{StarCatalog, TileCatalog};
-
-    let data = seiza::data_paths::star_data(data)
-        .context("no star catalogue is installed; give --data or --star-list")?;
-    let catalog =
-        TileCatalog::open(&data).with_context(|| format!("failed to open {}", data.display()))?;
-    let middle = ((width as f64 - 1.0) / 2.0, (height as f64 - 1.0) / 2.0);
-    let (ra, dec) = wcs.pixel_to_world(middle.0, middle.1);
-    let radius = (0.5 * (width as f64).hypot(height as f64) * 1.05 + margin * 2.0_f64.sqrt())
-        * wcs.scale_arcsec_per_px()
-        / 3600.0;
-    Ok(catalog
-        .cone_search(ra, dec, radius, 5_000_000)
-        .into_iter()
-        .filter_map(|star| {
-            let (x, y) = wcs.world_to_pixel(star.ra, star.dec)?;
-            (x >= -margin
-                && y >= -margin
-                && x < width as f64 + margin
-                && y < height as f64 + margin)
-                .then_some(CatalogueStar {
-                    x,
-                    y,
-                    magnitude: f64::from(star.mag),
-                })
-        })
-        .collect())
 }
 
 /// The model `denoise` runs. A model named with `--model` always wins, and is
