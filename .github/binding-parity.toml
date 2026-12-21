@@ -290,6 +290,9 @@ core = "seiza-compose::NarrowbandMatrix"
 [rust.NarrowbandMixRequest]
 core = "seiza-compose::NarrowbandMix"
 
+[rust.LensResidualCellResponse]
+core = "seiza-stacking::LensResidualCell"
+
 [rust.ExpandedLensResponse]
 core = "seiza-stacking::ExpandedLens"
 

@@ -2657,6 +2657,24 @@ impl PyLiveStacker {
             lens.undistorted_overlap_rms_pixels,
         )?;
         dict.set_item("focal_length_pixels", lens.focal_length_pixels)?;
+        let regions = if let Some(cells) = lens.sensor_regions {
+            let regions = pyo3::types::PyList::empty(py);
+            for cell in cells {
+                if let Some(cell) = cell {
+                    let stats = pyo3::types::PyDict::new(py);
+                    stats.set_item("panels", cell.panels)?;
+                    stats.set_item("pairs", cell.pairs)?;
+                    stats.set_item("rms_pixels", cell.rms_pixels)?;
+                    regions.append(stats)?;
+                } else {
+                    regions.append(py.None())?;
+                }
+            }
+            Some(regions)
+        } else {
+            None
+        };
+        dict.set_item("sensor_regions", regions)?;
         Ok(Some(dict))
     }
 
