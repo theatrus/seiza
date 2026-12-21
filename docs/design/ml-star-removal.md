@@ -4003,6 +4003,38 @@ removal for galaxies kept at this size, and no setting of it keeps X74's
 stars. The loss on X74's weights moves by under 0.1% across X77 to X79:
 what is left is not where the weights point. X74 stays the published model.
 
+### Short star lists (X80)
+
+X74 takes out little of a star its list lacks (see "Listing the stars"): on
+a Crescent Nebula Hα stack with no plate solution, or with the standard
+Gaia DR4 bundle's stars to G 13, it left 21,400 of the 23,200 points over
+10 noise, and 1,600 with a G 17 catalogue's. Every bank composite lists all
+the sources it holds, deeper than any catalogue would over its stack, so a
+network learns that a point the list lacks is no star: a galaxy's compact
+core, most often. The runtime is often given less: the G 13 bundle, a
+Tycho-2 catalogue, or a stack master written with no plate solution.
+
+`cut-starless --short-lists SHARE` (be362ed9) fits that share of the
+composites from a shorter list (`list_depth`): a quarter from none, knowing
+no catalogued galaxy and taking halos wherever the fit finds them, as the
+runtime fits an unsolved image; the rest from the sources (stars and
+galaxies' alike, on the stack's catalogue's G scale) to a magnitude drawn
+evenly from 11 to 16. The depth is drawn on a stream of its own, so the
+composites are those of a bank cut without, but for the draws that would
+have been a comet stack's. The truths are the same, so what the network
+must learn is to take out the stars the fit left in the input and the
+marks plane lacks.
+
+Two version 19 banks with every composite short (`--short-lists 1.0`), half
+sharpened as the crowd banks are, relabelled as the z banks were: v19lz,
+train (512 stacks, one draw of 8 windows) and validation (140 stacks, one
+of 4). X80 is X77's run (on from X74, 60k steps, seed 18) with the train
+bank added, about 16% of draws, so that X77 is its control. It is judged on
+the v19lz validation bank beside X74 and X77, on the 13 banks X74 was, and on
+whole images: the full-size sheets, the Crescent unsolved, to G 13 and to
+G 17, and Coma's compact galaxies, which an unlisted-point-is-a-star network
+may take.
+
 ## Runtime
 
 Status, 2026-12-01: built and tested in `seiza-model` (`starless.rs`, the
