@@ -20,10 +20,22 @@
 //!    centred by an iterative windowed centroid, and measured for HFR over a
 //!    circular aperture. Stars whose ring shows a one-sided excess (a
 //!    neighbour) are dropped.
+//!
+//! With [`HocusFocusParams::defocus`], as with HocusFocus's
+//! `DefocusAwareDonutDetection`, step 3 takes more layers, the map of step 4
+//! is closed to mend broken rings, and the gates of step 5 make allowance
+//! for a large candidate's hole, its unsteady centre and its thinly spread
+//! light. One allowance is not HocusFocus's: a large star may be evenly lit
+//! ([`DefocusOptions::peak_response`]). HocusFocus's gates for diffraction
+//! spikes and saturated halos, which are off by default there, are not
+//! ported.
 
-use crate::hocus_focus_star_detection::{HocusFocusParams, HocusFocusStar, MeasurementAverage};
+use crate::hocus_focus_star_detection::{
+    DefocusOptions, HocusFocusParams, HocusFocusStar, MeasurementAverage,
+};
 use crate::psf_fitting::{PSFFitter, PSFType};
 use rayon::prelude::*;
+use seiza_imgproc::morphology::{KernelShape, MorphBorder, StructuringElement, dilate, erode};
 
 /// Full scale of HocusFocus's normalized image: it divides 16-bit values by
 /// `1 << 16`.
@@ -99,7 +111,16 @@ pub(crate) fn detect(
     });
 
     let mut structure = noise_reduced;
-    atrous_subtract(&mut structure, width, height, params.structure_layers);
+    let extra = params
+        .defocus
+        .as_ref()
+        .map_or(0, |d| d.extra_structure_layers);
+    atrous_subtract(
+        &mut structure,
+        width,
+        height,
+        params.structure_layers + extra,
+    );
     let structure = gaussian_blur(&structure, width, height, params.structure_layers * 2 + 1);
     let binary: Vec<bool> = match &sigma_grid {
         Some(sigma) => {
@@ -130,6 +151,9 @@ pub(crate) fn detect(
                 *value = false;
             }
         }
+    }
+    if let Some(defocus) = params.defocus.as_ref().filter(|d| d.close_size > 1) {
+        close(&mut binary, width, height, defocus.close_size);
     }
     let candidates = if params.connected_components {
         connected_regions(&binary, width, height)
@@ -659,6 +683,109 @@ fn walked_regions(binary: &[bool], width: usize, height: usize) -> Vec<Region> {
     regions
 }
 
+/// Closes the structure map with an ellipse `size` across, which joins the
+/// pieces of a defocused star's ring and leaves its hole and its outline.
+fn close(binary: &mut [bool], width: usize, height: usize, size: usize) {
+    let map = binary.iter().map(|&lit| u8::from(lit)).collect::<Vec<_>>();
+    let ellipse = StructuringElement::new(KernelShape::Ellipse, size);
+    let wider = dilate(&map, width, height, &ellipse, MorphBorder::Reflect);
+    let closed = erode(&wider, width, height, &ellipse, MorphBorder::Reflect);
+    for (lit, value) in binary.iter_mut().zip(closed) {
+        *lit = value != 0;
+    }
+}
+
+/// HocusFocus's `CountEnclosedHole`: how many pixels of a region's box are
+/// dark and cut off from the box's edge, which is a ring's hole. 0 when they
+/// are less than `min_fraction` of the box.
+fn enclosed_hole(region: &Region, min_fraction: f64) -> usize {
+    let (bx, by, w, h) = region.bounds;
+    if w <= 2 || h <= 2 || min_fraction <= 0.0 {
+        return 0;
+    }
+    // lit, or reached from the edge
+    let mut taken = vec![false; w * h];
+    for &(x, y) in &region.points {
+        taken[(y - by) * w + x - bx] = true;
+    }
+    let edge = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]));
+    let mut next = Vec::new();
+    for (x, y) in edge {
+        if !std::mem::replace(&mut taken[y * w + x], true) {
+            next.push((x, y));
+        }
+    }
+    while let Some((x, y)) = next.pop() {
+        let around = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        for (x, y) in around {
+            if x < w && y < h && !std::mem::replace(&mut taken[y * w + x], true) {
+                next.push((x, y));
+            }
+        }
+    }
+    let hole = taken.iter().filter(|&&t| !t).count();
+    if hole as f64 >= min_fraction * (w * h) as f64 {
+        hole
+    } else {
+        0
+    }
+}
+
+/// The gates' limits for one candidate, which [`DefocusOptions`] moves for a
+/// large one.
+struct Limits {
+    max_distortion: f64,
+    center_tolerance: f64,
+    clip: f64,
+    peak_response: f64,
+    /// The candidate is large, so its light may be thinly spread.
+    spread: bool,
+}
+
+impl Limits {
+    /// The limits for a candidate whose box is `size` along its longer side.
+    fn new(params: &HocusFocusParams, size: f64) -> Self {
+        let strict = Self {
+            max_distortion: params.max_distortion,
+            center_tolerance: params.star_center_tolerance,
+            clip: params.star_clipping_multiplier,
+            peak_response: params.peak_response,
+            spread: false,
+        };
+        let Some(defocus) = large(params, size) else {
+            return strict;
+        };
+        let ratio = size / defocus.size_reference;
+        Self {
+            max_distortion: strict.max_distortion
+                * (1.0 / ratio).max(defocus.min_distortion_factor.min(1.0)),
+            center_tolerance: (strict.center_tolerance
+                * ratio.min(defocus.center_tolerance_factor.max(1.0)))
+            .min(1.0)
+            .max(strict.center_tolerance),
+            clip: strict.clip.min(defocus.max_star_clip),
+            peak_response: strict.peak_response.max(defocus.peak_response),
+            spread: true,
+        }
+    }
+}
+
+/// The defocus options, if they are on and a candidate of this size is
+/// large.
+fn large(params: &HocusFocusParams, size: f64) -> Option<&DefocusOptions> {
+    params
+        .defocus
+        .as_ref()
+        .filter(|d| d.size_reference > 0.0 && size >= d.size_reference)
+}
+
 /// Why a candidate is not a star; indexes the debug census.
 #[derive(Clone, Copy)]
 enum Gate {
@@ -697,8 +824,7 @@ fn bilinear(src: &[f32], width: usize, height: usize, x: f64, y: f64) -> f64 {
     top + fy * (bottom - top)
 }
 
-/// HocusFocus's `EvaluateStarCandidate` with its v4 defaults (no defocus or
-/// donut options).
+/// HocusFocus's `EvaluateStarCandidate`.
 fn evaluate(
     src: &[f32],
     raw: &[u16],
@@ -716,24 +842,35 @@ fn evaluate(
         return Err(Gate::OnBorder);
     }
     let d = bw.max(bh) as f64;
-    if (region.points.len() as f64 / d / d) < params.max_distortion {
+    let limits = Limits::new(params, d);
+    let hole = params
+        .defocus
+        .as_ref()
+        .map_or(0, |d| enclosed_hole(region, d.min_hole_fraction));
+    if ((region.points.len() + hole) as f64 / d / d) < limits.max_distortion {
         return Err(Gate::TooDistorted);
     }
-    let c = parameters(src, width, height, region, params, sigma).ok_or(Gate::Degenerate)?;
+    let clip = limits.clip * sigma;
+    let c = parameters(src, width, height, region, params, sigma, clip).ok_or(Gate::Degenerate)?;
     let saturation = params.saturation_threshold / SCALE;
     let saturated = c.background + c.peak >= saturation;
-    if c.normalized_brightness / sigma <= params.sensitivity {
+    let mut sensitivity = c.normalized_brightness / sigma;
+    if limits.spread && sigma > 0.0 {
+        // all of a large star's light against the noise under it
+        sensitivity = sensitivity.max(c.total_flux / (sigma * (c.lit as f64).sqrt()));
+    }
+    if sensitivity <= params.sensitivity {
         return Err(Gate::LowSensitivity);
     }
-    let tol_w = bw as f64 * params.star_center_tolerance;
-    let tol_h = bh as f64 * params.star_center_tolerance;
+    let tol_w = bw as f64 * limits.center_tolerance;
+    let tol_h = bh as f64 * limits.center_tolerance;
     let min_x = bx as f64 + (bw as f64 - tol_w) / 2.0;
     let min_y = by as f64 + (bh as f64 - tol_h) / 2.0;
     let (cx, cy) = c.center;
     if cx < min_x || cx > min_x + tol_w || cy < min_y || cy > min_y + tol_h {
         return Err(Gate::NotCentered);
     }
-    if c.star_median >= params.peak_response * c.peak {
+    if c.star_median >= limits.peak_response * c.peak {
         return Err(Gate::TooFlat);
     }
     let hfr = measure_hfr(
@@ -743,8 +880,8 @@ fn evaluate(
         region.bounds,
         c.center,
         &c.plane,
-        params,
-        sigma,
+        params.pixel_sample_size,
+        clip,
     )
     .ok_or(Gate::HfrFailed)?;
     if hfr <= params.min_hfr {
@@ -790,13 +927,16 @@ struct Candidate {
     background: f64,
     plane: Plane,
     total_flux: f64,
+    /// How many pixels `total_flux` is the sum of.
+    lit: usize,
     peak: f64,
     normalized_brightness: f64,
     star_median: f64,
     contaminated: bool,
 }
 
-/// HocusFocus 4's `ComputeStarParameters`.
+/// HocusFocus 4's `ComputeStarParameters`. Only pixels more than `clip`
+/// above the background count.
 fn parameters(
     src: &[f32],
     width: usize,
@@ -804,6 +944,7 @@ fn parameters(
     region: &Region,
     params: &HocusFocusParams,
     sigma: f64,
+    clip: f64,
 ) -> Option<Candidate> {
     let (bx, by, bw, bh) = region.bounds;
     let e = params.background_box_expansion;
@@ -852,7 +993,6 @@ fn parameters(
             false,
         ));
 
-    let clip = params.star_clipping_multiplier * sigma;
     let above = region
         .points
         .iter()
@@ -909,6 +1049,7 @@ fn parameters(
         background: plane.at(center.0, center.1),
         plane,
         total_flux: total,
+        lit: above.len(),
         peak,
         normalized_brightness: peak - (1.0 - params.peak_response) * mean,
         star_median,
@@ -1067,18 +1208,13 @@ fn measure_hfr(
     bounds: (usize, usize, usize, usize),
     center: (f64, f64),
     plane: &Plane,
-    params: &HocusFocusParams,
-    sigma: f64,
+    sample_size: f64,
+    clip: f64,
 ) -> Option<f64> {
     let (bx, by, bw, bh) = bounds;
     let (cx, cy) = center;
-    let step = if params.pixel_sample_size > 0.0 {
-        params.pixel_sample_size
-    } else {
-        1.0
-    };
+    let step = if sample_size > 0.0 { sample_size } else { 1.0 };
     let aperture = bw.min(bh) as f64 / 2.0;
-    let clip = params.star_clipping_multiplier * sigma;
     let start_x = cx - step * ((cx - bx as f64) / step).floor();
     let start_y = cy - step * ((cy - by as f64) / step).floor();
     let (end_x, end_y) = ((bx + bw) as f64, (by + bh) as f64);
@@ -1140,6 +1276,156 @@ mod tests {
         }
         let data = image.into_iter().map(|v| v.round() as u16).collect();
         (data, centres)
+    }
+
+    /// A 700 × 480 noisy sky with six far-defocused stars, their light
+    /// spread evenly between `inner` and `outer` pixels from each centre and
+    /// `level` ADU high; with the centres and the mean radius of that light.
+    fn defocused_field(inner: f64, outer: f64, level: f64) -> (Vec<u16>, Vec<(f64, f64)>, f64) {
+        let mut seed = 11u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let centres = (0..6)
+            .map(|i| {
+                (
+                    120.0 + (i % 3) as f64 * 230.0 + next(),
+                    120.0 + (i / 3) as f64 * 240.0 + next(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let data = (0..700 * 480)
+            .map(|i| {
+                let (x, y) = ((i % 700) as f64, (i / 700) as f64);
+                let light = centres
+                    .iter()
+                    .map(|c| {
+                        // the edges fall off over two pixels
+                        let r = (x - c.0).hypot(y - c.1);
+                        ((outer - r) / 2.0 + 0.5).clamp(0.0, 1.0)
+                            * ((r - inner) / 2.0 + 0.5).clamp(0.0, 1.0)
+                    })
+                    .sum::<f64>();
+                let noise = 30.0 * (next() + next() + next() - 1.5);
+                (1000.0 + level * light + noise).round() as u16
+            })
+            .collect();
+        let radius = 2.0 / 3.0 * (outer.powi(3) - inner.powi(3)) / (outer.powi(2) - inner.powi(2));
+        (data, centres, radius)
+    }
+
+    fn detect_with(
+        data: &[u16],
+        size: (usize, usize),
+        defocus: Option<DefocusOptions>,
+    ) -> Vec<HocusFocusStar> {
+        let params = HocusFocusParams {
+            defocus,
+            ..HocusFocusParams::v4()
+        };
+        crate::hocus_focus_star_detection::detect_stars_hocus_focus(data, size.0, size.1, &params)
+            .stars
+    }
+
+    #[test]
+    fn defocus_options_find_wide_disks_and_rings() {
+        // Noise is 15 ADU, so the light is from 3 to 200 times it.
+        for (inner, outer, level) in [
+            (0.0, 20.0, 3000.0),
+            (8.0, 20.0, 45.0),
+            (8.0, 20.0, 3000.0),
+            (18.0, 45.0, 150.0),
+            (18.0, 45.0, 3000.0),
+            (24.0, 60.0, 3000.0),
+        ] {
+            let name = format!("{inner}..{outer} at {level}");
+            let (data, centres, radius) = defocused_field(inner, outer, level);
+            let found = detect_with(&data, (700, 480), Some(DefocusOptions::default()));
+            assert_eq!(found.len(), centres.len(), "{name}");
+            for c in &centres {
+                let star = found
+                    .iter()
+                    .find(|s| (s.position.0 - c.0).hypot(s.position.1 - c.1) < 1.5)
+                    .unwrap_or_else(|| panic!("{name}: no star at {c:?}"));
+                assert!(
+                    (star.hfr / radius - 1.0).abs() < 0.05,
+                    "{name}: {} is not {radius}",
+                    star.hfr
+                );
+            }
+            let without = detect_with(&data, (700, 480), None);
+            assert!(without.len() < centres.len(), "{name}: {}", without.len());
+        }
+    }
+
+    #[test]
+    fn defocus_options_leave_stars_in_focus_alone() {
+        let (data, centres) = star_field();
+        let off = detect_with(&data, (600, 400), None);
+        let on = detect_with(&data, (600, 400), Some(DefocusOptions::default()));
+        assert_eq!(on.len(), off.len());
+        assert!(on.len() + 2 >= centres.len());
+        for star in &off {
+            assert!(
+                on.iter().any(|s| {
+                    (s.position.0 - star.position.0).hypot(s.position.1 - star.position.1) < 0.1
+                        && (s.hfr - star.hfr).abs() < 0.1
+                }),
+                "{:?}",
+                star.position
+            );
+        }
+        // and find none in the noise
+        let (data, ..) = defocused_field(8.0, 20.0, 0.0);
+        let none = detect_with(&data, (700, 480), Some(DefocusOptions::default()));
+        assert_eq!(none.len(), 0);
+    }
+
+    #[test]
+    fn only_an_enclosed_hole_counts() {
+        let region = |rows: &[&str]| {
+            let points = rows
+                .iter()
+                .enumerate()
+                .flat_map(|(y, row)| {
+                    row.bytes()
+                        .enumerate()
+                        .filter(|&(_, lit)| lit == b'#')
+                        .map(move |(x, _)| (x + 3, y + 5))
+                })
+                .collect();
+            Region {
+                points,
+                bounds: (3, 5, rows[0].len(), rows.len()),
+            }
+        };
+        let ring = region(&[" ### ", "#   #", "#   #", "#   #", " ### "]);
+        assert_eq!(enclosed_hole(&ring, 0.15), 9);
+        assert_eq!(enclosed_hole(&ring, 0.5), 0);
+        assert_eq!(enclosed_hole(&ring, 0.0), 0);
+        let open = region(&[" ### ", "#   #", "#    ", "#   #", " ### "]);
+        assert_eq!(enclosed_hole(&open, 0.15), 0);
+        let disk = region(&["###", "###", "###"]);
+        assert_eq!(enclosed_hole(&disk, 0.15), 0);
+    }
+
+    #[test]
+    fn the_limits_ease_with_size_up_to_a_bound() {
+        let mut params = HocusFocusParams::v4();
+        params.star_clipping_multiplier = 6.0;
+        let limits = |params: &HocusFocusParams, size: f64| {
+            let l = Limits::new(params, size);
+            (l.max_distortion, l.center_tolerance, l.clip, l.spread)
+        };
+        assert_eq!(limits(&params, 500.0), (0.5, 0.3, 6.0, false));
+        params.defocus = Some(DefocusOptions::default());
+        assert_eq!(limits(&params, 29.0), (0.5, 0.3, 6.0, false));
+        assert_eq!(limits(&params, 30.0), (0.5, 0.3, 2.0, true));
+        assert_eq!(limits(&params, 60.0), (0.25, 0.6, 2.0, true));
+        assert_eq!(limits(&params, 500.0), (0.125, 0.6, 2.0, true));
     }
 
     #[test]
@@ -1343,7 +1629,6 @@ mod tests {
             origin: (20.0, 20.0),
             b: [0.01, 0.0, 0.0],
         };
-        let params = HocusFocusParams::v4();
         let hfr = measure_hfr(
             &src,
             size,
@@ -1351,8 +1636,8 @@ mod tests {
             (12, 12, 17, 17),
             (20.0, 20.0),
             &plane,
-            &params,
-            1e-5,
+            1.0,
+            2e-5,
         )
         .unwrap();
         // The brightness-weighted mean radius of a Gaussian is 1.2533σ.

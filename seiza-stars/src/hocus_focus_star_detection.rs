@@ -140,6 +140,64 @@ pub fn pixel_scale_arcsec(focal_length_mm: f64, pixel_size_um: f64) -> Option<f6
     Some(206.265 * pixel_size_um / focal_length_mm)
 }
 
+/// How [`HocusFocusVersion::V4`] finds stars far out of focus: wide disks,
+/// and the rings ("donuts") a telescope with a central obstruction makes of
+/// them. These are HocusFocus's defocus-aware donut detection and its
+/// defaults, which HocusFocus itself leaves off, and `peak_response`, which
+/// it does not have.
+///
+/// A star near focus is found and measured as without them, since all but
+/// the first two act on large candidates only. The first two change which
+/// structures become candidates. Sizes are in the pixels detection runs on,
+/// so after `detection_binning`.
+///
+/// Where a wide ring is much brighter on one side, as in a telescope out of
+/// collimation, the faint side may be missed, and the HFR then reads low.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefocusOptions {
+    /// Wavelet layers on top of `structure_layers`, so that structure
+    /// removal leaves large stars. Each doubles the size that survives.
+    pub extra_structure_layers: usize,
+    /// Diameter, in pixels, of the ellipse the structure map is closed
+    /// with, which joins the pieces of a broken ring. Below 2 is off.
+    pub close_size: usize,
+    /// A dark centre enclosed by at least this fraction of a candidate's
+    /// box counts as filled when its shape is judged. 0 is off.
+    pub min_hole_fraction: f64,
+    /// The longer side, in pixels, from which a candidate is large. The
+    /// fields below apply to those.
+    pub size_reference: f64,
+    /// `max_distortion` falls in proportion to a large candidate's size, to
+    /// this fraction of itself at most.
+    pub min_distortion_factor: f64,
+    /// `star_center_tolerance` rises in proportion to a large candidate's
+    /// size, to this multiple of itself at most.
+    pub center_tolerance_factor: f64,
+    /// The most `star_clipping_multiplier` may be for a large candidate: a
+    /// higher one leaves only a thin ring's brightest part.
+    pub max_star_clip: f64,
+    /// What `peak_response` is for a large candidate. 1 accepts any: a wide
+    /// disk or ring is lit evenly, so its median comes close to its peak,
+    /// and the brighter it is the closer. HocusFocus has no such allowance
+    /// and rejects its brightest defocused stars as too flat.
+    pub peak_response: f64,
+}
+
+impl Default for DefocusOptions {
+    fn default() -> Self {
+        Self {
+            extra_structure_layers: 2,
+            close_size: 5,
+            min_hole_fraction: 0.15,
+            size_reference: 30.0,
+            min_distortion_factor: 0.25,
+            center_tolerance_factor: 2.0,
+            max_star_clip: 2.0,
+            peak_response: 1.0,
+        }
+    }
+}
+
 /// Star detection parameters for HocusFocus algorithm
 #[derive(Debug, Clone)]
 pub struct HocusFocusParams {
@@ -213,6 +271,9 @@ pub struct HocusFocusParams {
     /// Take candidates as 8-connected regions (HocusFocus 4.0.0.16 on)
     /// rather than with the older box-growing walk.
     pub connected_components: bool,
+    /// Also find stars far out of focus, as an autofocus run needs; `None`
+    /// for HocusFocus's default behaviour.
+    pub defocus: Option<DefocusOptions>,
 
     /// Keep saturated stars detected (flagged) instead of rejecting them,
     /// and exclude them from the average HFR/FWHM while at least three
@@ -426,6 +487,7 @@ impl Default for HocusFocusParams {
             adaptive_block_size: 128,
             contamination_sensitivity: 5.0,
             connected_components: true,
+            defocus: None,
             measurement_noise_reduction: false,
             autofocus_inner_crop_ratio: 1.0,
             autofocus_outer_crop_ratio: 1.0,
