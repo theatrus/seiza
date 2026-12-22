@@ -352,6 +352,17 @@ impl Transform {
     /// instrument: try long baselines of similar length among the brightest
     /// stars, then verify against the wider field.
     pub fn register(source: &[Star], target: &[Star]) -> Option<Self> {
+        Self::search(source, target, 0.96)
+    }
+
+    /// [`Self::register`] for a camera that may have turned by any angle, as
+    /// it does at a meridian flip or between nights.
+    pub fn register_turned(source: &[Star], target: &[Star]) -> Option<Self> {
+        Self::register(source, target).or_else(|| Self::search(source, target, f32::MIN))
+    }
+
+    /// Try rotations whose cosine is at least `least`.
+    fn search(source: &[Star], target: &[Star], least: f32) -> Option<Self> {
         let bright = &source[..source.len().min(24)];
         let candidates = &target[..target.len().min(24)];
         for (i, from) in bright.iter().enumerate() {
@@ -369,7 +380,7 @@ impl Transform {
                         }
                         let a = (dx * u + dy * v) / squared;
                         let b = (dx * v - dy * u) / squared;
-                        if a < 0.96 {
+                        if a < least {
                             continue;
                         }
                         let map = Self {

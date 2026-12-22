@@ -915,6 +915,67 @@ fn only_what_stays_on_the_stars_for_half_an_hour_is_sky() {
 }
 
 #[test]
+fn a_run_that_covers_part_of_the_sky_makes_no_shadow_of_its_own() {
+    // A dark nebula that every exposure sees, on a glow, and a
+    // pointing that leaves a strip of the glow to this light alone.
+    let light = |i: i64| {
+        let shift = if i == 0 { 0 } else { 4 };
+        let level = |x: i32, y: i32| {
+            let (x, y) = (x + shift, y);
+            let nebula = (20..24).contains(&x) && (40..44).contains(&y);
+            let glow = 2000. + 12. * x as f32;
+            if nebula { 0.8 * glow } else { glow }
+        };
+        let mut field = with_stars(shaded(2000., level));
+        field.sky = field.shadows.as_ref().unwrap().grid.clone();
+        (field.drops, field.peak, field.background) = find_drops(&field.sky, W, H);
+        for star in &mut field.stars {
+            star.x -= shift as f32;
+        }
+        field.stars.retain(|s| s.x >= 0.);
+        let headers = [
+            ("EXPTIME".to_owned(), HeaderValue::Float(1800.)),
+            (
+                "DATE-OBS".to_owned(),
+                HeaderValue::String(format!("2026-11-04T{:02}:{:02}:00", i / 2, i % 2 * 30)),
+            ),
+        ];
+        let name = format!("{i:04}.fits");
+        let session = Session::of(Path::new(&name), &headers, None, &field);
+        let light = Exposure {
+            index: 0,
+            field: Some(field),
+            problem: None,
+            filter: None,
+            session,
+        };
+        (name, light)
+    };
+    let source = light(0).1;
+    assert!(source.field.unwrap().dark_patch());
+    let result = review((0..12).map(light)).remove("0000.fits").unwrap();
+    assert!(result.cleared.is_some(), "{result:?}");
+}
+
+#[test]
+fn a_turned_camera_registers_only_where_asked() {
+    let stars = sample(40, 2000., 42).stars;
+    for degrees in [10., 25., 90., 180., 200.] {
+        let (sin, cos) = f32::to_radians(degrees).sin_cos();
+        let turn = |s: Star| Star::at(cos * s.x - sin * s.y + 3., sin * s.x + cos * s.y - 5.);
+        let turned = stars.iter().map(|&s| turn(s)).collect::<Vec<_>>();
+        let near = Transform::register(&stars, &turned);
+        assert_eq!(near.is_some(), degrees == 10.);
+        let map = Transform::register_turned(&stars, &turned).unwrap();
+        for &star in &stars {
+            assert!(distance_squared(map.apply(star), turn(star)) < 0.01);
+        }
+    }
+    let others = sample(40, 2000., 7).stars;
+    assert!(Transform::register_turned(&stars, &others).is_none());
+}
+
+#[test]
 fn a_tile_is_the_same_share_of_every_sensor() {
     for (width, height, tile) in [
         (1080, 1920, 20),

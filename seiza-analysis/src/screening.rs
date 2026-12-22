@@ -691,25 +691,10 @@ fn is_lasting(window: &[Exposure], at: usize) -> bool {
         .filter(|other| session.seconds_to(other).is_some_and(|s| s >= AWAY))
         .filter_map(|other| {
             let shown = other.shadows().filter(|s| (s.width, s.height) == (w, h))?;
-            // A meridian flip turns the camera half way round.
-            let turn = |p: Star| Star {
-                x: (w - 1) as f32 - p.x,
-                y: (h - 1) as f32 - p.y,
-                ..p
-            };
-            let (map, turned) = match Transform::register(&field.stars, other.stars()) {
-                Some(map) => (map, false),
-                None => {
-                    let stars = other.stars().iter().map(|&s| turn(s)).collect::<Vec<_>>();
-                    (Transform::register(&field.stars, &stars)?, true)
-                }
-            };
+            let map = Transform::register_turned(&field.stars, other.stars())?;
             let mut aligned = vec![f32::NAN; grid.len()];
             for (p, value) in aligned.iter_mut().enumerate() {
-                let mut u = map.apply(Star::at((p % w) as f32, (p / w) as f32));
-                if turned {
-                    u = turn(u);
-                }
+                let u = map.apply(Star::at((p % w) as f32, (p / w) as f32));
                 if u.x > -0.5 && u.y > -0.5 && u.x < w as f32 - 0.5 && u.y < h as f32 - 0.5 {
                     *value = interpolate(&shown.grid, w, h, u);
                 }
@@ -722,24 +707,50 @@ fn is_lasting(window: &[Exposure], at: usize) -> bool {
     }
     let background = sky::median(&mut grid.clone());
     let mut values = Vec::with_capacity(references.len());
-    for p in 0..grid.len() {
-        values.clear();
-        values.extend(references.iter().map(|r| r[p]).filter(|v| v.is_finite()));
-        if values.len() < REFERENCES {
-            // A dip that too few exposures cover stays unexplained.
-            continue;
-        }
-        // The clearer quarter, so that a roof the field sinks behind does
-        // not vouch for itself.
-        let clear = values.len() * 3 / 4;
-        let level = sky::nth(&mut values, clear) / background;
-        if level > 0. {
-            sky[p] /= level;
-            grid[p] /= level;
+    let mut levels = (0..grid.len())
+        .map(|p| {
+            values.clear();
+            values.extend(references.iter().map(|r| r[p]).filter(|v| v.is_finite()));
+            // The clearer quarter, so that a roof the field sinks behind does
+            // not vouch for itself.
+            let clear = values.len() * 3 / 4;
+            (values.len() >= REFERENCES)
+                .then(|| sky::nth(&mut values, clear) / background)
+                .filter(|level| *level > 0.)
+        })
+        .collect::<Vec<_>>();
+    if levels.iter().all(Option::is_none) {
+        return false;
+    }
+    // Carry the level on to tiles that too few exposures cover. A dip there
+    // stays unexplained, and the border makes no dip of its own.
+    while levels.iter().any(Option::is_none) {
+        let known = levels.clone();
+        for (p, level) in levels.iter_mut().enumerate().filter(|(_, l)| l.is_none()) {
+            let (x, y) = (p % w, p / w);
+            let around = [
+                (x > 0).then(|| known[p - 1]),
+                (x + 1 < w).then(|| known[p + 1]),
+                (y > 0).then(|| known[p - w]),
+                (y + 1 < h).then(|| known[p + w]),
+            ];
+            let around = around.into_iter().flatten().flatten().collect::<Vec<_>>();
+            if !around.is_empty() {
+                *level = Some(around.iter().sum::<f32>() / around.len() as f32);
+            }
         }
     }
-    let (_, peak, _) = find_drops(&sky, w, h);
-    f64::from(peak) < THRESHOLD
+    for (p, level) in levels.into_iter().flatten().enumerate() {
+        sky[p] /= level;
+        grid[p] /= level;
+    }
+    // Only what the light itself shows counts. Dividing can darken tiles
+    // where different exposures cover their neighbors.
+    let (mut drops, ..) = find_drops(&sky, w, h);
+    for (left, &shown) in drops.iter_mut().zip(&field.drops) {
+        *left = left.min(shown);
+    }
+    dark_patches(&drops, w, h).next().is_none()
         && ShadowMap::follow(grid, w, h).is_some_and(|s| !s.connected && !s.branch && !s.broad)
 }
 
@@ -879,13 +890,16 @@ fn check_lost_stars(
 }
 
 /// The centers of the 3x3 patches with at least three dark tiles.
-fn dark_patches(field: &Field) -> impl Iterator<Item = (usize, usize, Vec<usize>)> + '_ {
-    let w = field.columns;
-    (1..field.rows - 1).flat_map(move |y| {
+fn dark_patches(
+    drops: &[f32],
+    w: usize,
+    h: usize,
+) -> impl Iterator<Item = (usize, usize, Vec<usize>)> + '_ {
+    (1..h - 1).flat_map(move |y| {
         (1..w - 1).filter_map(move |x| {
             let dark = (y - 1..=y + 1)
                 .flat_map(|j| (x - 1..=x + 1).map(move |i| j * w + i))
-                .filter(|&p| f64::from(field.drops[p]) >= THRESHOLD)
+                .filter(|&p| f64::from(drops[p]) >= THRESHOLD)
                 .collect::<Vec<_>>();
             (dark.len() >= 3).then_some((x, y, dark))
         })
@@ -902,7 +916,7 @@ fn matches_sky(field: &Field, neighbors: &[&Field]) -> bool {
     }
     let background = f64::from(field.background);
     let mut patches = Vec::new();
-    for (x, y, _) in dark_patches(field) {
+    for (x, y, _) in dark_patches(&field.drops, field.columns, field.rows) {
         if f64::from(field.sky[y * field.columns + x]) < background * (1. - THRESHOLD)
             || !has_bright_surround(field, x, y)
         {
@@ -1016,7 +1030,7 @@ fn matches_brightness(field: &Field, neighbors: &[&Field]) -> bool {
         return false;
     }
     let (w, h) = (field.columns, field.rows);
-    let mut tiles = dark_patches(field)
+    let mut tiles = dark_patches(&field.drops, w, h)
         .flat_map(|(_, _, dark)| dark)
         .collect::<Vec<_>>();
     tiles.sort_unstable();
