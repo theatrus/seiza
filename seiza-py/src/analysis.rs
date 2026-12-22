@@ -1,3 +1,4 @@
+use crate::stacking::{keep_first, python_cancel_signal};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::path::PathBuf;
@@ -43,6 +44,36 @@ fn classify_light_quality<'py>(
         crate::convert::from_python(measurements, "measurements")?;
     let report = py.detach(|| seiza_analysis::quality::classify_light_quality(&items));
     crate::convert::to_python(py, &report)
+}
+
+/// Screen raw lights for foreground shadows, lost stars, cloud and streaks.
+#[pyfunction]
+#[pyo3(signature = (paths, *, cancel=None, progress=None))]
+fn screen_lights<'py>(
+    py: Python<'py>,
+    paths: Vec<PathBuf>,
+    cancel: Option<Py<PyAny>>,
+    progress: Option<Py<PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (signal, raised) = python_cancel_signal(cancel);
+    let result = py.detach(|| {
+        seiza_analysis::screening::screen_lights(&paths, &signal, |completed, total| {
+            let Some(callback) = &progress else {
+                return;
+            };
+            // The signal stops the work after a callback raises.
+            if raised.lock().is_ok_and(|slot| slot.is_none())
+                && let Err(error) = Python::attach(|py| callback.call1(py, (completed, total)))
+            {
+                keep_first(&raised, error);
+            }
+        })
+    });
+    if let Some(error) = raised.lock().ok().and_then(|mut slot| slot.take()) {
+        return Err(error);
+    }
+    let result = result.map_err(|e| PyValueError::new_err(e.to_string()))?;
+    crate::convert::to_python(py, &result)
 }
 
 /// Return schema-3 mono/CFA/RGB component measurements and filter/component baselines.
@@ -109,6 +140,7 @@ fn prepare_stack_report<'py>(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(measure_light_quality, m)?)?;
     m.add_function(wrap_pyfunction!(classify_light_quality, m)?)?;
+    m.add_function(wrap_pyfunction!(screen_lights, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_project, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_stack_report, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_html, m)?)?;

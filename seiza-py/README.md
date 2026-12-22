@@ -3269,6 +3269,49 @@ for native Rust/C examples, cache identities, cancellation, and source rules.
 
 Apache-2.0
 
+### Screen lights for trees and cloud
+
+```python
+for path, light in zip(paths, seiza.screen_lights(paths)):
+    if light["finding"]:
+        print(path, light["finding"])   # {"flag": "obstruction", "shadow": "branch"}
+```
+
+`screen_lights` looks for what passes in front of the sky during a run, before
+a stack picks its reference. It compares each light with those taken just
+before and after it, aligned by their stars. It changes no files.
+
+Each result has these keys:
+
+- `problem`: why the light could not be measured, or `None`.
+- `shadow_contrast`: the strongest local fall in sky level, as a fraction. It
+  says how dark a shadow is, not how much of the frame it covers.
+- `finding`: `None`, or a dict whose `flag` is `obstruction` (with the kind of
+  `shadow`), `streak`, `stars` (with `candidates` and the session's `typical`
+  count, both 80 at most) or `haze` (with `transmission`, the share of
+  starlight left).
+- `cleared`: why a shadow is not an obstruction. `repeated_sky` moves with
+  the stars, `matched_brightness` is as bright as in aligned exposures,
+  `persistent_edge` is a small mark fixed to the sensor's edge, and
+  `lasting_sky` still shows in exposures half an hour or more away.
+
+Dark nebulae can look like an obstruction in a run too short to tell them
+apart, so check flagged lights. Isolated
+shadows and short runs can pass.
+
+Lights are compared within their folder and filter. Pass a whole folder at
+once, and pass it again after adding lights. The checks over time need to know
+when each light was taken. That comes from a Seestar or ASIAIR file name
+(`Light_<target>_<exposure>_<filter>_<yyyyMMdd-HHmmss>.fit`), or else from
+`DATE-OBS`.
+
+The limits were tuned on Seestar S30 and S50 lights. They scale with the
+sensor and the exposure for other cameras. Lights must be 16-bit and
+single-plane, with sides of at least 480 pixels.
+
+`progress(completed, total)` hears each light as it is read. `cancel` is a
+callable that returns true to stop, which raises `ValueError`.
+
 ### Review raw lights before stacking
 
 ```python

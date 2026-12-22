@@ -2542,6 +2542,8 @@ dependencies = [
 name = "seiza-analysis"
 version = "0.35.1"
 dependencies = [
+ "chrono",
+ "rayon",
  "seiza-calibration",
  "seiza-core",
  "seiza-fits",
