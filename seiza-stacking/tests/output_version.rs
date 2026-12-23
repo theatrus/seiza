@@ -6506,6 +6506,119 @@ const MULTIRESOLUTION_FUSION: &[f64] = &[
     8.2167832e-2,
 ];
 
+/// Fusion of masters with no field in common to all: a broad one sees
+/// everything, a sharp one the left and a middling one, on other levels and
+/// off by a fraction of a pixel, the right. PSFs are given, so each input
+/// is only registered and levelled, through the broad one where it must be.
+#[test]
+fn fusion_without_a_common_field_keeps_its_output() {
+    use seiza_stacking::{FusionInput, FusionOptions, FusionPsf, NoiseSpectrum, fuse};
+    const SIZE: usize = 416;
+    let input = |fwhm: f64, shift: (f64, f64), columns: std::ops::Range<usize>, seed: u64| {
+        let s2 = (fwhm / 2.354_820_045).powi(2);
+        let noise = NoiseSpectrum::white(&[1.0]).unwrap();
+        let mut data = noise.realize(SIZE, SIZE, seed).unwrap().data;
+        for (i, value) in data.iter_mut().enumerate() {
+            if !columns.contains(&(i % SIZE)) {
+                *value = f32::NAN;
+                continue;
+            }
+            let (x, y) = ((i % SIZE) as f64 - shift.0, (i / SIZE) as f64 - shift.1);
+            let nebula =
+                60.0 * (-((x - 220.0).powi(2) + (y - 170.0).powi(2)) / (2.0 * (2500.0 + s2))).exp();
+            // Stars on a grid wide enough that none crowds another.
+            let column = ((x - 30.0) / 44.5).round().clamp(0.0, 8.0);
+            let row = ((y - 30.0) / 48.5).round().clamp(0.0, 7.0);
+            let flux =
+                2.0e3 * 100.0_f64.powf(((row * 9.0 + column) as usize * 13 % 72) as f64 / 71.0);
+            let r2 = (x - 30.0 - 44.5 * column).powi(2) + (y - 30.0 - 48.5 * row).powi(2);
+            let star = flux / (2.0 * std::f64::consts::PI * s2) * (-r2 / (2.0 * s2)).exp();
+            *value += (100.0 + nebula + star) as f32;
+        }
+        let image = LinearImage::new(SIZE, SIZE, 1, data).unwrap();
+        let mut input = FusionInput::new(image, noise);
+        input.psf = Some(FusionPsf::gaussian(fwhm, 1).unwrap());
+        input
+    };
+    let mut middling = input(4.0, (0.6, -0.4), 221..SIZE, 3);
+    for value in &mut middling.image.data {
+        *value = 0.5 * *value + 10.0;
+    }
+    middling.noise = NoiseSpectrum::white(&[0.5]).unwrap();
+    let inputs = [
+        input(6.0, (0.0, 0.0), 0..SIZE, 1),
+        input(3.0, (0.0, 0.0), 0..195, 2),
+        middling,
+    ];
+
+    let fused = fuse(&inputs, &FusionOptions::default()).unwrap();
+    let mut actual = summary(&fused.image);
+    for input in &fused.report.inputs {
+        actual.extend([
+            input.gain[0],
+            input.offset[0],
+            input.shift_x,
+            input.shift_y,
+            input.weight[0],
+            input.filled,
+        ]);
+    }
+    check(
+        "FUSION_WITHOUT_A_COMMON_FIELD",
+        &actual,
+        FUSION_WITHOUT_A_COMMON_FIELD,
+    );
+}
+
+const FUSION_WITHOUT_A_COMMON_FIELD: &[f64] = &[
+    1.2366812e2,
+    2.1438210e2,
+    8.7172178e3,
+    9.9134239e1,
+    1.0018118e2,
+    1.0118737e2,
+    1.0042115e2,
+    9.9616714e1,
+    1.0063522e2,
+    1.0396530e2,
+    1.2882726e2,
+    1.0727598e2,
+    1.0052807e2,
+    1.0040778e2,
+    1.0439637e2,
+    1.4441507e2,
+    1.1154872e2,
+    1.0063754e2,
+    9.9185539e1,
+    1.0007676e2,
+    1.0109315e2,
+    1.0011469e2,
+    1.0019434e2,
+    1.0135397e2,
+    1.0004994e2,
+    1.0082273e2,
+    9.9581184e1,
+    9.9134468e1,
+    1.0000000e0,
+    0.0000000e0,
+    -7.7268884e-2,
+    -3.0508961e-3,
+    1.3742831e-1,
+    0.0000000e0,
+    9.9982391e-1,
+    3.0957950e-2,
+    0.0000000e0,
+    0.0000000e0,
+    5.4990687e-1,
+    9.9038462e-1,
+    1.9889315e0,
+    -1.9355667e1,
+    -7.0651554e-1,
+    3.6953261e-1,
+    3.1266483e-1,
+    9.9038462e-1,
+];
+
 #[test]
 fn weak_panel_start_keeps_its_output() {
     let directory = tempfile::tempdir().unwrap();
