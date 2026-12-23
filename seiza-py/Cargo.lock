@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.73.2"
+version = "0.73.3"
 dependencies = [
  "bytes",
  "directories",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.35.1"
+version = "0.36.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "directories",
  "half",
@@ -2725,7 +2725,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2742,7 +2742,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.73.2"
+version = "0.73.3"
 dependencies = [
  "image",
  "numpy",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.86.0"
+version = "0.87.0"
 dependencies = [
  "bytemuck",
  "fs2",
@@ -4212,9 +4212,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
@@ -4225,7 +4225,7 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zopfli",
 ]
