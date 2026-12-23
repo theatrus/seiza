@@ -16,9 +16,17 @@ use std::collections::BTreeMap;
 /// Taper, in pixels, from a clipped core's grown mask to the input's own
 /// samples.
 const CLIPPED_TAPER: f32 = 6.0;
-/// A component whose window would cover this share of the frame is
-/// predicted over the whole frame instead.
+/// A window that would cover this share of the frame is predicted over the
+/// whole frame instead.
 const WHOLE_FRAME: f64 = 0.25;
+/// How far past an input's own data it is predicted, pixels. Farther out
+/// its plane never counts, and only has to be complete: the first guess
+/// serves. The tails of the shift that registers it do not reach back.
+const PREDICTION_REACH: f32 = 64.0;
+/// Side of the squares, in pixels, whose missing samples are predicted
+/// together: the strip along a field's edge is short of the frame it
+/// encloses.
+const TILE: usize = 512;
 
 /// One input of one channel, as filling sees it.
 pub(crate) struct FillInput<'a> {
@@ -175,8 +183,11 @@ pub(crate) fn fill(
                 from_gap.min(from_clip)
             })
             .collect();
-        // Pixels to predict, by which other inputs have data there.
-        let mut patterns: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
+        let own_data: Vec<bool> = missing_own.iter().map(|&m| !m).collect();
+        let from_own = distance_to(&own_data, width, height);
+        // Pixels to predict, by which other inputs have data there, and by
+        // tile.
+        let mut patterns: BTreeMap<u64, BTreeMap<usize, Vec<usize>>> = BTreeMap::new();
         let mut count = 0usize;
         for i in 0..pixels {
             if !any_data[i] {
@@ -186,19 +197,26 @@ pub(crate) fn fill(
                 continue;
             }
             count += 1;
+            if from_own[i] > PREDICTION_REACH {
+                continue;
+            }
             let mut pattern = 0_u64;
             for (u, mask) in missing.iter().enumerate() {
                 if u != j && mask[i] {
                     pattern |= 1 << u;
                 }
             }
+            let tile = (i / width / TILE) * width.div_ceil(TILE) + i % width / TILE;
             patterns
                 .entry(pattern)
-                .or_insert_with(|| vec![false; pixels])[i] = true;
+                .or_default()
+                .entry(tile)
+                .or_default()
+                .push(i);
         }
         replaced[j] = count as f64 / data_pixels as f64;
         keeps[j] = keep.clone();
-        for (pattern, region) in patterns {
+        for (pattern, tiles) in patterns {
             let present: Vec<usize> = (0..n)
                 .filter(|&u| u != j && pattern & (1 << u) == 0)
                 .collect();
@@ -238,7 +256,15 @@ pub(crate) fn fill(
                 .fold(own.psf.fwhm(own.channel), f64::max);
             let margin = padding(broadest);
             let mut whole: Option<Vec<f32>> = None;
-            for (pixels_of, bounds) in components(&region, width, height) {
+            for pixels_of in tiles.into_values() {
+                let mut bounds = [usize::MAX, usize::MAX, 0, 0];
+                for &i in &pixels_of {
+                    let (x, y) = (i % width, i / width);
+                    bounds[0] = bounds[0].min(x);
+                    bounds[1] = bounds[1].min(y);
+                    bounds[2] = bounds[2].max(x + 1);
+                    bounds[3] = bounds[3].max(y + 1);
+                }
                 let x0 = bounds[0].saturating_sub(margin);
                 let y0 = bounds[1].saturating_sub(margin);
                 let x1 = (bounds[2] + margin).min(width);

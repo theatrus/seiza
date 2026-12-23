@@ -312,7 +312,7 @@ impl From<&FusionInputReport> for PyFusionInputReport {
 }
 
 /// How :func:`fuse` made its image: the ``stars`` PSFs and shifts were
-/// measured from, a :class:`FusionInputReport` per input and the
+/// measured from (the fewest any input had, where none are common to all), a :class:`FusionInputReport` per input and the
 /// :class:`FusionWarning` list.
 #[pyclass(skip_from_py_object, frozen, name = "FusionReport", module = "seiza")]
 struct PyFusionReport {

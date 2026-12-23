@@ -1984,7 +1984,8 @@ spectrum and `FWHM` from its stars. A sharp master then counts for more
 than a plain stack gives it, and a broad one for less.
 `FusionInput.prepare` puts a master on the common grid with the noise
 spectrum and clipped cores fusion needs; PSFs, residual shifts and levels
-are measured from the stars and sky the inputs share.
+are measured from the stars and sky the inputs share. They need not all
+overlap: an input may be linked to the rest through another.
 
 ```python
 # A north-up grid at the sharpest master's scale, covering all of them.

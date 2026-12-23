@@ -1,11 +1,13 @@
 //! Point spread functions as fusion uses them, measured from stars all the
-//! inputs share, and the residual registration those stars show.
+//! inputs share, or each from its own where they share too few, and the
+//! residual registration the stars show.
 
 use super::FusionError;
 use super::fft::RealFft2;
 use super::support::{distance_to, median_in_place};
 use rayon::prelude::*;
 use rustfft::num_complex::Complex32;
+use std::borrow::Cow;
 
 /// Nodes of a radial transfer table, from 0 to [`K_MAX`] cycles per pixel.
 const NODES: usize = 512;
@@ -241,8 +243,8 @@ fn half_maximum_width(plane: &[f32], size: usize) -> f64 {
     2.0 * (area / std::f64::consts::PI).sqrt()
 }
 
-/// What the stars all inputs share show: each input's PSF where it was not
-/// given, and the shift that registers it to the sharpest input.
+/// What the inputs' stars show: each input's PSF where it was not given, and
+/// the shift that registers it to the sharpest input.
 pub(crate) struct StarMeasurement {
     pub(crate) psfs: Vec<FusionPsf>,
     /// `(dx, dy)` to move each input by, in pixels.
@@ -250,8 +252,11 @@ pub(crate) struct StarMeasurement {
     /// Robust scatter, per axis, of each input's star offsets about its
     /// shift, pixels; NaN where unmeasured.
     pub(crate) scatter: Vec<f64>,
-    /// Stars the PSFs and shifts were measured from.
-    pub(crate) stars: usize,
+    /// Per input, the stars its PSF and shift were measured from; the fewer
+    /// of the two where they differ. 0 when neither was measured.
+    pub(crate) stars: Vec<usize>,
+    /// Whether every input was measured from the same stars.
+    pub(crate) shared: bool,
 }
 
 /// One input's planes, as star measurement reads them.
@@ -287,7 +292,8 @@ pub(crate) fn measure(
             psfs: psfs.into_iter().map(Option::unwrap).collect(),
             shifts,
             scatter,
-            stars: 0,
+            stars: vec![0; n],
+            shared: true,
         });
     }
     // Stars near any input's missing or clipped pixels are left out.
@@ -304,6 +310,9 @@ pub(crate) fn measure(
         .unwrap_or(0);
     let mut reference = finest;
     let mut stars = select_stars(&inputs[reference], &clear, width, height);
+    if n > 1 && stars.len() < MINIMUM_STARS {
+        return measure_apart(inputs, width, height, align);
+    }
     // Twice at most: stars picked on the sharpest input give PSFs whose
     // order of sharpness stands.
     for pass in 0..2 {
@@ -345,18 +354,8 @@ pub(crate) fn measure(
 
     if align && n > 1 && stars.len() >= MINIMUM_STARS {
         let radius = |i: usize| (0.9 * psfs[i].mean_fwhm()).round().clamp(4.0, 12.0) as isize;
-        let luminance = |i: usize| -> Vec<f32> {
-            if channels == 1 {
-                return inputs[i].planes[0].clone();
-            }
-            (0..width * height)
-                .map(|p| {
-                    inputs[i].planes.iter().map(|plane| plane[p]).sum::<f32>() / channels as f32
-                })
-                .collect()
-        };
-        let reference_plane = luminance(reference);
-        let positions: Vec<(f64, f64)> = stars.iter().map(|s| (s.0, s.1)).collect();
+        let reference_plane = luminance(&inputs[reference], width, height);
+        let positions = places(&stars);
         let anchors = centroids(
             &reference_plane,
             width,
@@ -369,56 +368,242 @@ pub(crate) fn measure(
                 scatter[i] = 0.0;
                 continue;
             }
-            let plane = luminance(i);
+            let plane = luminance(&inputs[i], width, height);
             let found = centroids(&plane, width, height, &anchors, radius(i));
-            let (mut dx, mut dy): (Vec<f32>, Vec<f32>) = found
-                .iter()
-                .zip(&anchors)
-                .filter(|(f, a)| {
-                    f.0.is_finite() && f.1.is_finite() && a.0.is_finite() && a.1.is_finite()
-                })
-                .map(|(f, a)| ((f.0 - a.0) as f32, (f.1 - a.1) as f32))
-                .unzip();
-            if dx.len() < MINIMUM_STARS {
-                continue;
+            if let Some(offset) = median_offset(&found, &anchors) {
+                // Move the input back onto the reference's stars.
+                shifts[i] = (-offset.x, -offset.y);
+                scatter[i] = offset.scatter;
             }
-            let (mx, my) = (
-                median_in_place(&mut dx.clone()),
-                median_in_place(&mut dy.clone()),
-            );
-            let spread = |values: &mut Vec<f32>, centre: f32| {
-                let mut deviations: Vec<f32> = values.iter().map(|v| (v - centre).abs()).collect();
-                1.4826 * f64::from(median_in_place(&mut deviations))
-            };
-            let (sx, sy) = (spread(&mut dx, mx), spread(&mut dy, my));
-            // Move the input back onto the reference's stars.
-            shifts[i] = (-f64::from(mx), -f64::from(my));
-            scatter[i] = ((sx * sx + sy * sy) / 2.0).sqrt();
         }
     }
     Ok(StarMeasurement {
         psfs,
         shifts,
         scatter,
-        stars: stars.len(),
+        stars: vec![stars.len(); n],
+        shared: true,
     })
 }
 
-/// Bright, isolated, unclipped stars of an input for stacking: `(x, y,
-/// flux)`. Detected on the channels' mean, they have no neighbour within 28
-/// pixels brighter than 2% of them, lie 20 pixels or more from any missing
-/// or clipped pixel of any input, and are the brightest 400 after the ten
-/// brightest, which may not be linear.
-fn select_stars(
-    input: &StarInput<'_>,
-    clear: &[f32],
+/// Measure inputs that share too few stars all together, as fields that
+/// only partly overlap do. Each input's PSF comes from the stars in its own
+/// data. Each is registered to the sharpest input on the stars those two
+/// share or, where they share few, through another input that shares more
+/// with it. An input that shares no stars with any of them keeps its place.
+fn measure_apart(
+    inputs: &[StarInput<'_>],
     width: usize,
     height: usize,
-) -> Vec<(f64, f64, f64)> {
-    let channels = input.planes.len();
-    let mut plane: Vec<f32> = (0..width * height)
-        .map(|p| input.planes.iter().map(|plane| plane[p]).sum::<f32>() / channels as f32)
+    align: bool,
+) -> Result<StarMeasurement, FusionError> {
+    let n = inputs.len();
+    let channels = inputs[0].planes.len();
+    // Every input's stars, whatever is missing near them, and how far each
+    // lies from what each input misses.
+    let detected: Vec<Vec<Star>> = inputs
+        .iter()
+        .map(|input| detect_stars(input, width, height))
         .collect();
+    let mut clear: Vec<Vec<Vec<f32>>> = vec![Vec::with_capacity(n); n];
+    for input in inputs {
+        let distance = distance_to(input.missing, width, height);
+        for (stars, clear) in detected.iter().zip(&mut clear) {
+            clear.push(stars.iter().map(|s| distance[s.pixel(width)]).collect());
+        }
+    }
+    // The stars of `a` that are good in `a` and in `b`.
+    let common =
+        |a: usize, b: usize| choose_stars(&detected[a], |k| clear[a][a][k].min(clear[a][b][k]));
+
+    let mut stars = vec![usize::MAX; n];
+    let mut psfs: Vec<FusionPsf> = Vec::with_capacity(n);
+    for (i, input) in inputs.iter().enumerate() {
+        if let Some(psf) = input.psf {
+            psfs.push(psf.clone());
+            continue;
+        }
+        // Its own detections or, where it is too shallow to show many,
+        // those of the input that shows the most in its field.
+        let mut own = common(i, i);
+        if own.len() < FEW_STARS {
+            for other in (0..n).filter(|&other| other != i) {
+                let found = common(other, i);
+                if found.len() > own.len() {
+                    own = found;
+                }
+            }
+        }
+        let refused = FusionError::PsfStars {
+            input: i,
+            stars: own.len(),
+        };
+        if own.len() < MINIMUM_STARS {
+            return Err(refused);
+        }
+        let measured = (0..channels)
+            .map(|channel| stack_psf(&input.planes[channel], width, height, &own))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| refused)?;
+        psfs.push(FusionPsf { channels: measured });
+        stars[i] = own.len();
+    }
+
+    let mut shifts = vec![(0.0, 0.0); n];
+    let mut scatter = vec![f64::NAN; n];
+    if align {
+        let reference = (0..n)
+            .min_by(|&a, &b| psfs[a].mean_fwhm().total_cmp(&psfs[b].mean_fwhm()))
+            .unwrap_or(0);
+        scatter[reference] = 0.0;
+        let radius = |i: usize| (0.9 * psfs[i].mean_fwhm()).round().clamp(4.0, 12.0) as isize;
+        let mut placed = vec![reference];
+        let mut waiting: Vec<usize> = (0..n).filter(|&i| i != reference).collect();
+        // Per input still waiting, the placed input it is best measured
+        // against: the first placed that shares enough stars, else the one
+        // that shares the most.
+        let mut best: Vec<(usize, Vec<Star>)> = vec![(reference, Vec::new()); n];
+        let mut latest = reference;
+        while !waiting.is_empty() {
+            for &i in &waiting {
+                if best[i].1.len() < FEW_STARS {
+                    let found = common(latest, i);
+                    if found.len() > best[i].1.len() {
+                        best[i] = (latest, found);
+                    }
+                }
+            }
+            // The input with the most to go by, counted no further than
+            // enough; the earliest given among equals.
+            let (at, &i) = waiting
+                .iter()
+                .enumerate()
+                .max_by_key(|&(at, &i)| (best[i].1.len().min(FEW_STARS), std::cmp::Reverse(at)))
+                .expect("an input is waiting");
+            let (through, shared) = std::mem::take(&mut best[i]);
+            if shared.len() < MINIMUM_STARS {
+                break; // the rest share no stars with any placed input
+            }
+            waiting.remove(at);
+            let onto = luminance(&inputs[through], width, height);
+            let anchors = centroids(&onto, width, height, &places(&shared), radius(through));
+            drop(onto);
+            let plane = luminance(&inputs[i], width, height);
+            let found = centroids(&plane, width, height, &anchors, radius(i));
+            if let Some(offset) = median_offset(&found, &anchors) {
+                // Onto the input it was measured against, then with it.
+                shifts[i] = (shifts[through].0 - offset.x, shifts[through].1 - offset.y);
+                scatter[i] = offset.scatter;
+                stars[i] = stars[i].min(shared.len());
+                placed.push(i);
+                latest = i;
+            }
+        }
+        for i in waiting {
+            stars[i] = 0;
+        }
+    }
+    for count in &mut stars {
+        if *count == usize::MAX {
+            *count = 0;
+        }
+    }
+    Ok(StarMeasurement {
+        psfs,
+        shifts,
+        scatter,
+        stars,
+        shared: false,
+    })
+}
+
+/// An input's channels' mean.
+fn luminance<'a>(input: &StarInput<'a>, width: usize, height: usize) -> Cow<'a, [f32]> {
+    if input.planes.len() == 1 {
+        return Cow::Borrowed(&input.planes[0]);
+    }
+    let channels = input.planes.len() as f32;
+    (0..width * height)
+        .map(|p| input.planes.iter().map(|plane| plane[p]).sum::<f32>() / channels)
+        .collect()
+}
+
+fn places(stars: &[Star]) -> Vec<(f64, f64)> {
+    stars.iter().map(|s| (s.x, s.y)).collect()
+}
+
+/// How an input's stars lie from another's.
+struct Offset {
+    x: f64,
+    y: f64,
+    /// Robust scatter about it, per axis, pixels.
+    scatter: f64,
+}
+
+/// The median offset of `found` from `anchors`, or `None` where too few
+/// stars were centred in both.
+fn median_offset(found: &[(f64, f64)], anchors: &[(f64, f64)]) -> Option<Offset> {
+    let (mut dx, mut dy): (Vec<f32>, Vec<f32>) = found
+        .iter()
+        .zip(anchors)
+        .filter(|(f, a)| f.0.is_finite() && f.1.is_finite() && a.0.is_finite() && a.1.is_finite())
+        .map(|(f, a)| ((f.0 - a.0) as f32, (f.1 - a.1) as f32))
+        .unzip();
+    if dx.len() < MINIMUM_STARS {
+        return None;
+    }
+    let (mx, my) = (median_in_place(&mut dx), median_in_place(&mut dy));
+    let spread = |values: &[f32], centre: f32| {
+        let mut deviations: Vec<f32> = values.iter().map(|v| (v - centre).abs()).collect();
+        1.4826 * f64::from(median_in_place(&mut deviations))
+    };
+    let (sx, sy) = (spread(&dx, mx), spread(&dy, my));
+    Some(Offset {
+        x: f64::from(mx),
+        y: f64::from(my),
+        scatter: ((sx * sx + sy * sy) / 2.0).sqrt(),
+    })
+}
+
+/// A detected star.
+#[derive(Clone, Copy)]
+struct Star {
+    x: f64,
+    y: f64,
+    flux: f64,
+}
+
+impl Star {
+    fn pixel(&self, width: usize) -> usize {
+        self.y.round() as usize * width + self.x.round() as usize
+    }
+}
+
+/// Bright, isolated, unclipped stars of an input for stacking.
+/// `clear` holds each pixel's distance to the nearest missing or clipped
+/// pixel of any input.
+fn select_stars(input: &StarInput<'_>, clear: &[f32], width: usize, height: usize) -> Vec<Star> {
+    let stars = detect_stars(input, width, height);
+    choose_stars(&stars, |k| clear[stars[k].pixel(width)])
+}
+
+/// The stars that lie 20 pixels or more from any missing or clipped pixel,
+/// as `clear` gives for each: the brightest 400 after the ten brightest,
+/// which may not be linear.
+fn choose_stars(stars: &[Star], clear: impl Fn(usize) -> f32) -> Vec<Star> {
+    let mut chosen: Vec<Star> = (0..stars.len())
+        .filter(|&k| clear(k) >= 20.0)
+        .map(|k| stars[k])
+        .collect();
+    chosen.sort_by(|a, b| b.flux.total_cmp(&a.flux));
+    let skip = if chosen.len() > 40 { 10 } else { 0 };
+    chosen.into_iter().skip(skip).take(400).collect()
+}
+
+/// An input's stars, detected on its channels' mean, that have no
+/// neighbour within 28 pixels brighter than 2% of them.
+fn detect_stars(input: &StarInput<'_>, width: usize, height: usize) -> Vec<Star> {
+    let mut plane = luminance(input, width, height).into_owned();
     let fill = {
         let mut sample: Vec<f32> = plane.iter().step_by(7).copied().collect();
         median_in_place(&mut sample)
@@ -435,30 +620,27 @@ fn select_stars(
         ..seiza::DetectConfig::default()
     };
     let detected = seiza::detect_stars_luma_f32(&plane, width as u32, height as u32, &config);
-    let mut stars: Vec<(f64, f64, f64)> = Vec::new();
-    for (i, star) in detected.iter().enumerate() {
-        if !(star.flux.is_finite() && star.flux > 0.0) {
-            continue;
-        }
-        let (ix, iy) = (star.x.round() as isize, star.y.round() as isize);
-        if ix < 0 || iy < 0 || ix >= width as isize || iy >= height as isize {
-            continue;
-        }
-        if clear[iy as usize * width + ix as usize] < 20.0 {
-            continue;
-        }
-        let crowded = detected.iter().enumerate().any(|(j, other)| {
-            j != i
-                && other.flux > 0.02 * star.flux
-                && (other.x - star.x).hypot(other.y - star.y) < 28.0
-        });
-        if !crowded {
-            stars.push((star.x, star.y, star.flux));
-        }
-    }
-    stars.sort_by(|a, b| b.2.total_cmp(&a.2));
-    let skip = if stars.len() > 40 { 10 } else { 0 };
-    stars.into_iter().skip(skip).take(400).collect()
+    let inside = |v: f64, size: usize| v.round() >= 0.0 && v.round() < size as f64;
+    detected
+        .iter()
+        .enumerate()
+        .filter(|(i, star)| {
+            star.flux.is_finite()
+                && star.flux > 0.0
+                && inside(star.x, width)
+                && inside(star.y, height)
+                && !detected.iter().enumerate().any(|(j, other)| {
+                    j != *i
+                        && other.flux > 0.02 * star.flux
+                        && (other.x - star.x).hypot(other.y - star.y) < 28.0
+                })
+        })
+        .map(|(_, star)| Star {
+            x: star.x,
+            y: star.y,
+            flux: star.flux,
+        })
+        .collect()
 }
 
 /// The median of flux-normalised, sub-pixel-centred star stamps, its
@@ -467,7 +649,7 @@ fn stack_psf(
     plane: &[f32],
     width: usize,
     height: usize,
-    stars: &[(f64, f64, f64)],
+    stars: &[Star],
 ) -> Result<RadialPsf, FusionError> {
     let half = STAMP / 2;
     let fft = RealFft2::new(STAMP, STAMP);
@@ -483,7 +665,7 @@ fn stack_psf(
     let aperture = (half - 6) as f64;
     let stamps: Vec<Vec<f32>> = stars
         .par_iter()
-        .filter_map(|&(x, y, _)| {
+        .filter_map(|&Star { x, y, .. }| {
             let (ix, iy) = (x.round() as isize, y.round() as isize);
             if ix < half as isize
                 || iy < half as isize
