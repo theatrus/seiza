@@ -27,13 +27,15 @@ jobs:
   deb:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo install cargo-deb --locked
       - run: bash packaging/fetch-onnxruntime.sh
       - run: cargo deb -p seiza-cli
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packaged-deb
           path: target/debian/*.deb
@@ -43,8 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:22.04
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: packaged-deb
       - name: Install the package and run a model
@@ -64,13 +66,15 @@ jobs:
     steps:
       - name: Install build dependencies
         run: dnf install -y curl gcc rpm-build git tar gzip
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
       - run: cargo install cargo-generate-rpm --locked
       - run: bash packaging/fetch-onnxruntime.sh
       - run: cargo build --release -p seiza-cli
       - run: ~/.cargo/bin/cargo-generate-rpm -p seiza-cli --payload-compress zstd
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packaged-rpm-${{ matrix.arch }}
           path: target/generate-rpm/*.rpm
@@ -85,8 +89,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     container: fedora:${{ matrix.fedora }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: packaged-rpm-${{ matrix.arch }}
       - name: Install the package and run a model
@@ -97,9 +101,11 @@ jobs:
   windows-clean:
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release -p seiza-cli
       - name: Fetch ONNX Runtime
         shell: bash
