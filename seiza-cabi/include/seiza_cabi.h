@@ -5488,7 +5488,8 @@ void seiza_fusion_input_free(SeizaFusionInput *input);
 
  `image_out` receives the fused image, `width * height * channels` floats
  of the inputs' size, NaN where no input has data. Returns the report as
- owned JSON: `stars`, `inputs` (each with `gain`, `offset`,
+ owned JSON: `stars` (the fewest any input was measured from, where none
+ are common to all), `inputs` (each with `gain`, `offset`,
  `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
  per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
  `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`

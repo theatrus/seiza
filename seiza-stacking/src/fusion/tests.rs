@@ -668,3 +668,160 @@ fn refusals() {
     );
     assert!("no_guard_stars".parse::<FusionWarningKind>().is_err());
 }
+
+/// Blank `input` outside columns `from..to`.
+fn only_columns(input: &mut FusionInput, from: usize, to: usize) {
+    for (i, value) in input.image.data.iter_mut().enumerate() {
+        if !(from..to).contains(&(i % SIZE)) {
+            *value = f32::NAN;
+        }
+    }
+}
+
+#[test]
+fn inputs_that_share_no_common_field_are_fused() {
+    // A broad input sees everything, a sharp one the left and a middling
+    // one the right: no pixel is in all three.
+    let scene = scene();
+    let shift = (0.6, -0.4);
+    let mut inputs = vec![
+        input(noisy(&render(&scene, 6.0, (0.0, 0.0)), 1.0, 1), 1.0),
+        input(noisy(&render(&scene, 3.0, (0.0, 0.0)), 1.0, 2), 1.0),
+        input(noisy(&render(&scene, 4.0, shift), 1.0, 3), 1.0),
+    ];
+    only_columns(&mut inputs[1], 0, 150);
+    only_columns(&mut inputs[2], 170, SIZE);
+    for value in &mut inputs[2].image.data {
+        *value = 0.5 * *value + 30.0;
+    }
+    inputs[2].noise = NoiseSpectrum::white(&[0.5]).unwrap();
+    let fused = fuse(&inputs, &FusionOptions::default()).unwrap();
+    assert!(fused.image.data.iter().all(|v| v.is_finite()));
+    for (report, fwhm) in fused.report.inputs.iter().zip([6.0, 3.0, 4.0]) {
+        assert!((report.fwhm[0] - fwhm).abs() < 0.05 * fwhm, "{report:?}");
+    }
+    // The middling input meets the sharpest only through the broad one.
+    let report = &fused.report.inputs[2];
+    assert!(
+        (report.shift_x + shift.0).abs() < 0.08 && (report.shift_y + shift.1).abs() < 0.08,
+        "{report:?}"
+    );
+    assert!(
+        (report.gain[0] - 2.0).abs() < 0.04 && (report.offset[0] + 60.0).abs() < 4.0,
+        "{report:?}"
+    );
+    // Few stars are left for each here, and the warning names the input.
+    let few: Vec<_> = fused
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.kind == FusionWarningKind::FewStars)
+        .collect();
+    assert!(!few.is_empty() && few.iter().all(|w| w.input.is_some()));
+    let fewest = few.iter().map(|w| w.value as usize).min();
+    assert_eq!(fewest, Some(fused.report.stars));
+
+    // Without the broad input nothing links the other two: neither moves,
+    // and the warning says so of the one that was not measured.
+    let apart = fuse(
+        &inputs[1..],
+        &FusionOptions {
+            match_levels: false,
+            ..FusionOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(apart.report.inputs[1].alignment_scatter, None);
+    assert_eq!(apart.report.inputs[1].shift_x, 0.0);
+    assert!(
+        apart
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.input == Some(1) && w.to_string().contains("keeps its place"))
+    );
+}
+
+#[test]
+fn levels_reach_an_input_through_the_ones_between() {
+    // Three strips in a row: the last overlaps the middle one alone.
+    let scene = scene();
+    let plane = render(&scene, 3.0, (0.0, 0.0));
+    let mut inputs: Vec<FusionInput> = (1..=3)
+        .map(|seed| input(noisy(&plane, 1.0, seed), 1.0))
+        .collect();
+    let levels = [(1.0, 0.0), (0.5, 10.0), (2.0, -40.0)];
+    for (input, (gain, offset)) in inputs.iter_mut().zip(levels) {
+        for value in &mut input.image.data {
+            *value = gain * *value + offset;
+        }
+        input.noise = NoiseSpectrum::white(&[f64::from(gain)]).unwrap();
+    }
+    only_columns(&mut inputs[0], 0, 150);
+    only_columns(&mut inputs[1], 50, 270);
+    only_columns(&mut inputs[2], 170, SIZE);
+    let fused = fuse(&inputs, &FusionOptions::default()).unwrap();
+    for (report, (gain, offset)) in fused.report.inputs.iter().zip(levels) {
+        let (gain, offset) = (f64::from(gain), f64::from(offset));
+        assert!((report.gain[0] * gain - 1.0).abs() < 0.03, "{report:?}");
+        assert!(
+            (report.gain[0] * offset + report.offset[0]).abs() < 3.0,
+            "{report:?}"
+        );
+    }
+    // No step where one strip hands over to the next: all but the bright
+    // stars' cores, which a prediction near an edge gives to a few percent,
+    // are the scene to within the noise.
+    let mut errors: Vec<f32> = fused
+        .image
+        .data
+        .iter()
+        .zip(&plane)
+        .map(|(got, truth)| (got - truth).abs())
+        .collect();
+    errors.sort_by(f32::total_cmp);
+    let within = errors[errors.len() * 98 / 100];
+    assert!(within < 4.0, "{within}");
+
+    // With nothing between them, the last strip's levels cannot be told.
+    let apart = [inputs[0].clone(), inputs[2].clone()];
+    assert!(matches!(
+        fuse(&apart, &FusionOptions::default()),
+        Err(FusionError::LevelMatch { input: 1, .. })
+    ));
+}
+
+#[test]
+fn the_blend_of_patterns_is_their_weighted_mean() {
+    // Four inputs, two of them inside a taper: every pattern by hand.
+    let models_psf = FusionPsf::gaussian(3.0, 1).unwrap();
+    let noise = NoiseSpectrum::white(&[1.0]).unwrap();
+    let model = super::engine::Model::new(&models_psf, &noise, 0, 1.0, (0.0, 0.0));
+    let (value, snr) = ([1.0, 2.0, 4.0, 8.0], [1.0, 3.0, 2.0, 5.0]);
+    let share = [1.0_f64, 0.3, 0.8, 0.0];
+    let keep: Vec<Vec<f32>> = share.iter().map(|&k| vec![k as f32]).collect();
+    let got = super::coverage::combine(super::coverage::Coverage {
+        planes: value.iter().map(|&v| vec![v as f32]).collect(),
+        models: &[model; 4],
+        keep: &keep,
+        snr: &snr,
+        width: 1,
+        height: 1,
+        pad: 0,
+    })[0];
+    let mut expected = 0.0;
+    for (with_1, with_2) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let taken = [1.0, f64::from(with_1), f64::from(with_2), 0.0];
+        let alpha = [1, 2].iter().fold(1.0, |a, &i| {
+            a * if taken[i] > 0.0 {
+                share[i]
+            } else {
+                1.0 - share[i]
+            }
+        });
+        let total: f64 = (0..4).map(|i| taken[i] * snr[i]).sum();
+        let sum: f64 = (0..4).map(|i| taken[i] * snr[i] * value[i]).sum();
+        expected += alpha * sum / total;
+    }
+    assert!((f64::from(got) - expected).abs() < 1e-6, "{got} {expected}");
+}

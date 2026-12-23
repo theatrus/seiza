@@ -11,21 +11,21 @@
 //! over a taper at its gaps) gives a pattern `p` the weight
 //! `Π_{i∈p} k_i · Π_{i∉p} (1 − k_i)`, and the weights at a pixel sum to 1
 //! over the patterns, so the output changes smoothly across every edge.
+//!
+//! The mean's weights are constant over the frame, so only the shift that
+//! registers an input needs its transform. Each input is shifted once and
+//! the patterns are averaged pixel by pixel: many staggered fields make
+//! hundreds of patterns, and cost no more than a few.
 
 use super::engine::{Combination, Model, fuse_planes};
-use super::support::components;
 use rayon::prelude::*;
-use std::collections::BTreeMap;
 
 /// A pattern weight below this is taken as none.
-const NEGLIGIBLE: f32 = 1e-4;
-/// A pattern whose windows would cover this share of the frame is averaged
-/// over the whole frame instead.
-const WHOLE_FRAME: f64 = 0.25;
+const NEGLIGIBLE: f64 = 1e-4;
 
 /// One channel's inputs, complete, with how far each counts at each pixel.
 pub(crate) struct Coverage<'a> {
-    pub(crate) planes: &'a [&'a [f32]],
+    pub(crate) planes: Vec<Vec<f32>>,
     /// Per input, its model: the shift that registers it is taken out as
     /// it is averaged.
     pub(crate) models: &'a [Model<'a>],
@@ -38,130 +38,93 @@ pub(crate) struct Coverage<'a> {
     pub(crate) pad: usize,
 }
 
-fn alpha(keep: &[Vec<f32>], pattern: u64, pixel: usize) -> f32 {
-    let mut a = 1.0_f32;
-    for (i, k) in keep.iter().enumerate() {
-        let k = k[pixel];
-        a *= if pattern & (1 << i) != 0 { k } else { 1.0 - k };
-        if a < NEGLIGIBLE {
-            return 0.0;
-        }
-    }
-    a
+/// One input at one pixel.
+#[derive(Clone, Copy)]
+struct Sample {
+    value: f64,
+    snr: f64,
+    share: f64,
 }
 
-/// The patterns that hold somewhere, with the pixels where they do.
-fn patterns(keep: &[Vec<f32>], pixels: usize) -> Vec<u64> {
-    let found = (0..pixels)
-        .into_par_iter()
-        .fold(BTreeMap::<u64, ()>::new, |mut found, p| {
-            let (mut full, mut partial) = (0_u64, Vec::new());
-            for (i, k) in keep.iter().enumerate() {
-                if k[p] >= 1.0 {
-                    full |= 1 << i;
-                } else if k[p] > 0.0 {
-                    partial.push(i);
-                }
-            }
-            for subset in 0..(1_u64 << partial.len()) {
-                let mut pattern = full;
-                for (bit, &i) in partial.iter().enumerate() {
-                    if subset & (1 << bit) != 0 {
-                        pattern |= 1 << i;
-                    }
-                }
-                if pattern != 0 && alpha(keep, pattern, p) > 0.0 {
-                    found.insert(pattern, ());
-                }
-            }
-            found
-        })
-        .reduce(BTreeMap::new, |mut a, b| {
-            a.extend(b);
-            a
-        });
-    found.into_keys().collect()
+/// Add to `sums` (values, weights) the mean of every pattern that takes or
+/// leaves each of `partial`, given what the inputs taken so far sum to.
+fn blend(partial: &[Sample], alpha: f64, value: f64, snr: f64, sums: &mut (f64, f64)) {
+    if alpha < NEGLIGIBLE {
+        return;
+    }
+    let Some((next, rest)) = partial.split_first() else {
+        if snr > 0.0 {
+            sums.0 += alpha * value / snr;
+            sums.1 += alpha;
+        }
+        return;
+    };
+    blend(
+        rest,
+        alpha * next.share,
+        value + next.snr * next.value,
+        snr + next.snr,
+        sums,
+    );
+    blend(rest, alpha * (1.0 - next.share), value, snr, sums);
 }
 
 /// The weighted mean by coverage.
-pub(crate) fn combine(coverage: &Coverage<'_>) -> Vec<f32> {
+pub(crate) fn combine(coverage: Coverage<'_>) -> Vec<f32> {
     let (width, height) = (coverage.width, coverage.height);
-    let pixels = width * height;
-    let n = coverage.planes.len();
-    let mut mean = vec![0.0_f32; pixels];
-    let mut norm = vec![0.0_f32; pixels];
-    for pattern in patterns(coverage.keep, pixels) {
-        let members: Vec<usize> = (0..n).filter(|&i| pattern & (1 << i) != 0).collect();
-        let total: f64 = members.iter().map(|&i| coverage.snr[i]).sum();
-        let weights: Vec<f64> = members.iter().map(|&i| coverage.snr[i] / total).collect();
-        let models: Vec<Model<'_>> = members.iter().map(|&i| coverage.models[i]).collect();
-        let combinations = [(Combination::Weighted(weights), (0.0, 0.0))];
-        let weight: Vec<f32> = (0..pixels)
-            .into_par_iter()
-            .map(|p| alpha(coverage.keep, pattern, p))
-            .collect();
-        let support: Vec<bool> = weight.par_iter().map(|&a| a > 0.0).collect();
-        let pad = coverage.pad;
-        let found = components(&support, width, height);
-        let windowed: usize = found
-            .iter()
-            .map(|(_, b)| {
-                let w = (b[2] + pad).min(width) - b[0].saturating_sub(pad);
-                let h = (b[3] + pad).min(height) - b[1].saturating_sub(pad);
-                w * h
-            })
-            .sum();
-        let mut accumulate =
-            |outputs: &[Vec<f32>], x0: usize, y0: usize, w: usize, at: &[usize]| {
-                for &i in at {
-                    let (x, y) = (i % width, i / width);
-                    let local = (y - y0) * w + (x - x0);
-                    let a = weight[i];
-                    mean[i] += a * outputs[0][local];
-                    norm[i] += a;
-                }
-            };
-        if windowed as f64 >= WHOLE_FRAME * pixels as f64 {
-            let outputs = fuse_planes(
-                &members
-                    .iter()
-                    .map(|&i| coverage.planes[i])
-                    .collect::<Vec<_>>(),
-                &models,
+    let planes: Vec<Vec<f32>> = coverage
+        .planes
+        .into_iter()
+        .zip(coverage.models)
+        .map(|(plane, model)| {
+            if model.shift == (0.0, 0.0) {
+                return plane;
+            }
+            fuse_planes(
+                &[&plane],
+                &[*model],
                 width,
                 height,
-                pad,
-                &combinations,
-            );
-            let all: Vec<usize> = (0..pixels).filter(|&p| support[p]).collect();
-            accumulate(&outputs, 0, 0, width, &all);
-        } else {
-            for (pixels_of, bounds) in found {
-                let x0 = bounds[0].saturating_sub(pad);
-                let y0 = bounds[1].saturating_sub(pad);
-                let x1 = (bounds[2] + pad).min(width);
-                let y1 = (bounds[3] + pad).min(height);
-                let w = x1 - x0;
-                let windows: Vec<Vec<f32>> = members
-                    .iter()
-                    .map(|&i| {
-                        let mut window = Vec::with_capacity(w * (y1 - y0));
-                        for y in y0..y1 {
-                            window.extend_from_slice(
-                                &coverage.planes[i][y * width + x0..y * width + x1],
-                            );
-                        }
-                        window
-                    })
-                    .collect();
-                let sources: Vec<&[f32]> = windows.iter().map(Vec::as_slice).collect();
-                let outputs = fuse_planes(&sources, &models, w, y1 - y0, pad, &combinations);
-                accumulate(&outputs, x0, y0, w, &pixels_of);
+                coverage.pad,
+                &[(Combination::Weighted(vec![1.0]), (0.0, 0.0))],
+            )
+            .pop()
+            .unwrap_or(plane)
+        })
+        .collect();
+    let mut mean = vec![f32::NAN; width * height];
+    mean.par_iter_mut().enumerate().for_each_init(
+        Vec::new,
+        |partial: &mut Vec<Sample>, (p, out)| {
+            partial.clear();
+            let (mut value, mut snr) = (0.0, 0.0);
+            for ((plane, keep), &weight) in planes.iter().zip(coverage.keep).zip(coverage.snr) {
+                let sample = Sample {
+                    value: f64::from(plane[p]),
+                    snr: weight,
+                    share: f64::from(keep[p]),
+                };
+                if sample.share >= 1.0 {
+                    value += sample.snr * sample.value;
+                    snr += sample.snr;
+                } else if sample.share > 0.0 {
+                    partial.push(sample);
+                }
             }
-        }
-    }
-    mean.par_iter_mut()
-        .zip(&norm)
-        .for_each(|(v, &a)| *v = if a > 0.0 { *v / a } else { f32::NAN });
+            let mut sums = (0.0, 0.0);
+            blend(partial, 1.0, value, snr, &mut sums);
+            if sums.1 <= 0.0 {
+                // So many edges meet here that no one pattern holds to any
+                // extent, or only the faint end of one input's taper is left.
+                for sample in partial.iter() {
+                    sums.0 += sample.share * sample.snr * sample.value;
+                    sums.1 += sample.share * sample.snr;
+                }
+            }
+            if sums.1 > 0.0 {
+                *out = (sums.0 / sums.1) as f32;
+            }
+        },
+    );
     mean
 }

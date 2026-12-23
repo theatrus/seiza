@@ -260,7 +260,8 @@ pub struct Fusion {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FusionReport {
     /// Stars the PSFs and shifts were measured from; 0 when neither was
-    /// measured.
+    /// measured. Where the inputs share too few stars all together, each is
+    /// measured from stars of its own, and this is the fewest any had.
     pub stars: usize,
     /// Per input, in the order given.
     pub inputs: Vec<FusionInputReport>,
@@ -319,7 +320,8 @@ pub enum FusionWarningKind {
     /// misregistration that varies across the field, which one shift cannot
     /// take out, such as a distortion one plate solution missed.
     Misregistered,
-    /// Its PSF and shift rest on only `value` stars.
+    /// Its PSF and shift rest on only `value` stars; at 0, its shift could
+    /// not be measured and none was taken out.
     FewStars,
 }
 
@@ -360,6 +362,10 @@ impl std::fmt::Display for FusionWarning {
                 "{input}its stars scatter by {:.2} px about its shift: a misregistration one shift cannot take out",
                 self.value
             ),
+            FusionWarningKind::FewStars if self.value == 0.0 => write!(
+                f,
+                "{input}it shares too few stars with the others to measure its shift: it keeps its place"
+            ),
             FusionWarningKind::FewStars => write!(
                 f,
                 "{input}its PSF and shift rest on only {} stars",
@@ -388,9 +394,7 @@ pub enum FusionError {
     },
     #[error("input {input}'s native scale must be finite and positive")]
     NativeScale { input: usize },
-    #[error(
-        "input {input} has {stars} isolated, unclipped stars in common with the others: too few to measure its PSF"
-    )]
+    #[error("input {input} has {stars} isolated, unclipped stars: too few to measure its PSF")]
     PsfStars { input: usize, stars: usize },
     #[error("input {input} could not be put on the reference input's levels: {source}")]
     LevelMatch {
@@ -447,7 +451,11 @@ const MISREGISTERED: f64 = 0.35;
 /// ([`FusionOptions::match_levels`]), its PSF is measured where not given
 /// from isolated, unclipped stars all inputs share, and the shift that
 /// remains between it and the sharpest input is measured on those stars and
-/// taken out ([`FusionOptions::align`]). Where an input has no data, outside
+/// taken out ([`FusionOptions::align`]). The inputs need not all overlap:
+/// where they share too few stars, each PSF is measured from the input's
+/// own stars, and an input that shares too little with the sharpest input,
+/// or with the reference, is registered, or put on its levels, through
+/// others that link them. Where an input has no data, outside
 /// its footprint or in a clipped core, the mean is of the inputs that do,
 /// and it gives way to them over a taper inside the edge
 /// ([`FusionOptions::edge_taper`]), so the output's resolution and noise
@@ -460,8 +468,8 @@ const MISREGISTERED: f64 = 0.35;
 ///
 /// Refuses no inputs, inputs of different sizes or channels, a noise
 /// spectrum or PSF for another number of channels, an option out of range,
-/// and an input whose PSF it must measure but which shares too few stars
-/// with the others.
+/// an input whose PSF it must measure but which has too few stars, and an
+/// input whose levels nothing it overlaps can tell.
 ///
 /// Takes the inputs or references to them (`&[FusionInput]` or
 /// `&[&FusionInput]`), so a caller holding them apart need not copy them.
@@ -525,49 +533,106 @@ pub fn fuse<I: Borrow<FusionInput>>(
     let mut gains = vec![vec![1.0; channels]; n];
     let mut offsets = vec![vec![0.0; channels]; n];
     if options.match_levels {
-        let r = options.reference;
-        for i in (0..n).filter(|&i| i != r) {
-            for channel in 0..channels {
-                let (own, theirs) = (
-                    measured.psfs[i].fwhm(channel),
-                    measured.psfs[r].fwhm(channel),
-                );
-                let broader = own.max(theirs);
-                let blur = |plane: &[f32], fwhm: f64| {
-                    let sigma = (broader * broader - fwhm * fwhm).max(0.0).sqrt() / FWHM_PER_SIGMA;
-                    gaussian_blur(plane, width, height, sigma)
-                };
-                let reach = (3.0 * broader / FWHM_PER_SIGMA) as f32 + 1.0;
-                let excluded: Vec<bool> = raw_missing[i]
-                    .iter()
-                    .zip(&raw_missing[r])
-                    .map(|(a, b)| *a || *b)
-                    .collect();
-                let excluded = dilate(&excluded, width, height, reach);
-                let image = single_channel(blur(&planes[i][channel], own), width, height);
-                let reference = single_channel(blur(&planes[r][channel], theirs), width, height);
-                // The blur already averages over the PSF, so the default
-                // small blocks serve, and leave enough of them in a small
-                // field.
-                let fit = match_linear(
-                    &image,
-                    &reference,
-                    Some(&excluded),
-                    &LinearMatchOptions::default(),
-                )
-                .map_err(|source| FusionError::LevelMatch { input: i, source })?[0];
-                let certain = fit.gain > 0.0 && fit.gain_error < MAXIMUM_GAIN_ERROR * fit.gain;
-                if !certain {
-                    return Err(FusionError::UncertainLevels {
-                        input: i,
-                        channel,
-                        gain: fit.gain,
-                        gain_error: fit.gain_error,
-                    });
-                }
-                gains[i][channel] = fit.gain;
-                offsets[i][channel] = fit.offset;
+        let level = |i: usize, onto: usize, channel: usize| {
+            let (own, theirs) = (
+                measured.psfs[i].fwhm(channel),
+                measured.psfs[onto].fwhm(channel),
+            );
+            let broader = own.max(theirs);
+            let blur = |plane: &[f32], fwhm: f64| {
+                let sigma = (broader * broader - fwhm * fwhm).max(0.0).sqrt() / FWHM_PER_SIGMA;
+                gaussian_blur(plane, width, height, sigma)
+            };
+            let reach = (3.0 * broader / FWHM_PER_SIGMA) as f32 + 1.0;
+            let excluded: Vec<bool> = raw_missing[i]
+                .iter()
+                .zip(&raw_missing[onto])
+                .map(|(a, b)| *a || *b)
+                .collect();
+            let excluded = dilate(&excluded, width, height, reach);
+            let image = single_channel(blur(&planes[i][channel], own), width, height);
+            let reference = single_channel(blur(&planes[onto][channel], theirs), width, height);
+            // The blur already averages over the PSF, so the default
+            // small blocks serve, and leave enough of them in a small
+            // field.
+            let fit = match_linear(
+                &image,
+                &reference,
+                Some(&excluded),
+                &LinearMatchOptions::default(),
+            )
+            .map_err(|source| FusionError::LevelMatch { input: i, source })?[0];
+            if fit.gain > 0.0 && fit.gain_error < MAXIMUM_GAIN_ERROR * fit.gain {
+                Ok((fit.gain, fit.offset))
+            } else {
+                Err(FusionError::UncertainLevels {
+                    input: i,
+                    channel,
+                    gain: fit.gain,
+                    gain_error: fit.gain_error,
+                })
             }
+        };
+        let levels = |i: usize, onto: usize| -> Result<Vec<(f64, f64)>, FusionError> {
+            (0..channels)
+                .map(|channel| level(i, onto, channel))
+                .collect()
+        };
+        let overlap = |a: usize, b: usize| {
+            raw_missing[a]
+                .par_iter()
+                .zip(&raw_missing[b])
+                .filter(|(a, b)| !**a && !**b)
+                .count()
+        };
+        // Against the reference where the two can be compared, else through
+        // an input already matched: a field that only partly overlaps the
+        // others may share too little sky with the reference itself.
+        let mut matched = vec![options.reference];
+        let mut waiting: Vec<(usize, Option<FusionError>)> = (0..n)
+            .filter(|&i| i != options.reference)
+            .map(|i| (i, None))
+            .collect();
+        let mut newest = matched.clone();
+        while !waiting.is_empty() {
+            let mut next = Vec::new();
+            let mut still = Vec::new();
+            for (i, mut refusal) in waiting {
+                let mut candidates: Vec<(usize, usize)> = newest
+                    .iter()
+                    .map(|&onto| (overlap(i, onto), onto))
+                    .filter(|&(shared, onto)| shared > 0 || onto == options.reference)
+                    .collect();
+                candidates.sort_by_key(|&(shared, onto)| (std::cmp::Reverse(shared), onto));
+                let mut found = None;
+                for (_, onto) in candidates {
+                    match levels(i, onto) {
+                        Ok(fit) => {
+                            found = Some((onto, fit));
+                            break;
+                        }
+                        // The refusal by the reference is the one to report.
+                        Err(error) => refusal = refusal.or(Some(error)),
+                    }
+                }
+                let Some((onto, fit)) = found else {
+                    still.push((i, refusal));
+                    continue;
+                };
+                for (channel, (gain, offset)) in fit.into_iter().enumerate() {
+                    gains[i][channel] = gains[onto][channel] * gain;
+                    offsets[i][channel] = gains[onto][channel] * offset + offsets[onto][channel];
+                }
+                next.push(i);
+            }
+            if next.is_empty()
+                && let Some(error) = still.iter_mut().find_map(|(_, refusal)| refusal.take())
+            {
+                return Err(error);
+            }
+            matched.extend(&next);
+            newest = next;
+            waiting = still;
         }
         for (i, input_planes) in planes.iter_mut().enumerate() {
             for (channel, plane) in input_planes.iter_mut().enumerate() {
@@ -579,15 +644,24 @@ pub fn fuse<I: Borrow<FusionInput>>(
     drop(raw_missing);
     let mut warnings = Vec::new();
     let measured_psf = inputs.iter().any(|input| input.psf.is_none());
-    if (measured_psf || (options.align && n > 1)) && measured.stars < psf::FEW_STARS {
+    let fewest = measured.stars.iter().copied().min().unwrap_or(0);
+    if (measured_psf || (options.align && n > 1)) && measured.shared && fewest < psf::FEW_STARS {
         warnings.push(FusionWarning {
             kind: FusionWarningKind::FewStars,
             input: None,
-            value: measured.stars as f64,
+            value: fewest as f64,
         });
     }
     for (i, input) in inputs.iter().enumerate() {
         let fwhm = (0..channels).map(|c| measured.psfs[i].fwhm(c)).sum::<f64>() / channels as f64;
+        // Measured apart, each input rests on stars of its own.
+        if !measured.shared && measured.stars[i] < psf::FEW_STARS {
+            warnings.push(FusionWarning {
+                kind: FusionWarningKind::FewStars,
+                input: Some(i),
+                value: measured.stars[i] as f64,
+            });
+        }
         let native_fwhm = fwhm / input.native_scale;
         if native_fwhm < 2.0 {
             warnings.push(FusionWarning {
@@ -681,9 +755,8 @@ pub fn fuse<I: Borrow<FusionInput>>(
         for (share, &replaced) in filled.iter_mut().zip(&completed.replaced) {
             *share = f64::max(*share, replaced);
         }
-        let sources: Vec<&[f32]> = completed.planes.iter().map(Vec::as_slice).collect();
-        mean_planes.push(coverage::combine(&coverage::Coverage {
-            planes: &sources,
+        mean_planes.push(coverage::combine(coverage::Coverage {
+            planes: completed.planes,
             models: &models,
             keep: &completed.keep,
             snr: &raw,
@@ -730,7 +803,7 @@ pub fn fuse<I: Borrow<FusionInput>>(
     Ok(Fusion {
         image,
         report: FusionReport {
-            stars: measured.stars,
+            stars: fewest,
             inputs: reports,
             warnings,
         },

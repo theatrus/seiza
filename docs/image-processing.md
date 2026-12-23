@@ -93,6 +93,10 @@ shallow one for less. `FusionInput::prepare` puts a master on the grid together 
 noise spectrum measured in its own pixels; a reprojected image's spectrum
 cannot be measured directly. Each input's PSF, the shift left between the
 inputs and their levels are measured from the stars and sky they share.
+The inputs need not all overlap: where no stars are common to all of them,
+each PSF comes from the input's own stars, and an input that shares too
+little with the others' reference is registered and levelled through one
+that links them. An input that nothing links is refused.
 Where an input has no data, outside its footprint or in a saturated core,
 the image there is the weighted mean of the inputs that do, and changes
 smoothly across each edge.

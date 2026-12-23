@@ -121,6 +121,27 @@ def test_where_an_input_has_no_data_the_others_stand_in():
     assert error < 2.0
 
 
+def test_inputs_need_not_all_overlap():
+    # The first sees everything, the others a side each, with nothing in
+    # all three.
+    given = []
+    for i, (fwhm, sigma) in enumerate([(5.0, 1.0), (3.0, 1.0), (4.0, 1.0)]):
+        image = noisy(np.tile(render(fwhm), (2, 2)), sigma, i)
+        if i == 1:
+            image[:, SIZE - 1 :] = np.nan
+        if i == 2:
+            image[:, : SIZE + 1] = np.nan
+        given.append(seiza.FusionInput(image, noise_sigma=[sigma]))
+    fusion = seiza.fuse(given, match_levels=False)
+    assert np.isfinite(fusion.image).all()
+    for measured, fwhm in zip(fusion.report.inputs, [5.0, 3.0, 4.0]):
+        assert measured.fwhm[0] == pytest.approx(fwhm, rel=0.08)
+        assert abs(measured.shift_x) < 0.1 and abs(measured.shift_y) < 0.1
+    few = [w for w in fusion.report.warnings if w.kind == "few_stars"]
+    assert all(w.input is not None for w in few)
+    assert fusion.report.stars >= 5
+
+
 def test_an_undersampled_input_is_reported():
     under = inputs()
     under[2] = seiza.FusionInput(noisy(render(8.0), 1.5, 2), noise_sigma=[1.5], native_scale=5.0)
