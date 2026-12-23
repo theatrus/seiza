@@ -214,6 +214,9 @@ pub enum LightFlag {
     Trailing,
     /// Unusually wide stars.
     Focus,
+    /// A long, narrow bright streak, which
+    /// [`screen_lights`](crate::screening::screen_lights) looks for.
+    Streak,
 }
 
 /// Result of the advisory review. No files are modified or rejected.
@@ -230,7 +233,7 @@ pub enum LightStatus {
 
 impl LightFlag {
     /// Every flag, in the order `Display` lists them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Stars,
         Self::Haze,
         Self::Obstruction,
@@ -239,6 +242,7 @@ impl LightFlag {
         Self::DarkCenter,
         Self::Trailing,
         Self::Focus,
+        Self::Streak,
     ];
 }
 
@@ -254,6 +258,7 @@ impl std::fmt::Display for LightFlag {
             Self::DarkCenter => "dark_center",
             Self::Trailing => "trailing",
             Self::Focus => "focus",
+            Self::Streak => "streak",
         })
     }
 }
@@ -268,7 +273,7 @@ impl std::str::FromStr for LightFlag {
             .ok_or_else(|| {
                 super::Error::Invalid(format!(
                     "a light flag is stars, haze, obstruction, background, illumination, dark_center, \
-                     trailing or focus, not {text:?}"
+                     trailing, focus or streak, not {text:?}"
                 ))
             })
     }
@@ -1342,7 +1347,8 @@ mod tests {
                 | LightFlag::Illumination
                 | LightFlag::DarkCenter
                 | LightFlag::Trailing
-                | LightFlag::Focus => {}
+                | LightFlag::Focus
+                | LightFlag::Streak => {}
             }
             let word = flag.to_string();
             assert_eq!(serde_json::to_string(&flag).unwrap(), format!("{word:?}"));

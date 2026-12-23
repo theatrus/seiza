@@ -111,6 +111,70 @@ pub unsafe extern "C" fn seiza_classify_light_quality_json(
     .unwrap_or(ptr::null_mut())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScreenLightsRequest {
+    paths: Vec<PathBuf>,
+}
+
+/// How many lights are read so far, how many there are, and the caller's
+/// context. Called on the thread that made the call.
+pub type SeizaScreenLightsProgressCallback =
+    Option<unsafe extern "C" fn(completed: usize, total: usize, context: *mut c_void)>;
+
+/// Screen raw lights for foreground shadows, lost stars, cloud and bright
+/// streaks before a stack picks its reference. Advice only: no file changes.
+///
+/// Request: `paths`. Lights are compared within their folder and filter, so
+/// give a folder's lights in one call, and again when some are added.
+///
+/// Returns an array in the order of `paths`: `problem` (why a light could not
+/// be measured, or null), `shadowContrast` (the strongest local fall in sky
+/// level, as a fraction, or null), `finding` and `cleared`. `finding` is null
+/// or has a `flag`: `obstruction` with `shadow` (`dark_patch`, `extended`,
+/// `branch`, `moving`, `broad`, `edge`, `curved` or `registered`), `streak`,
+/// `stars` with `candidates` and `typical`, or `haze` with `transmission`.
+/// `cleared` says why a shadow is no obstruction: `repeated_sky`,
+/// `matched_brightness`, `persistent_edge`, `lasting_sky` or null. A light that cannot be
+/// read does not fail the call; cancelling does. Run off the UI thread, and
+/// free the result or error with seiza_string_free.
+///
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. cancel must be null or a live
+/// cancel signal until return. progress may be null; it and context must stay
+/// valid until return. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_screen_lights_json(
+    request_json: *const c_char,
+    cancel: *const SeizaCancelSignal,
+    progress: SeizaScreenLightsProgressCallback,
+    context: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let request: ScreenLightsRequest = parse_request(request_json, "light screening")?;
+        let cancel = unsafe { cancel.as_ref() }
+            .map(|signal| seiza_stacking::CancelSignal::from(Arc::clone(&signal.cancelled)))
+            .unwrap_or_else(|| seiza_stacking::CancelSignal::new(|| false));
+        let result = seiza_analysis::screening::screen_lights(
+            &request.paths,
+            &cancel,
+            |completed, total| {
+                if let Some(progress) = progress {
+                    unsafe { progress(completed, total, context) };
+                }
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        owned_json(&keys(
+            serde_json::to_value(result).map_err(|e| e.to_string())?,
+            true,
+        ))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Analyze mono, raw Bayer or RGB FITS/XISF inputs without stacking. Request: inputs (paths,
 /// directories or text lists), samples (8192..2097152, default 262144), filter
 /// (optional), maxFrames (optional), metricsOnly (default false). Returns the core report with camelCase
@@ -449,6 +513,59 @@ mod tests {
             let invalid = seiza_classify_light_quality_json(request.as_ptr(), &mut error);
             assert!(invalid.is_null() && !error.is_null());
             seiza_string_free(error);
+        }
+    }
+    #[test]
+    fn screening_reports_each_light_and_hears_progress_and_cancel() {
+        unsafe extern "C" fn count(completed: usize, total: usize, context: *mut c_void) {
+            unsafe { (*context.cast::<Vec<(usize, usize)>>()).push((completed, total)) };
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("light.fits");
+        seiza_image_io::save_f32(
+            &path,
+            80,
+            80,
+            seiza_fits::F32ImageData::Mono(&vec![600.; 6400]),
+            &Default::default(),
+        )
+        .unwrap();
+        let missing = dir.path().join("missing.fits");
+        let request =
+            CString::new(serde_json::json!({"paths": [path, missing]}).to_string()).unwrap();
+        let mut heard: Vec<(usize, usize)> = Vec::new();
+        let context = ptr::from_mut(&mut heard).cast::<c_void>();
+        unsafe {
+            let mut error = ptr::null_mut();
+            let json = seiza_screen_lights_json(
+                request.as_ptr(),
+                ptr::null(),
+                Some(count),
+                context,
+                &mut error,
+            );
+            assert!(error.is_null() && !json.is_null());
+            let report: serde_json::Value =
+                serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap();
+            seiza_string_free(json);
+            assert!(report[0]["problem"].as_str().unwrap().contains("16-bit"));
+            assert!(report[0]["shadowContrast"].is_null());
+            assert!(report[1]["problem"].is_string());
+            assert_eq!(heard, [(1, 2), (2, 2)]);
+
+            let cancel = seiza_cancel_signal_create();
+            seiza_cancel_signal_cancel(cancel);
+            let json = seiza_screen_lights_json(
+                request.as_ptr(),
+                cancel,
+                None,
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(json.is_null());
+            assert_eq!(CStr::from_ptr(error).to_str().unwrap(), "cancelled");
+            seiza_string_free(error);
+            seiza_cancel_signal_free(cancel);
         }
     }
     #[test]

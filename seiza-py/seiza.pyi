@@ -58,6 +58,21 @@ def measure_light_quality(
 def classify_light_quality(measurements: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return one advisory assessment per light, in input order."""
     ...
+def screen_lights(
+    paths: Sequence[str | Path], *,
+    cancel: Callable[[], bool] | None = None,
+    progress: Callable[[int, int], Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Screen raw lights for foreground shadows, lost stars, cloud and streaks.
+
+    One dict per path, in order: problem (why it could not be measured),
+    shadow_contrast, finding and cleared. finding is
+    None or a dict with a flag: "obstruction" (with shadow), "streak",
+    "stars" (candidates, typical) or "haze" (transmission). Lights are
+    compared within their folder and filter. progress takes (completed, total); cancelling
+    raises ValueError.
+    """
+    ...
 def analyze_project(
     inputs: Sequence[str | Path], *, samples: int = 262144,
     filter: str | None = None, max_frames: int | None = None,

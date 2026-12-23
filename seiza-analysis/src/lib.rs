@@ -7,6 +7,7 @@ pub mod quality;
 mod report;
 pub use color::SamplingInfo;
 mod sampling;
+pub mod screening;
 mod trend;
 pub use report::{
     NamedStackReport, StackReportCollection, prepare_stack_report, render_html,
@@ -58,6 +59,9 @@ pub enum Error {
         /// Rejected camera ADU at 1.0.
         normalized_full_scale: f64,
     },
+    /// The caller's cancel signal stopped the work.
+    #[error("cancelled")]
+    Cancelled,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
