@@ -4251,7 +4251,6 @@ fn blind_solve_invocation(
                 )
             };
             if index.is_none() {
-                let probing = std::time::Instant::now();
                 match solve_with_prior(
                     detected,
                     stars,
@@ -4269,10 +4268,11 @@ fn blind_solve_invocation(
                 }
                 let building = std::time::Instant::now();
                 index = Some(build_index(&params));
+                let built = building.elapsed();
                 limits.deadline = limits
                     .deadline
-                    .and_then(|deadline| deadline.checked_add(probing.elapsed()));
-                started += building.elapsed();
+                    .and_then(|deadline| deadline.checked_add(built));
+                started += built;
             }
             let found = solve_with_prior(
                 detected,
