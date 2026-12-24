@@ -70,11 +70,20 @@ impl NoiseSpectrum {
     /// an image too small for a 32-pixel square, or with fewer than four
     /// squares of sky.
     pub fn measure(image: &LinearImage) -> Result<Self, FusionError> {
+        Self::measure_at_depth(image, None)
+    }
+
+    /// [`Self::measure`] for a master that is not equally deep everywhere:
+    /// the noise it has where `depth`, one value for each pixel, is 1.
+    pub(crate) fn measure_at_depth(
+        image: &LinearImage,
+        depth: Option<&[f32]>,
+    ) -> Result<Self, FusionError> {
         let size = segment_size(image.width, image.height)?;
         let channels = (0..image.channels)
             .map(|channel| {
                 let plane = channel_plane(&image.data, image.channels, channel);
-                quiet_spectrum(&plane, image.width, image.height, size)
+                quiet_spectrum(&plane, depth, image.width, image.height, size)
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { size, channels })
@@ -284,16 +293,26 @@ fn periodogram(fft: &RealFft2, values: &[f32]) -> Vec<f64> {
 
 fn quiet_spectrum(
     plane: &[f32],
+    depth: Option<&[f32]>,
     width: usize,
     height: usize,
     size: usize,
 ) -> Result<Vec<f32>, FusionError> {
     let background = block_background(plane, width, height, 32);
-    let residual: Vec<f32> = plane.iter().zip(&background).map(|(v, b)| v - b).collect();
+    let mut residual: Vec<f32> = plane.iter().zip(&background).map(|(v, b)| v - b).collect();
     // Stars: compact excess over a 9-pixel mean, so smooth nebulosity is
     // not masked.
     let local = box_mean(plane, width, height, 4);
-    let high_pass: Vec<f32> = plane.iter().zip(&local).map(|(v, m)| v - m).collect();
+    let mut high_pass: Vec<f32> = plane.iter().zip(&local).map(|(v, m)| v - m).collect();
+    // The noise as it would be at a depth of 1, so that the deepest part
+    // does not pass for the quietest sky.
+    if let Some(depth) = depth {
+        for values in [&mut residual, &mut high_pass] {
+            for (value, depth) in values.iter_mut().zip(depth) {
+                *value *= depth.sqrt();
+            }
+        }
+    }
     let sigma = {
         let sample: Vec<f32> = high_pass.iter().step_by(3).copied().collect();
         mad_sigma(&sample)

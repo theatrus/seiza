@@ -804,7 +804,9 @@ fn the_blend_of_patterns_is_their_weighted_mean() {
         planes: value.iter().map(|&v| vec![v as f32]).collect(),
         models: &[model; 4],
         keep: &keep,
-        snr: &snr,
+        snr: &[0.5, 1.0, 2.0, 5.0],
+        // With these depths, the inputs' `snr` above.
+        depth: &[vec![2.0], vec![3.0], Vec::new(), vec![1.0]],
         width: 1,
         height: 1,
         pad: 0,
@@ -824,4 +826,212 @@ fn the_blend_of_patterns_is_their_weighted_mean() {
         expected += alpha * sum / total;
     }
     assert!((f64::from(got) - expected).abs() < 1e-6, "{got} {expected}");
+}
+
+/// A plane whose noise is `sigma` in the left half and `sigma / 3` in the
+/// right, as where nine times as many frames reached, and its depth map.
+fn deeper_on_the_right(plane: &[f32], sigma: f64, seed: u64) -> (Vec<f32>, LinearImage) {
+    let mut normal = Normal::new(seed);
+    let noisy = plane
+        .iter()
+        .enumerate()
+        .map(|(p, &v)| {
+            let sigma = if p % SIZE < SIZE / 2 {
+                sigma
+            } else {
+                sigma / 3.0
+            };
+            v + (sigma * normal.sample()) as f32
+        })
+        .collect();
+    let map = LinearImage::new(2, 1, 1, vec![10.0, 90.0]).unwrap();
+    // One value for each pixel, so the step is where the noise's is.
+    let whole = (0..SIZE * SIZE)
+        .map(|p| map.data[usize::from(p % SIZE >= SIZE / 2)])
+        .collect();
+    (noisy, LinearImage::new(SIZE, SIZE, 1, whole).unwrap())
+}
+
+/// RMS of `a - b` over the columns `columns`, away from the borders.
+fn residual_in(a: &[f32], b: &[f32], columns: std::ops::Range<usize>) -> f64 {
+    rms((24..SIZE - 24)
+        .flat_map(|y| columns.clone().map(move |x| y * SIZE + x))
+        .map(|p| f64::from(a[p] - b[p])))
+}
+
+/// Two inputs of the same sharpness: one evenly deep, one nine times as
+/// deep in its right half. `mapped` gives the second its depth map.
+fn uneven_pair(truth: &[f32], mapped: bool) -> Vec<FusionInput> {
+    let (uneven, map) = deeper_on_the_right(truth, 3.0, 41);
+    let psf = || Some(FusionPsf::gaussian(4.0, 1).unwrap());
+    let mut even = input(noisy(truth, 1.5, 40), 1.5);
+    even.psf = psf();
+    // The noise at the median depth, the mean of the two halves'.
+    let sigma = 3.0 / 5.0_f64.sqrt();
+    let mut uneven = input(uneven, sigma);
+    uneven.psf = psf();
+    if mapped {
+        uneven = uneven.with_depth(&map).unwrap();
+    }
+    vec![even, uneven]
+}
+
+#[test]
+fn an_input_counts_for_more_where_it_is_deeper() {
+    let truth = render(&scene(), 4.0, (0.0, 0.0));
+    let options = FusionOptions {
+        edge_taper: 8.0,
+        ..linear()
+    };
+    let with = fuse(&uneven_pair(&truth, true), &options).unwrap();
+    let without = fuse(&uneven_pair(&truth, false), &options).unwrap();
+    // Away from the step, each half reaches the noise of the best weights.
+    for (columns, sigma) in [(24..120, 3.0_f64), (200..296, 1.0)] {
+        let best = (1.0 / (1.0 / 1.5_f64.powi(2) + 1.0 / sigma.powi(2))).sqrt();
+        let mapped = residual_in(&with.image.data, &truth, columns.clone());
+        let plain = residual_in(&without.image.data, &truth, columns);
+        assert!((mapped / best - 1.0).abs() < 0.03, "{mapped} {best}");
+        assert!(mapped < 0.97 * plain, "{mapped} {plain}");
+    }
+}
+
+#[test]
+fn a_step_in_depth_leaves_no_step_in_the_image() {
+    // Inputs of different sharpness, free of noise: what is left between
+    // neighbouring columns is the change of the weights.
+    let scene = Scene {
+        stars: Vec::new(),
+        blobs: vec![(160.0, 160.0, 14.0, 4.0e5)],
+    };
+    let planes = [
+        render(&scene, 3.0, (0.0, 0.0)),
+        render(&scene, 9.0, (0.0, 0.0)),
+    ];
+    let map = deeper_on_the_right(&planes[0], 1.0, 1).1;
+    let mut inputs = planes.clone().map(|plane| input(plane, 1.0));
+    inputs[0].psf = Some(FusionPsf::gaussian(3.0, 1).unwrap());
+    inputs[1].psf = Some(FusionPsf::gaussian(9.0, 1).unwrap());
+    let [sharp, broad] = inputs;
+    let inputs = [sharp, broad.with_depth(&map).unwrap()];
+    let fused = fuse(&inputs, &linear()).unwrap().image.data;
+    // The second difference along the row through the middle, against the
+    // sharper input's own.
+    let bend = |plane: &[f32]| {
+        (100..220)
+            .map(|x| {
+                let at = |x: usize| f64::from(plane[160 * SIZE + x]);
+                (at(x - 1) - 2.0 * at(x) + at(x + 1)).abs()
+            })
+            .fold(0.0, f64::max)
+    };
+    assert!(
+        bend(&fused) <= 1.02 * bend(&planes[0]),
+        "{} {}",
+        bend(&fused),
+        bend(&planes[0])
+    );
+}
+
+#[test]
+fn an_even_depth_map_changes_nothing() {
+    let scene = scene();
+    let plain = fuse(&three(&scene), &unmatched()).unwrap();
+    let map = LinearImage::new(5, 3, 1, vec![42.0; 15]).unwrap();
+    let mapped: Vec<FusionInput> = three(&scene)
+        .into_iter()
+        .map(|input| input.with_depth(&map).unwrap())
+        .collect();
+    let mapped = fuse(&mapped, &unmatched()).unwrap();
+    assert_eq!(plain.image.data, mapped.image.data);
+    assert_eq!(plain.report, mapped.report);
+}
+
+#[test]
+fn shares_sum_to_1_and_count_cover_and_depth() {
+    let truth = render(&scene(), 4.0, (0.0, 0.0));
+    let even = fuse(&uneven_pair(&truth, false), &linear()).unwrap();
+    for report in &even.report.inputs {
+        assert!((report.share[0] - report.weight[0]).abs() < 1e-9);
+    }
+    // The first input loses its left half.
+    let mut inputs = uneven_pair(&truth, true);
+    for (p, value) in inputs[0].image.data.iter_mut().enumerate() {
+        if p % SIZE < SIZE / 2 {
+            *value = f32::NAN;
+        }
+    }
+    let fused = fuse(&inputs, &linear()).unwrap();
+    let share: Vec<f64> = fused.report.inputs.iter().map(|r| r.share[0]).collect();
+    assert!((share.iter().sum::<f64>() - 1.0).abs() < 1e-9, "{share:?}");
+    // On the right the second has 2.25 times the first's weight; on the
+    // left, all of it. The taper takes a little more from the first.
+    assert!((0.08..0.16).contains(&share[0]), "{share:?}");
+}
+
+#[test]
+fn a_mosaic_is_not_taken_for_as_deep_as_its_deepest_panel() {
+    // Nearly half of the master is 25 times as deep as the rest.
+    const SIDE: usize = 1536;
+    const DEEP: usize = 800;
+    let wcs = seiza::Wcs::from_center_scale_rotation(
+        (150.0, 30.0),
+        ((SIDE as f64 - 1.0) / 2.0, (SIDE as f64 - 1.0) / 2.0),
+        1.0,
+        0.0,
+        false,
+    );
+    let mut normal = Normal::new(5);
+    let deep = |p: usize| p % SIDE >= DEEP;
+    let data = (0..SIDE * SIDE)
+        .map(|p| 100.0 + (normal.sample() * if deep(p) { 1.0 } else { 5.0 }) as f32)
+        .collect();
+    let master = LinearImage::new(SIDE, SIDE, 1, data).unwrap();
+    let map = LinearImage::new(
+        SIDE,
+        SIDE,
+        1,
+        (0..SIDE * SIDE)
+            .map(|p| if deep(p) { 25.0 } else { 1.0 })
+            .collect(),
+    )
+    .unwrap();
+    let prepare = |depth| {
+        FusionInput::prepare(
+            &master,
+            &wcs,
+            &wcs,
+            SIDE,
+            SIDE,
+            &FusionPrepareOptions {
+                depth,
+                ..FusionPrepareOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let plain = prepare(None).noise.variance(0).sqrt();
+    let mapped = prepare(Some(&map));
+    let sigma = mapped.noise.variance(0).sqrt();
+    // Without the map, the quietest sky is the deep part's.
+    assert!(plain < 1.2, "{plain}");
+    assert!((sigma / 5.0 - 1.0).abs() < 0.1, "{sigma}");
+    let at = |x: usize| f64::from(mapped.depth[700 * SIDE + x]);
+    assert!((at(40) - 1.0).abs() < 1e-3 && (at(1200) / 25.0 - 1.0).abs() < 1e-2);
+}
+
+#[test]
+fn depths_that_cannot_be_used_are_refused() {
+    let plane = render(&scene(), 4.0, (0.0, 0.0));
+    let mut short = input(plane.clone(), 1.0);
+    short.depth = vec![1.0; 10];
+    assert!(matches!(
+        fuse(&[short], &linear()),
+        Err(FusionError::Shape { .. })
+    ));
+    let mut zero = input(plane, 1.0);
+    zero.depth = vec![0.0; SIZE * SIZE];
+    assert!(matches!(
+        fuse(&[zero], &linear()),
+        Err(FusionError::Depth(_))
+    ));
 }

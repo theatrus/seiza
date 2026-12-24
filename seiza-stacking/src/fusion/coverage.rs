@@ -12,10 +12,10 @@
 //! `Π_{i∈p} k_i · Π_{i∉p} (1 − k_i)`, and the weights at a pixel sum to 1
 //! over the patterns, so the output changes smoothly across every edge.
 //!
-//! The mean's weights are constant over the frame, so only the shift that
-//! registers an input needs its transform. Each input is shifted once and
-//! the patterns are averaged pixel by pixel: many staggered fields make
-//! hundreds of patterns, and cost no more than a few.
+//! The mean's weights are the same at every spatial frequency, so only the
+//! shift that registers an input needs its transform. Each input is shifted
+//! once and the patterns are averaged pixel by pixel: many staggered fields
+//! make hundreds of patterns, and cost no more than a few.
 
 use super::engine::{Combination, Model, fuse_planes};
 use rayon::prelude::*;
@@ -31,8 +31,11 @@ pub(crate) struct Coverage<'a> {
     pub(crate) models: &'a [Model<'a>],
     /// Per input, its share at each pixel, 0 to 1.
     pub(crate) keep: &'a [Vec<f32>],
-    /// Per input, its point-source signal to noise, `1 / (σ² FWHM²)`.
+    /// Per input, its point-source signal to noise, `1 / (σ² FWHM²)`,
+    /// where its depth is 1.
     pub(crate) snr: &'a [f64],
+    /// Per input, its depth at each pixel; empty where it is 1 everywhere.
+    pub(crate) depth: &'a [Vec<f32>],
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) pad: usize,
@@ -69,6 +72,54 @@ fn blend(partial: &[Sample], alpha: f64, value: f64, snr: f64, sums: &mut (f64, 
     blend(rest, alpha * (1.0 - next.share), value, snr, sums);
 }
 
+/// `snr` at pixel `p` of an input of this `depth`.
+fn snr_at(snr: f64, depth: &[f32], p: usize) -> f64 {
+    match depth.get(p) {
+        Some(&depth) => snr * f64::from(depth),
+        None => snr,
+    }
+}
+
+/// Each input's share of the image: its weight at a pixel over that of all
+/// inputs, averaged over the pixels where `has_data`. In the taper at a
+/// gap, an input counts in proportion to how far it holds there.
+pub(crate) fn shares(
+    keep: &[Vec<f32>],
+    snr: &[f64],
+    depth: &[Vec<f32>],
+    has_data: &[bool],
+    width: usize,
+) -> Vec<f64> {
+    let n = snr.len();
+    // Summed by rows, then in order, so that the sums do not depend on how
+    // the work was divided.
+    let rows: Vec<Vec<f64>> = has_data
+        .par_chunks(width)
+        .enumerate()
+        .map(|(y, row)| {
+            let mut sums = vec![0.0; n];
+            for (x, _) in row.iter().enumerate().filter(|(_, has)| **has) {
+                let p = y * width + x;
+                let weight = |i: usize| f64::from(keep[i][p]) * snr_at(snr[i], &depth[i], p);
+                let total: f64 = (0..n).map(weight).sum();
+                if total > 0.0 {
+                    for (i, sum) in sums.iter_mut().enumerate() {
+                        *sum += weight(i) / total;
+                    }
+                }
+            }
+            sums
+        })
+        .collect();
+    let sums: Vec<f64> = (0..n)
+        .map(|i| rows.iter().map(|row| row[i]).sum())
+        .collect();
+    let total: f64 = sums.iter().sum();
+    sums.iter()
+        .map(|sum| if total > 0.0 { sum / total } else { 0.0 })
+        .collect()
+}
+
 /// The weighted mean by coverage.
 pub(crate) fn combine(coverage: Coverage<'_>) -> Vec<f32> {
     let (width, height) = (coverage.width, coverage.height);
@@ -98,10 +149,15 @@ pub(crate) fn combine(coverage: Coverage<'_>) -> Vec<f32> {
         |partial: &mut Vec<Sample>, (p, out)| {
             partial.clear();
             let (mut value, mut snr) = (0.0, 0.0);
-            for ((plane, keep), &weight) in planes.iter().zip(coverage.keep).zip(coverage.snr) {
+            for (((plane, keep), &weight), depth) in planes
+                .iter()
+                .zip(coverage.keep)
+                .zip(coverage.snr)
+                .zip(coverage.depth)
+            {
                 let sample = Sample {
                     value: f64::from(plane[p]),
-                    snr: weight,
+                    snr: snr_at(weight, depth, p),
                     share: f64::from(keep[p]),
                 };
                 if sample.share >= 1.0 {

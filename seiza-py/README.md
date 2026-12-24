@@ -1997,8 +1997,22 @@ inputs = [
 fusion = seiza.fuse(inputs)
 print(fusion.report.stars, [w.message for w in fusion.report.warnings])
 for report in fusion.report.inputs:
-    print(report.fwhm, report.shift_x, report.shift_y, report.weight, report.filled)
+    print(report.fwhm, report.shift_x, report.shift_y, report.weight, report.share, report.filled)
 ```
+
+A mosaic, or a stack of frames that only partly overlap, is deeper in one
+part than in another. Give its depth, and it counts for more where it is
+deeper, changing gradually between the two:
+
+```python
+# Frames that reached each part of the master: an array of any size, spread
+# over the whole master. Only the ratios matter.
+seiza.FusionInput.prepare(mosaic, wcs, grid, width, height, depth=frames)
+```
+
+`weight` is an input's weight where every input has data at its typical
+depth. `share` is its part in the whole image, counting how much of the
+image it covers and how deep it is there.
 
 The result is not deconvolved: it is no sharper than its inputs' weighted
 mean, and never rings. Outside an input's footprint and in its clipped

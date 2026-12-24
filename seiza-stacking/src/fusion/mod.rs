@@ -10,8 +10,12 @@
 //! count for no more than a sharp master's. [`fuse`] weighs each input by
 //! its point-source signal to noise, `1 / (σ² FWHM²)`, with `σ` from its
 //! noise spectrum, measured in its own pixels and carried to the grid
-//! ([`NoiseSpectrum`]), and `FWHM` from its stars. Each weight is constant,
-//! so the mean has no gain at any frequency and does not ring.
+//! ([`NoiseSpectrum`]), and `FWHM` from its stars. Each weight is the same
+//! at every spatial frequency, so the mean does not ring.
+//!
+//! A master may be deeper in one part than in another, as a mosaic is whose
+//! panels had different numbers of frames. With a map of its depth
+//! ([`FusionPrepareOptions::depth`]), its weight follows the depth.
 //!
 //! The inputs need not cover the same field. Where an input has no data,
 //! the mean is of the inputs that do, and it changes smoothly across the
@@ -31,6 +35,7 @@
 //! fusion needs.
 
 mod coverage;
+mod depth;
 mod engine;
 mod fft;
 mod fill;
@@ -87,8 +92,13 @@ impl Default for FusionOptions {
 pub struct FusionInput {
     /// The master on the common grid, non-finite where it has no data.
     pub image: LinearImage,
-    /// Its noise spectrum on the common grid; see [`NoiseSpectrum`].
+    /// Its noise spectrum on the common grid; see [`NoiseSpectrum`]. With
+    /// `depth`, the noise where the depth is 1.
     pub noise: NoiseSpectrum,
+    /// Per pixel, row by row, how deep the master is there, relative to its
+    /// typical depth: the noise variance is `noise` over this. Empty when
+    /// it is equally deep everywhere.
+    pub depth: Vec<f32>,
     /// Per pixel, row by row, `true` where the master clipped: a saturated
     /// star core. Fusion grows each by the PSF's reach and takes the image
     /// there from the other inputs. Empty when none clipped.
@@ -111,10 +121,20 @@ impl FusionInput {
         Self {
             image,
             noise,
+            depth: Vec::new(),
             clipped: Vec::new(),
             native_scale: 1.0,
             psf: None,
         }
+    }
+
+    /// This input with a map of its depth, such as how many frames reached
+    /// each part of it: one channel of any size, spread over the whole
+    /// image. Only the ratios within the map matter. The noise the input
+    /// has is taken as that at the median depth of its data.
+    pub fn with_depth(mut self, map: &LinearImage) -> Result<Self, FusionError> {
+        self.depth = depth::relative(map, &self.image)?;
+        Ok(self)
     }
 
     /// Put `native`, a master solved by `from`, on a `width × height` grid
@@ -128,15 +148,19 @@ impl FusionInput {
     /// cut-off. Clipped samples are those at or above 98% of the saturation
     /// level, grown by three native pixels and resampled.
     ///
-    /// Refuses what [`reproject`](crate::reproject) refuses, and a master
-    /// whose noise cannot be measured.
+    /// With [`FusionPrepareOptions::depth`], the noise is measured as it is
+    /// at the master's median depth, and the depth is resampled too.
+    ///
+    /// Refuses what [`reproject`](crate::reproject) refuses, a master whose
+    /// noise cannot be measured, and a depth map with values that cannot be
+    /// depths.
     pub fn prepare(
         native: &LinearImage,
         from: &Wcs,
         to: &Wcs,
         width: usize,
         height: usize,
-        options: &FusionPrepareOptions,
+        options: &FusionPrepareOptions<'_>,
     ) -> Result<Self, FusionError> {
         let reproject_options = ReprojectOptions {
             interpolation: options.interpolation,
@@ -145,7 +169,26 @@ impl FusionInput {
         let image_error = |error: crate::Error| FusionError::Image(error.to_string());
         let resampled =
             reproject(native, from, to, width, height, &reproject_options).map_err(image_error)?;
-        let native_noise = NoiseSpectrum::measure(native)?;
+        let native_depth = options
+            .depth
+            .map(|map| depth::relative(map, native))
+            .transpose()?;
+        let native_noise = NoiseSpectrum::measure_at_depth(native, native_depth.as_deref())?;
+        let bilinear = ReprojectOptions {
+            interpolation: Interpolation::Bilinear,
+            antialias: true,
+        };
+        let depth = match native_depth {
+            None => Vec::new(),
+            Some(depth) => depth::onto_grid(
+                depth,
+                (native.width, native.height),
+                from,
+                to,
+                (width, height),
+                &bilinear,
+            )?,
+        };
         let mut twin = native_noise.realize(native.width, native.height, options.seed)?;
         for (noise, &sample) in twin.data.iter_mut().zip(&native.data) {
             if !sample.is_finite() {
@@ -172,10 +215,6 @@ impl FusionInput {
                     grown.iter().map(|&g| f32::from(u8::from(g))).collect(),
                 )
                 .map_err(image_error)?;
-                let bilinear = ReprojectOptions {
-                    interpolation: Interpolation::Bilinear,
-                    antialias: true,
-                };
                 let on_grid =
                     reproject(&mask, from, to, width, height, &bilinear).map_err(image_error)?;
                 let clipped: Vec<bool> = on_grid
@@ -195,6 +234,7 @@ impl FusionInput {
         Ok(Self {
             image: resampled.image,
             noise,
+            depth,
             clipped,
             native_scale,
             psf: None,
@@ -204,7 +244,7 @@ impl FusionInput {
 
 /// How [`FusionInput::prepare`] puts a master on the grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FusionPrepareOptions {
+pub struct FusionPrepareOptions<'a> {
     /// The resampling kernel (default Lanczos-3, which keeps more of a
     /// master's detail than bilinear).
     pub interpolation: Interpolation,
@@ -214,14 +254,20 @@ pub struct FusionPrepareOptions {
     pub saturation: Option<f32>,
     /// Seed of the noise image the spectrum is carried to the grid with.
     pub seed: u64,
+    /// How deep the master is from place to place, such as how many frames
+    /// reached each part of it: one channel of any size, spread over the
+    /// whole master. Only the ratios within the map matter. `None` takes
+    /// the master as equally deep everywhere.
+    pub depth: Option<&'a LinearImage>,
 }
 
-impl Default for FusionPrepareOptions {
+impl Default for FusionPrepareOptions<'_> {
     fn default() -> Self {
         Self {
             interpolation: Interpolation::Lanczos3,
             saturation: None,
             seed: 0,
+            depth: None,
         }
     }
 }
@@ -286,9 +332,15 @@ pub struct FusionInputReport {
     /// shift, pixels: centroiding noise and any misregistration a shift
     /// cannot take out. `None` when not measured.
     pub alignment_scatter: Option<f64>,
-    /// Per channel, its weight in the mean where every input has data; where
-    /// some have none, the others' weights are scaled up in proportion.
+    /// Per channel, its weight in the mean where every input has data at
+    /// its typical depth; where some have none, the others' weights are
+    /// scaled up in proportion.
     pub weight: Vec<f64>,
+    /// Per channel, its share of the whole image: its weight at each pixel,
+    /// averaged over the pixels where any input has data. It counts how
+    /// much of the image the input covers and how deep it is there. The
+    /// inputs' shares sum to 1.
+    pub share: Vec<f64>,
     /// The share of the image's data pixels where it clipped.
     pub clipped: f64,
     /// The share of the image's data pixels where it counts less than
@@ -412,6 +464,8 @@ pub enum FusionError {
         gain: f64,
         gain_error: f64,
     },
+    #[error("a depth map cannot be used: {0}")]
+    Depth(&'static str),
     #[error("invalid fusion option: {0}")]
     Option(&'static str),
     #[error("noise spectrum: {0}")]
@@ -445,7 +499,10 @@ fn single_channel(data: Vec<f32>, width: usize, height: usize) -> LinearImage {
 const MISREGISTERED: f64 = 0.35;
 
 /// Fuse `inputs`, masters of one target on one grid, into one image: their
-/// mean, each weighted by its point-source signal to noise.
+/// mean, each weighted by its point-source signal to noise. An input with a
+/// depth map ([`FusionInput::depth`]) counts for more where it is deeper;
+/// its weight changes gradually, over about the edge taper, where the depth
+/// steps.
 ///
 /// Each input is put on the reference input's levels
 /// ([`FusionOptions::match_levels`]), its PSF is measured where not given
@@ -464,7 +521,8 @@ const MISREGISTERED: f64 = 0.35;
 ///
 /// Every input is transformed whole, so the result does not depend on how
 /// a caller might tile it, and the frame must fit in memory several times
-/// over: about 16 bytes per pixel per input and channel, plus 40 per pixel.
+/// over: about 16 bytes per pixel per input and channel, plus 40 per pixel,
+/// plus 8 per pixel for each input with a depth map.
 ///
 /// Refuses no inputs, inputs of different sizes or channels, a noise
 /// spectrum or PSF for another number of channels, an option out of range,
@@ -702,7 +760,26 @@ pub fn fuse<I: Borrow<FusionInput>>(
     let edge_taper = (options.edge_taper * broadest).max(1.0) as f32;
     let pad = padding(broadest);
 
+    let depth: Vec<Vec<f32>> = inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| {
+            if input.depth.is_empty() {
+                return Vec::new();
+            }
+            let plane = &planes[i][0];
+            depth::gradual(
+                &input.depth,
+                |p| plane[p].is_finite(),
+                width,
+                height,
+                edge_taper,
+            )
+        })
+        .collect();
+
     let mut weights = vec![vec![0.0; channels]; n];
+    let mut shares = vec![vec![0.0; channels]; n];
     let mut filled = vec![0.0; n];
     let mut mean_planes: Vec<Vec<f32>> = Vec::with_capacity(channels);
     for channel in 0..channels {
@@ -755,11 +832,16 @@ pub fn fuse<I: Borrow<FusionInput>>(
         for (share, &replaced) in filled.iter_mut().zip(&completed.replaced) {
             *share = f64::max(*share, replaced);
         }
+        let share = coverage::shares(&completed.keep, &raw, &depth, &any_data, width);
+        for (shares, share) in shares.iter_mut().zip(share) {
+            shares[channel] = share;
+        }
         mean_planes.push(coverage::combine(coverage::Coverage {
             planes: completed.planes,
             models: &models,
             keep: &completed.keep,
             snr: &raw,
+            depth: &depth,
             width,
             height,
             pad,
@@ -791,6 +873,7 @@ pub fn fuse<I: Borrow<FusionInput>>(
                 .is_finite()
                 .then_some(measured.scatter[i]),
             weight: weights[i].clone(),
+            share: shares[i].clone(),
             clipped: clipped[i]
                 .iter()
                 .zip(&any_data)
@@ -828,8 +911,12 @@ fn validate(
             || width == 0
             || height == 0
             || (!input.clipped.is_empty() && input.clipped.len() != width * height)
+            || (!input.depth.is_empty() && input.depth.len() != width * height)
         {
             return Err(FusionError::Shape { input: i });
+        }
+        if input.depth.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+            return Err(FusionError::Depth("a depth must be finite and positive"));
         }
         if input.noise.channels() != channels {
             return Err(FusionError::Channels {

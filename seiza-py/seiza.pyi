@@ -2756,6 +2756,7 @@ class FusionInput:
         native_scale: float = 1.0,
         psf_fwhm: float | None = None,
         psf_stamp: npt.NDArray[np.float32] | None = None,
+        depth: npt.NDArray[np.float32] | None = None,
     ) -> None: ...
     @staticmethod
     def prepare(
@@ -2770,6 +2771,7 @@ class FusionInput:
         seed: int = 0,
         psf_fwhm: float | None = None,
         psf_stamp: npt.NDArray[np.float32] | None = None,
+        depth: npt.NDArray[np.float32] | None = None,
     ) -> FusionInput: ...
     @property
     def image(self) -> npt.NDArray[np.float32]: ...
@@ -2815,6 +2817,8 @@ class FusionInputReport:
     def alignment_scatter(self) -> float | None: ...
     @property
     def weight(self) -> list[float]: ...
+    @property
+    def share(self) -> list[float]: ...
     @property
     def clipped(self) -> float: ...
     @property

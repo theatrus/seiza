@@ -37,6 +37,23 @@ struct PsfStampJson {
     samples: Vec<f32>,
 }
 
+/// How deep a master is from place to place as JSON: `width × height`
+/// values, row by row, spread over the whole master.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DepthMapJson {
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
+}
+
+impl DepthMapJson {
+    fn image(self) -> Result<LinearImage, String> {
+        LinearImage::new(self.width, self.height, 1, self.values)
+            .map_err(|error| format!("depth map: {error}"))
+    }
+}
+
 /// Optional camelCase settings of [`seiza_fusion_input_prepare`]: the
 /// core's `FusionPrepareOptions`, and the input's PSF if the host knows it.
 #[derive(Default, Deserialize)]
@@ -48,6 +65,9 @@ struct FusionPrepareOptionsJson {
     /// plateau.
     saturation: Option<f32>,
     seed: Option<u64>,
+    /// How deep the master is from place to place; absent when it is
+    /// equally deep everywhere.
+    depth: Option<DepthMapJson>,
     /// A Gaussian PSF of this FWHM on the grid, pixels.
     psf_fwhm: Option<f64>,
     psf_stamp: Option<PsfStampJson>,
@@ -61,6 +81,9 @@ struct FusionInputOptionsJson {
     native_scale: Option<f64>,
     /// White noise of this sigma per channel, when no noise image is given.
     noise_sigma: Option<Vec<f64>>,
+    /// How deep the master is from place to place; absent when it is
+    /// equally deep everywhere.
+    depth: Option<DepthMapJson>,
     psf_fwhm: Option<f64>,
     psf_stamp: Option<PsfStampJson>,
 }
@@ -118,6 +141,7 @@ struct FusionInputReportJson {
     shift_y: f64,
     alignment_scatter: Option<f64>,
     weight: Vec<f64>,
+    share: Vec<f64>,
     clipped: f64,
     filled: f64,
 }
@@ -159,6 +183,7 @@ impl From<&FusionInputReport> for FusionInputReportJson {
             shift_y: report.shift_y,
             alignment_scatter: report.alignment_scatter,
             weight: report.weight.clone(),
+            share: report.share.clone(),
             clipped: report.clipped,
             filled: report.filled,
         }
@@ -226,12 +251,15 @@ fn wcs(json: *const c_char, name: &str) -> Result<seiza::Wcs, String> {
 /// `samples` holds `width * height * channels` interleaved floats (1 or 3
 /// channels); a non-finite sample counts as missing. `options_json`, when
 /// non-null, is `{"interpolation": "lanczos3" | "bilinear", "saturation":
-/// number, "seed": integer, "psfFwhm": number, "psfStamp": {"size": odd,
+/// number, "seed": integer, "depth": {"width": integer, "height": integer,
+/// "values": [...]}, "psfFwhm": number, "psfStamp": {"size": odd,
 /// "samples": [...]}}`, every field optional: `saturation` is the master's
 /// clipping level in its own units (absent: the largest sample when nine or
 /// more lie within 2% of it, else none clipped), and a PSF (FWHM on the
 /// grid for a Gaussian, or a stamp on the grid) replaces measuring it from
-/// stars.
+/// stars. `depth` is how deep the master is from place to place, such as
+/// how many frames reached each part of a mosaic: a map of any size, spread
+/// over the whole master, in which only the ratios matter.
 ///
 /// Returns a handle to free with [`seiza_fusion_input_free`], or null with
 /// `error_out` set; free that string with [`super::seiza_string_free`].
@@ -263,11 +291,13 @@ pub unsafe extern "C" fn seiza_fusion_input_prepare(
         let to = wcs(to_wcs_json, "output WCS")?;
         let request: FusionPrepareOptionsJson =
             optional_request(options_json, "fusion prepare options")?;
+        let depth = request.depth.map(DepthMapJson::image).transpose()?;
         let defaults = FusionPrepareOptions::default();
         let options = FusionPrepareOptions {
             interpolation: request.interpolation.unwrap_or(defaults.interpolation),
             saturation: request.saturation,
             seed: request.seed.unwrap_or(defaults.seed),
+            depth: depth.as_ref(),
         };
         let psf = psf_of(request.psf_fwhm, request.psf_stamp, channels)?;
         let mut input =
@@ -291,9 +321,12 @@ pub unsafe extern "C" fn seiza_fusion_input_prepare(
 /// `noise_length`, white noise of `noiseSigma` (one per channel) in
 /// `options_json`. `clipped` is null with zero `clipped_length`, or `width *
 /// height` bytes where `1` marks a clipped sample. `options_json` is
-/// `{"nativeScale": number, "noiseSigma": [...], "psfFwhm": number,
+/// `{"nativeScale": number, "noiseSigma": [...], "depth": {"width":
+/// integer, "height": integer, "values": [...]}, "psfFwhm": number,
 /// "psfStamp": {"size": odd, "samples": [...]}}`, every field optional but
-/// one of the two noises required.
+/// one of the two noises required. With `depth`, as
+/// [`seiza_fusion_input_prepare`] takes it, the noise is that at the
+/// master's median depth.
 ///
 /// Returns a handle to free with [`seiza_fusion_input_free`], or null with
 /// `error_out` set.
@@ -352,6 +385,11 @@ pub unsafe extern "C" fn seiza_fusion_input_new(
                 ));
             }
             input.clipped = mask;
+        }
+        if let Some(depth) = request.depth {
+            input = input
+                .with_depth(&depth.image()?)
+                .map_err(|error| error.to_string())?;
         }
         if let Some(scale) = request.native_scale {
             input.native_scale = scale;
@@ -428,7 +466,7 @@ pub unsafe extern "C" fn seiza_fusion_input_free(input: *mut SeizaFusionInput) {
 /// owned JSON: `stars` (the fewest any input was measured from, where none
 /// are common to all), `inputs` (each with `gain`, `offset`,
 /// `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
-/// per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
+/// and `share` per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
 /// `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
 /// and `message`). Returns null with
 /// `error_out` set on an error; free either string with
@@ -507,9 +545,19 @@ mod tests {
     }
 
     fn input(fwhm: f64, sigma: f64, seed: u64) -> *mut SeizaFusionInput {
+        input_with(fwhm, sigma, seed, "").unwrap()
+    }
+
+    /// An input with `more` options, or the error it is refused with.
+    fn input_with(
+        fwhm: f64,
+        sigma: f64,
+        seed: u64,
+        more: &str,
+    ) -> Result<*mut SeizaFusionInput, String> {
         let samples = master(fwhm, sigma, seed);
         let options = std::ffi::CString::new(format!(
-            "{{\"noiseSigma\": [{sigma}], \"psfFwhm\": {fwhm}}}"
+            "{{\"noiseSigma\": [{sigma}], \"psfFwhm\": {fwhm}{more}}}"
         ))
         .unwrap();
         let mut error = ptr::null_mut();
@@ -528,8 +576,16 @@ mod tests {
                 &mut error,
             )
         };
-        assert!(error.is_null() && !handle.is_null());
-        handle
+        if handle.is_null() {
+            let text = unsafe { CStr::from_ptr(error) }
+                .to_str()
+                .unwrap()
+                .to_owned();
+            unsafe { super::super::seiza_string_free(error) };
+            return Err(text);
+        }
+        assert!(error.is_null());
+        Ok(handle)
     }
 
     #[test]
@@ -571,12 +627,53 @@ mod tests {
             .map(|i| i["weight"][0].as_f64().unwrap())
             .sum();
         assert!((weights - 1.0).abs() < 1e-9, "{weights}");
+        let share = |report: &serde_json::Value, i: usize| {
+            report["inputs"][i]["share"][0].as_f64().unwrap()
+        };
+        assert!((share(&report, 0) + share(&report, 1) - 1.0).abs() < 1e-9);
         assert_eq!(report["inputs"].as_array().unwrap().len(), 2);
         let mean = image.iter().map(|&v| f64::from(v)).sum::<f64>() / image.len() as f64;
         assert!(
             image.iter().all(|v| v.is_finite()) && mean > 100.0,
             "{mean}"
         );
+
+        // An input with a depth map counts by it: with the right half nine
+        // times as deep, the second input's share is no longer its weight.
+        let uneven = input_with(
+            6.0,
+            1.5,
+            2,
+            r#", "depth": {"width": 2, "height": 1, "values": [1, 9]}"#,
+        )
+        .unwrap();
+        let pair = [handles[0].cast_const(), uneven.cast_const()];
+        let text = unsafe {
+            seiza_fuse(
+                pair.as_ptr(),
+                pair.len(),
+                options.as_ptr(),
+                image.as_mut_ptr(),
+                image.len(),
+                &mut error,
+            )
+        };
+        assert!(error.is_null() && !text.is_null());
+        let mapped: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(text) }.to_str().unwrap()).unwrap();
+        unsafe { super::super::seiza_string_free(text) };
+        assert!((share(&report, 1) - share(&mapped, 1)).abs() > 0.01);
+        unsafe { seiza_fusion_input_free(uneven) };
+        for depth in [
+            r#", "depth": {"width": 2, "height": 1, "values": [1]}"#,
+            r#", "depth": {"width": 2, "height": 1, "values": [1, -1]}"#,
+        ] {
+            assert!(
+                input_with(6.0, 1.5, 2, depth)
+                    .unwrap_err()
+                    .contains("depth map")
+            );
+        }
 
         // A wrong-sized output buffer is refused with a message.
         let mut short = vec![0.0_f32; 10];
