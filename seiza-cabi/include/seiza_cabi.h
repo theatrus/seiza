@@ -5385,12 +5385,15 @@ char *seiza_reblur_consistency_json(const SeizaRemainingKernel *kernel,
  `samples` holds `width * height * channels` interleaved floats (1 or 3
  channels); a non-finite sample counts as missing. `options_json`, when
  non-null, is `{"interpolation": "lanczos3" | "bilinear", "saturation":
- number, "seed": integer, "psfFwhm": number, "psfStamp": {"size": odd,
+ number, "seed": integer, "depth": {"width": integer, "height": integer,
+ "values": [...]}, "psfFwhm": number, "psfStamp": {"size": odd,
  "samples": [...]}}`, every field optional: `saturation` is the master's
  clipping level in its own units (absent: the largest sample when nine or
  more lie within 2% of it, else none clipped), and a PSF (FWHM on the
  grid for a Gaussian, or a stamp on the grid) replaces measuring it from
- stars.
+ stars. `depth` is how deep the master is from place to place, such as
+ how many frames reached each part of a mosaic: a map of any size, spread
+ over the whole master, in which only the ratios matter.
 
  Returns a handle to free with [`seiza_fusion_input_free`], or null with
  `error_out` set; free that string with [`super::seiza_string_free`].
@@ -5425,9 +5428,12 @@ SeizaFusionInput *seiza_fusion_input_prepare(const float *samples,
  `noise_length`, white noise of `noiseSigma` (one per channel) in
  `options_json`. `clipped` is null with zero `clipped_length`, or `width *
  height` bytes where `1` marks a clipped sample. `options_json` is
- `{"nativeScale": number, "noiseSigma": [...], "psfFwhm": number,
+ `{"nativeScale": number, "noiseSigma": [...], "depth": {"width":
+ integer, "height": integer, "values": [...]}, "psfFwhm": number,
  "psfStamp": {"size": odd, "samples": [...]}}`, every field optional but
- one of the two noises required.
+ one of the two noises required. With `depth`, as
+ [`seiza_fusion_input_prepare`] takes it, the noise is that at the
+ master's median depth.
 
  Returns a handle to free with [`seiza_fusion_input_free`], or null with
  `error_out` set.
@@ -5491,7 +5497,7 @@ void seiza_fusion_input_free(SeizaFusionInput *input);
  owned JSON: `stars` (the fewest any input was measured from, where none
  are common to all), `inputs` (each with `gain`, `offset`,
  `fwhm`, per channel, `shiftX`, `shiftY`, `alignmentScatter`, `weight`
- per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
+ and `share` per channel, `clipped` and `filled`) and `warnings` (each with `kind`,
  `"undersampled"`, `"misregistered"` or `"few_stars"`, `input`, `value`
  and `message`). Returns null with
  `error_out` set on an error; free either string with

@@ -6446,19 +6446,94 @@ fn multiresolution_fusion_keeps_its_output() {
     .unwrap();
     let inputs = [sharp, middle, broad];
 
-    let fused = fuse(&inputs, &FusionOptions::default()).unwrap();
-    let mut actual = summary(&fused.image);
-    for input in &fused.report.inputs {
-        actual.extend([
-            input.gain[0],
-            input.offset[0],
-            input.fwhm[0],
-            input.weight[0],
-            input.filled,
-        ]);
-    }
-    check("MULTIRESOLUTION_FUSION", &actual, MULTIRESOLUTION_FUSION);
+    let summarise = |inputs: &[FusionInput]| {
+        let fused = fuse(inputs, &FusionOptions::default()).unwrap();
+        let mut actual = summary(&fused.image);
+        for input in &fused.report.inputs {
+            actual.extend([
+                input.gain[0],
+                input.offset[0],
+                input.fwhm[0],
+                input.weight[0],
+                input.filled,
+            ]);
+        }
+        actual
+    };
+    check(
+        "MULTIRESOLUTION_FUSION",
+        &summarise(&inputs),
+        MULTIRESOLUTION_FUSION,
+    );
+
+    // The broad master as a mosaic whose panels differ in depth.
+    let depth = LinearImage::new(4, 2, 1, vec![1.0, 4.0, 4.0, 9.0, 4.0, 4.0, 16.0, 1.0]).unwrap();
+    let [sharp, middle, _] = inputs;
+    let mosaic = FusionInput::prepare(
+        &native,
+        &from,
+        &to,
+        W,
+        H,
+        &FusionPrepareOptions {
+            seed: 7,
+            depth: Some(&depth),
+            ..FusionPrepareOptions::default()
+        },
+    )
+    .unwrap();
+    check(
+        "UNEVEN_DEPTH_FUSION",
+        &summarise(&[sharp, middle, mosaic]),
+        UNEVEN_DEPTH_FUSION,
+    );
 }
+
+const UNEVEN_DEPTH_FUSION: &[f64] = &[
+    1.3133116e2,
+    2.8759521e2,
+    1.0401542e4,
+    9.8549202e1,
+    9.9561478e1,
+    1.0062925e2,
+    1.0026207e2,
+    9.9952187e1,
+    9.8569099e1,
+    1.0203521e2,
+    1.1971525e2,
+    1.0474966e2,
+    1.0068737e2,
+    9.9410538e1,
+    1.3900668e2,
+    9.0859607e2,
+    1.5602258e2,
+    1.0051016e2,
+    9.8328316e1,
+    1.0080091e2,
+    1.1253133e2,
+    1.0349940e2,
+    1.0325686e2,
+    1.0121663e2,
+    1.0332773e2,
+    9.9835007e1,
+    1.0177099e2,
+    9.9665695e1,
+    1.0000000e0,
+    0.0000000e0,
+    2.6160395e0,
+    3.6600294e-1,
+    7.7977491e-1,
+    1.9992238e0,
+    -1.9946997e1,
+    4.1770038e0,
+    5.7469914e-1,
+    0.0000000e0,
+    9.9702756e-1,
+    2.5520635e-1,
+    6.5309666e0,
+    5.9297913e-2,
+    8.2167832e-2,
+];
 
 const MULTIRESOLUTION_FUSION: &[f64] = &[
     1.3294614e2,

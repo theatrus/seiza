@@ -101,6 +101,12 @@ Where an input has no data, outside its footprint or in a saturated core,
 the image there is the weighted mean of the inputs that do, and changes
 smoothly across each edge.
 
+A mosaic is often deeper in some panels than in others. Give
+`FusionPrepareOptions::depth` a map of how many frames reached each part of
+the master, and its weight follows the depth from place to place. Without a
+map, the master's noise is taken to be the same everywhere, as low as in its
+quietest sky, and its shallow panels count for too much.
+
 The image is not deconvolved, so it never rings, and it is no sharper than
 its inputs' weighted mean. It was tried on narrowband masters of one field
 from several instruments: its stars were narrower than a plain stack's and,

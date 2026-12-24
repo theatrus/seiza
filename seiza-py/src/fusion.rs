@@ -22,6 +22,7 @@ fn fusion_error(error: FusionError) -> PyErr {
         | FusionError::Shape { .. }
         | FusionError::Channels { .. }
         | FusionError::NativeScale { .. }
+        | FusionError::Depth(_)
         | FusionError::Option(_)
         | FusionError::Image(_) => PyValueError::new_err(error.to_string()),
     }
@@ -68,6 +69,12 @@ fn psf_of(
 /// ``psf_fwhm`` (a Gaussian, grid pixels) or ``psf_stamp`` (an odd-sized
 /// square array, centred) to use that PSF instead of measuring it from
 /// stars.
+///
+/// ``depth`` is a 2-D array of how deep the master is from place to place,
+/// such as how many frames reached each part of a mosaic. It may be of any
+/// size and is spread over the whole master; only the ratios within it
+/// matter. The master then counts for more where it is deeper. Its noise is
+/// that at its median depth.
 #[pyclass(skip_from_py_object, frozen, name = "FusionInput", module = "seiza")]
 pub(crate) struct PyFusionInput {
     inner: FusionInput,
@@ -76,7 +83,7 @@ pub(crate) struct PyFusionInput {
 #[pymethods]
 impl PyFusionInput {
     #[new]
-    #[pyo3(signature = (image, *, noise=None, noise_sigma=None, clipped=None, native_scale=1.0, psf_fwhm=None, psf_stamp=None))]
+    #[pyo3(signature = (image, *, noise=None, noise_sigma=None, clipped=None, native_scale=1.0, psf_fwhm=None, psf_stamp=None, depth=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -87,6 +94,7 @@ impl PyFusionInput {
         native_scale: f64,
         psf_fwhm: Option<f64>,
         psf_stamp: Option<PyReadonlyArrayDyn<'_, f32>>,
+        depth: Option<PyReadonlyArrayDyn<'_, f32>>,
     ) -> PyResult<Self> {
         let image = linear_image(image)?;
         let spectrum = match (noise, noise_sigma) {
@@ -121,6 +129,12 @@ impl PyFusionInput {
             }
             inner.clipped = clipped.as_slice()?.to_vec();
         }
+        if let Some(depth) = depth {
+            let depth = linear_image(depth)?;
+            inner = py
+                .detach(|| inner.with_depth(&depth))
+                .map_err(fusion_error)?;
+        }
         inner.native_scale = native_scale;
         inner.psf = psf_of(psf_fwhm, psf_stamp, channels)?;
         Ok(Self { inner })
@@ -132,9 +146,11 @@ impl PyFusionInput {
     /// ``"bilinear"``. ``saturation`` is the master's clipping level in its
     /// own units; ``None`` takes its largest sample when nine or more lie
     /// within 2% of it, else nothing clipped. ``seed`` seeds the noise image
-    /// the spectrum is carried with. The GIL is released while it works.
+    /// the spectrum is carried with. ``depth`` is how deep the master is
+    /// from place to place, as :class:`FusionInput` takes it. The GIL is
+    /// released while it works.
     #[staticmethod]
-    #[pyo3(signature = (image, from_wcs, to_wcs, width, height, *, interpolation="lanczos3", saturation=None, seed=0, psf_fwhm=None, psf_stamp=None))]
+    #[pyo3(signature = (image, from_wcs, to_wcs, width, height, *, interpolation="lanczos3", saturation=None, seed=0, psf_fwhm=None, psf_stamp=None, depth=None))]
     #[allow(clippy::too_many_arguments)]
     fn prepare(
         py: Python<'_>,
@@ -148,15 +164,18 @@ impl PyFusionInput {
         seed: u64,
         psf_fwhm: Option<f64>,
         psf_stamp: Option<PyReadonlyArrayDyn<'_, f32>>,
+        depth: Option<PyReadonlyArrayDyn<'_, f32>>,
     ) -> PyResult<Self> {
         let interpolation: Interpolation = interpolation
             .parse()
             .map_err(|error: seiza_stacking::Error| PyValueError::new_err(error.to_string()))?;
         let native = linear_image(image)?;
+        let depth = depth.map(linear_image).transpose()?;
         let options = FusionPrepareOptions {
             interpolation,
             saturation,
             seed,
+            depth: depth.as_ref(),
         };
         let psf = psf_of(psf_fwhm, psf_stamp, native.channels)?;
         let (from, to) = (&from_wcs.wcs, &to_wcs.wcs);
@@ -263,8 +282,9 @@ impl PyFusionWarning {
 }
 
 /// What :func:`fuse` made of one input: per channel the ``gain`` and
-/// ``offset`` that put it on the reference's levels, its PSF's ``fwhm`` and
-/// its ``weight`` in the weighted mean; the shift that registered it
+/// ``offset`` that put it on the reference's levels, its PSF's ``fwhm``,
+/// its ``weight`` in the weighted mean where every input has data at its
+/// typical depth, and its ``share`` of the whole image; the shift that registered it
 /// (``shift_x``, ``shift_y``) and its stars' ``alignment_scatter`` about it
 /// (``None`` unmeasured); and the shares of the image where it ``clipped``
 /// and where its own samples were ``filled`` from the others.
@@ -290,6 +310,8 @@ struct PyFusionInputReport {
     #[pyo3(get)]
     weight: Vec<f64>,
     #[pyo3(get)]
+    share: Vec<f64>,
+    #[pyo3(get)]
     clipped: f64,
     #[pyo3(get)]
     filled: f64,
@@ -305,6 +327,7 @@ impl From<&FusionInputReport> for PyFusionInputReport {
             shift_y: report.shift_y,
             alignment_scatter: report.alignment_scatter,
             weight: report.weight.clone(),
+            share: report.share.clone(),
             clipped: report.clipped,
             filled: report.filled,
         }

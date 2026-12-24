@@ -179,3 +179,24 @@ def test_prepare_puts_a_master_on_the_grid():
     assert 0.3 * 9.0 < prepared.noise_variance[0] < 9.0
     with pytest.raises(ValueError):
         seiza.FusionInput.prepare(native, from_wcs, to_wcs, 2 * n, 2 * n, interpolation="cubic")
+
+
+def test_a_deeper_part_counts_for_more():
+    def second(**kwargs):
+        return seiza.FusionInput(noisy(render(5.0), 2.0, 1), noise_sigma=[2.0], psf_fwhm=5.0, **kwargs)
+
+    first = seiza.FusionInput(noisy(render(3.0), 4.0, 0), noise_sigma=[4.0], psf_fwhm=3.0)
+    options = dict(align=False, match_levels=False, edge_taper=4.0)
+    depth = np.array([[1.0, 9.0]], np.float32)
+    even = seiza.fuse([first, second()], **options)
+    uneven = seiza.fuse([first, second(depth=depth)], **options)
+    for fusion in (even, uneven):
+        assert sum(r.share[0] for r in fusion.report.inputs) == pytest.approx(1.0)
+    assert even.report.inputs[1].share == pytest.approx(even.report.inputs[1].weight)
+    assert uneven.report.inputs[1].share[0] != pytest.approx(uneven.report.inputs[1].weight[0], abs=0.01)
+    # An even map changes nothing.
+    same = seiza.fuse([first, second(depth=np.ones((3, 2), np.float32))], **options)
+    np.testing.assert_array_equal(same.image, even.image)
+    for bad in (np.array([[1.0, -1.0]], np.float32), np.zeros((2, 2), np.float32)):
+        with pytest.raises(ValueError, match="depth map"):
+            second(depth=bad)
