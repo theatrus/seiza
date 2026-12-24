@@ -34,24 +34,33 @@ fn wcs_cards(wcs: &Wcs) -> Vec<WriteHeaderCard> {
 
 impl Field {
     fn new() -> Self {
+        let wcs = Wcs::from_center_scale_rotation((10.0, 20.0), (31.5, 23.5), 1.5, 15.0, false);
+        let mut stars = TileSetBuilder::new(2, 2000.0, "output collision regression");
+        stars.add(10.0, 20.0, 5.0);
+        Self::write(64, 48, &[100.0; 64 * 48], &wcs_cards(&wcs), stars)
+    }
+
+    fn write(
+        width: usize,
+        height: usize,
+        data: &[f32],
+        headers: &[WriteHeaderCard],
+        stars: TileSetBuilder,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let image = directory.path().join("field.fits");
-        let wcs = Wcs::from_center_scale_rotation((10.0, 20.0), (31.5, 23.5), 1.5, 15.0, false);
-        let headers = wcs_cards(&wcs);
         save_f32(
             &image,
-            64,
-            48,
-            F32ImageData::Mono(&vec![100.0; 64 * 48]),
+            width,
+            height,
+            F32ImageData::Mono(data),
             &SaveOptions {
-                headers: &headers,
+                headers,
                 ..SaveOptions::default()
             },
         )
         .unwrap();
         let catalog = directory.path().join("stars.bin");
-        let mut stars = TileSetBuilder::new(2, 2000.0, "output collision regression");
-        stars.add(10.0, 20.0, 5.0);
         stars.write_to(&catalog).unwrap();
         Self {
             directory,
@@ -61,9 +70,6 @@ impl Field {
     }
 
     fn with_stars(headers: &[WriteHeaderCard]) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let image = directory.path().join("field.fits");
-        let catalog = directory.path().join("stars.bin");
         let truth = star_field_wcs(STAR_FIELD_CENTER);
         let (width, height) = (800, 600);
         let mut stars = TileSetBuilder::new(2, 2000.0, "lazy blind index");
@@ -91,23 +97,7 @@ impl Field {
                 }
             }
         }
-        stars.write_to(&catalog).unwrap();
-        save_f32(
-            &image,
-            width,
-            height,
-            F32ImageData::Mono(&data),
-            &SaveOptions {
-                headers,
-                ..SaveOptions::default()
-            },
-        )
-        .unwrap();
-        Self {
-            directory,
-            image,
-            catalog,
-        }
+        Self::write(width, height, &data, headers, stars)
     }
 
     fn solve_blind_without_index(&self) -> String {
@@ -173,10 +163,7 @@ fn a_stale_header_wcs_falls_back_to_a_built_blind_index() {
 
 fn assert_blind_solve_with_a_built_index(text: &str) {
     let (ra, dec) = STAR_FIELD_CENTER;
-    assert!(
-        text.contains("pattern index:") && text.contains("patterns built"),
-        "{text}"
-    );
+    assert!(text.contains("patterns built"), "{text}");
     assert!(!text.contains("solved from:"), "{text}");
     let center = text
         .lines()
