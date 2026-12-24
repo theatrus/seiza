@@ -4251,7 +4251,15 @@ fn blind_solve_invocation(
                 )
             };
             let solve = |index: Option<&BlindIndex>, limits: &SolveLimits| {
-                solve_with_prior(detected, stars, index, &prior, &attempt_params, dims, limits)
+                solve_with_prior(
+                    detected,
+                    stars,
+                    index,
+                    &prior,
+                    &attempt_params,
+                    dims,
+                    limits,
+                )
             };
             if index.is_none() {
                 match solve(None, &limits) {
