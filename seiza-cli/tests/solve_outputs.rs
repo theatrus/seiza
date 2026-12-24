@@ -14,14 +14,8 @@ struct Field {
 const STAR_FIELD_CENTER: (f64, f64) = (150.5, 33.2);
 const STAR_FIELD_SCALE: f64 = 5.0;
 
-fn star_field_wcs() -> Wcs {
-    Wcs::from_center_scale_rotation(
-        STAR_FIELD_CENTER,
-        (399.5, 299.5),
-        STAR_FIELD_SCALE,
-        30.0,
-        false,
-    )
+fn star_field_wcs(center: (f64, f64)) -> Wcs {
+    Wcs::from_center_scale_rotation(center, (399.5, 299.5), STAR_FIELD_SCALE, 30.0, false)
 }
 
 fn wcs_cards(wcs: &Wcs) -> Vec<WriteHeaderCard> {
@@ -70,7 +64,7 @@ impl Field {
         let directory = tempfile::tempdir().unwrap();
         let image = directory.path().join("field.fits");
         let catalog = directory.path().join("stars.bin");
-        let truth = star_field_wcs();
+        let truth = star_field_wcs(STAR_FIELD_CENTER);
         let (width, height) = (800, 600);
         let mut stars = TileSetBuilder::new(2, 2000.0, "lazy blind index");
         let mut data = (0..width * height)
@@ -121,6 +115,9 @@ impl Field {
             .command("solve-blind")
             .env_remove("SEIZA_BLIND_INDEX")
             .env("SEIZA_CATALOG_DIR", self.directory.path())
+            .env("HOME", self.directory.path())
+            .env("XDG_DATA_HOME", self.directory.path())
+            .env("LOCALAPPDATA", self.directory.path())
             .output()
             .unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
@@ -147,7 +144,7 @@ impl Field {
 
 #[test]
 fn a_header_solve_builds_no_blind_index() {
-    let field = Field::with_stars(&wcs_cards(&star_field_wcs()));
+    let field = Field::with_stars(&wcs_cards(&star_field_wcs(STAR_FIELD_CENTER)));
     let text = field.solve_blind_without_index();
     assert!(
         text.contains("solved from: header-checked") || text.contains("solved from: header-hint"),
@@ -164,7 +161,18 @@ fn a_wrong_header_position_falls_back_to_a_built_blind_index() {
         WriteHeaderCard::new("DEC", HeaderValue::Float(dec + 10.0)),
         WriteHeaderCard::new("PIXSCALE", HeaderValue::Float(STAR_FIELD_SCALE)),
     ]);
-    let text = field.solve_blind_without_index();
+    assert_blind_solve_with_a_built_index(&field.solve_blind_without_index());
+}
+
+#[test]
+fn a_stale_header_wcs_falls_back_to_a_built_blind_index() {
+    let (ra, dec) = STAR_FIELD_CENTER;
+    let field = Field::with_stars(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
+    assert_blind_solve_with_a_built_index(&field.solve_blind_without_index());
+}
+
+fn assert_blind_solve_with_a_built_index(text: &str) {
+    let (ra, dec) = STAR_FIELD_CENTER;
     assert!(
         text.contains("pattern index:") && text.contains("patterns built"),
         "{text}"
