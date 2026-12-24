@@ -4214,9 +4214,9 @@ fn blind_solve_invocation(
     } else {
         None
     };
-    let build_index = |params: &BlindParams| {
+    let build_index = || {
         let started = std::time::Instant::now();
-        let index = BlindIndex::build(catalog, params);
+        let index = BlindIndex::build(catalog, &params);
         println!(
             "pattern index: {} patterns built in {:.2}s",
             index.pattern_count(),
@@ -4228,7 +4228,7 @@ fn blind_solve_invocation(
     // A FITS or XISF file's own WCS, pointing and scale come first; see
     // seiza::prior.
     let prior = header_prior(invocation.path);
-    let mut index = opened.or_else(|| prior.is_empty().then(|| build_index(&params)));
+    let mut index = opened.or_else(|| prior.is_empty().then(build_index));
 
     let mut started = std::time::Instant::now();
     let mut limits = options
@@ -4250,16 +4250,11 @@ fn blind_solve_invocation(
                     pass,
                 )
             };
+            let solve = |index: Option<&BlindIndex>, limits: &SolveLimits| {
+                solve_with_prior(detected, stars, index, &prior, &attempt_params, dims, limits)
+            };
             if index.is_none() {
-                match solve_with_prior(
-                    detected,
-                    stars,
-                    None,
-                    &prior,
-                    &attempt_params,
-                    dims,
-                    &limits,
-                ) {
+                match solve(None, &limits) {
                     Ok(found) if found.source != SolveSource::HeaderUnchecked => return Ok(found),
                     Err(error @ (seiza::Error::TimedOut | seiza::Error::Cancelled)) => {
                         return Err(error);
@@ -4267,22 +4262,14 @@ fn blind_solve_invocation(
                     _ => {}
                 }
                 let building = std::time::Instant::now();
-                index = Some(build_index(&params));
+                index = Some(build_index());
                 let built = building.elapsed();
                 limits.deadline = limits
                     .deadline
                     .and_then(|deadline| deadline.checked_add(built));
                 started += built;
             }
-            let found = solve_with_prior(
-                detected,
-                stars,
-                index.as_ref(),
-                &prior,
-                &attempt_params,
-                dims,
-                &limits,
-            )?;
+            let found = solve(index.as_ref(), &limits)?;
             if found.source == SolveSource::HeaderUnchecked
                 && can_retry_f32
                 && pass == DetectionPass::Primary
