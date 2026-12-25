@@ -4241,11 +4241,14 @@ fn blind_solve_invocation(
                     pass,
                 )
             };
-            let solve = |index: Option<&BlindIndex>, prior: &SolvePrior, limits: &SolveLimits| {
-                solve_with_prior(detected, stars, index, prior, &attempt_params, dims, limits)
+            let solve = |index: Option<&BlindIndex>,
+                         prior: &SolvePrior,
+                         params: &BlindParams,
+                         limits: &SolveLimits| {
+                solve_with_prior(detected, stars, index, prior, params, dims, limits)
             };
             let found = if index.is_none() {
-                let hinted = solve(None, &prior, &limits);
+                let hinted = solve(None, &prior, &attempt_params, &limits);
                 match hinted {
                     Ok(found) if found.source != SolveSource::HeaderUnchecked => return Ok(found),
                     Err(error @ (seiza::Error::TimedOut | seiza::Error::Cancelled)) => {
@@ -4270,16 +4273,7 @@ fn blind_solve_invocation(
                     &mut started,
                     &mut limits,
                     |index, params, fields, limits| {
-                        let index = Some(index);
-                        let mut found = solve_with_prior(
-                            detected,
-                            stars,
-                            index,
-                            &scale_only,
-                            &params,
-                            dims,
-                            limits,
-                        )?;
+                        let mut found = solve(Some(index), &scale_only, &params, limits)?;
                         found.solution = across_fields(found.solution, fields);
                         Ok(found)
                     },
@@ -4289,7 +4283,7 @@ fn blind_solve_invocation(
                     (found, _) => found?,
                 }
             } else {
-                solve(index.as_ref(), &prior, &limits)?
+                solve(index.as_ref(), &prior, &attempt_params, &limits)?
             };
             if found.source == SolveSource::HeaderUnchecked
                 && can_retry_f32
