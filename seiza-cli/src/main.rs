@@ -4265,7 +4265,6 @@ fn blind_solve_invocation(
                 };
                 let blind = solve_down_index_ladder(
                     catalog,
-                    &params,
                     &attempt_params,
                     &mut index,
                     &mut started,
@@ -4331,7 +4330,6 @@ fn blind_solve_invocation(
         );
         solve_down_index_ladder(
             catalog,
-            &params,
             &attempt_params,
             &mut index,
             &mut started,
@@ -4354,7 +4352,6 @@ const SHALLOW_INDEX_MAX_HYPOTHESES: usize = 1;
 
 fn solve_down_index_ladder<T>(
     catalog: &TileCatalog,
-    params: &seiza::blind::BlindParams,
     attempt_params: &seiza::blind::BlindParams,
     index: &mut Option<seiza::blind::BlindIndex>,
     started: &mut std::time::Instant,
@@ -4382,7 +4379,7 @@ fn solve_down_index_ladder<T>(
         let building = std::time::Instant::now();
         let params = BlindParams {
             index_mag_limit,
-            ..params.clone()
+            ..attempt_params.clone()
         };
         let index = BlindIndex::build(catalog, &params);
         println!(
@@ -4398,7 +4395,7 @@ fn solve_down_index_ladder<T>(
         .max(attempt_params.max_hypotheses)
         .max(1);
     for rung in SHALLOW_INDEX_MAG_LIMITS {
-        if rung >= params.index_mag_limit {
+        if rung >= attempt_params.index_mag_limit {
             break;
         }
         let shallow = build(rung, started, limits);
@@ -4418,7 +4415,7 @@ fn solve_down_index_ladder<T>(
             found => return found,
         }
     }
-    let full = index.insert(build(params.index_mag_limit, started, limits));
+    let full = index.insert(build(attempt_params.index_mag_limit, started, limits));
     solve(full, attempt_params.clone(), 1, limits)
 }
 
