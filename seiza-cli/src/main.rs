@@ -4371,14 +4371,13 @@ fn solve_down_index_ladder<T>(
     if let Some(index) = index {
         return solve(index, attempt_params.clone(), 1, limits);
     }
-    let leave_out = |spent: std::time::Duration,
-                     started: &mut std::time::Instant,
-                     limits: &mut SolveLimits| {
-        limits.deadline = limits
-            .deadline
-            .and_then(|deadline| deadline.checked_add(spent));
-        *started += spent;
-    };
+    let leave_out =
+        |spent: std::time::Duration, started: &mut std::time::Instant, limits: &mut SolveLimits| {
+            limits.deadline = limits
+                .deadline
+                .and_then(|deadline| deadline.checked_add(spent));
+            *started += spent;
+        };
     let build = |index_mag_limit, started: &mut std::time::Instant, limits: &mut SolveLimits| {
         let building = std::time::Instant::now();
         let params = BlindParams {
