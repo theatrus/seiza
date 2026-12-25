@@ -4184,7 +4184,7 @@ fn blind_solve_invocation(
     seiza::prior::SolveSource,
 )> {
     use seiza::blind::{BlindIndex, BlindParams, solve_blind_with_limits};
-    use seiza::prior::{SolveSource, solve_with_prior};
+    use seiza::prior::{SolvePrior, SolveSource, solve_with_prior};
 
     let mut params = BlindParams {
         min_scale_arcsec_px: search.ranges[0].0,
@@ -4196,7 +4196,7 @@ fn blind_solve_invocation(
         ..Default::default()
     };
     let started = std::time::Instant::now();
-    let index = if let Some(path) = options.index_path {
+    let opened = if let Some(path) = options.index_path {
         let index = BlindIndex::open(path)
             .map_err(anyhow::Error::from)
             .with_context(|| format!("failed to open {}", path.display()))?;
@@ -4210,8 +4210,12 @@ fn blind_solve_invocation(
             started.elapsed().as_secs_f64(),
             index.index_mag_limit()
         );
-        index
+        Some(index)
     } else {
+        None
+    };
+    let build_index = || {
+        let started = std::time::Instant::now();
         let index = BlindIndex::build(catalog, &params);
         println!(
             "pattern index: {} patterns built in {:.2}s",
@@ -4221,14 +4225,16 @@ fn blind_solve_invocation(
         index
     };
 
-    let started = std::time::Instant::now();
-    let limits = options
-        .time_limit
-        .map(SolveLimits::within)
-        .unwrap_or_default();
     // A FITS or XISF file's own WCS, pointing and scale come first; see
     // seiza::prior.
     let prior = header_prior(invocation.path);
+    let mut index = opened.or_else(|| prior.is_empty().then(build_index));
+
+    let mut started = std::time::Instant::now();
+    let mut limits = options
+        .time_limit
+        .map(SolveLimits::within)
+        .unwrap_or_default();
     if !prior.is_empty() {
         // An unchecked header WCS is a last resort: hold it back while a
         // second detection may still solve.
@@ -4244,15 +4250,42 @@ fn blind_solve_invocation(
                     pass,
                 )
             };
-            let found = solve_with_prior(
-                detected,
-                stars,
-                Some(&index),
-                &prior,
-                &attempt_params,
-                dims,
-                &limits,
-            )?;
+            let solve = |index: Option<&BlindIndex>, prior: &SolvePrior, limits: &SolveLimits| {
+                solve_with_prior(detected, stars, index, prior, &attempt_params, dims, limits)
+            };
+            let found = if index.is_none() {
+                let hinted = solve(None, &prior, &limits);
+                match hinted {
+                    Ok(found) if found.source != SolveSource::HeaderUnchecked => return Ok(found),
+                    Err(error @ (seiza::Error::TimedOut | seiza::Error::Cancelled)) => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+                let building = std::time::Instant::now();
+                index = Some(build_index());
+                let built = building.elapsed();
+                limits.deadline = limits
+                    .deadline
+                    .and_then(|deadline| deadline.checked_add(built));
+                started += built;
+                // The header stages have just missed: search blind only,
+                // still near the header's scale first.
+                let scale_only = SolvePrior {
+                    scale_arcsec_px: prior
+                        .wcs
+                        .as_ref()
+                        .map(|wcs| wcs.scale_arcsec_per_px())
+                        .or(prior.scale_arcsec_px),
+                    ..Default::default()
+                };
+                match (solve(index.as_ref(), &scale_only, &limits), hinted) {
+                    (Err(seiza::Error::Solve(_)), Ok(unchecked)) => unchecked,
+                    (found, _) => found?,
+                }
+            } else {
+                solve(index.as_ref(), &prior, &limits)?
+            };
             if found.source == SolveSource::HeaderUnchecked
                 && can_retry_f32
                 && pass == DetectionPass::Primary
@@ -4283,6 +4316,7 @@ fn blind_solve_invocation(
         }
         return Ok((found.solution, started.elapsed(), found.source));
     }
+    let index = index.expect("an empty prior built or opened the index");
     let solution = invocation.solve_with_pass(|detected, pass| {
         let mut attempt_params = blind_params_for_detection_pass(
             &params,
