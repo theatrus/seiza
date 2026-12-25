@@ -4196,7 +4196,7 @@ fn blind_solve_invocation(
         ..Default::default()
     };
     let started = std::time::Instant::now();
-    let opened = if let Some(path) = options.index_path {
+    let mut index = if let Some(path) = options.index_path {
         let index = BlindIndex::open(path)
             .map_err(anyhow::Error::from)
             .with_context(|| format!("failed to open {}", path.display()))?;
@@ -4214,21 +4214,10 @@ fn blind_solve_invocation(
     } else {
         None
     };
-    let build_index = || {
-        let started = std::time::Instant::now();
-        let index = BlindIndex::build(catalog, &params);
-        println!(
-            "pattern index: {} patterns built in {:.2}s",
-            index.pattern_count(),
-            started.elapsed().as_secs_f64()
-        );
-        index
-    };
 
     // A FITS or XISF file's own WCS, pointing and scale come first; see
     // seiza::prior.
     let prior = header_prior(invocation.path);
-    let mut index = opened.or_else(|| prior.is_empty().then(build_index));
 
     let mut started = std::time::Instant::now();
     let mut limits = options
@@ -4262,13 +4251,6 @@ fn blind_solve_invocation(
                     }
                     _ => {}
                 }
-                let building = std::time::Instant::now();
-                index = Some(build_index());
-                let built = building.elapsed();
-                limits.deadline = limits
-                    .deadline
-                    .and_then(|deadline| deadline.checked_add(built));
-                started += built;
                 // The header stages have just missed: search blind only,
                 // still near the header's scale first.
                 let scale_only = SolvePrior {
@@ -4279,7 +4261,19 @@ fn blind_solve_invocation(
                         .or(prior.scale_arcsec_px),
                     ..Default::default()
                 };
-                match (solve(index.as_ref(), &scale_only, &limits), hinted) {
+                let blind = solve_down_index_ladder(
+                    catalog,
+                    &params,
+                    &attempt_params,
+                    &mut index,
+                    &mut started,
+                    &mut limits,
+                    |index, params, limits| {
+                        let index = Some(index);
+                        solve_with_prior(detected, stars, index, &scale_only, &params, dims, limits)
+                    },
+                );
+                match (blind, hinted) {
                     (Err(seiza::Error::Solve(_)), Ok(unchecked)) => unchecked,
                     (found, _) => found?,
                 }
@@ -4316,21 +4310,89 @@ fn blind_solve_invocation(
         }
         return Ok((found.solution, started.elapsed(), found.source));
     }
-    let index = index.expect("an empty prior built or opened the index");
     let solution = invocation.solve_with_pass(|detected, pass| {
-        let mut attempt_params = blind_params_for_detection_pass(
+        let attempt_params = blind_params_for_detection_pass(
             &params,
             can_retry_f32,
             options.detection_fallback_hypotheses,
             pass,
         );
-        solve_over_ranges(&search.ranges, |(min, max)| {
-            attempt_params.min_scale_arcsec_px = min;
-            attempt_params.max_scale_arcsec_px = max;
-            solve_blind_with_limits(detected, stars, &index, &attempt_params, dims, &limits)
-        })
+        solve_down_index_ladder(
+            catalog,
+            &params,
+            &attempt_params,
+            &mut index,
+            &mut started,
+            &mut limits,
+            |index, mut attempt_params, limits| {
+                solve_over_ranges(&search.ranges, |(min, max)| {
+                    attempt_params.min_scale_arcsec_px = min;
+                    attempt_params.max_scale_arcsec_px = max;
+                    solve_blind_with_limits(detected, stars, index, &attempt_params, dims, limits)
+                })
+            },
+        )
     })?;
     Ok((solution, started.elapsed(), SolveSource::Blind))
+}
+
+const SHALLOW_INDEX_MAG_LIMITS: [f32; 2] = [7.6, 10.7];
+const SHALLOW_INDEX_MAX_HYPOTHESES: usize = 1;
+
+fn solve_down_index_ladder<T>(
+    catalog: &TileCatalog,
+    params: &seiza::blind::BlindParams,
+    attempt_params: &seiza::blind::BlindParams,
+    index: &mut Option<seiza::blind::BlindIndex>,
+    started: &mut std::time::Instant,
+    limits: &mut SolveLimits,
+    mut solve: impl FnMut(
+        &seiza::blind::BlindIndex,
+        seiza::blind::BlindParams,
+        &SolveLimits,
+    ) -> std::result::Result<T, seiza::Error>,
+) -> std::result::Result<T, seiza::Error> {
+    use seiza::blind::{BlindIndex, BlindParams};
+
+    if let Some(index) = index {
+        return solve(index, attempt_params.clone(), limits);
+    }
+    let build = |index_mag_limit, started: &mut std::time::Instant, limits: &mut SolveLimits| {
+        let building = std::time::Instant::now();
+        let params = BlindParams {
+            index_mag_limit,
+            ..params.clone()
+        };
+        let index = BlindIndex::build(catalog, &params);
+        println!(
+            "pattern index: {} patterns built in {:.2}s",
+            index.pattern_count(),
+            building.elapsed().as_secs_f64()
+        );
+        let built = building.elapsed();
+        limits.deadline = limits
+            .deadline
+            .and_then(|deadline| deadline.checked_add(built));
+        *started += built;
+        index
+    };
+    for rung in SHALLOW_INDEX_MAG_LIMITS {
+        if rung >= params.index_mag_limit {
+            break;
+        }
+        let shallow = build(rung, started, limits);
+        let capped = BlindParams {
+            max_hypotheses: SHALLOW_INDEX_MAX_HYPOTHESES,
+            max_coarse_hypotheses: SHALLOW_INDEX_MAX_HYPOTHESES,
+            ..attempt_params.clone()
+        };
+        match solve(&shallow, capped, limits) {
+            Err(seiza::Error::Solve(_)) => {}
+            found => return found,
+        }
+    }
+    let full = index.insert(build(params.index_mag_limit, started, limits));
+    solve(full, attempt_params.clone(), limits)
 }
 
 struct SolveBlindOptions<'a> {
