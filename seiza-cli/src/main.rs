@@ -4184,7 +4184,7 @@ fn blind_solve_invocation(
     seiza::prior::SolveSource,
 )> {
     use seiza::blind::{BlindIndex, BlindParams, solve_blind_with_limits};
-    use seiza::prior::{SolveSource, solve_with_prior};
+    use seiza::prior::{SolvePrior, SolveSource, solve_with_prior};
 
     let mut params = BlindParams {
         min_scale_arcsec_px: search.ranges[0].0,
@@ -4250,19 +4250,12 @@ fn blind_solve_invocation(
                     pass,
                 )
             };
-            let solve = |index: Option<&BlindIndex>, limits: &SolveLimits| {
-                solve_with_prior(
-                    detected,
-                    stars,
-                    index,
-                    &prior,
-                    &attempt_params,
-                    dims,
-                    limits,
-                )
+            let solve = |index: Option<&BlindIndex>, prior: &SolvePrior, limits: &SolveLimits| {
+                solve_with_prior(detected, stars, index, prior, &attempt_params, dims, limits)
             };
-            if index.is_none() {
-                match solve(None, &limits) {
+            let found = if index.is_none() {
+                let hinted = solve(None, &prior, &limits);
+                match hinted {
                     Ok(found) if found.source != SolveSource::HeaderUnchecked => return Ok(found),
                     Err(error @ (seiza::Error::TimedOut | seiza::Error::Cancelled)) => {
                         return Err(error);
@@ -4276,8 +4269,23 @@ fn blind_solve_invocation(
                     .deadline
                     .and_then(|deadline| deadline.checked_add(built));
                 started += built;
-            }
-            let found = solve(index.as_ref(), &limits)?;
+                // The header stages have just missed: search blind only,
+                // still near the header's scale first.
+                let scale_only = SolvePrior {
+                    scale_arcsec_px: prior
+                        .wcs
+                        .as_ref()
+                        .map(|wcs| wcs.scale_arcsec_per_px())
+                        .or(prior.scale_arcsec_px),
+                    ..Default::default()
+                };
+                match (solve(index.as_ref(), &scale_only, &limits), hinted) {
+                    (Err(seiza::Error::Solve(_)), Ok(unchecked)) => unchecked,
+                    (found, _) => found?,
+                }
+            } else {
+                solve(index.as_ref(), &prior, &limits)?
+            };
             if found.source == SolveSource::HeaderUnchecked
                 && can_retry_f32
                 && pass == DetectionPass::Primary
