@@ -286,6 +286,55 @@ fn the_f32_retry_searches_the_full_index_that_already_exists() {
     assert_eq!(built_pattern_counts(&text).len(), 3, "{text}");
 }
 
+fn false_match_probability(text: &str) -> f64 {
+    let line = text
+        .lines()
+        .find_map(|line| line.strip_prefix("  by chance  : "))
+        .unwrap();
+    line.split_once(' ').unwrap().0.parse().unwrap()
+}
+
+fn assert_the_full_index_chance(headers: &[WriteHeaderCard]) {
+    let field = Field::with_stars(headers);
+    let (index, _) = field.build_full_index();
+    let shallow = field.solve_blind_without_index();
+    let full = stdout_of(field.isolated("f32").arg("--index").arg(&index));
+    assert_eq!(
+        false_match_probability(&shallow),
+        false_match_probability(&full),
+        "{shallow}\n{full}"
+    );
+}
+
+#[test]
+fn a_shallow_index_solve_counts_the_fields_of_a_full_search() {
+    assert_the_full_index_chance(&[]);
+}
+
+#[test]
+fn a_header_miss_counts_the_fields_of_a_full_search() {
+    let (ra, dec) = STAR_FIELD_CENTER;
+    assert_the_full_index_chance(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
+}
+
+#[test]
+fn a_time_out_on_a_shallow_index_ends_the_solve() {
+    let field = Field::with_stars(&[]);
+    let output = field
+        .isolated("f32")
+        .args(["--time-limit", "0.000001"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        errors.contains("solve stopped at its time limit"),
+        "{errors}"
+    );
+    assert_eq!(built_pattern_counts(&text).len(), 1, "{text}");
+}
+
 fn assert_blind_solve_with_a_built_index(text: &str) {
     let (ra, dec) = STAR_FIELD_CENTER;
     assert!(text.contains("patterns built"), "{text}");
