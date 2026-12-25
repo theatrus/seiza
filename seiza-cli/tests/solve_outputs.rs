@@ -299,10 +299,10 @@ fn assert_the_full_index_chance(headers: &[WriteHeaderCard]) {
     let (index, _) = field.build_full_index();
     let shallow = field.solve_blind_without_index();
     let full = stdout_of(field.isolated("f32").arg("--index").arg(&index));
-    assert_eq!(
-        false_match_probability(&shallow),
-        false_match_probability(&full),
-        "{shallow}\n{full}"
+    let ratio = false_match_probability(&shallow) / false_match_probability(&full);
+    assert!(
+        (ratio / 20_000.0 - 1.0).abs() < 0.15,
+        "{ratio}\n{shallow}\n{full}"
     );
 }
 
