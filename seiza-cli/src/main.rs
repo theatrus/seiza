@@ -580,7 +580,8 @@ enum Command {
         #[arg(long)]
         data: Option<PathBuf>,
         /// Prebuilt blind pattern index file or directory (default: found
-        /// in the standard locations; built in memory when absent)
+        /// in the standard locations; built in memory when absent, shallower
+        /// G<=7.6 and G<=10.7 indexes below --index-mag-limit first)
         #[arg(long)]
         index: Option<PathBuf>,
         /// Minimum plausible pixel scale, arcseconds per pixel
@@ -591,7 +592,8 @@ enum Command {
         /// (default: JPEG equivalent-focal-length estimate, otherwise 20)
         #[arg(long)]
         max_scale: Option<f64>,
-        /// Catalog magnitude limit used to build the blind pattern index.
+        /// Catalog magnitude limit of the deepest blind pattern index built;
+        /// with no index file, G<=7.6 and G<=10.7 below it are searched first.
         /// Use 16 with the deep Gaia catalog for small, fine-scale fields.
         #[arg(long, default_value_t = 12.7)]
         index_mag_limit: f32,
@@ -4268,9 +4270,19 @@ fn blind_solve_invocation(
                     &mut index,
                     &mut started,
                     &mut limits,
-                    |index, params, limits| {
+                    |index, params, fields, limits| {
                         let index = Some(index);
-                        solve_with_prior(detected, stars, index, &scale_only, &params, dims, limits)
+                        let mut found = solve_with_prior(
+                            detected,
+                            stars,
+                            index,
+                            &scale_only,
+                            &params,
+                            dims,
+                            limits,
+                        )?;
+                        found.solution = across_fields(found.solution, fields);
+                        Ok(found)
                     },
                 );
                 match (blind, hinted) {
@@ -4324,12 +4336,13 @@ fn blind_solve_invocation(
             &mut index,
             &mut started,
             &mut limits,
-            |index, mut attempt_params, limits| {
+            |index, mut attempt_params, fields, limits| {
                 solve_over_ranges(&search.ranges, |(min, max)| {
                     attempt_params.min_scale_arcsec_px = min;
                     attempt_params.max_scale_arcsec_px = max;
                     solve_blind_with_limits(detected, stars, index, &attempt_params, dims, limits)
                 })
+                .map(|solution| across_fields(solution, fields))
             },
         )
     })?;
@@ -4349,14 +4362,23 @@ fn solve_down_index_ladder<T>(
     mut solve: impl FnMut(
         &seiza::blind::BlindIndex,
         seiza::blind::BlindParams,
+        usize,
         &SolveLimits,
     ) -> std::result::Result<T, seiza::Error>,
 ) -> std::result::Result<T, seiza::Error> {
     use seiza::blind::{BlindIndex, BlindParams};
 
     if let Some(index) = index {
-        return solve(index, attempt_params.clone(), limits);
+        return solve(index, attempt_params.clone(), 1, limits);
     }
+    let leave_out = |spent: std::time::Duration,
+                     started: &mut std::time::Instant,
+                     limits: &mut SolveLimits| {
+        limits.deadline = limits
+            .deadline
+            .and_then(|deadline| deadline.checked_add(spent));
+        *started += spent;
+    };
     let build = |index_mag_limit, started: &mut std::time::Instant, limits: &mut SolveLimits| {
         let building = std::time::Instant::now();
         let params = BlindParams {
@@ -4369,30 +4391,41 @@ fn solve_down_index_ladder<T>(
             index.pattern_count(),
             building.elapsed().as_secs_f64()
         );
-        let built = building.elapsed();
-        limits.deadline = limits
-            .deadline
-            .and_then(|deadline| deadline.checked_add(built));
-        *started += built;
+        leave_out(building.elapsed(), started, limits);
         index
     };
+    let fields = attempt_params
+        .max_coarse_hypotheses
+        .max(attempt_params.max_hypotheses)
+        .max(1);
     for rung in SHALLOW_INDEX_MAG_LIMITS {
         if rung >= params.index_mag_limit {
             break;
         }
         let shallow = build(rung, started, limits);
         let capped = BlindParams {
-            max_hypotheses: SHALLOW_INDEX_MAX_HYPOTHESES,
-            max_coarse_hypotheses: SHALLOW_INDEX_MAX_HYPOTHESES,
+            max_hypotheses: attempt_params
+                .max_hypotheses
+                .min(SHALLOW_INDEX_MAX_HYPOTHESES),
+            max_coarse_hypotheses: attempt_params
+                .max_coarse_hypotheses
+                .min(SHALLOW_INDEX_MAX_HYPOTHESES),
+            max_false_match_probability: attempt_params.max_false_match_probability / fields as f64,
             ..attempt_params.clone()
         };
-        match solve(&shallow, capped, limits) {
-            Err(seiza::Error::Solve(_)) => {}
+        let attempting = std::time::Instant::now();
+        match solve(&shallow, capped, fields, limits) {
+            Err(seiza::Error::Solve(_)) => leave_out(attempting.elapsed(), started, limits),
             found => return found,
         }
     }
     let full = index.insert(build(params.index_mag_limit, started, limits));
-    solve(full, attempt_params.clone(), limits)
+    solve(full, attempt_params.clone(), 1, limits)
+}
+
+fn across_fields(mut solution: seiza::solve::Solution, fields: usize) -> seiza::solve::Solution {
+    solution.false_match_probability = (solution.false_match_probability * fields as f64).min(1.0);
+    solution
 }
 
 struct SolveBlindOptions<'a> {
