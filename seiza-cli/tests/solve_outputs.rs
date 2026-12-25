@@ -182,13 +182,6 @@ fn a_wrong_header_position_falls_back_to_a_built_blind_index() {
     assert_blind_solve_with_a_built_index(&field.solve_blind_without_index());
 }
 
-#[test]
-fn a_stale_header_wcs_falls_back_to_a_built_blind_index() {
-    let (ra, dec) = STAR_FIELD_CENTER;
-    let field = Field::with_stars(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
-    assert_blind_solve_with_a_built_index(&field.solve_blind_without_index());
-}
-
 fn stdout_of(command: &mut Command) -> String {
     let output = command.output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -208,7 +201,7 @@ fn built_pattern_counts(text: &str) -> Vec<usize> {
         .collect()
 }
 
-fn assert_the_first_rung_is_enough(headers: &[WriteHeaderCard]) {
+fn assert_the_first_rung_is_enough(headers: &[WriteHeaderCard]) -> (Field, String) {
     let field = Field::with_stars(headers);
     let text = field.solve_blind_without_index();
     assert_blind_solve_with_a_built_index(&text);
@@ -218,6 +211,7 @@ fn assert_the_first_rung_is_enough(headers: &[WriteHeaderCard]) {
         built_pattern_counts(&first_rung),
         "{text}"
     );
+    (field, text)
 }
 
 #[test]
@@ -228,7 +222,16 @@ fn a_blind_solve_stops_at_the_shallow_index_that_solves_it() {
 #[test]
 fn a_header_miss_searches_the_shallow_index_first() {
     let (ra, dec) = STAR_FIELD_CENTER;
-    assert_the_first_rung_is_enough(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
+    let (field, shallow) =
+        assert_the_first_rung_is_enough(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
+    let (index, _) = field.build_full_index();
+    let full = stdout_of(field.isolated("f32").arg("--index").arg(&index));
+    assert!(full.contains("patterns mapped from"), "{full}");
+    assert_eq!(
+        false_match_probability(&shallow),
+        false_match_probability(&full),
+        "{shallow}\n{full}"
+    );
 }
 
 #[test]
@@ -335,12 +338,6 @@ fn assert_the_full_index_chance(headers: &[WriteHeaderCard]) {
 #[test]
 fn a_shallow_index_solve_counts_the_fields_of_a_full_search() {
     assert_the_full_index_chance(&[]);
-}
-
-#[test]
-fn a_header_miss_counts_the_fields_of_a_full_search() {
-    let (ra, dec) = STAR_FIELD_CENTER;
-    assert_the_full_index_chance(&wcs_cards(&star_field_wcs((ra, dec + 10.0))));
 }
 
 #[test]
