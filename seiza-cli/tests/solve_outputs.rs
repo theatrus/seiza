@@ -285,9 +285,9 @@ fn a_shallow_index_solve_agrees_with_a_full_index_solve() {
     let (index, _) = field.build_full_index();
     let built = field.directory.path().join("built.wcs");
     let opened = field.directory.path().join("opened.wcs");
-    let text = stdout_of(field.isolated("f32").arg("--wcs").arg(&built));
-    assert_blind_solve_with_a_built_index(&text);
-    let text = stdout_of(
+    let shallow = stdout_of(field.isolated("f32").arg("--wcs").arg(&built));
+    assert_blind_solve_with_a_built_index(&shallow);
+    let full = stdout_of(
         field
             .isolated("f32")
             .arg("--index")
@@ -295,8 +295,13 @@ fn a_shallow_index_solve_agrees_with_a_full_index_solve() {
             .arg("--wcs")
             .arg(&opened),
     );
-    assert!(text.contains("patterns mapped from"), "{text}");
+    assert!(full.contains("patterns mapped from"), "{full}");
     assert_wcs_files_agree(&built, &opened);
+    assert_eq!(
+        false_match_probability(&shallow),
+        false_match_probability(&full),
+        "{shallow}\n{full}"
+    );
 }
 
 #[test]
@@ -319,25 +324,6 @@ fn false_match_probability(text: &str) -> f64 {
         .find_map(|line| line.strip_prefix("  by chance  : "))
         .unwrap();
     line.split_once(' ').unwrap().0.parse().unwrap()
-}
-
-fn assert_the_full_index_chance(headers: &[WriteHeaderCard]) {
-    let field = Field::with_stars(headers);
-    let (index, _) = field.build_full_index();
-    let shallow = field.solve_blind_without_index();
-    assert_blind_solve_with_a_built_index(&shallow);
-    let full = stdout_of(field.isolated("f32").arg("--index").arg(&index));
-    assert!(full.contains("patterns mapped from"), "{full}");
-    assert_eq!(
-        false_match_probability(&shallow),
-        false_match_probability(&full),
-        "{shallow}\n{full}"
-    );
-}
-
-#[test]
-fn a_shallow_index_solve_counts_the_fields_of_a_full_search() {
-    assert_the_full_index_chance(&[]);
 }
 
 #[test]
