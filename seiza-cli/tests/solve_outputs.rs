@@ -127,7 +127,9 @@ impl Field {
     }
 
     fn build_full_index(&self) -> (PathBuf, usize) {
-        let index = self.directory.path().join("full.idx");
+        let directory = self.directory.path().join("prebuilt");
+        std::fs::create_dir(&directory).unwrap();
+        let index = directory.join("full.idx");
         let text = stdout_of(
             Command::new(env!("CARGO_BIN_EXE_seiza"))
                 .arg("build-blind-index")
@@ -256,7 +258,8 @@ fn a_shallow_index_solve_writes_the_wcs_of_a_full_index_solve() {
     let (index, _) = field.build_full_index();
     let built = field.directory.path().join("built.wcs");
     let opened = field.directory.path().join("opened.wcs");
-    stdout_of(field.isolated("f32").arg("--wcs").arg(&built));
+    let text = stdout_of(field.isolated("f32").arg("--wcs").arg(&built));
+    assert_blind_solve_with_a_built_index(&text);
     let text = stdout_of(
         field
             .isolated("f32")
@@ -298,11 +301,13 @@ fn assert_the_full_index_chance(headers: &[WriteHeaderCard]) {
     let field = Field::with_stars(headers);
     let (index, _) = field.build_full_index();
     let shallow = field.solve_blind_without_index();
+    assert_blind_solve_with_a_built_index(&shallow);
     let full = stdout_of(field.isolated("f32").arg("--index").arg(&index));
-    let ratio = false_match_probability(&shallow) / false_match_probability(&full);
-    assert!(
-        (ratio / 20_000.0 - 1.0).abs() < 0.15,
-        "{ratio}\n{shallow}\n{full}"
+    assert!(full.contains("patterns mapped from"), "{full}");
+    assert_eq!(
+        false_match_probability(&shallow),
+        false_match_probability(&full),
+        "{shallow}\n{full}"
     );
 }
 
