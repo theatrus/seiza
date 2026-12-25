@@ -78,6 +78,29 @@ impl Field {
         headers: &[WriteHeaderCard],
         off_image: &[(f64, f64, f32)],
     ) -> Self {
+        Self::with_counts(80, 80, brightest, headers, off_image)
+    }
+
+    fn with_weak_match(real: usize, image_only: usize, catalog_only: usize) -> Self {
+        let truth = star_field_wcs(STAR_FIELD_CENTER);
+        let unseen = (0..catalog_only)
+            .map(|index| {
+                let x = 10.0 + (index as f64 * 0.7548776662466927).fract() * 780.0;
+                let y = 10.0 + (index as f64 * 0.5698402909980532).fract() * 580.0;
+                let (ra, dec) = truth.pixel_to_world(x, y);
+                (ra, dec, 9.0)
+            })
+            .collect::<Vec<_>>();
+        Self::with_counts(real + image_only, real, 7.0, &[], &unseen)
+    }
+
+    fn with_counts(
+        drawn: usize,
+        catalogued: usize,
+        brightest: f64,
+        headers: &[WriteHeaderCard],
+        off_image: &[(f64, f64, f32)],
+    ) -> Self {
         let truth = star_field_wcs(STAR_FIELD_CENTER);
         let (width, height) = (800, 600);
         let mut stars = TileSetBuilder::new(2, 2000.0, "lazy blind index");
@@ -91,12 +114,14 @@ impl Field {
                 .wrapping_add(1442695040888963407);
             (seed >> 11) as f64 / (1_u64 << 53) as f64
         };
-        for index in 0..80 {
+        for index in 0..drawn {
             let x = 20.0 + next() * 760.0;
             let y = 20.0 + next() * 560.0;
             let magnitude = brightest + index as f64 * 0.03;
             let (ra, dec) = truth.pixel_to_world(x, y);
-            stars.add(ra, dec, magnitude as f32);
+            if index < catalogued {
+                stars.add(ra, dec, magnitude as f32);
+            }
             let peak = 5000.0 * 10.0_f64.powf(-0.4 * (magnitude - brightest));
             for py in y as usize - 7..=y as usize + 7 {
                 for px in x as usize - 7..=x as usize + 7 {
@@ -324,6 +349,17 @@ fn false_match_probability(text: &str) -> f64 {
         .find_map(|line| line.strip_prefix("  by chance  : "))
         .unwrap();
     line.split_once(' ').unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn a_shallow_index_refuses_a_weak_match() {
+    let field = Field::with_weak_match(14, 9, 236);
+    let reference = stdout_of(field.isolated("f32").args(["--index-mag-limit", "7.6"]));
+    let chance = false_match_probability(&reference);
+    assert!(chance > 5e-14 && chance <= 1e-9, "{reference}");
+    let output = field.isolated("f32").output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(built_pattern_counts(&text).len() >= 2, "{text}");
 }
 
 #[test]
