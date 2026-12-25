@@ -137,8 +137,8 @@ impl Field {
                 .arg(&index)
                 .args(["--index-mag-limit", "12.7"]),
         );
-        let count = text.strip_prefix("built ").unwrap().split_once(' ').unwrap();
-        (index, count.0.parse().unwrap())
+        let count = text.split_whitespace().nth(1).unwrap();
+        (index, count.parse().unwrap())
     }
 
     fn command(&self, subcommand: &str) -> Command {
