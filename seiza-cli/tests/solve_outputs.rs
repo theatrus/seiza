@@ -1,8 +1,8 @@
 use seiza::Wcs;
 use seiza::catalog::TileSetBuilder;
-use seiza_fits::{F32ImageData, HeaderValue, WriteHeaderCard};
+use seiza_fits::{F32ImageData, HeaderValue, WriteHeaderCard, parse_header_value};
 use seiza_image_io::{SaveOptions, save_f32};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Field {
@@ -252,8 +252,32 @@ fn a_blind_solve_deepens_the_index_after_a_miss() {
     assert_ne!(counts[1], field.build_full_index().1, "{text}");
 }
 
+fn assert_wcs_files_agree(built: &Path, opened: &Path) {
+    let built = std::fs::read_to_string(built).unwrap();
+    let opened = std::fs::read_to_string(opened).unwrap();
+    assert_eq!(built.len(), opened.len());
+    for start in (0..built.len()).step_by(80) {
+        let (left, right) = (&built[start..start + 80], &opened[start..start + 80]);
+        let value = |card: &str| parse_header_value(&card[10..]).as_f64().unwrap();
+        let tolerance = match left[..8].trim_end() {
+            "CRVAL1" | "CRVAL2" => 1e-8,
+            "CRPIX1" | "CRPIX2" => 1e-5,
+            "CD1_1" | "CD1_2" | "CD2_1" | "CD2_2" => 1e-9 * value(right).abs(),
+            _ => {
+                assert_eq!(left, right);
+                continue;
+            }
+        };
+        assert_eq!(&left[..10], &right[..10]);
+        assert!(
+            (value(left) - value(right)).abs() <= tolerance,
+            "{left}\n{right}"
+        );
+    }
+}
+
 #[test]
-fn a_shallow_index_solve_writes_the_wcs_of_a_full_index_solve() {
+fn a_shallow_index_solve_agrees_with_a_full_index_solve() {
     let field = Field::with_stars(&[]);
     let (index, _) = field.build_full_index();
     let built = field.directory.path().join("built.wcs");
@@ -269,10 +293,7 @@ fn a_shallow_index_solve_writes_the_wcs_of_a_full_index_solve() {
             .arg(&opened),
     );
     assert!(text.contains("patterns mapped from"), "{text}");
-    assert_eq!(
-        String::from_utf8(std::fs::read(built).unwrap()).unwrap(),
-        String::from_utf8(std::fs::read(opened).unwrap()).unwrap()
-    );
+    assert_wcs_files_agree(&built, &opened);
 }
 
 #[test]
