@@ -126,6 +126,21 @@ impl Field {
         command
     }
 
+    fn build_full_index(&self) -> (PathBuf, usize) {
+        let index = self.directory.path().join("full.idx");
+        let text = stdout_of(
+            Command::new(env!("CARGO_BIN_EXE_seiza"))
+                .arg("build-blind-index")
+                .arg("--data")
+                .arg(&self.catalog)
+                .arg("--output")
+                .arg(&index)
+                .args(["--index-mag-limit", "12.7"]),
+        );
+        let count = text.strip_prefix("built ").unwrap().split_once(' ').unwrap();
+        (index, count.0.parse().unwrap())
+    }
+
     fn command(&self, subcommand: &str) -> Command {
         self.command_with_backend(subcommand, "f32")
     }
@@ -232,21 +247,13 @@ fn a_blind_solve_deepens_the_index_after_a_miss() {
     assert_eq!(counts.len(), 2, "{text}");
     let second_rung = stdout_of(field.isolated("f32").args(["--index-mag-limit", "10.7"]));
     assert_eq!(counts, built_pattern_counts(&second_rung), "{text}");
+    assert_ne!(counts[1], field.build_full_index().1, "{text}");
 }
 
 #[test]
 fn a_shallow_index_solve_writes_the_wcs_of_a_full_index_solve() {
     let field = Field::with_stars(&[]);
-    let index = field.directory.path().join("full.idx");
-    stdout_of(
-        Command::new(env!("CARGO_BIN_EXE_seiza"))
-            .arg("build-blind-index")
-            .arg("--data")
-            .arg(&field.catalog)
-            .arg("--output")
-            .arg(&index)
-            .args(["--index-mag-limit", "12.7"]),
-    );
+    let (index, _) = field.build_full_index();
     let built = field.directory.path().join("built.wcs");
     let opened = field.directory.path().join("opened.wcs");
     stdout_of(field.isolated("f32").arg("--wcs").arg(&built));
