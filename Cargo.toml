@@ -111,8 +111,8 @@ wgpu = "31"
 pollster = "1"
 # Validates the GPU shaders in tests, without a GPU; the version wgpu uses.
 naga = { version = "31", features = ["wgsl-in"] }
-quick-xml = "0.42"
-lz4_flex = "0.14"
+quick-xml = "0.43"
+lz4_flex = "1.0"
 sha1 = "0.11"
 satkit = { version = "0.25.0", default-features = false }
 font8x8 = "0.3"
