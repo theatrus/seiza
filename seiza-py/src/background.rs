@@ -2,7 +2,7 @@ use crate::arrays::{float_array, float_image_view};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use seiza_background::{
     BackgroundConfig, BackgroundFit, CorrectionMode, ModelConfig, SampleStatus,
     fit_background_against_reference, fit_background_masked,
@@ -44,34 +44,7 @@ impl PyBackgroundModel {
 
     #[getter]
     fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let diagnostics = PyDict::new(py);
-        diagnostics.set_item("candidate_samples", self.fit.diagnostics.candidate_samples)?;
-        diagnostics.set_item("accepted_samples", self.fit.diagnostics.accepted_samples)?;
-        diagnostics.set_item("rejected_noise", self.fit.diagnostics.rejected_noise)?;
-        diagnostics.set_item("rejected_residual", self.fit.diagnostics.rejected_residual)?;
-        diagnostics.set_item(
-            "rejection_iterations",
-            self.fit.diagnostics.rejection_iterations,
-        )?;
-        diagnostics.set_item("sample_radius", self.fit.diagnostics.sample_radius)?;
-        diagnostics.set_item("protected_regions", self.fit.diagnostics.protected_regions)?;
-        if let Some(selection) = &self.fit.diagnostics.model_selection {
-            let model_selection = PyDict::new(py);
-            model_selection.set_item("selected", &selection.selected)?;
-            let candidates = PyList::empty(py);
-            for candidate in &selection.candidates {
-                let item = PyDict::new(py);
-                item.set_item("model", &candidate.model)?;
-                item.set_item("validation_error", candidate.validation_error)?;
-                candidates.append(item)?;
-            }
-            model_selection.set_item("candidates", candidates)?;
-            diagnostics.set_item("model_selection", model_selection)?;
-        }
-        if let Some(scale) = &self.fit.diagnostics.reference_scale {
-            diagnostics.set_item("reference_scale", scale.clone())?;
-        }
-        Ok(diagnostics)
+        Ok(crate::convert::to_python(py, &self.fit.diagnostics)?.cast_into()?)
     }
 
     /// `(x, y, values, dispersion, weight, status)` for model diagnostics.
@@ -195,6 +168,83 @@ impl PyBackgroundModel {
     }
 }
 
+type PyReference<'py> = (Bound<'py, PyArrayDyn<f32>>, Vec<Vec<f64>>);
+
+/// Find and cache the original narrowband FITS for a plate solution.
+/// A plan skips FITS downloads. Use offline=True to forbid network access,
+/// including field indexes. Sends field IDs to Columbia or Swarthmore,
+/// or coordinates and extent to CDS. NSNS is CC BY-NC-SA 4.0.
+/// Commercial use of SHASSA requires permission.
+#[pyfunction]
+#[pyo3(signature = (survey, wcs, width, height, *, cache_dir=None, mdw_index=None, offline=false, plan_only=false, max_fields=16))]
+#[allow(clippy::too_many_arguments)]
+fn survey_references<'py>(
+    py: Python<'py>,
+    survey: &str,
+    wcs: &crate::PyWcs,
+    width: usize,
+    height: usize,
+    cache_dir: Option<std::path::PathBuf>,
+    mdw_index: Option<std::path::PathBuf>,
+    offline: bool,
+    plan_only: bool,
+    max_fields: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    use seiza_background::survey::{self, Survey, SurveyOptions};
+    let survey = survey
+        .parse::<Survey>()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let options = SurveyOptions {
+        cache_dir,
+        mdw_index,
+        offline,
+        plan_only,
+        max_fields,
+    };
+    let fields = py.detach(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(survey::survey_references(
+                survey, &wcs.wcs, width, height, &options,
+            ))
+            .map_err(|error| crate::EngineError::new_err(error.to_string()))
+    })?;
+    crate::convert::to_python(py, &fields)
+}
+
+/// Combine registered panels with the same passband and photometric gain.
+/// Return (image, offsets). The per-panel, per-channel offsets are the
+/// constants added to align zero points. A non-finite channel marks a gap.
+/// The inputs are borrowed while the GIL is released. Keep them unchanged.
+#[pyfunction]
+fn combine_background_references<'py>(
+    py: Python<'py>,
+    references: Vec<PyReadonlyArrayDyn<'py, f32>>,
+) -> PyResult<PyReference<'py>> {
+    let views = references
+        .iter()
+        .map(float_image_view)
+        .collect::<PyResult<Vec<_>>>()?;
+    let first = views
+        .first()
+        .ok_or_else(|| PyValueError::new_err("at least one reference is required"))?;
+    let (w, h, c) = (first.width, first.height, first.channels);
+    if views
+        .iter()
+        .any(|v| (v.width, v.height, v.channels) != (w, h, c))
+    {
+        return Err(PyValueError::new_err(
+            "all reference images must have the same shape",
+        ));
+    }
+    let inputs = views.iter().map(|v| v.data).collect::<Vec<_>>();
+    let combined = py
+        .detach(|| seiza_background::combine_background_references(&inputs, w, h, c))
+        .map_err(|e| crate::EngineError::new_err(e.to_string()))?;
+    Ok((float_array(py, w, h, c, combined.data)?, combined.offsets))
+}
+
 /// Fit a deterministic robust background or gradient model to a linear image.
 ///
 /// ``model="multiscale"`` models the background from the whole image down
@@ -205,16 +255,28 @@ impl PyBackgroundModel {
 /// ``diagnostics["reference_scale"]`` then holds the factor per channel
 /// that brings the reference's brightness to the image's.
 ///
+/// With the same registered reference, ``model="wavelet"`` uses signed
+/// wavelet bands of paired pixel differences. Pass ``reference_scale``
+/// as one positive multiplier per channel to override automatic matching.
+/// For residual vignetting, fit ``model="illumination"`` and apply it
+/// with ``mode="divide"`` before fitting the additive gradient.
+///
+/// Exclude pixels with a true mask entry or supply normalized ellipses
+/// and polygons in ``protected_regions``. These exclude measurements
+/// from the fit. The correction applies over the whole image.
+///
 /// The input arrays are read in place while the GIL is released; do not
 /// mutate them from another thread until the call returns.
 #[pyfunction]
-#[pyo3(signature = (image, *, mask=None, reference=None, model="polynomial", degree=2, ridge=1.0e-8, rbf_smoothing=0.01, max_control_points=192, allow_radial_basis=false, minimum_improvement=0.12, scale=0.125, smoothness=0.5, protection=1.0, samples_per_axis=12, sample_radius=None, search_steps=4, sample_rejection_sigma=3.5, fit_rejection_sigma=3.0, fit_rejection_iterations=3, border_fraction=0.03))]
+#[pyo3(signature = (image, *, mask=None, protected_regions=None, reference=None, reference_scale=None, model="polynomial", degree=2, ridge=1.0e-8, rbf_smoothing=0.01, max_control_points=192, allow_radial_basis=false, minimum_improvement=0.12, scale=0.125, smoothness=0.5, protection=1.0, samples_per_axis=12, sample_radius=None, search_steps=4, sample_rejection_sigma=3.5, fit_rejection_sigma=3.0, fit_rejection_iterations=3, border_fraction=0.03))]
 #[allow(clippy::too_many_arguments)]
 fn fit_background(
     py: Python<'_>,
     image: PyReadonlyArrayDyn<'_, f32>,
     mask: Option<PyReadonlyArrayDyn<'_, bool>>,
+    protected_regions: Option<&Bound<'_, PyAny>>,
     reference: Option<PyReadonlyArrayDyn<'_, f32>>,
+    reference_scale: Option<Vec<f64>>,
     model: &str,
     degree: u8,
     ridge: f64,
@@ -248,7 +310,20 @@ fn fit_background(
         }
         None => None,
     };
-    let model = if model.eq_ignore_ascii_case("multiscale") {
+    if reference_scale.is_some() && !model.eq_ignore_ascii_case("wavelet") {
+        return Err(PyValueError::new_err(
+            "reference_scale requires the wavelet model",
+        ));
+    }
+    let model = if model.eq_ignore_ascii_case("wavelet") {
+        ModelConfig::Wavelet {
+            scale,
+            smoothness,
+            reference_scale,
+        }
+    } else if model.eq_ignore_ascii_case("illumination") {
+        ModelConfig::Illumination
+    } else if model.eq_ignore_ascii_case("multiscale") {
         ModelConfig::Multiscale {
             scale,
             smoothness,
@@ -288,7 +363,10 @@ fn fit_background(
         fit_rejection_sigma,
         fit_rejection_iterations,
         border_fraction,
-        protected_regions: Vec::new(),
+        protected_regions: match protected_regions {
+            Some(regions) => crate::convert::from_python(regions, "protected_regions")?,
+            None => Vec::new(),
+        },
     };
     let fit = py
         .detach(|| match reference {
@@ -338,7 +416,7 @@ fn background_model(
             max_control_points,
         }),
         _ => Err(PyValueError::new_err(
-            "background model must be automatic, polynomial, radial_basis, or multiscale",
+            "background model must be automatic, polynomial, radial_basis, multiscale, wavelet, or illumination",
         )),
     }
 }
@@ -411,6 +489,8 @@ fn correction_mode(mode: &str) -> PyResult<CorrectionMode> {
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyBackgroundModel>()?;
+    module.add_function(wrap_pyfunction!(survey_references, module)?)?;
+    module.add_function(wrap_pyfunction!(combine_background_references, module)?)?;
     module.add_function(wrap_pyfunction!(fit_background, module)?)?;
     module.add_function(wrap_pyfunction!(select_shared_model, module)?)?;
     Ok(())

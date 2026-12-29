@@ -708,6 +708,64 @@ returns. Pass null for both mask/configuration pointers to use automatic
 defaults. Correction mode constants and the precise pointer/length contracts
 are declared in the generated header.
 
+For a mono narrowband target, call
+`seiza_background_survey_references_json(survey, wcs_json, width, height, options_json, error_out)`
+to plan or acquire original FITS for the footprint. Pass `mdw`, `shassa`,
+`nsns-halpha`, `nsns-oiii` or `nsns-sii` and a JSON object of FITS WCS
+keywords. A null options pointer uses the platform Seiza cache and fetches
+missing files. To preview entirely offline, pass
+
+```json
+{"cacheDir":"refs","offline":true,"planOnly":true,"maxFields":16}
+```
+
+A plan skips the images. MDW and SHASSA still need their field indexes.
+Use `mdwIndex` for a local MDW CSV. Columbia or Swarthmore receives field
+IDs or CDS receives the coordinates and extent. NSNS is CC BY-NC-SA 4.0.
+Commercial use of SHASSA requires permission.
+See the [survey terms](../docs/design/reference-gradients.md#distribution-and-attribution).
+The result is a JSON array of `field`, `url`, `path`, `credit`,
+`terms`, `coverage` (nominal fraction or null), `cached` and `sha256` (null for a plan). Release
+the result or error with `seiza_string_free`.
+
+Use `seiza_background_fit_against_reference` for an image and a linear
+reference with the same passband, pixel grid and channels. Use
+`seiza_reproject` first when their plate solutions differ. Mark missing
+pixels with NaN. To blend 1 to 256 overlapping references at a common
+photometric gain, pass their pointers to
+`seiza_background_combine_references`. The input length is the number of
+floats **per image**. Allocate the same number of floats for the output
+and `count * channels` doubles for the offsets added to each panel, in
+panel then channel order. Each overlap needs at least 16 shared samples
+to connect two panels. Non-overlapping panels can connect through others.
+
+```json
+{"model":{"kind":"wavelet","scale":0.125,"smoothness":0.5}}
+```
+
+This fits an additive gradient for `SEIZA_BACKGROUND_CORRECTION_SUBTRACT`.
+To protect a reference defect, supply a byte mask on the target grid
+(0 includes, 1 excludes) or set `protectedRegions` alongside `model`. These
+normalized regions exclude samples while the correction covers the
+whole image.
+
+```json
+{"model":{"kind":"wavelet"},"protectedRegions":[
+  {"kind":"ellipse","center":[0.5,0.5],"radii":[0.1,0.06],"rotationDegrees":30},
+  {"kind":"polygon","points":[[0.1,0.2],[0.15,0.3],[0.25,0.1]]}
+]}
+```
+
+Add `"referenceScale":[1.2]` inside `model` only if the conversion from
+reference to target is known. Supply one positive gain per channel. With
+automatic matching a weak or unrelated reference fails the fit. For
+residual vignetting use `{"model":{"kind":"illumination"}}` and
+`SEIZA_BACKGROUND_CORRECTION_DIVIDE`, then refit the additive gradient.
+Read `diagnostics.reference_scale` and `diagnostics.matching` from
+`seiza_background_model_diagnostics_json` while the handle is alive.
+The latter reports mode, coverage, per-channel matches, optional
+correlation, diffuse flags and the number of wavelet levels.
+
 A crop report takes parallel arrays of channel names and sample pointers on
 one shared grid, and the mode `none`, `bounds`, or `inscribed`. It borrows
 those samples for the call rather than copying them. The JSON carries the

@@ -545,7 +545,7 @@ enum Command {
     },
     /// Download ready-to-use catalogs (recommended) or advanced source data
     #[command(
-        after_help = "RECOMMENDED:\n  seiza download-data prebuilt --output <directory>\n      Download the complete ready-to-use, SHA-256-verified catalog bundle.\n\n  seiza setup\n      Choose a smaller use-case-based preset interactively.\n\nRun `seiza download-data prebuilt --help` to select individual ready-to-use files.\nThe other subcommands fetch upstream source data for custom catalog builds and are not needed to use Seiza."
+        after_help = "RECOMMENDED:\n  seiza download-data prebuilt --output <directory>\n      Download the complete ready-to-use, SHA-256-verified catalog bundle.\n\n  seiza setup\n      Choose a smaller use-case-based preset interactively.\n\nRun `seiza download-data prebuilt --help` to select individual ready-to-use files.\nAdvanced source downloads are for custom catalog builds and are not needed to use Seiza.\nUse `seiza download-data survey --help` to cache narrowband survey images for background correction."
     )]
     DownloadData {
         #[command(subcommand)]
@@ -976,6 +976,8 @@ enum DownloadSource {
         #[arg(long, value_enum)]
         gaia_release: Option<GaiaReleaseArg>,
     },
+    /// Preview or cache narrowband survey FITS covering one or more target images
+    Survey(background::survey::DownloadArgs),
     /// Historical satellite TLE snapshots from the Seiza mirror or IAU fallback
     SatelliteHistory {
         /// UTC epoch(s) to prewarm, normally exposure midpoints. Nearby epochs
@@ -1814,6 +1816,7 @@ async fn download_prebuilt(
 
 async fn download_command(source: DownloadSource) -> Result<()> {
     match source {
+        DownloadSource::Survey(args) => background::survey::download(args).await?,
         DownloadSource::Prebuilt {
             output,
             file,
@@ -1938,7 +1941,9 @@ async fn download_source(source: DownloadSource) -> Result<()> {
         }
         DownloadSource::Transients { output } => downloader.download_transients(output).await,
         DownloadSource::Mpc { output } => downloader.download_mpc(output).await,
-        DownloadSource::Prebuilt { .. } | DownloadSource::SatelliteHistory { .. } => {
+        DownloadSource::Survey(_)
+        | DownloadSource::Prebuilt { .. }
+        | DownloadSource::SatelliteHistory { .. } => {
             unreachable!("handled by download_command")
         }
     }?;

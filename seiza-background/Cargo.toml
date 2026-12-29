@@ -12,6 +12,17 @@ keywords = ["astronomy", "astrophotography", "image", "background"]
 categories = ["science", "multimedia::images"]
 
 [dependencies]
+csv = { workspace = true, optional = true }
+directories = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+seiza-core = { workspace = true, optional = true }
+seiza-image-io = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+tokio = { workspace = true, optional = true }
 ts-rs = { workspace = true, optional = true }
 multiversion.workspace = true
 rayon.workspace = true
@@ -20,9 +31,16 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+seiza-fits.workspace = true
 serde_json.workspace = true
 
 [features]
+# Fetch original, plate-solved narrowband FITS for the target footprint.
+surveys = [
+    "dep:csv", "dep:directories", "dep:flate2", "dep:reqwest", "dep:rustls",
+    "dep:rustls-platform-verifier", "dep:seiza-core", "dep:seiza-image-io",
+    "dep:sha2", "dep:tempfile", "dep:tokio",
+]
 # TypeScript declarations of the serialized types, for a browser that
 # reads them.
 ts = ["dep:ts-rs", "seiza-stats/ts"]

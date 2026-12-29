@@ -329,18 +329,69 @@ seiza background stack.fits --output corrected.fits \
   --model-output background.fits --diagnostics background.json
 ```
 
-The default is a robust, per-channel quadratic surface with shared sample
-positions. Use `--degree 1` for a conservative plane, `--mode divide` for a
-multiplicative field, and `--border-fraction` to keep sample windows away from
-registration edges. `--sample-radius`, `--samples-per-axis`, rejection sigmas,
-and refit count are available for controlled tuning.
+The default selects a polynomial up to degree two using held-out samples.
+Use `--model polynomial --degree 1` for a plane, `--mode divide` for a
+multiplicative field, and `--border-fraction` to exclude registration edges.
+The sample-based fits also accept `--sample-radius`, `--samples-per-axis`,
+rejection sigmas and a refit count.
 
-Corrected and model outputs are linear 32-bit floating-point FITS and preserve
-a valid input WCS. The JSON diagnostics include coefficients, reference
-levels, sample positions, weights, and rejection reasons. The input, corrected
-output, model, and diagnostics must be distinct paths. Raw Bayer mosaics are
-rejected because fitting the interleaved CFA colors as one channel would create
-a false surface; debayer or stack them first.
+For a linear mono Hα image, ask Seiza to fetch and assemble the matching
+MDW fields, align them by WCS and fit a wavelet gradient in one command.
+
+```sh
+seiza background ha.fits --survey mdw --survey-cache refs \
+  --reference-output aligned.fits --model-output gradient.fits -o corrected.fits
+```
+
+Use `--solve-with CATALOG` for an unsolved image. For a continuum-subtracted
+reference choose `nsns-halpha`, `nsns-oiii` or `nsns-sii` for the matching
+line. NSNS is CC BY-NC-SA 4.0. For broad southern Hα, use `--survey shassa`
+(48 arcsec pixels, credited science and education, commercial permission
+required). Target pixels stay local. Columbia or Swarthmore sees the
+field IDs, or CDS sees the position and extent. To preview requests or
+prepare an offline cache for a batch, run
+
+```sh
+seiza download-data survey a.fits b.xisf --survey mdw --survey-cache refs --plan
+seiza download-data survey a.fits b.xisf --survey mdw --survey-cache refs
+seiza background a.fits --survey mdw --survey-cache refs --offline -o corrected.fits
+```
+
+The plan can retrieve the field index. `--offline` forbids all downloads.
+The batch writes one JSON line per successful target. It reports individual
+bad inputs or missing coverage on standard error, continues with the next
+target and exits with a failure if any were skipped. Network and cache
+integrity errors stop the batch.
+See [cache behavior and survey terms](../docs/design/reference-gradients.md#local-field-selection-and-cache).
+If the survey misses real emission, mask it during estimation.
+
+For a custom field, supply a linear reference of the same sky in
+the same passband. The wavelet model matches the brightness and fits
+the large-scale differences. Review the aligned reference, fitted
+gradient and match diagnostics before stretching.
+
+```sh
+seiza background stack.fits --model wavelet --scale 0.125 \
+  --reference west.fits --reference east.fits --reproject-reference \
+  --reference-output aligned.fits --model-output gradient.fits \
+  --diagnostics fit.json -o corrected.fits
+```
+
+Use one `--reference` per overlapping panel at a common gain and in
+common units. Omit `--reproject-reference` for already registered images.
+Add `--solve-with CATALOG` for missing plate solutions. Use
+`--mask mask.fits` to exclude the nonzero or invalid pixels of a mono
+mask on the input grid from estimation. For residual
+vignetting, `--model illumination` measures relative gain and defaults
+to division. Refit the additive model after that step. See the
+[reference guide](../docs/design/reference-gradients.md) for finding
+survey fields, testing a fit and supplying a known brightness scale.
+
+Corrected and model outputs are linear 32-bit floating-point FITS or
+XISF and preserve a valid input WCS. The JSON diagnostics include the
+fitted surface, reference levels, sample positions, weights and rejection
+reasons. Give each input and output a distinct path. Debayer or stack
+raw mosaics first.
 
 <a id="photometric-colour-calibration"></a>
 ## Photometric color calibration

@@ -795,8 +795,109 @@ model = seiza.fit_background(stack, model="multiscale", scale=1 / 32, reference=
 print(model.diagnostics["reference_scale"])      # reference to image brightness
 ```
 
-Fitting uses deterministic low-noise sample windows, robust sample rejection,
-and independent per-channel surfaces. Automatic mode chooses among polynomial
+For a field filled with faint emission, use a calibrated, linear reference
+in the same passband. `model="wavelet"` estimates a brightness multiplier
+per channel from shared structure, then fits the large scales of the paired
+pixel differences. Start with `scale=1/8` and inspect `render()` for real
+sky features before using a finer scale. A missing or poorly matched
+reference raises `seiza.EngineError`. Only use `reference_scale=[gain]`
+(three gains for RGB) when you already know the conversion from reference
+to target. It bypasses the structure check.
+
+For a single registered reference, pass it directly. To join overlapping
+fields, reproject each to the target grid first. Use NaN for gaps. All
+panels must have the same photometric gain and units. At least 16 common
+measurements must connect each field to the rest, possibly through
+another field. `combine_background_references` returns the blended image
+and the constants added to each panel, in panel then channel order.
+
+```python
+height, width = stack.shape[:2]
+aligned = [
+    seiza.reproject(pixels, wcs, stack_wcs, width, height)[0]
+    for pixels, wcs in panels
+]
+survey, offsets = seiza.combine_background_references(aligned)
+model = seiza.fit_background(stack, model="wavelet", reference=survey, scale=1 / 8)
+print(offsets, model.diagnostics["reference_scale"], model.diagnostics["matching"])
+gradient = model.render()
+corrected = model.correct(stack)
+```
+
+For a structure that only one image shows, pass a boolean `mask` on the
+target grid (true excludes a pixel) or normalized `protected_regions`.
+These affect estimation. Correction still covers the excluded areas.
+Coordinates and radii use fractions of the image width and height.
+
+```python
+regions = [
+    {"kind": "ellipse", "center": [0.5, 0.5], "radii": [0.1, 0.06], "rotation_deg": 30},
+    {"kind": "polygon", "points": [[0.1, 0.2], [0.15, 0.3], [0.25, 0.1]]},
+]
+model = seiza.fit_background(stack, model="wavelet", reference=survey,
+                             protected_regions=regions)
+```
+
+`matching` reports the correction mode, usable grid fraction (`coverage`),
+per-channel `matches`, `correlation` and `diffuse` flags, and wavelet
+`levels`. A supplied multiplier gives zero matches and omits correlation.
+`smoothness` controls wavelet noise suppression. `protection` only applies
+to the multiscale model.
+
+For a plate-solved mono Hα stack, Seiza can select and cache calibrated
+MDW DR1 fields. Request `nsns-halpha`, `nsns-oiii` or `nsns-sii` for a
+continuum-subtracted NSNS DR0.2 emission-line cutout. Use `shassa` for
+broad southern Hα (48 arcsec pixels, scientific and educational use with
+credit, commercial permission required). Check the
+[survey terms](../docs/design/reference-gradients.md#distribution-and-attribution).
+NSNS is CC BY-NC-SA 4.0. Requests send field IDs to Columbia or Swarthmore or sky
+coordinates and extent to CDS. Target pixels stay local.
+
+```python
+stack, info = seiza.read_image("ha.fits")
+height, width = stack.shape
+stack_wcs = seiza.Wcs.from_header(info["headers"])
+if stack_wcs is None:
+    stack_wcs = seiza.solve_image("ha.fits", catalog_dir="data", sip_order=3).wcs
+fields = seiza.survey_references("mdw", stack_wcs, width, height, cache_dir="refs")
+aligned = []
+for field in fields:
+    pixels, info = seiza.read_image(field["path"])
+    wcs = seiza.Wcs.from_header(info["headers"])
+    aligned.append(seiza.reproject(pixels, wcs, stack_wcs, width, height)[0])
+survey, offsets = seiza.combine_background_references(aligned)
+model = seiza.fit_background(stack, model="wavelet", reference=survey)
+```
+
+Each dictionary contains `field`, `url`, `path`, `credit`, `terms`, nominal
+MDW or SHASSA `coverage`
+(or `None`), `cached` and `sha256`. Pass `plan_only=True` to skip the FITS
+downloads and get paths with no checksums. A plan may still fetch the
+MDW or SHASSA field index. Supply `mdw_index=path` to use a local copy or `offline=True`
+to forbid network access. `max_fields` defaults to 16 per target.
+The [batch example](examples/narrowband_reference.py) prints a plan by
+default. Add `--catalog-dir DIR` for an unsolved target.
+
+```sh
+python examples/narrowband_reference.py a.fits b.xisf --survey mdw --cache-dir refs
+python examples/narrowband_reference.py stack.fits --survey nsns-oiii --cache-dir refs --download
+```
+
+Use master flats first. If a broad multiplicative response remains and
+both images show the same stars, fit it separately. The illumination
+model requires consistent measurements at two spatial scales. After
+division, refit the additive gradient on the resulting image.
+
+```python
+response = seiza.fit_background(stack, model="illumination", reference=survey)
+flat = response.correct(stack, mode="divide")
+model = seiza.fit_background(flat, model="wavelet", reference=survey)
+corrected = model.correct(flat)
+```
+
+The polynomial and radial-basis models use deterministic low-noise sample
+windows, robust rejection and independent per-channel surfaces.
+Automatic mode chooses among polynomial
 degrees from held-out sample errors. Use `model="radial_basis"` with
 `rbf_smoothing`, or set `allow_radial_basis=True` in automatic mode, for an
 irregular thin-plate model. RBF is explicit because background samples can

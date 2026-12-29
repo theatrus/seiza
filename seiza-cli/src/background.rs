@@ -1,30 +1,49 @@
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use seiza_background::{
-    BackgroundConfig, CorrectionMode, ModelConfig, fit_background, fit_background_against_reference,
+    BackgroundConfig, CorrectionMode, ModelConfig, fit_background_against_reference,
+    fit_background_masked,
 };
 use seiza_fits::{HeaderValue, WriteHeaderCard};
-use seiza_stacking::{LinearImage, write_processed_image_fits_f32};
+use seiza_stacking::{LinearImage, write_linear_image_fits_f32, write_processed_image_fits_f32};
 use std::path::PathBuf;
+
+mod reference;
+pub(crate) mod survey;
 
 #[derive(Args)]
 pub(crate) struct BackgroundArgs {
     /// Linear mono or RGB FITS or XISF input
     input: PathBuf,
-    /// Corrected linear 32-bit floating-point FITS output
+    /// Corrected linear 32-bit floating-point FITS or XISF output
     #[arg(short, long)]
     output: PathBuf,
-    /// Optional linear 32-bit floating-point FITS background model
+    /// Optional linear 32-bit floating-point FITS or XISF background model
     #[arg(long)]
     model_output: Option<PathBuf>,
     /// Optional JSON fit, sample, and rejection diagnostics
     #[arg(long)]
     diagnostics: Option<PathBuf>,
-    /// Additive gradient subtraction or multiplicative field correction
-    #[arg(long, value_enum, default_value = "subtract")]
+    /// Mono exclusion mask on the input grid. Nonzero or non-finite
+    /// pixels are excluded from the fit and still receive the correction
+    #[arg(long)]
+    mask: Option<PathBuf>,
+    /// Subtract an additive gradient or divide by a multiplicative field.
+    /// Illumination uses divide by default
+    #[arg(
+        long,
+        value_enum,
+        default_value = "subtract",
+        default_value_if("model", "illumination", "divide")
+    )]
     mode: CorrectionModeArg,
     /// Background surface or automatic held-out model selection
-    #[arg(long, value_enum, default_value = "automatic")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "automatic",
+        default_value_if("survey", clap::builder::ArgPredicate::IsPresent, "wavelet")
+    )]
     model: BackgroundModelArg,
     /// Correction strength from 0 (unchanged) to 1 (full correction)
     #[arg(long, default_value_t = 1.0)]
@@ -47,22 +66,42 @@ pub(crate) struct BackgroundArgs {
     /// Validation-error gain needed to select a more flexible automatic model
     #[arg(long, default_value_t = 0.12)]
     minimum_improvement: f64,
-    /// Multiscale model: the smallest structure it follows, as a fraction of
-    /// the image's longest side, from 1/64 to 1/2
+    /// Smallest multiscale or wavelet gradient scale as a fraction of the
+    /// image's longest side, from 1/64 to 1/2
     #[arg(long, default_value_t = 0.125)]
     scale: f64,
-    /// Multiscale model: smoothing of each scale across its neighbors, 0 to 1
+    /// Multiscale smoothing or wavelet noise suppression, 0 to 1
     #[arg(long, default_value_t = 0.5)]
     smoothness: f64,
     /// Multiscale model: how far a region one cell across is held to its
     /// surroundings, so the model passes under an object that size, 0 to 1
     #[arg(long, default_value_t = 1.0)]
     protection: f64,
-    /// An image of the same sky on the same pixel grid with no gradient of
-    /// its own; the multiscale model is fitted to what the input has and
-    /// this has not
-    #[arg(long)]
-    reference: Option<PathBuf>,
+    /// Linear image of the same sky and passband, free of gradients.
+    /// Repeat to blend overlapping panels at a common photometric gain.
+    /// Supply on the input grid or use --reproject-reference
+    #[arg(long, group = "reference_source")]
+    reference: Vec<PathBuf>,
+    /// Fetch and align a mono reference from mdw or shassa (H-alpha),
+    /// nsns-halpha, nsns-oiii or nsns-sii. Selects wavelet by default.
+    /// NSNS is CC BY-NC-SA. SHASSA commercial use requires permission
+    #[arg(long, group = "reference_source", conflicts_with = "reference")]
+    survey: Option<seiza_background::survey::Survey>,
+    #[command(flatten)]
+    cache: survey::CacheArgs,
+    /// Save the reference on the input grid, including any panel blending
+    #[arg(long, requires = "reference_source")]
+    reference_output: Option<PathBuf>,
+    /// Align each reference using TAN or TAN-SIP plate solutions
+    #[arg(long, requires = "reference_source")]
+    reproject_reference: bool,
+    /// Use this local star catalog to solve any missing WCS
+    #[arg(long, value_name = "CATALOG")]
+    solve_with: Option<PathBuf>,
+    /// Known wavelet reference multipliers, one per channel separated by
+    /// commas. By default shared structure sets each multiplier
+    #[arg(long, requires = "reference_source", value_delimiter = ',')]
+    reference_scale: Option<Vec<f64>>,
     /// Deterministic sample seeds along the longest image axis
     #[arg(long, default_value_t = 12)]
     samples_per_axis: usize,
@@ -92,6 +131,10 @@ enum BackgroundModelArg {
     Polynomial,
     RadialBasis,
     Multiscale,
+    /// Subtract the large-scale difference from a matched reference
+    Wavelet,
+    /// Divide out residual vignetting measured from a matched reference
+    Illumination,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -118,24 +161,72 @@ impl CorrectionModeArg {
     }
 }
 
-pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
+pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     if !args.strength.is_finite() || !(0.0..=1.0).contains(&args.strength) {
         anyhow::bail!("background correction strength must be finite and in [0, 1]");
     }
-    let mut roles = vec![
-        ("background input".into(), args.input.as_path()),
-        ("background output".into(), args.output.as_path()),
-    ];
+    if args.reference.len() > seiza_background::MAX_REFERENCE_PANELS {
+        anyhow::bail!(
+            "at most {} reference panels can be combined",
+            seiza_background::MAX_REFERENCE_PANELS
+        );
+    }
+    if args.reference_scale.is_some() && !matches!(args.model, BackgroundModelArg::Wavelet) {
+        anyhow::bail!("--reference-scale requires --model wavelet");
+    }
+    if matches!(
+        (args.model, args.mode),
+        (BackgroundModelArg::Wavelet, CorrectionModeArg::Divide)
+            | (
+                BackgroundModelArg::Illumination,
+                CorrectionModeArg::Subtract
+            )
+    ) {
+        anyhow::bail!("use subtract for a wavelet gradient and divide for an illumination fit");
+    }
+    if args.solve_with.is_some() && !args.reproject_reference && args.survey.is_none() {
+        anyhow::bail!("--solve-with requires --reproject-reference or --survey");
+    }
+    if (!args.reference.is_empty() || args.survey.is_some())
+        && !matches!(
+            args.model,
+            BackgroundModelArg::Multiscale
+                | BackgroundModelArg::Wavelet
+                | BackgroundModelArg::Illumination
+        )
+    {
+        anyhow::bail!("--reference or --survey needs --model multiscale, wavelet or illumination");
+    }
+    let mut inputs = vec![("background input", args.input.as_path())];
+    if let Some(path) = &args.mask {
+        inputs.push(("background mask", path.as_path()));
+    }
+    if let Some(index) = &args.cache.mdw_index {
+        inputs.push(("MDW index", index.as_path()));
+    }
+    if let Some(path) = &args.solve_with {
+        inputs.push(("star catalog", path.as_path()));
+    }
+    let mut outputs = vec![("background output", args.output.as_path())];
     if let Some(path) = &args.model_output {
-        roles.push(("background model output".into(), path.as_path()));
+        outputs.push(("background model output", path.as_path()));
     }
     if let Some(path) = &args.diagnostics {
-        roles.push(("background diagnostics".into(), path.as_path()));
+        outputs.push(("background diagnostics", path.as_path()));
     }
-    if let Some(path) = &args.reference {
-        roles.push(("background reference".into(), path.as_path()));
+    if let Some(path) = &args.reference_output {
+        outputs.push(("aligned reference output", path.as_path()));
     }
-    crate::provenance::validate_path_roles(roles)?;
+    let validate = |paths: &[PathBuf]| -> Result<()> {
+        let mut sources = inputs.clone();
+        sources.extend(paths.iter().map(|p| ("background reference", p.as_path())));
+        // A duplicate reference would give one panel twice the weight.
+        crate::provenance::validate_path_roles(
+            sources.iter().map(|(role, path)| ((*role).into(), *path)),
+        )?;
+        crate::provenance::validate_output_paths(&sources, &outputs)
+    };
+    validate(&args.reference)?;
 
     let mut frame = crate::common::open_frame(&args.input, "background input")?;
     if frame.bayer.is_some() {
@@ -166,6 +257,12 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
             smoothness: args.smoothness,
             protection: args.protection,
         },
+        BackgroundModelArg::Wavelet => ModelConfig::Wavelet {
+            scale: args.scale,
+            smoothness: args.smoothness,
+            reference_scale: args.reference_scale,
+        },
+        BackgroundModelArg::Illumination => ModelConfig::Illumination,
     };
     let config = BackgroundConfig {
         model,
@@ -178,44 +275,92 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
         border_fraction: args.border_fraction,
         protected_regions: Vec::new(),
     };
-    let fit = match &args.reference {
-        None => fit_background(
+    config.validate()?;
+    let mask = if let Some(path) = &args.mask {
+        let mask = crate::common::open_frame(path, "background mask")?;
+        if mask.bayer.is_some()
+            || mask.image.channels != 1
+            || mask.image.width != frame.image.width
+            || mask.image.height != frame.image.height
+        {
+            anyhow::bail!("a background mask must be mono on the input pixel grid");
+        }
+        Some(
+            mask.image
+                .data
+                .into_iter()
+                .map(|v| v != 0.0)
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
+    let mut source_cards = Vec::new();
+    if args.survey.is_some() && frame.image.channels != 1 {
+        anyhow::bail!("--survey requires a mono narrowband target");
+    }
+    let solution = if args.reproject_reference || args.survey.is_some() {
+        let (solution, cards) = reference::target_solution(&frame, args.solve_with.as_deref())?;
+        source_cards.extend(cards);
+        Some(solution)
+    } else {
+        None
+    };
+    if let (Some(survey), Some(wcs)) = (args.survey, solution.as_ref()) {
+        let fields = survey::fetch(
+            survey,
+            wcs,
+            frame.image.width,
+            frame.image.height,
+            &args.cache,
+        )?;
+        let paths = survey::cache_paths(&fields, survey, &args.cache);
+        validate(&paths)?;
+        source_cards.extend(survey::provenance(survey, &fields));
+        args.reference = fields.into_iter().map(|field| field.path).collect();
+    }
+    let fit = if args.reference.is_empty() {
+        fit_background_masked(
             &frame.image.data,
             frame.image.width,
             frame.image.height,
             frame.image.channels,
+            mask.as_deref(),
             &config,
-        ),
-        Some(path) => {
-            let reference = crate::common::open_frame(path, "background reference")?;
-            let same_grid = (
-                reference.image.width,
-                reference.image.height,
-                reference.image.channels,
-            ) == (
-                frame.image.width,
-                frame.image.height,
-                frame.image.channels,
-            );
-            if !same_grid {
-                anyhow::bail!(
-                    "the reference {} is not on the input's pixel grid: register it to the input first",
-                    path.display()
-                );
-            }
-            fit_background_against_reference(
-                &frame.image.data,
-                &reference.image.data,
-                frame.image.width,
-                frame.image.height,
-                frame.image.channels,
-                None,
-                &config,
-            )
+        )
+        .context("could not fit background model")?
+    } else {
+        let reference = reference::prepare(
+            &args.reference,
+            &frame,
+            solution.as_ref(),
+            args.solve_with.as_deref(),
+        )?;
+        let fit = fit_background_against_reference(
+            &frame.image.data,
+            &reference.image.data,
+            frame.image.width,
+            frame.image.height,
+            frame.image.channels,
+            mask.as_deref(),
+            &config,
+        )
+        .context("could not fit background model")?;
+        source_cards.extend(reference.source_cards);
+        if let Some(path) = &args.reference_output {
+            let mut cards = source_cards.clone();
+            cards.extend(reference.metadata);
+            write_linear_image_fits_f32(path, &reference.image, &frame.headers, &cards)
+                .with_context(|| format!("could not write {}", path.display()))?;
         }
-    }
-    .context("could not fit background model")?;
+        fit
+    };
 
+    let cards = |operation| {
+        let mut cards = operation_cards(operation, args.strength, &fit);
+        cards.extend_from_slice(&source_cards);
+        cards
+    };
     if let Some(path) = &args.model_output {
         let image = LinearImage::new(
             frame.image.width,
@@ -224,13 +369,13 @@ pub(crate) fn run(args: BackgroundArgs) -> Result<()> {
             fit.render_model()
                 .context("could not render background model")?,
         )?;
-        let cards = operation_cards("MODEL", args.strength, &fit);
+        let cards = cards("MODEL");
         write_processed_image_fits_f32(path, &image, &frame.headers, &cards)
             .with_context(|| format!("could not write {}", path.display()))?;
     }
     fit.correct_in_place_with_strength(&mut frame.image.data, args.mode.into(), args.strength)
         .context("could not apply background correction")?;
-    let cards = operation_cards(args.mode.fits_name(), args.strength, &fit);
+    let cards = cards(args.mode.fits_name());
     write_processed_image_fits_f32(&args.output, &frame.image, &frame.headers, &cards)
         .with_context(|| format!("could not write {}", args.output.display()))?;
     if let Some(path) = &args.diagnostics {
@@ -281,6 +426,20 @@ fn operation_cards(
         cards.push(
             WriteHeaderCard::new("BGDEG", HeaderValue::Integer(i64::from(*degree)))
                 .with_comment("background polynomial degree"),
+        );
+    }
+    if let Some(matching) = &fit.diagnostics.matching {
+        let method = match matching.mode {
+            CorrectionMode::Subtract => "WAVELET",
+            CorrectionMode::Divide => "ILLUMINATION",
+        };
+        cards.push(
+            WriteHeaderCard::new("BGREF", HeaderValue::String(method.into()))
+                .with_comment("reference correction method"),
+        );
+        cards.push(
+            WriteHeaderCard::new("BGCOVER", HeaderValue::Float(matching.coverage))
+                .with_comment("fraction of usable reference cells"),
         );
     }
     cards

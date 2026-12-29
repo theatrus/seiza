@@ -960,6 +960,8 @@ seiza_calibration_validate_residual_flat_response = "validate_residual_flat_resp
 seiza_calibration_apply_residual_flat_response = "apply_residual_flat_response"
 
 # --- background and deconvolution -------------------------------------------
+seiza_background_survey_references_json = "survey_references"
+seiza_background_combine_references = "combine_background_references"
 seiza_background_fit = "fit_background"
 seiza_background_fit_against_reference = "fit_background"
 seiza_background_model_width = "BackgroundModel.width"

@@ -1813,11 +1813,28 @@ def fetch_catalogs(
 ) -> dict[str, Path]:
     """Use "gaia-dr4-solver" or "gaia-dr4-solver-g20" for DR4 solving, or a manifest filename for a regional product."""
     ...
+def survey_references(
+    survey: Literal["mdw", "shassa", "nsns-halpha", "nsns-oiii", "nsns-sii"],
+    wcs: Wcs,
+    width: int,
+    height: int,
+    *,
+    cache_dir: str | Path | None = None,
+    mdw_index: str | Path | None = None,
+    offline: bool = False,
+    plan_only: bool = False,
+    max_fields: int = 16,
+) -> list[dict[str, Any]]: ...
+def combine_background_references(
+    references: Sequence[npt.NDArray[np.float32]],
+) -> tuple[npt.NDArray[np.float32], list[list[float]]]: ...
 def fit_background(
     image: npt.NDArray[np.float32],
     *,
     mask: npt.NDArray[np.bool_] | None = None,
+    protected_regions: Sequence[Mapping[str, Any]] | None = None,
     reference: npt.NDArray[np.float32] | None = None,
+    reference_scale: Sequence[float] | None = None,
     model: str = "polynomial",
     degree: int = 2,
     ridge: float = 1.0e-8,

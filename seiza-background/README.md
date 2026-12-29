@@ -27,9 +27,9 @@ polygon per connected outline.
 
 Both additive subtraction and multiplicative division preserve the robust
 background reference level. Correction strength can range from zero to one.
-Invalid input pixels remain invalid. Model fitting uses only a bounded number
-of small windows, and correction needs only the caller's input/output buffer; a
-full-size background image is allocated only when requested.
+Invalid input pixels remain invalid. A fit stores compact samples and
+coefficients or a grid. Correction can run in place or by tile. A full-size
+model image is allocated only when requested.
 
 The multiscale model measures the image in cells instead of sample windows
 and builds the background from the whole frame down to a chosen scale, each
@@ -41,6 +41,73 @@ fits that model to what an image has and a registered reference image of the
 same sky has not; an object both show is in neither's difference, so the
 scale can be much smaller.
 
-This is a conventional, non-ML baseline. The model enum and fit/correction
-split leave room for other estimators without changing the surrounding
-pipeline.
+## Reference-guided wavelets
+
+For a calibrated, linear field with extensive nebulosity, supply a linear
+reference of the same sky and passband, registered to the target grid.
+The wavelet fit measures the relative brightness of shared structure per
+channel and models signed spatial scales of the paired differences. It
+returns an error if the match or coverage is inadequate. Inspect
+`fit.diagnostics.matching` and the rendered model before committing a
+correction.
+
+```rust
+use seiza_background::{
+    BackgroundConfig, CorrectionMode, ModelConfig, fit_background_against_reference,
+};
+
+fn correct(
+    target: &mut [f32], reference: &[f32], width: usize, height: usize,
+) -> seiza_background::Result<()> {
+    let config = BackgroundConfig {
+        model: ModelConfig::Wavelet {
+            scale: 0.125,
+            smoothness: 0.5,
+            reference_scale: None,
+        },
+        ..Default::default()
+    };
+    let fit = fit_background_against_reference(
+        target, reference, width, height, 1, None, &config,
+    )?;
+    fit.correct_in_place(target, CorrectionMode::Subtract)
+}
+```
+
+For a known conversion, `reference_scale` takes one positive multiplier
+per channel and bypasses the structure check. For residual vignetting,
+use `ModelConfig::Illumination` with `CorrectionMode::Divide`, then
+refit the additive gradient on the result. Use master flats first.
+
+For overlapping panels use `combine_background_references` after
+registration. Supply NaN outside each footprint. Panels must share a
+passband, gain and units. Only constant offsets are fitted to their
+overlaps, preserving genuine sky slopes. See the
+[reference guide](../docs/design/reference-gradients.md) for selecting
+surveys, exclusions, checks and limits.
+
+## On-demand survey images
+
+Enable the optional `surveys` feature for acquisition from a Tokio
+runtime. The numerical estimators work independently of networking.
+Use a plate solution from `seiza-core` or `seiza` and the actual mono
+image dimensions.
+
+```rust,ignore
+use seiza_background::survey::{Survey, SurveyOptions, survey_references};
+
+let options = SurveyOptions {
+    cache_dir: Some("refs".into()),
+    ..SurveyOptions::default()
+};
+let fields = survey_references(Survey::Mdw, &wcs, width, height, &options).await?;
+```
+
+MDW supplies calibrated Hα panels. `Survey::Shassa` selects broad southern
+Hα (48 arcsec pixels, scientific and educational use with attribution,
+commercial permission required). `NsnsHalpha`, `NsnsOiii` and `NsnsSii`
+request a matching NSNS DR0.2 cutout via CDS (CC BY-NC-SA 4.0).
+Read each `field.path` with `seiza-image-io` and align it to the target
+before fitting. Set `plan_only` to skip images, `offline` to prevent all
+network access or `mdw_index` for an existing CSV. The default acquisition
+limit is 16 fields. See [cache behavior and survey terms](../docs/design/reference-gradients.md#local-field-selection-and-cache).

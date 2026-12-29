@@ -172,10 +172,37 @@ seiza background stack.fits --output corrected.fits --auto-rbf
 seiza background stack.fits --output corrected.fits --mode divide
 ```
 
-The JSON diagnostics show each candidate's validation error and the selected
-model. Use an exclusion mask to protect extended objects. Rust and JSON options
-also accept normalized ellipse or polygon regions, including projected OpenNGC
-outlines.
+For a mono Hα stack, `seiza background stack.fits --survey mdw -o corrected.fits`
+retrieves the matching calibrated panels, aligns them and fits a wavelet
+gradient. See [survey selection and offline caching](design/reference-gradients.md#local-field-selection-and-cache)
+for SHASSA fields, NSNS cutouts, batch downloads, attribution and limits.
+
+For a custom image of extended emission use a linear, gradient-free reference of
+the same sky through a similar filter. A single image already on the stack's
+grid needs only `--reference`. Repeat the option for overlapping survey
+panels in the same units and at the same gain. Use `--reproject-reference`
+to register by TAN or TAN-SIP headers. Add `--solve-with CATALOG` to solve
+any missing WCS with a local star catalog.
+
+```sh
+seiza background stack.fits --model wavelet --reference west.fits \
+  --reference east.fits --reproject-reference --reference-output aligned.fits \
+  --model-output gradient.fits --diagnostics fit.json --output corrected.fits
+```
+
+Inspect the aligned reference and gradient before stretching. The
+wavelet fit estimates the brightness scale from shared structure and
+refuses an unreliable match. A known `--reference-scale` (one multiplier
+per channel, comma-separated) bypasses that check. For residual vignetting
+after flat calibration, use `--model illumination` first, inspect the
+response and run the wavelet fit on its output. See
+[choosing and combining sky references](design/reference-gradients.md)
+for survey links, diagnostics and limits.
+
+In automatic mode the JSON diagnostics show each candidate's validation error
+and the selected model. Use `--mask mask.fits` to exclude nonzero pixels of a
+mono mask during estimation. Rust, Python and the C ABI also accept
+normalized ellipse or polygon regions, including projected OpenNGC outlines.
 
 Rust, Python, and C APIs separate fitting from correction. Fitting stores compact
 samples and coefficients; correction can run in place. A full-resolution model

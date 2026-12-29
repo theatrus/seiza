@@ -63,6 +63,7 @@ internals, tradeoffs, and proposals.
 - Processing: [stacking](design/image-stacking.md), [GPU stacking](design/gpu-stacking.md),
   [distributed stacking](design/distributed-stacking.md), [binning](design/binned-stacking.md),
   [background](design/background-extraction.md),
+  [survey references and wavelet gradients](design/reference-gradients.md),
   [stretching](design/stretching.md), [composition](design/color-composition.md),
   [channel stacks from a color camera](design/dual-band-extraction.md),
   [color calibration](design/color-calibration.md), [deconvolution](design/deconvolution.md),

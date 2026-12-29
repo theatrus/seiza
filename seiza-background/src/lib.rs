@@ -13,8 +13,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod multiscale;
+mod references;
+#[cfg(feature = "surveys")]
+pub mod survey;
+mod wavelet;
 
 pub use multiscale::fit_background_against_reference;
+pub use references::{BackgroundReference, combine_background_references};
+
+/// Largest overlap graph fitted by [`combine_background_references`].
+pub const MAX_REFERENCE_PANELS: usize = 256;
 
 /// Parameters for estimating a smooth background from linear image samples.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +47,7 @@ pub struct BackgroundConfig {
     pub border_fraction: f64,
     /// Normalized target or structure bounds excluded from sampling. Solved
     /// image/catalog projections can populate these without a full-size mask.
+    #[serde(alias = "protectedRegions")]
     pub protected_regions: Vec<ProtectedRegion>,
 }
 
@@ -78,7 +87,7 @@ pub enum ProtectedRegion {
     Ellipse {
         center: [f64; 2],
         radii: [f64; 2],
-        #[serde(default)]
+        #[serde(default, alias = "rotationDegrees", alias = "rotation_deg")]
         rotation_degrees: f64,
     },
     /// One projected closed catalog outline. Use more than one region for
@@ -189,6 +198,34 @@ pub enum ModelConfig {
         #[serde(default = "default_multiscale_protection")]
         protection: f64,
     },
+    /// Fit the target’s additive gradient relative to the reference with signed
+    /// à trous wavelet bands of their difference. Requires a registered
+    /// reference in [`fit_background_against_reference`]. Apply the resulting
+    /// [`FittedModel::Grid`] with [`CorrectionMode::Subtract`].
+    Wavelet {
+        /// Smallest gradient scale as a fraction of the longest side, in
+        /// `[1/64, 1/2]`. The default is one eighth.
+        #[serde(default = "default_multiscale_scale")]
+        scale: f64,
+        /// Suppress detail consistent with cell noise, from 0 to 1.
+        #[serde(default = "default_multiscale_smoothness")]
+        smoothness: f64,
+        /// Known positive multipliers from reference to target, one per
+        /// channel. Omit to measure them from shared structure.
+        #[serde(
+            default,
+            rename = "referenceScale",
+            alias = "reference_scale",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        reference_scale: Option<Vec<f64>>,
+    },
+    /// Estimate residual vignetting from the variation in the contrast of
+    /// shared structure across a registered pair. Apply the resulting
+    /// quadratic response with [`CorrectionMode::Divide`] before fitting
+    /// an additive [`Self::Wavelet`] gradient.
+    Illumination,
 }
 
 const fn default_multiscale_scale() -> f64 {
@@ -261,11 +298,11 @@ pub struct BackgroundSample {
     /// Zero-indexed sample center in the input image.
     pub x: usize,
     pub y: usize,
-    /// Per-channel robust median of the sample window.
+    /// Per-channel location, paired difference or local illumination ratio.
     pub values: Vec<f32>,
-    /// Mean normal-equivalent per-channel MAD in the sample window.
+    /// Mean normal-equivalent per-channel MAD, zero for contrast ratios.
     pub dispersion: f32,
-    /// Weight used by the final least-squares fit.
+    /// Fit weight, or the least channel weight for a local illumination ratio.
     pub weight: f32,
     pub status: SampleStatus,
 }
@@ -291,6 +328,34 @@ pub struct FitDiagnostics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub reference_scale: Option<Vec<f64>>,
+    /// Evidence for the reference match in a wavelet or illumination fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub matching: Option<ReferenceDiagnostics>,
+}
+
+/// How well the two images support a reference-guided correction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ReferenceDiagnostics {
+    /// Correction for which the surface was fitted.
+    pub mode: CorrectionMode,
+    /// Fraction of the grid with usable paired measurements.
+    pub coverage: f64,
+    /// Number of contrast measurements retained per channel, zero for
+    /// supplied brightness multipliers.
+    pub matches: Vec<usize>,
+    /// Correlation of the measured contrasts per channel, before clipping
+    /// discrepant pairs. Absent for supplied brightness multipliers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub correlation: Option<Vec<f64>>,
+    /// True where the scale came from diffuse structure after excluding
+    /// outlying pixels in both images. False for integrated flux or a
+    /// supplied multiplier.
+    pub diffuse: Vec<bool>,
+    /// Number of wavelet bands analysed for the additive surface.
+    pub levels: usize,
 }
 
 /// Held-out errors and the selected surface from automatic model selection.
@@ -384,6 +449,29 @@ pub enum Error {
     NotEnoughSamples { found: usize, required: usize },
     #[error("background surface fit is singular")]
     SingularFit,
+    /// A panel has no path to the first panel through usable overlaps.
+    #[error(
+        "reference panel at index {index} is disconnected from the first panel (need 16 shared samples per overlap)"
+    )]
+    DisconnectedReference { index: usize },
+    /// The reference does not establish a reliable positive brightness
+    /// scale for this channel.
+    #[error(
+        "insufficient shared structure with the reference in channel {channel} ({matches} matches, correlation {correlation:.3})"
+    )]
+    ReferenceMismatch {
+        channel: usize,
+        matches: usize,
+        correlation: f64,
+    },
+    /// Two measurement scales give incompatible spatial responses.
+    #[error(
+        "inconsistent illumination in channel {channel} (normalized RMS difference {rms:.3} between measurement scales)"
+    )]
+    InconsistentIllumination { channel: usize, rms: f64 },
+    /// The paired measurements do not constrain a full-frame model.
+    #[error("insufficient reference coverage across the image ({usable} of {total} cells)")]
+    ReferenceCoverage { usable: usize, total: usize },
     #[error("multiplicative background reference is zero or non-finite for channel {channel}")]
     InvalidReference { channel: usize },
     #[error("multiplicative background is unsafe at ({x}, {y}), channel {channel}")]
@@ -444,6 +532,14 @@ pub fn fit_background_masked(
     validate_config(config)?;
     if matches!(config.model, ModelConfig::Multiscale { .. }) {
         return multiscale::fit(data, width, height, channels, exclusion_mask, config);
+    }
+    if matches!(
+        config.model,
+        ModelConfig::Wavelet { .. } | ModelConfig::Illumination
+    ) {
+        return Err(Error::InvalidConfig(
+            "wavelet and illumination models require a registered reference image".into(),
+        ));
     }
     let radius = resolved_radius(config.sample_radius, width, height);
     let mut samples = collect_samples(
@@ -614,6 +710,7 @@ pub fn fit_background_masked(
             protected_regions: config.protected_regions.len(),
             model_selection,
             reference_scale: None,
+            matching: None,
         },
     })
 }
@@ -928,6 +1025,13 @@ impl BackgroundFit {
         if strength == 0.0 || width == 0 || height == 0 {
             return Ok(());
         }
+        if let Some(matching) = &self.diagnostics.matching
+            && matching.mode != mode
+        {
+            return Err(Error::InvalidConfig(
+                "use subtract for a wavelet gradient and divide for an illumination fit".into(),
+            ));
+        }
         let rows = RowEvaluator::for_columns(self, left, width);
         if mode == CorrectionMode::Divide {
             for (channel, reference) in self.reference.iter().copied().enumerate() {
@@ -1138,21 +1242,30 @@ fn validate_config(config: &BackgroundConfig) -> Result<()> {
             smoothing,
             max_control_points,
         } => validate_rbf(smoothing, max_control_points),
+        ModelConfig::Illumination => Ok(()),
+        ModelConfig::Wavelet {
+            scale,
+            smoothness,
+            ref reference_scale,
+        } => {
+            if reference_scale.as_ref().is_some_and(|scales| {
+                scales.is_empty()
+                    || scales
+                        .iter()
+                        .any(|value| !value.is_finite() || *value <= 0.0)
+            }) {
+                return Err(Error::InvalidConfig(
+                    "reference scale needs a finite positive multiplier per channel".into(),
+                ));
+            }
+            validate_grid(scale, smoothness)
+        }
         ModelConfig::Multiscale {
             scale,
             smoothness,
             protection,
         } => {
-            if !scale.is_finite() || !(1.0 / 64.0..=0.5).contains(&scale) {
-                return Err(Error::InvalidConfig(
-                    "multiscale scale must be finite and in [1/64, 1/2]".into(),
-                ));
-            }
-            if !smoothness.is_finite() || !(0.0..=1.0).contains(&smoothness) {
-                return Err(Error::InvalidConfig(
-                    "multiscale smoothness must be finite and in [0, 1]".into(),
-                ));
-            }
+            validate_grid(scale, smoothness)?;
             if !protection.is_finite() || !(0.0..=1.0).contains(&protection) {
                 return Err(Error::InvalidConfig(
                     "multiscale protection must be finite and in [0, 1]".into(),
@@ -1161,6 +1274,20 @@ fn validate_config(config: &BackgroundConfig) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn validate_grid(scale: f64, smoothness: f64) -> Result<()> {
+    if !scale.is_finite() || !(1.0 / 64.0..=0.5).contains(&scale) {
+        return Err(Error::InvalidConfig(
+            "multiscale scale must be finite and in [1/64, 1/2]".into(),
+        ));
+    }
+    if !smoothness.is_finite() || !(0.0..=1.0).contains(&smoothness) {
+        return Err(Error::InvalidConfig(
+            "multiscale smoothness must be finite and in [0, 1]".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_protected_regions(regions: &[ProtectedRegion]) -> Result<()> {
@@ -1285,6 +1412,7 @@ fn required_samples(model: &ModelConfig) -> usize {
         ModelConfig::RadialBasis { .. } => 8,
         ModelConfig::Automatic { max_degree, .. } => polynomial_required(*max_degree),
         ModelConfig::Multiscale { .. } => multiscale::REQUIRED_CELLS,
+        ModelConfig::Wavelet { .. } | ModelConfig::Illumination => wavelet::REQUIRED_CELLS,
     }
 }
 
@@ -1703,8 +1831,10 @@ fn select_surface(
         }
         // `fit_background_masked` hands a multiscale model to its own fit
         // before any surface is selected.
-        ModelConfig::Multiscale { .. } => Err(Error::InvalidConfig(
-            "a multiscale model is not fitted to sample windows".into(),
+        ModelConfig::Multiscale { .. }
+        | ModelConfig::Wavelet { .. }
+        | ModelConfig::Illumination => Err(Error::InvalidConfig(
+            "a grid or reference model is not fitted to sample windows".into(),
         )),
     }
 }
@@ -2596,6 +2726,7 @@ mod tests {
                 protected_regions: 0,
                 model_selection: None,
                 reference_scale: None,
+                matching: None,
             },
         };
         let mut image = vec![2.0, 2.0];
@@ -2633,6 +2764,7 @@ mod tests {
                 protected_regions: 0,
                 model_selection: None,
                 reference_scale: None,
+                matching: None,
             },
         };
         let mut image = vec![2.0, 2.0];
@@ -2687,6 +2819,7 @@ mod tests {
                 protected_regions: 0,
                 model_selection: None,
                 reference_scale: None,
+                matching: None,
             },
         };
         assert!(matches!(fit.render_model(), Err(Error::InvalidFit(_))));
@@ -3240,6 +3373,7 @@ mod tests {
                 protected_regions: 0,
                 model_selection: None,
                 reference_scale: None,
+                matching: None,
             },
         }
     }
@@ -3585,6 +3719,7 @@ mod tests {
                 protected_regions: 0,
                 model_selection: None,
                 reference_scale: None,
+                matching: None,
             },
         };
         for (x, y) in [(0, 0), (39, 0), (0, 29), (39, 29), (17, 11)] {
@@ -3625,6 +3760,7 @@ mod tests {
                             protected_regions: 0,
                             model_selection: None,
                             reference_scale: None,
+                            matching: None,
                         },
                     };
                     fit.validate().unwrap();
