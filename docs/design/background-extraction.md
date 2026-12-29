@@ -91,8 +91,12 @@ The fitting pipeline for these surfaces is:
 Mono and RGB images share sample coordinates while retaining independent
 channel medians, coefficients, and reference levels. Non-finite pixels and an
 optional one-value-per-pixel exclusion mask are omitted from sample windows.
-Normalized protected ellipses and polygons provide a cheaper second seam for
-solver/catalog context. A caller can project a stored OpenNGC outline through
+With the `catalog` feature,
+[`background_catalog_mask`](reference-gradients.md#protecting-catalog-objects)
+fills the mask from closed catalog contours and angular extents using
+the target solution. For callers that want to avoid allocating a mask,
+normalized protected ellipses and polygons are also available.
+A caller can project a stored OpenNGC outline through
 the solved WCS, call `ProtectedRegion::polygon_from_pixels`, and add one polygon
 per connected contour. Catalogs with only center and extent data can use a
 rotated ellipse. The pixel mask remains the finer path for source

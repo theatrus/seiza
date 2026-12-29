@@ -18,6 +18,7 @@ flate2 = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
+seiza = { workspace = true, optional = true }
 seiza-core = { workspace = true, optional = true }
 seiza-image-io = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
@@ -35,6 +36,8 @@ seiza-fits.workspace = true
 serde_json.workspace = true
 
 [features]
+# Make an exclusion mask from the object catalog and a plate solution.
+catalog = ["dep:seiza"]
 # Fetch original, plate-solved narrowband FITS for the target footprint.
 surveys = [
     "dep:csv", "dep:directories", "dep:flate2", "dep:reqwest", "dep:rustls",

@@ -26,7 +26,7 @@ pub(super) fn header_solution(headers: &[(String, HeaderValue)]) -> Option<Wcs> 
 fn solve(frame: &FitsFrame, catalog: Option<&Path>) -> Result<Wcs> {
     let path = frame.source.as_deref().context("missing source path")?;
     let catalog = catalog.with_context(|| format!(
-        "plate-solve {} before using --reproject-reference or --survey, or give --solve-with a local star catalog",
+        "plate-solve {} before using a sky reference or catalog protection, or give --solve-with a local star catalog",
         path.display()
     ))?;
     let solved = solve_image(

@@ -2868,6 +2868,60 @@ pub unsafe extern "C" fn seiza_background_fit(
 }
 
 #[unsafe(no_mangle)]
+/// Protect catalogued structure on a solved image. `wcs_json` contains FITS
+/// keywords. `catalog_path` names objects.bin or its directory, or NULL for
+/// the standard location. `options_json` may be NULL or specify `names`
+/// (designations or IDs, empty for automatic selection) and `padding` in pixels.
+///
+/// Writes one byte per pixel (1 excludes, 0 includes) for either background
+/// fit. Returns JSON with the count `pixels` and lists of object IDs or names
+/// in `outlines`, `extents` and `oversized`. On failure returns NULL and leaves
+/// the mask untouched. Release the result or error with seiza_string_free.
+///
+/// # Safety
+/// All provided strings must be NUL-terminated UTF-8. `mask` must point to
+/// `mask_length` writable bytes, exactly width times height. A non-null
+/// `error_out` must point to separate writable pointer storage.
+pub unsafe extern "C" fn seiza_background_catalog_mask(
+    wcs_json: *const c_char,
+    width: usize,
+    height: usize,
+    catalog_path: *const c_char,
+    options_json: *const c_char,
+    mask: *mut u8,
+    mask_length: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza_background::catalog::{CatalogMaskOptions, background_catalog_mask};
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if mask.is_null() || width.checked_mul(height) != Some(mask_length) {
+            return Err("provide one writable catalog mask byte per pixel".to_owned());
+        }
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let options = if options_json.is_null() {
+            CatalogMaskOptions::default()
+        } else {
+            serde_json::from_str(&required_str(options_json, "catalog mask options")?)
+                .map_err(|e| format!("invalid catalog mask options: {e}"))?
+        };
+        let file = seiza::data_paths::objects(optional_path(catalog_path)?.as_deref())
+            .map_err(|e| e.to_string())?;
+        let catalog = seiza::objects::ObjectCatalog::open(&file)
+            .map_err(|e| format!("could not open {}: {e}", file.display()))?;
+        let result = background_catalog_mask(&catalog, &wcs, width, height, &options)
+            .map_err(|e| e.to_string())?;
+        let info = owned_json(&result.info)?;
+        let output = unsafe { std::slice::from_raw_parts_mut(mask, mask_length) };
+        for (byte, excluded) in output.iter_mut().zip(result.mask) {
+            *byte = u8::from(excluded);
+        }
+        Ok(info)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
 /// Find and cache the original survey FITS for a TAN or TAN-SIP footprint.
 /// `survey` is mdw, shassa, nsns-halpha, nsns-oiii or nsns-sii. `wcs_json` is a
 /// FITS keyword object. Optional `options_json` accepts cacheDir, mdwIndex,
@@ -14199,6 +14253,84 @@ mod tests {
         let message = unsafe { CStr::from_ptr(error) }.to_str().unwrap();
         assert!(message.contains("expected"), "{message}");
         unsafe { seiza_string_free(error) };
+    }
+
+    #[test]
+    fn background_catalog_writes_a_byte_mask_only_after_validating_the_request() {
+        use seiza::objects::{ObjectCatalog, ObjectKind, ObjectMetadata, SkyObject};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("objects.bin");
+        ObjectCatalog::new(vec![SkyObject {
+            kind: ObjectKind::Nebula,
+            ra: 313.1,
+            dec: 44.,
+            mag: None,
+            major_arcmin: Some(3.),
+            minor_arcmin: None,
+            position_angle_deg: None,
+            name: "Puff".into(),
+            common_name: String::new(),
+            metadata: ObjectMetadata {
+                id: "test:1".into(),
+                ..Default::default()
+            },
+        }])
+        .write_to(&file)
+        .unwrap();
+        let catalog = CString::new(file.to_str().unwrap()).unwrap();
+        let wcs = CString::new(
+            r#"{"CRVAL1":313.1,"CRVAL2":44,"CRPIX1":12,"CRPIX2":14,
+            "CTYPE1":"RA---TAN","CTYPE2":"DEC--TAN","CDELT1":-0.01,"CDELT2":0.01}"#,
+        )
+        .unwrap();
+        let run = |mask: &mut [u8], options| {
+            let mut error = ptr::null_mut();
+            let result = unsafe {
+                seiza_background_catalog_mask(
+                    wcs.as_ptr(),
+                    23,
+                    27,
+                    catalog.as_ptr(),
+                    options,
+                    mask.as_mut_ptr(),
+                    mask.len(),
+                    &mut error,
+                )
+            };
+            if error.is_null() {
+                Ok(owned_json_value(result))
+            } else {
+                assert!(result.is_null());
+                let message = unsafe { CStr::from_ptr(error) }
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                unsafe { seiza_string_free(error) };
+                Err(message)
+            }
+        };
+        let mut mask = [7; 23 * 27];
+        assert!(
+            run(&mut mask[1..], ptr::null())
+                .unwrap_err()
+                .contains("byte per pixel")
+        );
+        assert!(
+            run(&mut mask, c"{\"names\":[\"absent\"]}".as_ptr())
+                .unwrap_err()
+                .contains("absent")
+        );
+        assert!(run(&mut mask, c"{\"typo\":1}".as_ptr()).is_err());
+        assert!(mask.iter().all(|&v| v == 7));
+        let auto = run(&mut mask, ptr::null()).unwrap();
+        assert_eq!(auto["extents"], serde_json::json!(["test:1"]));
+        assert_eq!(auto["pixels"], 21);
+        assert_eq!(mask[13 * 23 + 11], 1);
+        assert_eq!(mask[13 * 23 + 14], 0);
+        let info = run(&mut mask, c"{\"names\":[\"Puff\"],\"padding\":1}".as_ptr()).unwrap();
+        assert_eq!(mask[13 * 23 + 14], 1);
+        assert!(mask.iter().all(|&v| v <= 1));
+        assert_eq!(info["pixels"], mask.iter().filter(|&&v| v == 1).count());
     }
 
     #[test]

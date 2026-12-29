@@ -27,7 +27,8 @@ seiza background stack.fits --model wavelet \
   --diagnostics fit.json -o corrected.fits
 ```
 
-**Protect anything real that only the target shows.** Add `--mask mask.fits`
+**Protect anything real that only the target shows.** Use a
+[catalog exclusion](#protecting-catalog-objects) or add `--mask mask.fits`
 with a mono mask on the target grid. Set suspected emission to one and
 usable pixels to zero. The fit ignores nonzero and invalid mask pixels
 but still corrects the image under them. In a
@@ -59,6 +60,58 @@ The CLI writes linear float pixels. Full subtraction removes the fitted
 surface's variation around its robust level, channel by channel. It
 preserves the arbitrary pedestal and leaves non-finite target samples
 alone. Absolute sky brightness and color calibration are separate tasks.
+
+### Protecting catalog objects
+
+When the reference misses a known nebula, galaxy or dust cloud, exclude
+its footprint from the brightness match and background estimate. This
+works with or without a reference. The correction still passes through
+the object. Inspect the model there because the surrounding sky has to
+constrain the gradient beneath it.
+
+```sh
+seiza download-data prebuilt --output data --file objects.bin
+seiza background pelican.fits --survey mdw --protect-catalog data \
+  --protect-object "IC 5070" --protect-padding 12 --mask-output excluded.fits \
+  --model-output gradient.fits --diagnostics fit.json -o corrected.fits
+```
+
+The object catalog stays local. Pass its file or directory, or use
+`--protect-object` alone to search the usual catalog locations. A
+plate solution on the target is required. For an unsolved frame, add
+`--solve-with` and a star catalog. The object catalog supplies shapes
+and the star catalog supplies the astrometry. A custom reference already
+on the target grid can still omit its own WCS.
+
+- Repeat `--protect-object` to select only those designations, aliases or
+  stable IDs. An ambiguous, missing, sizeless or off-frame selection
+  stops the fit. Check names with `seiza catalog object --data data "IC 5070"`.
+- With `--protect-catalog` alone Seiza queries extended objects in the
+  field, including those whose catalog sizes overlap an edge. It uses
+  the union of closed outlines when available. Otherwise it projects
+  the catalog ellipse, or an enclosing circle if the angle is unknown.
+  A catalog without outlines can still supply these size estimates.
+- Large complexes can consume the whole field. Automatic selection skips
+  an object's outlines if they cover more than a quarter of the frame
+  before padding. It skips an estimated diameter larger than a quarter of the
+  shorter image side. Named objects bypass both limits. Many smaller
+  exclusions together can also leave too little sky to fit. Prefer
+  selecting the affected objects in a crowded field.
+- `--protect-padding` expands the exclusions along both pixel axes by
+  the given margin. The default is zero. Check thin filaments and
+  uncertain edges in `excluded.fits`. Combine with `--mask` to include
+  your own exclusions. A one in the output excludes the pixel.
+
+In `fit.json`, `catalog.outlines` and `catalog.extents` name contributing
+objects. `oversized` lists automatic omissions. `pixels` counts catalog
+pixels after padding and `excluded` counts the union with the manual
+mask. Check for an empty mask or an important omission. Catalog outlines
+may trace only the brighter parts of a nebula, and a size estimate can
+include unrelated sky. A matching survey may already preserve the object
+and give a better gradient estimate without an exclusion. The
+[IC 5070 experiment](../benchmarks/reference-gradients/README.md#catalog-protection-on-ic-5070)
+shows how a larger margin can preserve a broad source at the cost of
+higher gradient error.
 
 ### Residual vignetting
 

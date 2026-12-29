@@ -86,6 +86,28 @@ overlaps, preserving genuine sky slopes. See the
 [reference guide](../docs/design/reference-gradients.md) for selecting
 surveys, exclusions, checks and limits.
 
+## Catalog protection
+
+With the optional `catalog` feature, project local catalog shapes onto
+the target's solved pixel grid. Reuse an open `seiza::objects::ObjectCatalog`
+for a sequence of frames. The mask is independent of the reference.
+
+```rust,ignore
+use seiza_background::catalog::{CatalogMaskOptions, background_catalog_mask};
+
+let options = CatalogMaskOptions { names: vec!["IC 5070".into()], padding: 12 };
+let excluded = background_catalog_mask(&objects, &wcs, width, height, &options)?;
+let fit = seiza_background::fit_background_against_reference(
+    target, reference, width, height, 1, Some(&excluded.mask), &config,
+)?;
+```
+
+`fit_background_masked` accepts the same mask. True pixels are excluded
+from measurements and still receive the correction. Use
+`CatalogMaskOptions::default()` for [automatic selection](../docs/design/reference-gradients.md#protecting-catalog-objects).
+Inspect `excluded.info` for pixel count, projected outlines, fallback
+extents and oversized objects omitted from automatic selection.
+
 ## On-demand survey images
 
 Enable the optional `surveys` feature for acquisition from a Tokio

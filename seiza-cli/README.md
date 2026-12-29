@@ -363,7 +363,22 @@ bad inputs or missing coverage on standard error, continues with the next
 target and exits with a failure if any were skipped. Network and cache
 integrity errors stop the batch.
 See [cache behavior and survey terms](../docs/design/reference-gradients.md#local-field-selection-and-cache).
-If the survey misses real emission, mask it during estimation.
+
+If the survey misses real emission, protect a catalogued object on the
+solved target. This also works for background fits without a reference.
+
+```sh
+seiza download-data prebuilt --file objects.bin --output data
+seiza background ha.fits --survey mdw --protect-catalog data \
+  --protect-object "IC 5070" --protect-padding 12 --mask-output excluded.fits \
+  --diagnostics fit.json -o corrected.fits
+```
+
+Repeat `--protect-object` to select more objects. Omit the names to
+select outlines and compact extents automatically. Inspect `fit.json`
+for [oversized objects left out](../docs/design/reference-gradients.md#protecting-catalog-objects).
+`--mask-output` saves the union with any `--mask` on the input grid.
+A one excludes a pixel from estimation. It still receives the correction.
 
 For a custom field, supply a linear reference of the same sky in
 the same passband. The wavelet model matches the brightness and fits

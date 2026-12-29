@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import struct
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -49,6 +52,43 @@ def test_background_model_accepts_a_structure_mask_and_preserves_nan() -> None:
     corrected = model.correct(image, mode="subtract")
     assert np.isnan(corrected[0, 0])
     assert all(not mask[y, x] for x, y, *_ in model.samples())
+
+
+def test_catalog_mask_projects_legacy_objects_and_excludes_samples(tmp_path: Path) -> None:
+    # A v1 catalog has a name and angular size but no ID or outlines.
+    catalog = tmp_path / "objects.bin"
+    catalog.write_bytes(
+        b"SEIZAOB1"
+        + struct.pack("<IBddffff", 1, 3, 10.0, 20.0, np.nan, 4.0, 1.0, 90.0)
+        + struct.pack("<H5sH", 5, b"cloud", 0)
+    )
+    wcs = seiza.Wcs.from_center_scale_rotation((10.0, 20.0), (80.0, 50.0), 6.0)
+    auto, info = seiza.background_catalog_mask(wcs, 161, 101, catalog_path=tmp_path)
+    assert not auto.any()
+    assert info["oversized"] == ["cloud"]
+    mask, info = seiza.background_catalog_mask(wcs, 161, 101, catalog_path=tmp_path, names=["cloud"])
+    assert mask.shape == (101, 161)
+    assert mask.dtype == np.bool_
+    assert mask[50, 98] and not mask[57, 80]
+    assert info == {
+        "extents": ["cloud"],
+        "outlines": [],
+        "oversized": [],
+        "pixels": np.count_nonzero(mask),
+    }
+    padded, report = seiza.background_catalog_mask(
+        wcs, 161, 101, catalog_path=catalog, names=["cloud"], padding=3
+    )
+    assert report["pixels"] > info["pixels"]
+    assert padded[57, 80] and not padded[59, 80]
+    image = gradient(101, 161)
+    image[mask] += 0.6
+    fit = seiza.fit_background(image, mask=padded, degree=1, sample_radius=2)
+    assert all(not padded[y, x] for x, y, *_ in fit.samples())
+    corrected = fit.correct(image)
+    assert corrected[50, 80] - corrected[50, 10] == pytest.approx(0.6, abs=0.003)
+    with pytest.raises(seiza.EngineError, match="absent"):
+        seiza.background_catalog_mask(wcs, 161, 101, catalog_path=catalog, names=["absent"])
 
 
 def test_background_model_rejects_unknown_correction_modes() -> None:

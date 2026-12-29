@@ -838,6 +838,24 @@ model = seiza.fit_background(stack, model="wavelet", reference=survey,
                              protected_regions=regions)
 ```
 
+To protect known structure on a solved stack, project the local
+`objects.bin` catalog. The result is a boolean array of shape
+`(height, width)` and a report. Combine masks with `|` as needed.
+
+```python
+height, width = stack.shape[:2]
+mask, report = seiza.background_catalog_mask(
+    stack_wcs, width, height, catalog_path="data", names=["IC 5070"], padding=12
+)
+print(report["pixels"], report["outlines"], report["extents"], report["oversized"])
+model = seiza.fit_background(stack, model="wavelet", reference=survey, mask=mask)
+```
+
+Omit `names` for [automatic selection](../docs/design/reference-gradients.md#protecting-catalog-objects).
+It skips large complexes listed under `oversized`. Named selections bypass
+that limit. `padding` defaults to zero pixels. `catalog_path` accepts a
+file or directory and defaults to Seiza's standard search locations.
+
 `matching` reports the correction mode, usable grid fraction (`coverage`),
 per-channel `matches`, `correlation` and `diffuse` flags, and wavelet
 `levels`. A supplied multiplier gives zero matches and omits correlation.

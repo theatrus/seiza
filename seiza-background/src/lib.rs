@@ -12,6 +12,8 @@ use seiza_stats::{median_f64 as median, median_in_place, robust_sigma_in_place};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[cfg(feature = "catalog")]
+pub mod catalog;
 mod multiscale;
 mod references;
 #[cfg(feature = "surveys")]

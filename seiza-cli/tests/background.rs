@@ -317,6 +317,142 @@ fn the_mask_protects_unmatched_light_and_still_corrects_the_gradient_beneath_it(
 }
 
 #[test]
+fn catalog_and_hand_masks_share_the_target_grid_without_reprojecting_a_registered_reference() {
+    use seiza::objects::{ObjectCatalog, ObjectKind, ObjectMetadata, SkyObject};
+    use seiza_stacking::{FitsFrame, LinearImage, write_linear_image_fits_f32};
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    ObjectCatalog::new(vec![SkyObject {
+        kind: ObjectKind::Nebula,
+        ra: 313.1,
+        dec: 43.9,
+        mag: None,
+        major_arcmin: Some(2.0),
+        minor_arcmin: Some(1.0),
+        position_angle_deg: Some(90.),
+        name: "Nebula".into(),
+        common_name: "Puff".into(),
+        metadata: ObjectMetadata {
+            id: "test:1".into(),
+            ..Default::default()
+        },
+    }])
+    .write_to(&dir.join("objects.bin"))
+    .unwrap();
+    panel(&dir.join("target.fits"), 0, WIDTH, "Ha", 0.4);
+    let pixels = (0..WIDTH * HEIGHT)
+        .map(|i| sky(i % WIDTH, i / WIDTH))
+        .collect();
+    let mut manual = vec![0.; WIDTH * HEIGHT];
+    manual[0] = f32::NAN;
+    let center = HEIGHT / 2 * WIDTH + WIDTH / 2;
+    manual[center] = 1.;
+    for (name, data) in [("manual.fits", manual), ("registered.fits", pixels)] {
+        let image = LinearImage::new(WIDTH, HEIGHT, 1, data).unwrap();
+        write_linear_image_fits_f32(dir.join(name), &image, &[], &[]).unwrap();
+    }
+    for (bad_args, message) in [
+        (
+            &["--protect-catalog", ".", "--protect-object", "absent"][..],
+            "no catalog object",
+        ),
+        (
+            &["--protect-catalog", ".", "--mask-output", "objects.bin"][..],
+            "same file",
+        ),
+        (&["--protect-padding", "2"][..], "requires"),
+        (&["--mask-output", "output.fits"][..], "requires"),
+        (
+            &[
+                "--protect-catalog",
+                ".",
+                "--protect-object",
+                "Puff",
+                "--protect-padding",
+                "400",
+            ][..],
+            "whole image",
+        ),
+    ] {
+        let result = run_background(dir, bad_args);
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && error.contains(message),
+            "{error}"
+        );
+        assert!(!dir.join("corrected.fits").exists());
+    }
+    let auto = run_background(dir, &["--protect-catalog", "."]);
+    let warning = String::from_utf8_lossy(&auto.stderr);
+    assert!(
+        auto.status.success() && warning.contains("protected no pixels"),
+        "{warning}"
+    );
+    let result = run_background(
+        dir,
+        &[
+            "--model",
+            "wavelet",
+            "--reference",
+            "registered.fits",
+            "--reference-scale",
+            "1",
+            "--protect-catalog",
+            ".",
+            "--protect-object",
+            "Puff",
+            "--protect-object",
+            "test:1",
+            "--protect-padding",
+            "2",
+            "--mask",
+            "manual.fits",
+            "--mask-output",
+            "effective.fits",
+            "--diagnostics",
+            "fit.json",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mask = FitsFrame::open(dir.join("effective.fits")).unwrap();
+    let pixels = &mask.image.data;
+    assert_eq!(pixels[0], 1.);
+    assert_eq!(pixels[1], 0.);
+    assert_eq!(pixels[center], 1.);
+    assert_eq!(pixels[center + 49], 1.);
+    assert_eq!(pixels[center + 50], 0.);
+    assert_eq!(pixels[center + 30 * WIDTH], 0.);
+    let count = pixels.iter().filter(|v| **v == 1.).count();
+    let fit: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("fit.json")).unwrap()).unwrap();
+    let catalog = &fit["catalog"];
+    assert_eq!(catalog["pixels"], count - 1);
+    assert_eq!(catalog["excluded"], count);
+    assert_eq!(catalog["padding"], 2);
+    assert_eq!(catalog["extents"], serde_json::json!(["test:1"]));
+    let corrected = FitsFrame::open(dir.join("corrected.fits")).unwrap();
+    for frame in [&mask, &corrected] {
+        let card = |name| {
+            frame
+                .headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        assert_eq!(card("CRPIX1").as_f64(), Some(192.5));
+        assert_eq!(card("BGREPROJ"), HeaderValue::Logical(false));
+        assert_eq!(card("BGEXTENT"), HeaderValue::Integer(1));
+        assert_eq!(card("BGMASKPX"), HeaderValue::Integer(count as i64));
+    }
+}
+
+#[test]
 fn illumination_defaults_to_division_and_refuses_subtraction() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path();

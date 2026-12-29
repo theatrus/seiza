@@ -1813,6 +1813,15 @@ def fetch_catalogs(
 ) -> dict[str, Path]:
     """Use "gaia-dr4-solver" or "gaia-dr4-solver-g20" for DR4 solving, or a manifest filename for a regional product."""
     ...
+def background_catalog_mask(
+    wcs: Wcs,
+    width: int,
+    height: int,
+    *,
+    catalog_path: str | Path | None = None,
+    names: Sequence[str] | None = None,
+    padding: int = 0,
+) -> tuple[npt.NDArray[np.bool_], dict[str, Any]]: ...
 def survey_references(
     survey: Literal["mdw", "shassa", "nsns-halpha", "nsns-oiii", "nsns-sii"],
     wcs: Wcs,

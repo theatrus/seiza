@@ -1120,6 +1120,31 @@ SeizaBackgroundModel *seiza_background_fit(const float *data,
                                            char **error_out);
 
 /*
+ Protect catalogued structure on a solved image. `wcs_json` contains FITS
+ keywords. `catalog_path` names objects.bin or its directory, or NULL for
+ the standard location. `options_json` may be NULL or specify `names`
+ (designations or IDs, empty for automatic selection) and `padding` in pixels.
+
+ Writes one byte per pixel (1 excludes, 0 includes) for either background
+ fit. Returns JSON with the count `pixels` and lists of object IDs or names
+ in `outlines`, `extents` and `oversized`. On failure returns NULL and leaves
+ the mask untouched. Release the result or error with seiza_string_free.
+
+ # Safety
+ All provided strings must be NUL-terminated UTF-8. `mask` must point to
+ `mask_length` writable bytes, exactly width times height. A non-null
+ `error_out` must point to separate writable pointer storage.
+ */
+char *seiza_background_catalog_mask(const char *wcs_json,
+                                    size_t width,
+                                    size_t height,
+                                    const char *catalog_path,
+                                    const char *options_json,
+                                    uint8_t *mask,
+                                    size_t mask_length,
+                                    char **error_out);
+
+/*
  Find and cache the original survey FITS for a TAN or TAN-SIP footprint.
  `survey` is mdw, shassa, nsns-halpha, nsns-oiii or nsns-sii. `wcs_json` is a
  FITS keyword object. Optional `options_json` accepts cacheDir, mdwIndex,

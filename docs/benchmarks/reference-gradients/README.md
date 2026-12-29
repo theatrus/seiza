@@ -222,6 +222,50 @@ For NSNS, the automatic Hα request covered the target with a 1957 × 1316
 cutout. Both runs repeated with `--offline` produced byte-identical
 corrected, reference, model and JSON files to their respective online runs.
 
+### Catalog protection on IC 5070
+
+What if a diffuse source in this exposure is completely absent from MDW?
+Use the aligned reference from the automatic run above and the local
+[object catalog](../../design/reference-gradients.md#protecting-catalog-objects).
+
+```sh
+seiza download-data prebuilt --output data --file objects.bin
+python docs/benchmarks/reference-gradients/compare.py \
+  --catalog-test "$t" aligned-auto.fits data/objects.bin
+```
+
+The tested v4 `objects.bin` had SHA-256
+`cf5a0f1ec6830ad2cd828d8657088df7abaf6a148e57495dbc690d1add6d09f7`.
+Its IC 5070 entry has two closed OpenNGC contours. Automatic selection
+used the IC 5070 and IC 5068 outlines plus 12 smaller size estimates.
+It skipped 29 objects, including an NGC 7000 outline covering 66% of
+the image. New catalog releases can change the selected objects.
+
+Fit at scale 1/8 with automatic brightness matching. For each mask,
+measure the residual of the same 38.170 ADU RMS gradient `G` as above.
+Then add a circular Gaussian `S` with peak 24 ADU to the **target only**,
+at the catalog center (312.753°, +44.4015°). Project
+`B(T+G+S,R) − B(T+G,R)` onto `S` after removing constants to measure
+the contrast absorbed by the model. The last two columns give the
+fraction retained for each full width at half maximum. Usable cells
+also reflect border and reference coverage cuts.
+
+| Selection | Margin (px) | Pixels excluded | Usable cells | Gradient error (ADU RMS) | 512 px | 1536 px |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 0 | 0.00% | 90.83% | 0.066 | 40.78% | 3.25% |
+| Automatic | 0 | 21.92% | 70.02% | 0.102 | 93.10% | 16.04% |
+| IC 5070 | 0 | 13.70% | 77.05% | 0.090 | 93.13% | 17.15% |
+| IC 5070 | 400 | 26.03% | 64.95% | 0.431 | 100.00% | 68.93% |
+| IC 5070 | 800 | 39.01% | 51.72% | 0.495 | 100.00% | 97.78% |
+| IC 5070 | 1200 | 52.44% | 39.15% | 1.348 | 100.00% | 99.89% |
+
+The wider source extends well beyond the traced edge. The 800 px margin
+about this particular outline protects most of that signal. Extending
+the margin to 1200 px nearly triples the gradient error. Choose a margin
+from the actual mismatch and image scale, and check the fitted surface
+under the mask. These injections measure the response to added signals.
+The true flux of the Pelican Nebula in this exposure is unknown.
+
 ## Two surveys of the same sky
 
 For an independent check, save this [CDS NSNS DR0.2 Hα cutout](https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=simg.de%2FP%2FNSNS%2FDR0_2%2Fhalpha&width=1536&height=1536&fov=5&ra=313.1&dec=44.0&projection=TAN&coordsys=icrs&format=fits)

@@ -1,5 +1,5 @@
 use crate::arrays::{float_array, float_image_view};
-use numpy::{PyArrayDyn, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use numpy::{IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -169,6 +169,42 @@ impl PyBackgroundModel {
 }
 
 type PyReference<'py> = (Bound<'py, PyArrayDyn<f32>>, Vec<Vec<f64>>);
+
+/// Return (mask, info) for the solved target grid. True pixels are excluded
+/// from estimation by fit_background. Pass a local objects.bin or directory,
+/// or use the standard locations. Empty names select extended objects in the
+/// field. A nonempty list restricts protection to those names or IDs.
+/// Padding adds a square margin of that many pixels around the mask.
+#[pyfunction]
+#[pyo3(signature = (wcs, width, height, *, catalog_path=None, names=None, padding=0))]
+fn background_catalog_mask<'py>(
+    py: Python<'py>,
+    wcs: &crate::PyWcs,
+    width: usize,
+    height: usize,
+    catalog_path: Option<std::path::PathBuf>,
+    names: Option<Vec<String>>,
+    padding: u32,
+) -> PyResult<(Bound<'py, PyArray2<bool>>, Bound<'py, PyAny>)> {
+    use seiza_background::catalog::{self, CatalogMaskOptions};
+    let options = CatalogMaskOptions {
+        names: names.unwrap_or_default(),
+        padding,
+    };
+    let result = py.detach(|| {
+        let file = seiza::data_paths::objects(catalog_path.as_deref())
+            .map_err(|e| crate::EngineError::new_err(e.to_string()))?;
+        let objects = seiza::objects::ObjectCatalog::open(&file)?;
+        catalog::background_catalog_mask(&objects, &wcs.wcs, width, height, &options)
+            .map_err(|e| crate::EngineError::new_err(e.to_string()))
+    })?;
+    let mask = numpy::ndarray::Array2::from_shape_vec((height, width), result.mask)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((
+        mask.into_pyarray(py),
+        crate::convert::to_python(py, &result.info)?,
+    ))
+}
 
 /// Find and cache the original narrowband FITS for a plate solution.
 /// A plan skips FITS downloads. Use offline=True to forbid network access,
@@ -488,6 +524,7 @@ fn correction_mode(mode: &str) -> PyResult<CorrectionMode> {
 }
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(background_catalog_mask, module)?)?;
     module.add_class::<PyBackgroundModel>()?;
     module.add_function(wrap_pyfunction!(survey_references, module)?)?;
     module.add_function(wrap_pyfunction!(combine_background_references, module)?)?;

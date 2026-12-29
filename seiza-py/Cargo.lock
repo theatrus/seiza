@@ -2590,6 +2590,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
+ "seiza",
  "seiza-core",
  "seiza-image-io",
  "seiza-stats",

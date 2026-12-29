@@ -100,8 +100,8 @@ waits for the index):
 
 ```
 seiza-stats  →  seiza-stretch  →  seiza-imgproc  →  seiza-fits  →  seiza-xisf
-→  seiza-image-ser  →  seiza-core  →  seiza-image-io  →  seiza-background
-→  seiza-calibration  →  seiza-sources  →  seiza-download  →  seiza
+→  seiza-image-ser  →  seiza-core  →  seiza-image-io  →  seiza-calibration
+→  seiza-sources  →  seiza-download  →  seiza  →  seiza-background
 →  seiza-satellites  →  seiza-stacking  →  seiza-compose  →  seiza-pipeline  →  seiza-stars
 →  seiza-deconvolution  →  seiza-draw  →  seiza-parallax  →  seiza-analysis
 →  seiza-model  →  seiza-cabi  →  seiza-cli

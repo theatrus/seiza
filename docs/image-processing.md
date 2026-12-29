@@ -201,8 +201,13 @@ for survey links, diagnostics and limits.
 
 In automatic mode the JSON diagnostics show each candidate's validation error
 and the selected model. Use `--mask mask.fits` to exclude nonzero pixels of a
-mono mask during estimation. Rust, Python and the C ABI also accept
-normalized ellipse or polygon regions, including projected OpenNGC outlines.
+mono mask during estimation. For a solved field, add
+`--protect-catalog data --protect-object "IC 5070"` to exclude a
+catalogued source. Omit the name to pick extended objects automatically.
+Use `--mask-output excluded.fits` to review the combined exclusions.
+See [protecting catalog objects](design/reference-gradients.md#protecting-catalog-objects)
+for size limits and padding. Rust, Python and the C ABI also accept
+normalized ellipse or polygon regions.
 
 Rust, Python, and C APIs separate fitting from correction. Fitting stores compact
 samples and coefficients; correction can run in place. A full-resolution model

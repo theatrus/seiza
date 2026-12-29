@@ -708,6 +708,24 @@ returns. Pass null for both mask/configuration pointers to use automatic
 defaults. Correction mode constants and the precise pointer/length contracts
 are declared in the generated header.
 
+For catalog exclusions use
+`seiza_background_catalog_mask(wcs_json, width, height, catalog_path, options_json, mask, mask_length, error_out)`.
+Pass the target's FITS WCS keyword object and the path to `objects.bin`
+or its directory (null for the standard locations). Pass null options
+for [automatic selection](../docs/design/reference-gradients.md#protecting-catalog-objects)
+or request specific objects with a pixel margin.
+
+```json
+{"names":["IC 5070"],"padding":12}
+```
+
+Allocate `width * height` writable bytes. Both background fit functions
+take this buffer directly, with one for excluded pixels and zero for sky.
+The result gives the number of excluded `pixels`, object IDs under
+`outlines` and `extents`, and automatic omissions under `oversized`.
+On error the function returns null and leaves the buffer untouched.
+Release the JSON result or error with `seiza_string_free`.
+
 For a mono narrowband target, call
 `seiza_background_survey_references_json(survey, wcs_json, width, height, options_json, error_out)`
 to plan or acquire original FITS for the footprint. Pass `mdw`, `shassa`,

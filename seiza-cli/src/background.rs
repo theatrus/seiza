@@ -8,6 +8,7 @@ use seiza_fits::{HeaderValue, WriteHeaderCard};
 use seiza_stacking::{LinearImage, write_linear_image_fits_f32, write_processed_image_fits_f32};
 use std::path::PathBuf;
 
+mod protection;
 mod reference;
 pub(crate) mod survey;
 
@@ -28,6 +29,11 @@ pub(crate) struct BackgroundArgs {
     /// pixels are excluded from the fit and still receive the correction
     #[arg(long)]
     mask: Option<PathBuf>,
+    #[command(flatten)]
+    catalog: protection::CatalogArgs,
+    /// Save the combined catalog and manual exclusion mask (1 = excluded)
+    #[arg(long)]
+    mask_output: Option<PathBuf>,
     /// Subtract an additive gradient or divide by a multiplicative field.
     /// Illumination uses divide by default
     #[arg(
@@ -184,8 +190,15 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     ) {
         anyhow::bail!("use subtract for a wavelet gradient and divide for an illumination fit");
     }
-    if args.solve_with.is_some() && !args.reproject_reference && args.survey.is_none() {
-        anyhow::bail!("--solve-with requires --reproject-reference or --survey");
+    let objects = args.catalog.path()?;
+    if args.mask_output.is_some() && objects.is_none() && args.mask.is_none() {
+        anyhow::bail!("--mask-output requires a mask or catalog protection");
+    }
+    let align_reference = args.reproject_reference || args.survey.is_some();
+    if args.solve_with.is_some() && !align_reference && objects.is_none() {
+        anyhow::bail!(
+            "--solve-with requires --reproject-reference, --survey or catalog protection"
+        );
     }
     if (!args.reference.is_empty() || args.survey.is_some())
         && !matches!(
@@ -200,6 +213,9 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     let mut inputs = vec![("background input", args.input.as_path())];
     if let Some(path) = &args.mask {
         inputs.push(("background mask", path.as_path()));
+    }
+    if let Some(path) = &objects {
+        inputs.push(("object catalog", path.as_path()));
     }
     if let Some(index) = &args.cache.mdw_index {
         inputs.push(("MDW index", index.as_path()));
@@ -216,6 +232,9 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     }
     if let Some(path) = &args.reference_output {
         outputs.push(("aligned reference output", path.as_path()));
+    }
+    if let Some(path) = &args.mask_output {
+        outputs.push(("background mask output", path.as_path()));
     }
     let validate = |paths: &[PathBuf]| -> Result<()> {
         let mut sources = inputs.clone();
@@ -276,7 +295,7 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
         protected_regions: Vec::new(),
     };
     config.validate()?;
-    let mask = if let Some(path) = &args.mask {
+    let mut mask = if let Some(path) = &args.mask {
         let mask = crate::common::open_frame(path, "background mask")?;
         if mask.bayer.is_some()
             || mask.image.channels != 1
@@ -299,10 +318,18 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     if args.survey.is_some() && frame.image.channels != 1 {
         anyhow::bail!("--survey requires a mono narrowband target");
     }
-    let solution = if args.reproject_reference || args.survey.is_some() {
+    let solution = if align_reference || objects.is_some() {
         let (solution, cards) = reference::target_solution(&frame, args.solve_with.as_deref())?;
         source_cards.extend(cards);
         Some(solution)
+    } else {
+        None
+    };
+    let catalog = if let (Some(path), Some(wcs)) = (objects.as_deref(), solution.as_ref()) {
+        let (combined, report) = args.catalog.protect(path, wcs, &frame.image, mask)?;
+        source_cards.extend(report.cards());
+        mask = Some(combined);
+        Some(report)
     } else {
         None
     };
@@ -333,7 +360,7 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
         let reference = reference::prepare(
             &args.reference,
             &frame,
-            solution.as_ref(),
+            solution.as_ref().filter(|_| align_reference),
             args.solve_with.as_deref(),
         )?;
         let fit = fit_background_against_reference(
@@ -356,6 +383,21 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
         fit
     };
 
+    if let (Some(path), Some(mask)) = (&args.mask_output, mask) {
+        let image = LinearImage::new(
+            frame.image.width,
+            frame.image.height,
+            1,
+            mask.into_iter().map(|v| f32::from(u8::from(v))).collect(),
+        )?;
+        let mut headers = source_cards.clone();
+        headers.push(
+            WriteHeaderCard::new("SEIZABG", HeaderValue::String("MASK".into()))
+                .with_comment("1 excludes this pixel from background estimation"),
+        );
+        write_linear_image_fits_f32(path, &image, &frame.headers, &headers)
+            .with_context(|| format!("could not write {}", path.display()))?;
+    }
     let cards = |operation| {
         let mut cards = operation_cards(operation, args.strength, &fit);
         cards.extend_from_slice(&source_cards);
@@ -379,7 +421,14 @@ pub(crate) fn run(mut args: BackgroundArgs) -> Result<()> {
     write_processed_image_fits_f32(&args.output, &frame.image, &frame.headers, &cards)
         .with_context(|| format!("could not write {}", args.output.display()))?;
     if let Some(path) = &args.diagnostics {
-        crate::provenance::write_json_atomic(path, &fit)
+        #[derive(serde::Serialize)]
+        struct Diagnostics<'a> {
+            #[serde(flatten)]
+            fit: &'a seiza_background::BackgroundFit,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            catalog: Option<protection::Report>,
+        }
+        crate::provenance::write_json_atomic(path, &Diagnostics { fit: &fit, catalog })
             .with_context(|| format!("could not write {}", path.display()))?;
     }
 

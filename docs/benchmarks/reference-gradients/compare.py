@@ -174,6 +174,43 @@ def missing_signal():
                    gradient_rms=error.std(), sky=summarize(change, source))
 
 
+def catalog_test(target_path, reference_path, objects):
+    """Plant light only in the IC 5070 exposure and leave the MDW reference alone."""
+    t = seiza.read_image(target_path)[0]
+    r, info = seiza.read_image(reference_path)
+    if t.ndim != 2 or t.shape != r.shape:
+        raise ValueError("expected a mono exposure and its aligned mono reference")
+    wcs = seiza.Wcs.from_header(info["headers"])
+    center = wcs.world_to_pixel(312.753, 44.4015) if wcs else None
+    h, w = t.shape
+    if not center or not (0 <= center[0] < w and 0 <= center[1] < h):
+        raise ValueError("the aligned reference must have a WCS covering IC 5070")
+    x, y = center
+    d2 = (np.arange(w, dtype=np.float32) - x) ** 2 + (np.arange(h, dtype=np.float32)[:, None] - y) ** 2
+    u, v = coordinates(t.shape, np.float32)
+    g = 60 * u - 36 * v + 90 * np.exp(-((1 - u) ** 2 + v**2) / 0.18)
+    for mode, padding in (("none", 0), ("automatic", 0), ("named", 0),
+                          ("named", 400), ("named", 800), ("named", 1200)):
+        case = dict(mode=mode, padding=padding)
+        mask = None
+        if mode != "none":
+            mask, catalog = seiza.background_catalog_mask(
+                wcs, w, h, catalog_path=objects, padding=padding,
+                names=["IC 5070"] if mode == "named" else None,
+            )
+            report(**case, catalog=catalog)
+        config = dict(reference=r, model="wavelet", scale=1 / 8, mask=mask)
+        model = seiza.fit_background(t, **config).render()
+        bright = seiza.fit_background(t + g, **config)
+        base = bright.render()
+        report(**case, coverage=bright.diagnostics["matching"]["coverage"],
+               gradient_rms=float((base - model - g).std(dtype=np.float64)))
+        for fwhm in (512, 1536):
+            source = 24 * np.exp((-4 * math.log(2) / fwhm**2) * d2)
+            trial = seiza.fit_background(t + g + source, **config)
+            report(**case, fwhm=fwhm, sky=summarize(trial.render() - base, source))
+
+
 def compare_models(first_path, second_path):
     a = seiza.read_image(first_path)[0]
     b = seiza.read_image(second_path)[0]
@@ -195,6 +232,8 @@ if __name__ == "__main__":
     modes.add_argument("--inject", nargs=2, metavar=("TARGET", "REGISTERED_REFERENCE"))
     modes.add_argument("--missing-signal", action="store_true",
                        help="measure the loss of a source absent from the reference")
+    modes.add_argument("--catalog-test", nargs=3, metavar=("IC5070", "ALIGNED_MDW", "OBJECTS"),
+                       help="measure protection of target-only light at the center of IC 5070")
     parser.add_argument("--gain", type=float, default=147000.0, help="target ADU per reference unit")
     args = parser.parse_args()
     if args.compare:
@@ -203,5 +242,7 @@ if __name__ == "__main__":
         injection(*args.inject, args.gain)
     elif args.missing_signal:
         missing_signal()
+    elif args.catalog_test:
+        catalog_test(*args.catalog_test)
     else:
         synthetic()
