@@ -1023,6 +1023,29 @@ def test_a_stack_admits_lights_under_its_own_gate(tmp_path):
     assert gated.match_tolerances().rotation_deg == 180.0
 
 
+def test_snapshot_weight_sum_tracks_accepted_weights(tmp_path):
+    image = synthetic_star_field()
+    paths = [tmp_path / f"weight-{i}.fits" for i in range(6)]
+    for path in paths:
+        fits.writeto(path, image)
+    plain = seiza.LiveStacker(paths[0], options=no_adjustment_options())
+    assert plain.snapshot().weight_sum is None
+
+    options = seiza.StackOptions(normalization="none", rejection="none", weighting="inverse-noise-variance")
+    stacker = seiza.LiveStacker(paths[0], options=options)
+    stacker.set_frame_weight_factors([(paths[1], 0.5)])
+    for path in paths[1:]:
+        assert stacker.push_fits(path).accepted
+    for snapshot in (stacker.snapshot(), stacker.finish_reintegration(scratch_directory=tmp_path)):
+        weights = snapshot.weight_sum
+        assert weights.dtype == np.float32
+        assert weights.shape == snapshot.coverage.shape
+        assert snapshot.coverage[60, 80] == 6
+        assert weights[60, 80] == pytest.approx(5.5, abs=1e-3)
+        weights[:] = 0.0
+        assert snapshot.weight_sum[60, 80] == pytest.approx(5.5, abs=1e-3)
+
+
 def test_reintegrate_and_drizzle_reject_a_reference_trail(tmp_path):
     clean = synthetic_star_field()
     paths = []

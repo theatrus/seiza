@@ -3313,6 +3313,16 @@ const float *seiza_stack_snapshot_variance(const SeizaStackSnapshot *snapshot);
 const uint32_t *seiza_stack_snapshot_coverage(const SeizaStackSnapshot *snapshot);
 
 /*
+ Borrows the sum of accepted weights per sample until the snapshot is freed.
+ Returns null for a null snapshot or when no separate weights were stored.
+ In the latter case use the coverage counts as weights.
+
+ # Safety
+ `snapshot` must be null or a live `SeizaStackSnapshot` pointer.
+ */
+const float *seiza_stack_snapshot_weight_sum(const SeizaStackSnapshot *snapshot);
+
+/*
  Borrows the immutable per-sample rejection count until the snapshot is
  freed.
 

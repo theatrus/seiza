@@ -1656,6 +1656,13 @@ coverage = preview_state.coverage
 final = stacker.finish("stack.fits")  # consumes the live accumulator
 ```
 
+On a weighted stack, `snapshot.weight_sum` gives the sum of the accepted
+weights at each sample as a `float32` array with the same shape as
+`snapshot.coverage`. It is a copy. If no separate weights were stored,
+`weight_sum` is `None` and the coverage counts give the depth. For a
+mono master, pass the resulting grid as `depth` to `FusionInput.prepare`
+to account for differences in depth across the field.
+
 To save the stack so far and keep going, call `stacker.write_fits(path)`,
 which copies only the mean, or `write_fits(path)` on any `StackSnapshot`,
 including one from `reintegrate()`. Both write linear `float32` FITS (XISF for
