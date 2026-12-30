@@ -439,6 +439,18 @@ def test_a_file_is_sharpened_to_a_file_that_says_what_ran(tmp_path: Path) -> Non
                             count=image.size).reshape(image.shape)
     direct = model.sharpen(image, 0.6, rolloff=0.5, hold_noise=0.5).image
     assert np.array_equal(written, direct, equal_nan=True)
+    preview = tmp_path / "preview.fits"
+    model.sharpen_file(source, preview, 0.6, rolloff=0.5, hold_noise=0.5, region=(9, 12, 17, 15))
+    header = preview.read_bytes()[:5760].decode("ascii", "replace")
+    assert "MDPREV" in header
+    patch = np.frombuffer(preview.read_bytes(), dtype=">f4", offset=header.index("END     ") // 2880 * 2880 + 2880,
+                          count=image.size).reshape(image.shape)
+    expected = image.copy()
+    expected[12:27, 9:26] = written[12:27, 9:26]
+    assert np.array_equal(patch, expected, equal_nan=True)
+    for region in [(0, 0, 0, 1), (0, 0, 1, 0), (image.shape[1], 0, 1, 1)]:
+        with pytest.raises(seiza.EngineError, match="preview region"):
+            model.sharpen_file(source, preview, region=region)
     with pytest.raises(seiza.EngineError):
         model.sharpen_file(tmp_path / "missing.fits", output)
 

@@ -1020,8 +1020,11 @@ print(result.report.channels[0].psf_width_px, result.report.channels[0].points)
 
 `model.sharpen_file("stack.fits", "sharp.fits")` does the same from one linear
 FITS or XISF file to another, keeping the input's geometry and recording what
-ran in the output's header. No sharpening model is published yet: open one from
-a bundle's directory, or install that directory with `install_model`.
+ran in the output's header. For a preview, pass `region=(x, y, width, height)`
+with a zero-based origin and positive dimensions inside the image. The model
+measures stars across the full field, then runs only the tiles that contribute
+to the rectangle. The full-size output keeps the original pixels outside the
+rectangle and carries the FITS keyword `MDPREV`. Omit `region` for final output.
 
 `stars` and `rest` are those shares: 1 leaves things as they are, and less is
 sharper. No star is asked to be narrower than the model's floor in pixels, and a

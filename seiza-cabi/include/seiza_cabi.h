@@ -6735,7 +6735,10 @@ char *seiza_sharpen_model_sharpen(SeizaSharpenModel *model,
  32-bit FITS, with the input's geometry and cards that say what ran.
  `options_json` and the report returned, which the caller frees with
  `seiza_string_free`, are as [`seiza_sharpen_model_sharpen`] takes and gives
- them.
+ them. The file call also accepts `region`, an object with zero-based
+ `x`, `y`, `width` and `height`. The model measures the whole field and
+ runs the tiles needed for the rectangle. Other pixels stay unchanged
+ in the full-size preview, marked `MDPREV` in the output header.
 
  # Safety
  `model` must be a live [`SeizaSharpenModel`] no other thread is using.

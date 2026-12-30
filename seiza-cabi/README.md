@@ -444,7 +444,11 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   and `seiza_model_remove` manage the store, and `seiza_model_backends_json`
   says which backends run here. `seiza_noise_model_*` and
   `seiza_sharpen_model_*` open and run the noise and sharpening models, on an
-  array or a file. `seiza_starless_model_open` opens a star-removal model
+  array or a file. For a preview, pass `"region":{"x":20,"y":40,"width":512,"height":512}`
+  in the options to `seiza_sharpen_model_sharpen_file`. This measures the
+  full field and skips distant tiles. The full-size preview carries `MDPREV`
+  and keeps the source outside the rectangle. Omit `region` for final output.
+  `seiza_starless_model_open` opens a star-removal model
   (`starless-v1-x74` is published), and `seiza_starless_model_remove_stars`
   takes the stars out of an array, with the stars, galaxies and comet track
   the caller gives. `seiza_starless_kept` then makes the starless image,

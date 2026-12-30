@@ -169,6 +169,7 @@ impl ModelOpenRequest {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct SharpenRequest {
+    region: Option<seiza_stacking::ReferenceRegion>,
     stars: Option<f32>,
     rest: Option<f32>,
     rolloff: f32,
@@ -1263,6 +1264,9 @@ pub unsafe extern "C" fn seiza_sharpen_model_sharpen(
             ImageView::new(data, width, height, channels).map_err(|error| error.to_string())?;
         let out = unsafe { required_f32_slice_mut(out, out_length, "output")? };
         let request = SharpenRequest::parse(options_json)?;
+        if request.region.is_some() {
+            return Err("region is only available for file sharpening".to_owned());
+        }
         let result = with_sharpen_options(&request, progress, cancel, context, |options| {
             model.model.sharpen(view, options)
         })
@@ -1334,7 +1338,10 @@ fn with_sharpen_options<T>(
 /// 32-bit FITS, with the input's geometry and cards that say what ran.
 /// `options_json` and the report returned, which the caller frees with
 /// `seiza_string_free`, are as [`seiza_sharpen_model_sharpen`] takes and gives
-/// them.
+/// them. The file call also accepts `region`, an object with zero-based
+/// `x`, `y`, `width` and `height`. The model measures the whole field and
+/// runs the tiles needed for the rectangle. Other pixels stay unchanged
+/// in the full-size preview, marked `MDPREV` in the output header.
 ///
 /// # Safety
 /// `model` must be a live [`SeizaSharpenModel`] no other thread is using.
@@ -1359,10 +1366,18 @@ pub unsafe extern "C" fn seiza_sharpen_model_sharpen_file(
         let request = SharpenRequest::parse(options_json)?;
         let image = RestorationImage::open(&input, RestorationArea::Full)
             .map_err(|error| error.to_string())?;
-        let result = with_sharpen_options(&request, progress, cancel, context, |options| {
-            image.sharpen(&mut model.model, options)
-        })
-        .map_err(|error| error.to_string())?;
+        let result =
+            with_sharpen_options(
+                &request,
+                progress,
+                cancel,
+                context,
+                |options| match request.region {
+                    Some(region) => image.sharpen_region(&mut model.model, options, region),
+                    None => image.sharpen(&mut model.model, options),
+                },
+            )
+            .map_err(|error| error.to_string())?;
         result
             .write_linear(&output)
             .map_err(|error| error.to_string())?;
@@ -3136,6 +3151,28 @@ mod tests {
             let written = seiza_stacking::FitsFrame::open(&output).unwrap();
             assert_eq!(written.image.data[index], out[index]);
             assert!(written.headers.iter().any(|(key, _)| key == "MDSTARS"));
+
+            let preview = CString::new(r#"{"stars":0.6,"rolloff":0.5,"holdNoise":0.5,"region":{"x":3,"y":5,"width":37,"height":21}}"#).unwrap();
+            let path = input.with_file_name("preview.fits");
+            let report = seiza_sharpen_model_sharpen_file(
+                model,
+                text(&input).as_ptr(),
+                text(&path).as_ptr(),
+                preview.as_ptr(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!report.is_null());
+            drop(taken(report));
+            let patch = seiza_stacking::FitsFrame::open(&path).unwrap();
+            assert!(patch.headers.iter().any(|(key, _)| key == "MDPREV"));
+            for (i, &value) in patch.image.data.iter().enumerate() {
+                let inside = (3..40).contains(&(i % width)) && (5..26).contains(&(i / width));
+                let expected = if inside { out[i] } else { pixels[i] };
+                assert!(value == expected || (value.is_nan() && expected.is_nan()));
+            }
 
             // Held to full size, and asked a binned share, a run says so.
             let held = CString::new(r#"{"fullSizeOnly": true, "binnedRest": 0.4}"#).unwrap();

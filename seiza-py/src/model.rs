@@ -938,8 +938,10 @@ impl PySharpenModel {
     /// Sharpen the full linear FITS or XISF file at `path` and write the
     /// result to `output` as linear 32-bit FITS, with the input's geometry
     /// and cards that say what ran, without first constructing a Python
-    /// array. The other arguments are `sharpen`'s.
-    #[pyo3(signature = (path, output, stars=None, rest=None, *, rolloff=0.0, hold_noise=0.0, binned_rest=None, full_size_only=false, progress=None, cancel=None))]
+    /// array. With region=(x, y, width, height), measure the entire field
+    /// and sharpen only that rectangle in a full-size preview. Other pixels
+    /// stay unchanged. The other arguments are `sharpen`'s.
+    #[pyo3(signature = (path, output, stars=None, rest=None, *, rolloff=0.0, hold_noise=0.0, binned_rest=None, full_size_only=false, region=None, progress=None, cancel=None))]
     #[allow(clippy::too_many_arguments)]
     fn sharpen_file(
         &self,
@@ -952,6 +954,7 @@ impl PySharpenModel {
         hold_noise: f32,
         binned_rest: Option<f32>,
         full_size_only: bool,
+        region: Option<(usize, usize, usize, usize)>,
         progress: Option<Py<PyAny>>,
         cancel: Option<Py<PyAny>>,
     ) -> PyResult<PySharpenReport> {
@@ -969,7 +972,20 @@ impl PySharpenModel {
         };
         self.run(py, asked, progress, cancel, |model, options| {
             let image = RestorationImage::open(&path, RestorationArea::Full).map_err(file_error)?;
-            let result = image.sharpen(model, options).map_err(file_error)?;
+            let result = match region {
+                Some((x, y, width, height)) => image.sharpen_region(
+                    model,
+                    options,
+                    seiza_stacking::ReferenceRegion {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                ),
+                None => image.sharpen(model, options),
+            }
+            .map_err(file_error)?;
             result.write_linear(&output).map_err(file_error)?;
             Ok(result.report().into())
         })

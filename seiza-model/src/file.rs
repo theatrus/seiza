@@ -182,6 +182,42 @@ impl RestorationImage {
         Ok(FileSharpening {
             headers: self.headers,
             sharpened,
+            preview: false,
+        })
+    }
+
+    /// Preview a nonempty rectangle on a full image. Measure the field on
+    /// the whole exposure, infer only contributing tiles, and leave all other
+    /// pixels unchanged. The full-size FITS output is marked MDPREV.
+    pub fn sharpen_region(
+        self,
+        model: &mut SharpenModel,
+        options: &SharpenOptions<'_>,
+        region: ReferenceRegion,
+    ) -> Result<FileSharpening, FileError> {
+        if self.headers.is_none() {
+            return Err(FileError::OutputArea);
+        }
+        let image = &self.image;
+        let ReferenceRegion {
+            x,
+            y,
+            width,
+            height,
+        } = region;
+        if width == 0
+            || height == 0
+            || width > image.width.saturating_sub(x)
+            || height > image.height.saturating_sub(y)
+        {
+            return Err(FileError::Region);
+        }
+        let view = ImageView::new(&image.data, image.width, image.height, image.channels)?;
+        let sharpened = model.sharpen_in(view, options, Some([x..x + width, y..y + height]))?;
+        Ok(FileSharpening {
+            headers: self.headers,
+            sharpened,
+            preview: true,
         })
     }
 }
@@ -285,6 +321,7 @@ impl FileStarless {
 
 /// The result of sharpening a whole file or a part of it.
 pub struct FileSharpening {
+    preview: bool,
     headers: Option<Vec<(String, HeaderValue)>>,
     sharpened: Sharpened,
 }
@@ -312,7 +349,11 @@ impl FileSharpening {
             result.channels(),
             result.image().to_vec(),
         )?;
-        write_processed_image_fits_f32(path, &image, headers, &sharpen_cards(self.report()))?;
+        let mut cards = sharpen_cards(self.report());
+        if self.preview {
+            cards.push(WriteHeaderCard::new("MDPREV", HeaderValue::Logical(true)));
+        }
+        write_processed_image_fits_f32(path, &image, headers, &cards)?;
         Ok(())
     }
 }

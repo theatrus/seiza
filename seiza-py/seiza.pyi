@@ -2092,6 +2092,7 @@ class SharpenModel:
         hold_noise: float = 0.0,
         binned_rest: float | None = None,
         full_size_only: bool = False,
+        region: tuple[int, int, int, int] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> SharpenReport: ...
