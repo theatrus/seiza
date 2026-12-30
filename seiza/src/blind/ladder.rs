@@ -78,7 +78,10 @@ impl<'a> IndexLadder<'a> {
                 let shallow = self.build(params, mag_limit);
                 let started = Instant::now();
                 match attempt(&shallow, &shallow_params, &self.limits) {
-                    Err(crate::Error::Solve(_)) => self.leave_out(started.elapsed()),
+                    Err(crate::Error::Solve(_)) => {
+                        self.leave_out(started.elapsed());
+                        self.limits.check()?;
+                    }
                     found => {
                         return found.map(|mut solution| {
                             solution.false_match_probability =
@@ -118,8 +121,11 @@ impl<'a> IndexLadder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CancelSignal;
     use crate::catalog::MemoryCatalog;
     use crate::wcs::Wcs;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn solution(false_match_probability: f64) -> Solution {
         Solution {
@@ -229,11 +235,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_ends_the_ladder_and_misses_do_not_use_up_the_time_limit() {
+    fn a_time_out_ends_the_ladder_and_builds_and_misses_do_not_use_up_the_limit() {
         let catalog = MemoryCatalog::new(Vec::new());
         let params = BlindParams::default();
         let limits = SolveLimits::within(Duration::from_secs(60));
-        let mut ladder = IndexLadder::new(&catalog, None, limits.clone());
+        let mut ladder = IndexLadder::new(&catalog, None, limits.clone())
+            .on_build(|_, _| std::thread::sleep(Duration::from_millis(20)));
         let mut deadlines = Vec::new();
         let stopped = ladder.solve(&params, |index, _, limits| {
             deadlines.push(limits.deadline.unwrap());
@@ -245,11 +252,30 @@ mod tests {
         });
         assert!(matches!(stopped, Err(crate::Error::TimedOut)));
         assert_eq!(deadlines.len(), 2);
-        assert!(deadlines[1] - deadlines[0] >= Duration::from_millis(20));
+        assert!(deadlines[0] - limits.deadline.unwrap() >= Duration::from_millis(20));
+        assert!(deadlines[1] - deadlines[0] >= Duration::from_millis(40));
         assert_eq!(
             ladder.limits().deadline.unwrap() - limits.deadline.unwrap(),
             ladder.left_out()
         );
+    }
+
+    #[test]
+    fn a_cancel_during_a_missed_attempt_builds_no_deeper_index() {
+        let catalog = MemoryCatalog::new(Vec::new());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        let limits = SolveLimits::default()
+            .with_cancel(CancelSignal::new(move || signal.load(Ordering::Relaxed)));
+        let mut built = 0;
+        let stopped = IndexLadder::new(&catalog, None, limits)
+            .on_build(|_, _| built += 1)
+            .solve(&BlindParams::default(), |_, _, _| {
+                cancelled.store(true, Ordering::Relaxed);
+                miss()
+            });
+        assert!(matches!(stopped, Err(crate::Error::Cancelled)));
+        assert_eq!(built, 1);
     }
 
     #[test]
