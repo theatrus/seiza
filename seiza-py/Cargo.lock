@@ -467,6 +467,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "csv"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52cd9d68cf7efc6ddfaaee42e7288d3a99d613d4b50f76ce9827ae0c6e14f938"
+dependencies = [
+ "csv-core",
+ "itoa",
+ "ryu",
+ "serde_core",
+]
+
+[[package]]
+name = "csv-core"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2509,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.73.4"
+version = "0.74.0"
 dependencies = [
  "bytes",
  "directories",
@@ -2540,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -2559,13 +2580,25 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
+ "csv",
+ "directories",
+ "flate2",
  "multiversion",
  "rayon",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "seiza",
+ "seiza-core",
+ "seiza-image-io",
  "seiza-stats",
  "serde",
+ "sha2 0.11.3",
+ "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -2585,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -2683,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "directories",
  "half",
@@ -2708,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2725,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2742,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.73.4"
+version = "0.74.0"
 dependencies = [
  "image",
  "numpy",
@@ -2761,6 +2794,7 @@ dependencies = [
  "seiza-parallax",
  "seiza-pipeline",
  "seiza-satellites",
+ "seiza-science",
  "seiza-sources",
  "seiza-stacking",
  "seiza-stars",
@@ -2772,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "directories",
  "fs2",
@@ -2784,6 +2818,15 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "seiza-science"
+version = "0.1.0"
+dependencies = [
+ "seiza",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]
@@ -2800,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.88.0"
+version = "0.89.0"
 dependencies = [
  "bytemuck",
  "fs2",

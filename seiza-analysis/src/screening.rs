@@ -170,33 +170,73 @@ words!(ClearedShadow, "cleared shadow",
 pub fn screen_lights<P: AsRef<Path>>(
     paths: &[P],
     cancel: &CancelSignal,
+    progress: impl FnMut(usize, usize),
+) -> Result<Vec<LightScreening>, Error> {
+    screen_lights_with_groups(paths, None, cancel, progress)
+}
+
+/// Like [`screen_lights`], with optional case-sensitive group names in place
+/// of parent folders. Each group is screened in file name order, breaking
+/// ties by full path. Filter and time checks still apply. Results follow
+/// input order, including repeated paths.
+///
+/// Returns [`Error::Invalid`] before reading if the number of names differs
+/// from the number of paths or a repeated path has conflicting names.
+pub fn screen_lights_with_groups<P: AsRef<Path>>(
+    paths: &[P],
+    groups: Option<&[String]>,
+    cancel: &CancelSignal,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Vec<LightScreening>, Error> {
+    if groups.is_some_and(|names| names.len() != paths.len()) {
+        return Err(Error::Invalid("expected one group per path".into()));
+    }
+
+    #[derive(Hash, PartialEq, Eq)]
+    enum Group<'a> {
+        Folder(Option<PathBuf>),
+        Named(&'a str),
+    }
+
     // A path given twice must not vouch for itself.
     let mut firsts = HashMap::new();
-    let mut folders: HashMap<_, Vec<usize>> = HashMap::new();
+    let mut partitions: HashMap<_, Vec<usize>> = HashMap::new();
     let mut originals = Vec::with_capacity(paths.len());
     for (index, path) in paths.iter().enumerate() {
         let path = path.as_ref();
         let first = *firsts.entry(file_key(path)).or_insert(index);
         if first == index {
-            let folder = path.parent().map(file_key);
-            folders.entry(folder).or_default().push(index);
+            let group = match groups {
+                Some(names) => Group::Named(&names[index]),
+                None => Group::Folder(path.parent().map(file_key)),
+            };
+            partitions.entry(group).or_default().push(index);
+        } else if let Some(names) = groups
+            && names[first] != names[index]
+        {
+            return Err(Error::Invalid(
+                "conflicting groups for the same path".into(),
+            ));
         }
         originals.push(first);
     }
 
     let mut results = vec![None; paths.len()];
-    let mut done = paths.len() - folders.values().map(Vec::len).sum::<usize>();
+    let mut done = paths.len() - partitions.values().map(Vec::len).sum::<usize>();
     // Reading takes most of the time; judging must follow the file order.
     let batch = rayon::current_num_threads().clamp(1, 8);
-    for mut folder in folders.into_values() {
-        folder.sort_by_cached_key(|&index| {
+    for mut indices in partitions.into_values() {
+        indices.sort_by_cached_key(|&index| {
             let path = paths[index].as_ref();
-            (path.to_string_lossy().to_uppercase(), path.to_owned())
+            let name = if groups.is_some() {
+                path.file_name().unwrap_or(path.as_os_str())
+            } else {
+                path.as_os_str()
+            };
+            (name.to_string_lossy().to_uppercase(), name, path)
         });
         let mut screener = Screener::default();
-        for batch in folder.chunks(batch) {
+        for batch in indices.chunks(batch) {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }

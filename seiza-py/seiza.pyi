@@ -60,6 +60,7 @@ def classify_light_quality(measurements: Sequence[dict[str, Any]]) -> list[dict[
     ...
 def screen_lights(
     paths: Sequence[str | Path], *,
+    groups: Sequence[str] | None = None,
     cancel: Callable[[], bool] | None = None,
     progress: Callable[[int, int], Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -69,8 +70,9 @@ def screen_lights(
     shadow_contrast, finding and cleared. finding is
     None or a dict with a flag: "obstruction" (with shadow), "streak",
     "stars" (candidates, typical) or "haze" (transmission). Lights are
-    compared within their folder and filter. progress takes (completed, total); cancelling
-    raises ValueError.
+    compared within their folder and filter. To replace folders, supply one
+    case-sensitive group name per path. Repeated paths must agree on the group.
+    progress takes (completed, total). Cancelling raises ValueError.
     """
     ...
 def analyze_project(
@@ -900,6 +902,7 @@ class StackSnapshot:
     image: npt.NDArray[np.float32]
     variance: npt.NDArray[np.float32]
     coverage: npt.NDArray[np.uint32]
+    weight_sum: npt.NDArray[np.float32] | None
     rejected_samples: npt.NDArray[np.uint32]
     def write_fits(self, path: str | Path) -> None: ...
 
@@ -1813,11 +1816,37 @@ def fetch_catalogs(
 ) -> dict[str, Path]:
     """Use "gaia-dr4-solver" or "gaia-dr4-solver-g20" for DR4 solving, or a manifest filename for a regional product."""
     ...
+def background_catalog_mask(
+    wcs: Wcs,
+    width: int,
+    height: int,
+    *,
+    catalog_path: str | Path | None = None,
+    names: Sequence[str] | None = None,
+    padding: int = 0,
+) -> tuple[npt.NDArray[np.bool_], dict[str, Any]]: ...
+def survey_references(
+    survey: Literal["mdw", "shassa", "nsns-halpha", "nsns-oiii", "nsns-sii"],
+    wcs: Wcs,
+    width: int,
+    height: int,
+    *,
+    cache_dir: str | Path | None = None,
+    mdw_index: str | Path | None = None,
+    offline: bool = False,
+    plan_only: bool = False,
+    max_fields: int = 16,
+) -> list[dict[str, Any]]: ...
+def combine_background_references(
+    references: Sequence[npt.NDArray[np.float32]],
+) -> tuple[npt.NDArray[np.float32], list[list[float]]]: ...
 def fit_background(
     image: npt.NDArray[np.float32],
     *,
     mask: npt.NDArray[np.bool_] | None = None,
+    protected_regions: Sequence[Mapping[str, Any]] | None = None,
     reference: npt.NDArray[np.float32] | None = None,
+    reference_scale: Sequence[float] | None = None,
     model: str = "polynomial",
     degree: int = 2,
     ridge: float = 1.0e-8,
@@ -4000,3 +4029,14 @@ class CalibrationFiles:
     ) -> dict[str, Any]: ...
     @staticmethod
     def verify(sources: Sequence[Mapping[str, Any]]) -> None: ...
+
+def detect_frame(
+    image: npt.NDArray[np.float32], wcs: Wcs, jd: float, *, sigma: float = 4.0
+) -> dict[str, Any]: ...
+def flag_transients(
+    frames: Sequence[Mapping[str, Any]], *,
+    reference: Sequence[Sequence[float]] | None = None,
+    catalog_path: str | Path | None = None,
+    radius_arcsec: float = 1.5, min_frames: int = 4,
+    max_speed: float = 600.0, catalog_radius_arcsec: float = 10.0,
+) -> list[dict[str, Any]]: ...

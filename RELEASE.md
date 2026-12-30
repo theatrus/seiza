@@ -22,7 +22,7 @@ PyPI**. They are cut from a single "Release `<version>`" PR followed by two tags
   At the time of writing that is `seiza-analysis`, `seiza-background`, `seiza-calibration`,
   `seiza-core`, `seiza-deconvolution`, `seiza-download`, `seiza-draw`, `seiza-fits`,
   `seiza-image-io`, `seiza-image-ser`, `seiza-imgproc`, `seiza-model`, `seiza-parallax`, `seiza-pipeline`,
-  `seiza-satellites`, `seiza-sources`, `seiza-stacking`, `seiza-compose`, `seiza-stars`,
+  `seiza-satellites`, `seiza-science`, `seiza-sources`, `seiza-stacking`, `seiza-compose`, `seiza-stars`,
   `seiza-stats`, `seiza-stretch`, and `seiza-xisf`. A list written down goes
   stale the first time a crate is added, which is how `seiza-calibration`,
   `seiza-stats`, `seiza-stretch`, `seiza-background` and
@@ -100,8 +100,8 @@ waits for the index):
 
 ```
 seiza-stats  →  seiza-stretch  →  seiza-imgproc  →  seiza-fits  →  seiza-xisf
-→  seiza-image-ser  →  seiza-core  →  seiza-image-io  →  seiza-background
-→  seiza-calibration  →  seiza-sources  →  seiza-download  →  seiza
+→  seiza-image-ser  →  seiza-core  →  seiza-image-io  →  seiza-calibration
+→  seiza-sources  →  seiza-download  →  seiza  →  seiza-science  →  seiza-background
 →  seiza-satellites  →  seiza-stacking  →  seiza-compose  →  seiza-pipeline  →  seiza-stars
 →  seiza-deconvolution  →  seiza-draw  →  seiza-parallax  →  seiza-analysis
 →  seiza-model  →  seiza-cabi  →  seiza-cli

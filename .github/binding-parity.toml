@@ -458,6 +458,7 @@ core = "seiza-satellites::PixelSegment"
 # by the C ABI; otherwise an entry says why not. "crate::*" covers a whole
 # crate of building blocks.
 [core_functions]
+"seiza-analysis::screening::screen_lights" = { none = "Rust convenience wrapper for screen_lights_with_groups with groups omitted. C and Python use that same default when callers omit groups." }
 "seiza-stacking::aperture_photometry" = { none = "owned LinearImage convenience call; C and Python perform the same native photometry through AperturePhotometry sampling to avoid copying full host buffers" }
 "seiza-stacking::AperturePhotometry::*" = { none = "native sampling and measurement stages both run in seiza_aperture_photometry_json and Python aperture_photometry; neither binding exposes a staged lifetime" }
 
@@ -735,6 +736,8 @@ seiza_analysis_html = "analysis_html"
 
 # --- constellation figures --------------------------------------------------
 seiza_constellation_figures_json = "constellation_figures"
+seiza_detect_frame_json = "detect_frame"
+seiza_flag_transients_json = "flag_transients"
 seiza_constellations_project_json = "project_constellations"
 
 # --- flat sessions and their dust -------------------------------------------
@@ -913,6 +916,7 @@ seiza_stack_snapshot_filter = "StackSnapshot.filter"
 seiza_stack_snapshot_image = "StackSnapshot.image"
 seiza_stack_snapshot_variance = "StackSnapshot.variance"
 seiza_stack_snapshot_coverage = "StackSnapshot.coverage"
+seiza_stack_snapshot_weight_sum = "StackSnapshot.weight_sum"
 seiza_stack_snapshot_rejected_samples = "StackSnapshot.rejected_samples"
 seiza_stack_snapshot_write_fits = "StackSnapshot.write_fits"
 seiza_stack_snapshot_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
@@ -960,6 +964,9 @@ seiza_calibration_validate_residual_flat_response = "validate_residual_flat_resp
 seiza_calibration_apply_residual_flat_response = "apply_residual_flat_response"
 
 # --- background and deconvolution -------------------------------------------
+seiza_background_catalog_mask = "background_catalog_mask"
+seiza_background_survey_references_json = "survey_references"
+seiza_background_combine_references = "combine_background_references"
 seiza_background_fit = "fit_background"
 seiza_background_fit_against_reference = "fit_background"
 seiza_background_model_width = "BackgroundModel.width"

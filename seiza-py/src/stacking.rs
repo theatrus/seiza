@@ -1457,6 +1457,24 @@ impl PyStackSnapshot {
         )
     }
 
+    /// Sum of accepted frame weights per sample, or None for an unweighted stack.
+    /// The returned copy has the same shape as coverage.
+    #[getter]
+    fn weight_sum<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArrayDyn<f32>>>> {
+        let Some(weights) = &self.inner.weight_sum else {
+            return Ok(None);
+        };
+        let image = &self.inner.image;
+        crate::arrays::float_array(
+            py,
+            image.width,
+            image.height,
+            image.channels,
+            weights.clone(),
+        )
+        .map(Some)
+    }
+
     /// Return a copy of the rejected-sample count map.
     #[getter]
     fn rejected_samples<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDyn<u32>>> {
