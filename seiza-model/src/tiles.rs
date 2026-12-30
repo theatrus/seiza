@@ -445,6 +445,18 @@ pub(crate) fn infer_planes(
         ));
     }
     let grid = Grid::new(width, height, tiling)?;
+    infer_grid(runs, planes, outputs, &grid, scale, stop, report)
+}
+
+pub(crate) fn infer_grid(
+    runs: Runs<'_, '_>,
+    planes: &dyn TilePlanes,
+    outputs: usize,
+    grid: &Grid,
+    scale: f32,
+    stop: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<f32>, ModelError> {
     match runs {
         Runs::One(run) => {
             let mut input = vec![0.0_f32; planes.count() * grid.tile * grid.tile];
@@ -454,7 +466,7 @@ pub(crate) fn infer_planes(
             })
         }
         Runs::Two(runs, split) => {
-            infer_shared(runs, split, &grid, planes, outputs, scale, stop, report)
+            infer_shared(runs, split, grid, planes, outputs, scale, stop, report)
         }
     }
 }
@@ -532,7 +544,7 @@ fn infer_shared(
 type NextTile<'a> = dyn FnMut((usize, usize), &mut [f32]) -> Result<(), ModelError> + 'a;
 
 /// The tiles of a run over an image, and the weights they blend with.
-struct Grid {
+pub(crate) struct Grid {
     tile: usize,
     width: usize,
     height: usize,
@@ -549,7 +561,7 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(width: usize, height: usize, tiling: &Tiling) -> Result<Self, ModelError> {
+    pub(crate) fn new(width: usize, height: usize, tiling: &Tiling) -> Result<Self, ModelError> {
         let tile = tiling.tile;
         let overlap = tiling.grid_overlap()?;
         let count = tiling.tiles(width, height)?;
@@ -578,6 +590,46 @@ impl Grid {
             row_weight,
             column_weight,
         })
+    }
+
+    /// Keep every contributing tile with its original origin, ramp and weight.
+    /// Outside the requested rectangle the residual is unspecified.
+    pub(crate) fn restrict(&mut self, [x, y]: [std::ops::Range<usize>; 2]) {
+        let tile = self.tile;
+        let trim = |starts: &mut Vec<usize>,
+                    weights: &mut Vec<Vec<f32>>,
+                    range: std::ops::Range<usize>| {
+            let first = starts.partition_point(|&start| start + tile <= range.start);
+            let end = starts.partition_point(|&start| start < range.end);
+            starts.truncate(end);
+            weights.truncate(end);
+            starts.drain(..first);
+            weights.drain(..first);
+        };
+        trim(&mut self.columns, &mut self.column_windows, x);
+        trim(&mut self.rows, &mut self.row_windows, y);
+        self.count = self.rows.len() * self.columns.len();
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn infer(
+        &self,
+        runs: Runs<'_, '_>,
+        planes: &[f32],
+        channels: usize,
+        stop: &dyn Fn() -> bool,
+        report: &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<f32>, ModelError> {
+        let input = StackedPlanes {
+            data: planes,
+            count: channels,
+            width: self.width,
+            height: self.height,
+        };
+        infer_grid(runs, &input, 1, self, 1.0, stop, report)
     }
 
     /// Every tile's corner, (left, top), in the order the tiles run.
@@ -629,7 +681,7 @@ impl Grid {
         // so they are blended and let go before the band moves down.
         let band = tile * full_width;
         let mut total = vec![0.0_f64; outputs * band];
-        let mut band_top = 0;
+        let mut band_top = self.rows[0];
         let mut blended = vec![0.0_f32; outputs * width * height];
         let finish = |total: &[f64], band_top: usize, until: usize, blended: &mut [f32]| {
             let until = until.min(height);

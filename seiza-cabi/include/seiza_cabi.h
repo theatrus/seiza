@@ -6735,7 +6735,10 @@ char *seiza_sharpen_model_sharpen(SeizaSharpenModel *model,
  32-bit FITS, with the input's geometry and cards that say what ran.
  `options_json` and the report returned, which the caller frees with
  `seiza_string_free`, are as [`seiza_sharpen_model_sharpen`] takes and gives
- them.
+ them. The file call also accepts `region`, an object with zero-based
+ `x`, `y`, `width` and `height`. The model measures the whole field and
+ runs the tiles needed for the rectangle. Other pixels stay unchanged
+ in the full-size preview, marked `MDPREV` in the output header.
 
  # Safety
  `model` must be a live [`SeizaSharpenModel`] no other thread is using.
@@ -6888,6 +6891,11 @@ char *seiza_starless_inputs_json(const char *input, const char *sources_json, ch
  the starless image, as [`seiza_starless_kept`] takes them; and `sources`,
  as [`seiza_starless_inputs_json`] takes them. The run takes out what
  [`seiza_starless_inputs_json`] finds.
+
+ An optional `region` with zero-based `x`, `y`, `width` and `height` previews
+ the rectangle in place. Each full-size FITS is marked `MDPREV` and shows
+ the input outside the rectangle. Only the rectangle is a layer split.
+ Measurements use the whole field. Separating galaxies also needs all tiles.
 
  Returns `report`, what ran, as [`seiza_starless_report_json`] gives it;
  `halosKept` and `galaxiesKept`, the shares written; and `notes`, as

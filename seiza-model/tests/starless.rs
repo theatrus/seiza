@@ -340,3 +340,111 @@ fn a_run_given_no_fit_lists_and_fits_the_stars_itself() {
     // The starless image less a pixel of up to 6000 holds its rounding.
     assert!(most < 1e-3, "the fit's model read {most} of the noise off");
 }
+
+#[cfg(feature = "files")]
+#[test]
+fn a_star_preview_runs_only_contributing_tiles_unless_separating_galaxies() {
+    use seiza_model::{FileError, RestorationArea, RestorationImage};
+    use seiza_stacking::{LinearImage, ReferenceRegion, write_processed_image_fits_f32};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if !runtime_present() {
+        return;
+    }
+    let Recorded {
+        width,
+        height,
+        image,
+        expected,
+        ..
+    } = recorded();
+    let stars: Vec<_> = expected["catalogue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| CatalogueStar {
+            x: row[0].as_f64().unwrap(),
+            y: row[1].as_f64().unwrap(),
+            magnitude: row[2].as_f64().unwrap(),
+        })
+        .collect();
+    let input = LinearImage::new(width, height, 1, image.clone()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("input.fits");
+    write_processed_image_fits_f32(&source, &input, &[], &[]).unwrap();
+    let load = || RestorationImage::open(&source, RestorationArea::Full).unwrap();
+    let mut model = open(None);
+    let calls = AtomicUsize::new(0);
+    let progress = |p: seiza_model::Progress| {
+        assert_eq!(calls.fetch_add(1, Ordering::Relaxed) + 1, p.tile);
+        assert!(p.tile <= p.tiles);
+    };
+    let options = StarlessOptions {
+        progress: Some(&progress),
+        ..Default::default()
+    };
+    let full = load().remove_stars(&mut model, &stars, &options).unwrap();
+    let total = calls.swap(0, Ordering::Relaxed);
+    let region = ReferenceRegion {
+        x: width - 41,
+        y: 0,
+        width: 41,
+        height: 53,
+    };
+    for galaxies in [1.0, 0.35] {
+        let patch = load()
+            .remove_stars_region(&mut model, &stars, &options, region, Some(galaxies))
+            .unwrap();
+        let tiles = calls.swap(0, Ordering::Relaxed);
+        if galaxies == 1.0 {
+            assert!((1..total).contains(&tiles));
+            assert!(
+                patch
+                    .starless()
+                    .kept(&KeptShares {
+                        halos: 0.0,
+                        galaxies: 0.0
+                    })
+                    .is_err()
+            );
+        } else {
+            assert_eq!(tiles, total);
+        }
+        let shares = KeptShares {
+            halos: 0.3,
+            galaxies,
+        };
+        let want = full.starless().kept(&shares).unwrap();
+        let got = patch.starless().kept(&shares).unwrap();
+        for (layer, preview) in [
+            (want.starless, got.starless),
+            (want.stars, got.stars),
+            (want.spikes, got.spikes),
+            (want.galaxies, got.galaxies),
+        ] {
+            for (i, actual) in preview.into_iter().enumerate() {
+                let expected = if i % width >= region.x && i / width < region.height {
+                    layer[i]
+                } else {
+                    image[i]
+                };
+                assert!(actual == expected || (actual.is_nan() && expected.is_nan()));
+            }
+        }
+    }
+    for bad in [
+        ReferenceRegion {
+            height: 0,
+            ..region
+        },
+        ReferenceRegion {
+            y: usize::MAX,
+            ..region
+        },
+    ] {
+        assert!(matches!(
+            load().remove_stars_region(&mut model, &stars, &options, bad, None),
+            Err(FileError::Region)
+        ));
+    }
+}

@@ -30,8 +30,9 @@ use crate::psf::{Field, Point, detections, field_point_map, stamp_planes};
 use crate::session::{OrtGraph, TensorShape};
 use crate::sky::{network_input, scales};
 use crate::stats::median_f32;
-use crate::tiles::{Sessions, Tiling, infer_at};
+use crate::tiles::{Grid, Sessions, Tiling};
 use rayon::prelude::*;
+use std::ops::Range;
 
 /// The fine part of a sharpening's change is what a Gaussian of this many
 /// pixels takes out of it, and its local power is taken over a Gaussian of
@@ -372,6 +373,15 @@ impl SharpenModel {
         image: ImageView<'_>,
         options: &SharpenOptions<'_>,
     ) -> Result<Sharpened, ModelError> {
+        self.sharpen_in(image, options, None)
+    }
+
+    pub(crate) fn sharpen_in(
+        &mut self,
+        image: ImageView<'_>,
+        options: &SharpenOptions<'_>,
+        region: Option<[Range<usize>; 2]>,
+    ) -> Result<Sharpened, ModelError> {
         let asked = Asked::from(options, &self.sharpen)?;
         let mut out = vec![0.0_f32; image.data.len()];
         let mut channels = Vec::with_capacity(image.channels);
@@ -398,6 +408,7 @@ impl SharpenModel {
                 &self.sharpen,
                 &self.tiling,
                 &asked,
+                region.as_ref(),
                 &|| options.cancel.is_some_and(|cancel| cancel()),
                 &report,
             )?;
@@ -532,6 +543,7 @@ fn sharpen_plane(
     sharpen: &SharpenCard,
     tiling: &Tiling,
     asked: &Asked,
+    region: Option<&[Range<usize>; 2]>,
     stop: &dyn Fn() -> bool,
     report: &dyn Fn(usize, usize),
 ) -> Result<(Vec<f32>, SharpenedChannel), ModelError> {
@@ -552,11 +564,39 @@ fn sharpen_plane(
         },
         None => None,
     };
-    let full_tiles = tiling.tiles(width, height)?;
-    let tiles = full_tiles
-        + binned
-            .as_ref()
-            .map_or(Ok(0), |binned| tiling.tiles(binned.width, binned.height))?;
+    let mut full = Grid::new(width, height, tiling)?;
+    let mut small = binned
+        .as_ref()
+        .map(|b| Grid::new(b.width, b.height, tiling))
+        .transpose()?;
+    if let Some(region) = region {
+        // Each successive blur needs its own border of valid samples.
+        // Keep the original tile grid and measure both PSF fields globally.
+        let reach = |sigma: f64| (BLUR_REACH * sigma).ceil() as usize;
+        let mut border = 0;
+        if asked.rolloff > 0.0 {
+            border += reach(FINE_SPLIT) + reach(FINE_AREA);
+        }
+        if asked.hold_noise > 0.0 {
+            border += reach(HOLD_HIGH / HALF_HEIGHT) + reach(HOLD_AREA);
+        }
+        if let (Some(grid), Some(binned), Some(scaled)) = (&mut small, &binned, asked.scaled) {
+            border = border.saturating_add(reach(scaled.blend * read.typical));
+            // Cubic interpolation takes two extra binned samples each way.
+            grid.restrict(region.each_ref().map(|axis| {
+                let start = axis.start.saturating_sub(border) / binned.factor;
+                let end = axis.end.saturating_add(border).div_ceil(binned.factor);
+                start.saturating_sub(2)..end.saturating_add(2)
+            }));
+        }
+        full.restrict(
+            region
+                .each_ref()
+                .map(|axis| axis.start.saturating_sub(border)..axis.end.saturating_add(border)),
+        );
+    }
+    let full_tiles = full.count();
+    let tiles = full_tiles + small.as_ref().map_or(0, Grid::count);
 
     let mut output = network_output(
         encode,
@@ -569,10 +609,11 @@ fn sharpen_plane(
         card,
         sharpen,
         tiling,
+        &full,
         stop,
         &mut |tile| report(tile, tiles),
     )?;
-    if let (Some(binned), Some(scaled)) = (&binned, asked.scaled) {
+    if let (Some(binned), Some(scaled), Some(grid)) = (&binned, asked.scaled, &small) {
         let made = network_output(
             encode,
             body,
@@ -584,6 +625,7 @@ fn sharpen_plane(
             card,
             sharpen,
             tiling,
+            grid,
             stop,
             &mut |tile| report(full_tiles + tile, tiles),
         )?;
@@ -627,6 +669,20 @@ fn sharpen_plane(
     }
     if asked.hold_noise > 0.0 {
         output = noise_hold_step(&output, plane, width, height, asked.hold_noise, &read.sigma);
+    }
+    if let Some([x, y]) = region {
+        for (row, (out, original)) in output
+            .chunks_mut(width)
+            .zip(plane.chunks(width))
+            .enumerate()
+        {
+            if y.contains(&row) {
+                out[..x.start].copy_from_slice(&original[..x.start]);
+                out[x.end..].copy_from_slice(&original[x.end..]);
+            } else {
+                out.copy_from_slice(original);
+            }
+        }
     }
     let channel = SharpenedChannel {
         background: read.background,
@@ -775,6 +831,7 @@ fn network_output(
     card: &ModelCard,
     sharpen: &SharpenCard,
     tiling: &Tiling,
+    grid: &Grid,
     stop: &dyn Fn() -> bool,
     report: &mut dyn FnMut(usize),
 ) -> Result<Vec<f32>, ModelError> {
@@ -850,17 +907,9 @@ fn network_output(
             body.run(&[tile, &map], residual)
         },
         |runs| {
-            infer_at(
-                runs,
-                &planes,
-                inputs.len(),
-                width,
-                height,
-                tiling,
-                1.0,
-                stop,
-                &mut |tile, _| report(tile),
-            )
+            grid.infer(runs, &planes, inputs.len(), stop, &mut |tile, _| {
+                report(tile)
+            })
         },
     )?;
     drop(planes);

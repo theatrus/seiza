@@ -169,6 +169,7 @@ impl ModelOpenRequest {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct SharpenRequest {
+    region: Option<seiza_stacking::ReferenceRegion>,
     stars: Option<f32>,
     rest: Option<f32>,
     rolloff: f32,
@@ -535,6 +536,7 @@ struct StarlessOutputsRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StarlessFileRequest {
+    region: Option<seiza_stacking::ReferenceRegion>,
     outputs: StarlessOutputsRequest,
     #[serde(default)]
     kept: StarlessKeptRequest,
@@ -1263,6 +1265,9 @@ pub unsafe extern "C" fn seiza_sharpen_model_sharpen(
             ImageView::new(data, width, height, channels).map_err(|error| error.to_string())?;
         let out = unsafe { required_f32_slice_mut(out, out_length, "output")? };
         let request = SharpenRequest::parse(options_json)?;
+        if request.region.is_some() {
+            return Err("region is only available for file sharpening".to_owned());
+        }
         let result = with_sharpen_options(&request, progress, cancel, context, |options| {
             model.model.sharpen(view, options)
         })
@@ -1334,7 +1339,10 @@ fn with_sharpen_options<T>(
 /// 32-bit FITS, with the input's geometry and cards that say what ran.
 /// `options_json` and the report returned, which the caller frees with
 /// `seiza_string_free`, are as [`seiza_sharpen_model_sharpen`] takes and gives
-/// them.
+/// them. The file call also accepts `region`, an object with zero-based
+/// `x`, `y`, `width` and `height`. The model measures the whole field and
+/// runs the tiles needed for the rectangle. Other pixels stay unchanged
+/// in the full-size preview, marked `MDPREV` in the output header.
 ///
 /// # Safety
 /// `model` must be a live [`SeizaSharpenModel`] no other thread is using.
@@ -1359,10 +1367,18 @@ pub unsafe extern "C" fn seiza_sharpen_model_sharpen_file(
         let request = SharpenRequest::parse(options_json)?;
         let image = RestorationImage::open(&input, RestorationArea::Full)
             .map_err(|error| error.to_string())?;
-        let result = with_sharpen_options(&request, progress, cancel, context, |options| {
-            image.sharpen(&mut model.model, options)
-        })
-        .map_err(|error| error.to_string())?;
+        let result =
+            with_sharpen_options(
+                &request,
+                progress,
+                cancel,
+                context,
+                |options| match request.region {
+                    Some(region) => image.sharpen_region(&mut model.model, options, region),
+                    None => image.sharpen(&mut model.model, options),
+                },
+            )
+            .map_err(|error| error.to_string())?;
         result
             .write_linear(&output)
             .map_err(|error| error.to_string())?;
@@ -1643,6 +1659,11 @@ pub unsafe extern "C" fn seiza_starless_inputs_json(
 /// as [`seiza_starless_inputs_json`] takes them. The run takes out what
 /// [`seiza_starless_inputs_json`] finds.
 ///
+/// An optional `region` with zero-based `x`, `y`, `width` and `height` previews
+/// the rectangle in place. Each full-size FITS is marked `MDPREV` and shows
+/// the input outside the rectangle. Only the rectangle is a layer split.
+/// Measurements use the whole field. Separating galaxies also needs all tiles.
+///
 /// Returns `report`, what ran, as [`seiza_starless_report_json`] gives it;
 /// `halosKept` and `galaxiesKept`, the shares written; and `notes`, as
 /// [`seiza_starless_inputs_json`] gives them. Free it with
@@ -1679,7 +1700,16 @@ pub unsafe extern "C" fn seiza_starless_model_remove_stars_file(
             progress,
             cancel,
             context,
-            |options| image.remove_stars(&mut model.model, &inputs.stars, options),
+            |options| match request.region {
+                Some(region) => image.remove_stars_region(
+                    &mut model.model,
+                    &inputs.stars,
+                    options,
+                    region,
+                    request.kept.galaxies,
+                ),
+                None => image.remove_stars(&mut model.model, &inputs.stars, options),
+            },
         )
         .map_err(|error| error.to_string())?;
         let own = result.starless().default_shares();
@@ -3137,6 +3167,28 @@ mod tests {
             assert_eq!(written.image.data[index], out[index]);
             assert!(written.headers.iter().any(|(key, _)| key == "MDSTARS"));
 
+            let preview = CString::new(r#"{"stars":0.6,"rolloff":0.5,"holdNoise":0.5,"region":{"x":3,"y":5,"width":37,"height":21}}"#).unwrap();
+            let path = input.with_file_name("preview.fits");
+            let report = seiza_sharpen_model_sharpen_file(
+                model,
+                text(&input).as_ptr(),
+                text(&path).as_ptr(),
+                preview.as_ptr(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!report.is_null());
+            drop(taken(report));
+            let patch = seiza_stacking::FitsFrame::open(&path).unwrap();
+            assert!(patch.headers.iter().any(|(key, _)| key == "MDPREV"));
+            for (i, &value) in patch.image.data.iter().enumerate() {
+                let inside = (3..40).contains(&(i % width)) && (5..26).contains(&(i / width));
+                let expected = if inside { out[i] } else { pixels[i] };
+                assert!(value == expected || (value.is_nan() && expected.is_nan()));
+            }
+
             // Held to full size, and asked a binned share, a run says so.
             let held = CString::new(r#"{"fullSizeOnly": true, "binnedRest": 0.4}"#).unwrap();
             let report = seiza_sharpen_model_sharpen(
@@ -3421,6 +3473,42 @@ mod tests {
                     .take(5)
                     .collect();
                 assert!(differ.is_empty(), "{}: {differ:?}", path.display());
+            }
+
+            let mut preview: Value = serde_json::from_str(request.to_str().unwrap()).unwrap();
+            preview["region"] = serde_json::json!({"x": 43, "y": 27, "width": 37, "height": 51});
+            let layers = ["starless", "stars", "spikes", "galaxies"];
+            for name in layers {
+                preview["outputs"][name] =
+                    serde_json::json!(folder.path().join(format!("{name}-preview.fits")));
+            }
+            let request = CString::new(preview.to_string()).unwrap();
+            let report = seiza_starless_model_remove_stars_file(
+                model,
+                text(&input).as_ptr(),
+                request.as_ptr(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!report.is_null(), "{}", taken(error));
+            drop(taken(report));
+            for (name, out) in layers.iter().zip(&outs) {
+                let written = seiza_stacking::FitsFrame::open(
+                    folder.path().join(format!("{name}-preview.fits")),
+                )
+                .unwrap();
+                assert!(written.headers.iter().any(|(key, _)| key == "MDPREV"));
+                assert_eq!(written.image.data.len(), image.len());
+                for (i, &value) in written.image.data.iter().enumerate() {
+                    let inside = (43..80).contains(&(i % width)) && (27..78).contains(&(i / width));
+                    let expected = if inside { out[i] } else { image[i] };
+                    assert!(
+                        value == expected || (value.is_nan() && expected.is_nan()),
+                        "{name} at {i}: {value} vs {expected}"
+                    );
+                }
             }
 
             let missing = CString::new(r#"{"outputs": {}}"#).unwrap();

@@ -439,6 +439,18 @@ def test_a_file_is_sharpened_to_a_file_that_says_what_ran(tmp_path: Path) -> Non
                             count=image.size).reshape(image.shape)
     direct = model.sharpen(image, 0.6, rolloff=0.5, hold_noise=0.5).image
     assert np.array_equal(written, direct, equal_nan=True)
+    preview = tmp_path / "preview.fits"
+    model.sharpen_file(source, preview, 0.6, rolloff=0.5, hold_noise=0.5, region=(9, 12, 17, 15))
+    header = preview.read_bytes()[:5760].decode("ascii", "replace")
+    assert "MDPREV" in header
+    patch = np.frombuffer(preview.read_bytes(), dtype=">f4", offset=header.index("END     ") // 2880 * 2880 + 2880,
+                          count=image.size).reshape(image.shape)
+    expected = image.copy()
+    expected[12:27, 9:26] = written[12:27, 9:26]
+    assert np.array_equal(patch, expected, equal_nan=True)
+    for region in [(0, 0, 0, 1), (0, 0, 1, 0), (image.shape[1], 0, 1, 1)]:
+        with pytest.raises(seiza.EngineError, match="preview region"):
+            model.sharpen_file(source, preview, region=region)
     with pytest.raises(seiza.EngineError):
         model.sharpen_file(tmp_path / "missing.fits", output)
 
@@ -619,6 +631,24 @@ def test_a_file_s_stars_are_taken_out_to_files_that_say_what_they_are(tmp_path: 
         assert np.array_equal(written, getattr(direct, name), equal_nan=True), name
         total += written
     assert np.allclose(total, image, atol=1e-2, equal_nan=True)
+
+    for kept in (1.0, 0.0):
+        previews = {name: tmp_path / f"preview-{kept}-{name}.fits" for name in outputs}
+        model.remove_stars_file(
+            source, previews["starless"], stars_output=previews["stars"],
+            spikes_output=previews["spikes"], galaxies_output=previews["galaxies"],
+            stars=stars, halos_kept=0.25, galaxies_kept=kept, region=(13, 47, 55, 29),
+        )
+        full = model.remove_stars(image, stars).kept(halos=0.25, galaxies=kept)
+        for name, path in previews.items():
+            header, written = read_fits(path, image.shape)
+            assert "MDPREV" in header
+            expected = image.copy()
+            expected[47:76, 13:68] = getattr(full, name)[47:76, 13:68]
+            assert np.array_equal(written, expected, equal_nan=True), name
+    for region in ((1, 1, 0, 5), (image.shape[1], 0, 1, 1)):
+        with pytest.raises(seiza.EngineError, match="preview region"):
+            model.remove_stars_file(source, tmp_path / "invalid.fits", stars=stars, region=region)
 
     only = tmp_path / "only.fits"
     model.remove_stars_file(source, only, stars=stars)
