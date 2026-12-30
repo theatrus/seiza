@@ -115,6 +115,7 @@ pub unsafe extern "C" fn seiza_classify_light_quality_json(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ScreenLightsRequest {
     paths: Vec<PathBuf>,
+    groups: Option<Vec<String>>,
 }
 
 /// How many lights are read so far, how many there are, and the caller's
@@ -125,8 +126,9 @@ pub type SeizaScreenLightsProgressCallback =
 /// Screen raw lights for foreground shadows, lost stars, cloud and bright
 /// streaks before a stack picks its reference. Advice only: no file changes.
 ///
-/// Request: `paths`. Lights are compared within their folder and filter, so
-/// give a folder's lights in one call, and again when some are added.
+/// Request: `paths` and optional `groups` (one case-sensitive string per path).
+/// Groups replace parent folders. Repeat paths must have the same group.
+/// Screen each complete group together. File name order and filter checks apply.
 ///
 /// Returns an array in the order of `paths`: `problem` (why a light could not
 /// be measured, or null), `shadowContrast` (the strongest local fall in sky
@@ -157,8 +159,9 @@ pub unsafe extern "C" fn seiza_screen_lights_json(
         let cancel = unsafe { cancel.as_ref() }
             .map(|signal| seiza_stacking::CancelSignal::from(Arc::clone(&signal.cancelled)))
             .unwrap_or_else(|| seiza_stacking::CancelSignal::new(|| false));
-        let result = seiza_analysis::screening::screen_lights(
+        let result = seiza_analysis::screening::screen_lights_with_groups(
             &request.paths,
+            request.groups.as_deref(),
             &cancel,
             |completed, total| {
                 if let Some(progress) = progress {
@@ -531,12 +534,31 @@ mod tests {
         )
         .unwrap();
         let missing = dir.path().join("missing.fits");
-        let request =
-            CString::new(serde_json::json!({"paths": [path, missing]}).to_string()).unwrap();
+        let request = CString::new(
+            serde_json::json!({"paths": [path, missing], "groups": ["a", "b"]}).to_string(),
+        )
+        .unwrap();
         let mut heard: Vec<(usize, usize)> = Vec::new();
         let context = ptr::from_mut(&mut heard).cast::<c_void>();
         unsafe {
             let mut error = ptr::null_mut();
+            let invalid = cr#"{"paths":["a.fit"],"groups":[]}"#;
+            let json = seiza_screen_lights_json(
+                invalid.as_ptr(),
+                ptr::null(),
+                None,
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(json.is_null());
+            assert!(
+                CStr::from_ptr(error)
+                    .to_str()
+                    .unwrap()
+                    .contains("one group per path")
+            );
+            seiza_string_free(error);
+
             let json = seiza_screen_lights_json(
                 request.as_ptr(),
                 ptr::null(),

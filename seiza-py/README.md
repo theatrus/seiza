@@ -3433,8 +3433,14 @@ Dark nebulae can look like an obstruction in a run too short to tell them
 apart, so check flagged lights. Isolated
 shadows and short runs can pass.
 
-Lights are compared within their folder and filter. Pass a whole folder at
-once, and pass it again after adding lights. The checks over time need to know
+By default, lights are compared within their folder and filter. For uploads
+stored in separate directories, use `seiza.screen_lights(paths, groups=session_ids)`
+to replace folders with case-sensitive group names. Supply one string per path.
+Repeated paths must have the same name and contribute evidence only once.
+Within a group, screening follows file name order with the full path breaking
+ties. Results follow input order. Pass the whole group again after adding lights.
+
+Filter checks still apply. The checks over time need to know
 when each light was taken. That comes from a Seestar or ASIAIR file name
 (`Light_<target>_<exposure>_<filter>_<yyyyMMdd-HHmmss>.fit`), or else from
 `DATE-OBS`.

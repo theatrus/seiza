@@ -60,6 +60,7 @@ def classify_light_quality(measurements: Sequence[dict[str, Any]]) -> list[dict[
     ...
 def screen_lights(
     paths: Sequence[str | Path], *,
+    groups: Sequence[str] | None = None,
     cancel: Callable[[], bool] | None = None,
     progress: Callable[[int, int], Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -69,8 +70,9 @@ def screen_lights(
     shadow_contrast, finding and cleared. finding is
     None or a dict with a flag: "obstruction" (with shadow), "streak",
     "stars" (candidates, typical) or "haze" (transmission). Lights are
-    compared within their folder and filter. progress takes (completed, total); cancelling
-    raises ValueError.
+    compared within their folder and filter. To replace folders, supply one
+    case-sensitive group name per path. Repeated paths must agree on the group.
+    progress takes (completed, total). Cancelling raises ValueError.
     """
     ...
 def analyze_project(

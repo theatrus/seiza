@@ -5062,8 +5062,9 @@ char *seiza_classify_light_quality_json(const char *request_json, char **error_o
  Screen raw lights for foreground shadows, lost stars, cloud and bright
  streaks before a stack picks its reference. Advice only: no file changes.
 
- Request: `paths`. Lights are compared within their folder and filter, so
- give a folder's lights in one call, and again when some are added.
+ Request: `paths` and optional `groups` (one case-sensitive string per path).
+ Groups replace parent folders. Repeat paths must have the same group.
+ Screen each complete group together. File name order and filter checks apply.
 
  Returns an array in the order of `paths`: `problem` (why a light could not
  be measured, or null), `shadowContrast` (the strongest local fall in sky
