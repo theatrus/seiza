@@ -4221,13 +4221,6 @@ fn blind_solve_invocation(
     } else {
         None
     };
-    let mut ladder = IndexLadder::new(catalog, opened).on_build(|index, elapsed| {
-        println!(
-            "pattern index: {} patterns built in {:.2}s",
-            index.pattern_count(),
-            elapsed.as_secs_f64()
-        );
-    });
 
     // A FITS or XISF file's own WCS, pointing and scale come first; see
     // seiza::prior.
@@ -4238,6 +4231,13 @@ fn blind_solve_invocation(
         .time_limit
         .map(SolveLimits::within)
         .unwrap_or_default();
+    let mut ladder = IndexLadder::new(catalog, opened, limits).on_build(|index, elapsed| {
+        println!(
+            "pattern index: {} patterns built in {:.2}s",
+            index.pattern_count(),
+            elapsed.as_secs_f64()
+        );
+    });
     if !prior.is_empty() {
         // An unchecked header WCS is a last resort: hold it back while a
         // second detection may still solve.
@@ -4260,7 +4260,7 @@ fn blind_solve_invocation(
                 solve_with_prior(detected, stars, index, prior, params, dims, limits)
             };
             let found = if ladder.index().is_none() {
-                let hinted = solve(None, &prior, &attempt_params, &limits);
+                let hinted = solve(None, &prior, &attempt_params, ladder.limits());
                 match hinted {
                     Ok(found) if found.source != SolveSource::HeaderUnchecked => return Ok(found),
                     Err(error @ (seiza::Error::TimedOut | seiza::Error::Cancelled)) => {
@@ -4278,7 +4278,7 @@ fn blind_solve_invocation(
                         .or(prior.scale_arcsec_px),
                     ..Default::default()
                 };
-                let blind = ladder.solve(&attempt_params, &limits, |index, params, limits| {
+                let blind = ladder.solve(&attempt_params, |index, params, limits| {
                     solve(Some(index), &scale_only, params, limits).map(|found| found.solution)
                 });
                 match (blind, hinted) {
@@ -4289,8 +4289,7 @@ fn blind_solve_invocation(
                     },
                 }
             } else {
-                let limits = ladder.extended(&limits);
-                solve(ladder.index(), &prior, &attempt_params, &limits)?
+                solve(ladder.index(), &prior, &attempt_params, ladder.limits())?
             };
             if found.source == SolveSource::HeaderUnchecked
                 && can_retry_f32
@@ -4330,7 +4329,7 @@ fn blind_solve_invocation(
             options.detection_fallback_hypotheses,
             pass,
         );
-        ladder.solve(&attempt_params, &limits, |index, params, limits| {
+        ladder.solve(&attempt_params, |index, params, limits| {
             solve_over_ranges(&search.ranges, |(min, max)| {
                 let params = BlindParams {
                     min_scale_arcsec_px: min,
