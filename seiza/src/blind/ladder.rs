@@ -1,0 +1,244 @@
+use super::{BlindIndex, BlindParams};
+use crate::catalog::StarCatalog;
+use crate::solve::{Solution, SolveLimits};
+use std::time::{Duration, Instant};
+
+const SHALLOW_MAG_LIMITS: [f32; 2] = [7.6, 10.7];
+const SHALLOW_MAX_HYPOTHESES: usize = 1;
+
+pub struct IndexLadder<'a> {
+    catalog: &'a dyn StarCatalog,
+    index: Option<BlindIndex>,
+    on_build: Box<dyn FnMut(&BlindIndex, Duration) + 'a>,
+    left_out: Duration,
+}
+
+impl<'a> IndexLadder<'a> {
+    pub fn new(catalog: &'a dyn StarCatalog, index: Option<BlindIndex>) -> Self {
+        Self {
+            catalog,
+            index,
+            on_build: Box::new(|_, _| {}),
+            left_out: Duration::ZERO,
+        }
+    }
+
+    pub fn on_build(mut self, report: impl FnMut(&BlindIndex, Duration) + 'a) -> Self {
+        self.on_build = Box::new(report);
+        self
+    }
+
+    pub fn index(&self) -> Option<&BlindIndex> {
+        self.index.as_ref()
+    }
+
+    pub fn left_out(&self) -> Duration {
+        self.left_out
+    }
+
+    pub fn extended(&self, limits: &SolveLimits) -> SolveLimits {
+        SolveLimits {
+            deadline: limits
+                .deadline
+                .and_then(|deadline| deadline.checked_add(self.left_out)),
+            cancel: limits.cancel.clone(),
+        }
+    }
+
+    pub fn solve(
+        &mut self,
+        params: &BlindParams,
+        limits: &SolveLimits,
+        mut attempt: impl FnMut(
+            &BlindIndex,
+            &BlindParams,
+            &SolveLimits,
+        ) -> Result<Solution, crate::Error>,
+    ) -> Result<Solution, crate::Error> {
+        if self.index.is_none() {
+            let fields = params
+                .max_coarse_hypotheses
+                .max(params.max_hypotheses)
+                .max(1) as f64;
+            let shallow_params = BlindParams {
+                max_hypotheses: params.max_hypotheses.min(SHALLOW_MAX_HYPOTHESES),
+                max_coarse_hypotheses: params.max_coarse_hypotheses.min(SHALLOW_MAX_HYPOTHESES),
+                max_false_match_probability: params.max_false_match_probability / fields,
+                ..params.clone()
+            };
+            for mag_limit in SHALLOW_MAG_LIMITS {
+                if mag_limit >= params.index_mag_limit {
+                    break;
+                }
+                let shallow = self.build(params, mag_limit);
+                let started = Instant::now();
+                match attempt(&shallow, &shallow_params, &self.extended(limits)) {
+                    Err(crate::Error::Solve(_)) => self.left_out += started.elapsed(),
+                    found => {
+                        return found.map(|mut solution| {
+                            solution.false_match_probability =
+                                (solution.false_match_probability * fields).min(1.0);
+                            solution
+                        });
+                    }
+                }
+            }
+            self.index = Some(self.build(params, params.index_mag_limit));
+        }
+        let index = self.index.as_ref().expect("opened or just built");
+        attempt(index, params, &self.extended(limits))
+    }
+
+    fn build(&mut self, params: &BlindParams, index_mag_limit: f32) -> BlindIndex {
+        let started = Instant::now();
+        let params = BlindParams {
+            index_mag_limit,
+            ..params.clone()
+        };
+        let index = BlindIndex::build(self.catalog, &params);
+        (self.on_build)(&index, started.elapsed());
+        self.left_out += started.elapsed();
+        index
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::MemoryCatalog;
+    use crate::wcs::Wcs;
+    use std::cell::RefCell;
+
+    fn solution(false_match_probability: f64) -> Solution {
+        Solution {
+            wcs: Wcs::from_center_scale_rotation((10.0, 20.0), (50.0, 50.0), 2.0, 0.0, false),
+            matched_stars: 20,
+            rms_arcsec: 0.1,
+            false_match_probability,
+            sip_rejected: None,
+        }
+    }
+
+    fn miss() -> Result<Solution, crate::Error> {
+        Err(crate::Error::Solve("no match".into()))
+    }
+
+    fn depths_tried(
+        params: &BlindParams,
+        solves_at: f32,
+    ) -> (Vec<f32>, Vec<f32>, Result<Solution, crate::Error>) {
+        let catalog = MemoryCatalog::new(Vec::new());
+        let built = RefCell::new(Vec::new());
+        let mut tried = Vec::new();
+        let found = IndexLadder::new(&catalog, None)
+            .on_build(|index, _| built.borrow_mut().push(index.index_mag_limit()))
+            .solve(params, &SolveLimits::default(), |index, _, _| {
+                tried.push(index.index_mag_limit());
+                if index.index_mag_limit() >= solves_at {
+                    Ok(solution(1e-30))
+                } else {
+                    miss()
+                }
+            });
+        (built.into_inner(), tried, found)
+    }
+
+    #[test]
+    fn each_miss_builds_the_next_deeper_index() {
+        let params = BlindParams::default();
+        for (solves_at, depths) in [
+            (7.6, vec![7.6]),
+            (10.7, vec![7.6, 10.7]),
+            (12.7, vec![7.6, 10.7, 12.7]),
+        ] {
+            let (built, tried, found) = depths_tried(&params, solves_at);
+            assert_eq!(built, depths);
+            assert_eq!(tried, depths);
+            found.unwrap();
+        }
+        let (built, _, found) = depths_tried(&params, 20.0);
+        assert_eq!(built, [7.6, 10.7, 12.7]);
+        assert!(matches!(found, Err(crate::Error::Solve(_))));
+    }
+
+    #[test]
+    fn a_requested_depth_at_or_above_a_shallow_one_is_the_last() {
+        for (requested, depths) in [(6.1, vec![6.1]), (7.6, vec![7.6]), (10.7, vec![7.6, 10.7])] {
+            let params = BlindParams {
+                index_mag_limit: requested,
+                ..Default::default()
+            };
+            assert_eq!(depths_tried(&params, 20.0).0, depths);
+        }
+    }
+
+    #[test]
+    fn a_shallow_match_is_held_to_the_full_search_chance_limit() {
+        let catalog = MemoryCatalog::new(Vec::new());
+        let params = BlindParams::default();
+        let fields = params.max_coarse_hypotheses as f64;
+        let limits = SolveLimits::default();
+        let mut ladder = IndexLadder::new(&catalog, None);
+        let shallow = ladder
+            .solve(&params, &limits, |_, attempt, _| {
+                assert_eq!(attempt.max_hypotheses, 1);
+                assert_eq!(attempt.max_coarse_hypotheses, 1);
+                assert_eq!(
+                    attempt.max_false_match_probability,
+                    params.max_false_match_probability / fields
+                );
+                Ok(solution(1e-30))
+            })
+            .unwrap();
+        assert_eq!(shallow.false_match_probability, 1e-30 * fields);
+        assert!(ladder.index().is_none());
+    }
+
+    #[test]
+    fn an_index_at_hand_is_searched_alone_with_the_caller_parameters() {
+        let catalog = MemoryCatalog::new(Vec::new());
+        let params = BlindParams::default();
+        let limits = SolveLimits::default();
+        let mut ladder = IndexLadder::new(&catalog, None);
+        assert!(ladder.solve(&params, &limits, |_, _, _| miss()).is_err());
+        assert_eq!(ladder.index().unwrap().index_mag_limit(), 12.7);
+        let full = ladder.index.take();
+        let mut opened = IndexLadder::new(&catalog, full)
+            .on_build(|_, _| panic!("an index is already at hand"));
+        let mut attempts = 0;
+        let found = opened
+            .solve(&params, &limits, |_, attempt, _| {
+                attempts += 1;
+                assert_eq!(attempt.max_hypotheses, params.max_hypotheses);
+                Ok(solution(1e-30))
+            })
+            .unwrap();
+        assert_eq!(attempts, 1);
+        assert_eq!(found.false_match_probability, 1e-30);
+        assert_eq!(opened.left_out(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_stop_ends_the_ladder_and_misses_do_not_use_up_the_time_limit() {
+        let catalog = MemoryCatalog::new(Vec::new());
+        let params = BlindParams::default();
+        let limits = SolveLimits::within(Duration::from_secs(60));
+        let mut ladder = IndexLadder::new(&catalog, None);
+        let mut deadlines = Vec::new();
+        let stopped = ladder.solve(&params, &limits, |index, _, limits| {
+            deadlines.push(limits.deadline.unwrap());
+            if index.index_mag_limit() < 10.0 {
+                std::thread::sleep(Duration::from_millis(20));
+                return miss();
+            }
+            Err(crate::Error::TimedOut)
+        });
+        assert!(matches!(stopped, Err(crate::Error::TimedOut)));
+        assert_eq!(deadlines.len(), 2);
+        assert!(deadlines[1] - deadlines[0] >= Duration::from_millis(20));
+        assert_eq!(
+            ladder.extended(&limits).deadline.unwrap() - limits.deadline.unwrap(),
+            ladder.left_out()
+        );
+    }
+}

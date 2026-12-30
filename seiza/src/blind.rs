@@ -24,6 +24,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod ladder;
+pub use ladder::IndexLadder;
+
 #[derive(Debug, Clone)]
 pub struct BlindParams {
     /// Pixel-scale search range, arcseconds per pixel
