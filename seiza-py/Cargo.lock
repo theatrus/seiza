@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "bytes",
  "directories",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "csv",
  "directories",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "directories",
  "half",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.46.0"
+version = "0.47.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.74.0"
+version = "0.75.0"
 dependencies = [
  "image",
  "numpy",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "directories",
  "fs2",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-science"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "seiza",
  "serde",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.89.0"
+version = "0.90.0"
 dependencies = [
  "bytemuck",
  "fs2",
