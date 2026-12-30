@@ -203,8 +203,8 @@ mod tests {
         assert!(ladder.solve(&params, &limits, |_, _, _| miss()).is_err());
         assert_eq!(ladder.index().unwrap().index_mag_limit(), 12.7);
         let full = ladder.index.take();
-        let mut opened = IndexLadder::new(&catalog, full)
-            .on_build(|_, _| panic!("an index is already at hand"));
+        let mut opened =
+            IndexLadder::new(&catalog, full).on_build(|_, _| panic!("an index is already at hand"));
         let mut attempts = 0;
         let found = opened
             .solve(&params, &limits, |_, attempt, _| {
