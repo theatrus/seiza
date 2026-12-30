@@ -461,7 +461,10 @@ See [the analysis contract and limitations](../seiza-analysis/README.md).
   short. `seiza_starless_model_remove_stars_file` runs the whole of it from a
   file and writes the layers asked for as linear FITS, given `outputs`,
   `kept` and `sources`. Python's `StarlessModel`, `starless_inputs` and
-  `StarlessModel.remove_stars_file` do the same.
+  `StarlessModel.remove_stars_file` do the same. An optional `region` object
+  with zero-based `x`, `y`, `width` and `height` previews each layer in place.
+  These full-size files carry `MDPREV` and show the original outside the
+  rectangle. Omit the region to export layers that add up across the field.
 - **PixInsight MLDenoise** — `seiza_pixinsight_locate` finds PixInsight in
   its standard install location or on `PATH` (null without an error when
   absent). `seiza_pixinsight_ml_denoise_model_json` reads an MLDenoise model

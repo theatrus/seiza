@@ -2198,12 +2198,14 @@ class StarlessModel:
         objects: str | Path | None = None,
         nucleus: tuple[float, float] | None = None,
         comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        region: tuple[int, int, int, int] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> StarlessFileReport:
         """Take the stars out of a whole linear FITS or XISF file and write
         the outputs as linear 32-bit FITS. The run takes out what
-        `starless_inputs` finds."""
+        `starless_inputs` finds. A zero-based `region=(x, y, width, height)`
+        previews each layer over the original image."""
 
 class StarlessInputs:
     """What a star removal of a file takes out, for

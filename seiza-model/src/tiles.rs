@@ -448,7 +448,7 @@ pub(crate) fn infer_planes(
     infer_grid(runs, planes, outputs, &grid, scale, stop, report)
 }
 
-fn infer_grid(
+pub(crate) fn infer_grid(
     runs: Runs<'_, '_>,
     planes: &dyn TilePlanes,
     outputs: usize,

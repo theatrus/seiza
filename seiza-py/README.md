@@ -1130,6 +1130,12 @@ done = model.remove_stars_file("stack.fits", "starless.fits", stars_output="star
 print(done.report.channels[0].fit, done.notes)
 ```
 
+Pass `region=(x, y, width, height)` to preview a zero-based rectangle in
+each output. The full-size files carry `MDPREV` and show the input outside
+the rectangle. Only the selected pixels form a layer split. The model fits
+the whole field and skips distant tiles when keeping all galaxies. Separating
+galaxies needs the whole field to measure their extent and surrounding sky.
+
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
 the store. `verify_model()` with no name checks every installed model, noise and

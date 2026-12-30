@@ -6892,6 +6892,11 @@ char *seiza_starless_inputs_json(const char *input, const char *sources_json, ch
  as [`seiza_starless_inputs_json`] takes them. The run takes out what
  [`seiza_starless_inputs_json`] finds.
 
+ An optional `region` with zero-based `x`, `y`, `width` and `height` previews
+ the rectangle in place. Each full-size FITS is marked `MDPREV` and shows
+ the input outside the rectangle. Only the rectangle is a layer split.
+ Measurements use the whole field. Separating galaxies also needs all tiles.
+
  Returns `report`, what ran, as [`seiza_starless_report_json`] gives it;
  `halosKept` and `galaxiesKept`, the shares written; and `notes`, as
  [`seiza_starless_inputs_json`] gives them. Free it with

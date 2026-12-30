@@ -44,9 +44,10 @@ use crate::session::{OrtGraph, TensorShape};
 use crate::starless_fit::{GalaxyEllipse, Measured, fitted_sky, reach_plane, shown_stars};
 use crate::starless_galaxies::{Galaxies, moved_galaxies};
 use crate::stats::median_f32;
-use crate::tiles::{Runs, Sessions, TilePlanes, Tiling, infer_planes};
+use crate::tiles::{Grid, Runs, Sessions, TilePlanes, Tiling, infer_grid};
 use rayon::prelude::*;
 use seiza_stars::CatalogueStar;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 /// A catalogue fit of one channel's stars: the image with the fitted stars
@@ -692,6 +693,7 @@ pub struct StarlessLayers {
 /// running the network again.
 #[derive(Clone, Debug)]
 pub struct Starless {
+    preview: Option<StarPreview>,
     channels: Vec<Layers>,
     width: usize,
     height: usize,
@@ -703,6 +705,14 @@ pub struct Starless {
     moved: OnceLock<Vec<Vec<f32>>>,
     /// What ran.
     pub report: StarlessReport,
+}
+
+// The view outside a preview is the original exposure in every layer.
+#[derive(Clone, Debug)]
+struct StarPreview {
+    axes: [Range<usize>; 2],
+    source: Vec<f32>,
+    local_only: bool,
 }
 
 impl Starless {
@@ -756,9 +766,15 @@ impl Starless {
     /// The outputs with `shares` of the halos and the galaxies kept in the
     /// starless image. It costs no inference. The first call to keep less
     /// than all of the galaxies works out which light is theirs; one that
-    /// keeps them all does not.
+    /// keeps them all does not. A preview that skipped remote tiles while
+    /// keeping all galaxies cannot subsequently separate them.
     pub fn kept(&self, shares: &KeptShares) -> Result<StarlessLayers, ModelError> {
         shares.validate()?;
+        if shares.galaxies < 1.0 && self.preview.as_ref().is_some_and(|p| p.local_only) {
+            return Err(ModelError::InvalidOption(
+                "rerun the preview to separate galaxies".into(),
+            ));
+        }
         let (halos_kept, galaxies_moved) =
             (shares.halos, (1.0 - f64::from(shares.galaxies)) as f32);
         let halos_left = (1.0 - f64::from(shares.halos)) as f32;
@@ -804,6 +820,16 @@ impl Starless {
                     |(row, (((starless_out, stars_out), spikes_out), galaxies_out))| {
                         for x in 0..width {
                             let (index, at) = (row * width + x, x * count + channel);
+                            if let Some(preview) = &self.preview
+                                && !(preview.axes[0].contains(&x) && preview.axes[1].contains(&row))
+                            {
+                                let original = preview.source[index * count + channel];
+                                starless_out[at] = original;
+                                stars_out[at] = original;
+                                spikes_out[at] = original;
+                                galaxies_out[at] = original;
+                                continue;
+                            }
                             let (halo, galaxy) = (value(halos, index), value(galaxies, index));
                             starless_out[at] =
                                 (starless[index] + halos_kept * halo) - galaxies_moved * galaxy;
@@ -967,6 +993,49 @@ impl StarlessModel {
         stars: &[CatalogueStar],
         options: &StarlessOptions<'_>,
     ) -> Result<Starless, ModelError> {
+        let grid = Grid::new(image.width, image.height, &self.tiling)?;
+        self.remove_stars_in(image, stars, options, &grid)
+    }
+
+    #[cfg(feature = "files")]
+    pub(crate) fn preview_stars(
+        &mut self,
+        image: seiza_stacking::LinearImage,
+        stars: &[CatalogueStar],
+        options: &StarlessOptions<'_>,
+        axes: [Range<usize>; 2],
+        galaxies_kept: Option<f32>,
+    ) -> Result<Starless, ModelError> {
+        let shares = KeptShares {
+            galaxies: galaxies_kept.unwrap_or(self.starless.kept.galaxies),
+            ..self.starless.kept
+        };
+        shares.validate()?;
+        let view = ImageView::new(&image.data, image.width, image.height, image.channels)?;
+        let mut grid = Grid::new(image.width, image.height, &self.tiling)?;
+        let total = grid.count();
+        // Galaxy separation groups connected light and estimates the surrounding
+        // sky across the field. Distant tiles can affect the selected pixels.
+        let separates = self.starless.layers.contains(&StarlessLayer::Galaxies);
+        if !separates || shares.galaxies == 1.0 {
+            grid.restrict(axes.clone());
+        }
+        let mut result = self.remove_stars_in(view, stars, options, &grid)?;
+        result.preview = Some(StarPreview {
+            axes,
+            source: image.data,
+            local_only: separates && grid.count() < total,
+        });
+        Ok(result)
+    }
+
+    fn remove_stars_in(
+        &mut self,
+        image: ImageView<'_>,
+        stars: &[CatalogueStar],
+        options: &StarlessOptions<'_>,
+        grid: &Grid,
+    ) -> Result<Starless, ModelError> {
         let reads_fit = self.card.planes().contains(&InputPlane::FitStarless);
         let pixels = image.width * image.height;
         if let Some(fit) = options.fit {
@@ -993,7 +1062,7 @@ impl StarlessModel {
                     });
                 }
             };
-            let (card, starless, tiling) = (&self.card, &self.starless, &self.tiling);
+            let (card, starless) = (&self.card, &self.starless);
             let (layers, channel_read) =
                 self.graph
                     .runs(&|graph, planes, _, out| graph.run(&[planes], out), |runs| {
@@ -1004,7 +1073,7 @@ impl StarlessModel {
                             image.height,
                             card,
                             starless,
-                            tiling,
+                            grid,
                             stars,
                             options.galaxies,
                             options.fit.map(|fit| &fit[channel]),
@@ -1017,6 +1086,7 @@ impl StarlessModel {
             read.push(channel_read);
         }
         Ok(Starless {
+            preview: None,
             channels,
             width: image.width,
             height: image.height,
@@ -1050,7 +1120,7 @@ pub(crate) fn starless_plane(
     height: usize,
     card: &ModelCard,
     starless: &StarlessCard,
-    tiling: &Tiling,
+    grid: &Grid,
     stars: &[CatalogueStar],
     galaxies: &[GalaxyEllipse],
     fit: Option<&StarlessFit>,
@@ -1126,13 +1196,11 @@ pub(crate) fn starless_plane(
             &planes,
             width,
         )?;
-        infer_planes(
+        infer_grid(
             runs,
             &input,
             starless.outputs(),
-            width,
-            height,
-            tiling,
+            grid,
             1.0,
             stop,
             &mut |done, tiles| report(done, tiles),
@@ -1368,7 +1436,7 @@ mod tests {
             height,
             card,
             card.starless.as_ref().unwrap(),
-            &tiling(card),
+            &Grid::new(width, height, &tiling(card)).unwrap(),
             stars,
             &[],
             fit,
@@ -1577,7 +1645,7 @@ mod tests {
             height,
             &card,
             card.starless.as_ref().unwrap(),
-            &tiling(&card),
+            &Grid::new(width, height, &tiling(&card)).unwrap(),
             &stars,
             &[],
             None,
@@ -1754,6 +1822,7 @@ mod tests {
         height: usize,
     ) -> Starless {
         Starless {
+            preview: None,
             channels: vec![layers],
             width,
             height,

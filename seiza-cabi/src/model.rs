@@ -536,6 +536,7 @@ struct StarlessOutputsRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StarlessFileRequest {
+    region: Option<seiza_stacking::ReferenceRegion>,
     outputs: StarlessOutputsRequest,
     #[serde(default)]
     kept: StarlessKeptRequest,
@@ -1658,6 +1659,11 @@ pub unsafe extern "C" fn seiza_starless_inputs_json(
 /// as [`seiza_starless_inputs_json`] takes them. The run takes out what
 /// [`seiza_starless_inputs_json`] finds.
 ///
+/// An optional `region` with zero-based `x`, `y`, `width` and `height` previews
+/// the rectangle in place. Each full-size FITS is marked `MDPREV` and shows
+/// the input outside the rectangle. Only the rectangle is a layer split.
+/// Measurements use the whole field. Separating galaxies also needs all tiles.
+///
 /// Returns `report`, what ran, as [`seiza_starless_report_json`] gives it;
 /// `halosKept` and `galaxiesKept`, the shares written; and `notes`, as
 /// [`seiza_starless_inputs_json`] gives them. Free it with
@@ -1694,7 +1700,16 @@ pub unsafe extern "C" fn seiza_starless_model_remove_stars_file(
             progress,
             cancel,
             context,
-            |options| image.remove_stars(&mut model.model, &inputs.stars, options),
+            |options| match request.region {
+                Some(region) => image.remove_stars_region(
+                    &mut model.model,
+                    &inputs.stars,
+                    options,
+                    region,
+                    request.kept.galaxies,
+                ),
+                None => image.remove_stars(&mut model.model, &inputs.stars, options),
+            },
         )
         .map_err(|error| error.to_string())?;
         let own = result.starless().default_shares();
@@ -3458,6 +3473,42 @@ mod tests {
                     .take(5)
                     .collect();
                 assert!(differ.is_empty(), "{}: {differ:?}", path.display());
+            }
+
+            let mut preview: Value = serde_json::from_str(request.to_str().unwrap()).unwrap();
+            preview["region"] = serde_json::json!({"x": 43, "y": 27, "width": 37, "height": 51});
+            let layers = ["starless", "stars", "spikes", "galaxies"];
+            for name in layers {
+                preview["outputs"][name] =
+                    serde_json::json!(folder.path().join(format!("{name}-preview.fits")));
+            }
+            let request = CString::new(preview.to_string()).unwrap();
+            let report = seiza_starless_model_remove_stars_file(
+                model,
+                text(&input).as_ptr(),
+                request.as_ptr(),
+                None,
+                ptr::null(),
+                ptr::null_mut(),
+                &mut error,
+            );
+            assert!(!report.is_null(), "{}", taken(error));
+            drop(taken(report));
+            for (name, out) in layers.iter().zip(&outs) {
+                let written = seiza_stacking::FitsFrame::open(
+                    folder.path().join(format!("{name}-preview.fits")),
+                )
+                .unwrap();
+                assert!(written.headers.iter().any(|(key, _)| key == "MDPREV"));
+                assert_eq!(written.image.data.len(), image.len());
+                for (i, &value) in written.image.data.iter().enumerate() {
+                    let inside = (43..80).contains(&(i % width)) && (27..78).contains(&(i / width));
+                    let expected = if inside { out[i] } else { image[i] };
+                    assert!(
+                        value == expected || (value.is_nan() && expected.is_nan()),
+                        "{name} at {i}: {value} vs {expected}"
+                    );
+                }
             }
 
             let missing = CString::new(r#"{"outputs": {}}"#).unwrap();

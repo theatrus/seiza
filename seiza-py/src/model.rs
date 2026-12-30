@@ -1764,8 +1764,10 @@ impl PyStarlessModel {
     /// model's own when `None`. The run takes out what `starless_inputs`
     /// finds with `stars`, `star_data`, `objects`, `nucleus` and
     /// `comet_path`.
+    /// Pass `region=(x, y, width, height)` for a zero-based preview. Each
+    /// output keeps the input outside the rectangle and is marked `MDPREV`.
     /// `progress` and `cancel` are `remove_stars`'.
-    #[pyo3(signature = (path, output, *, stars_output=None, spikes_output=None, galaxies_output=None, halos_kept=None, galaxies_kept=None, stars=None, star_data=None, objects=None, nucleus=None, comet_path=None, progress=None, cancel=None))]
+    #[pyo3(signature = (path, output, *, stars_output=None, spikes_output=None, galaxies_output=None, halos_kept=None, galaxies_kept=None, stars=None, star_data=None, objects=None, nucleus=None, comet_path=None, region=None, progress=None, cancel=None))]
     #[allow(clippy::too_many_arguments)]
     fn remove_stars_file(
         &self,
@@ -1782,6 +1784,7 @@ impl PyStarlessModel {
         objects: Option<PathBuf>,
         nucleus: Option<(f64, f64)>,
         comet_path: Option<[(f64, f64); 2]>,
+        region: Option<(usize, usize, usize, usize)>,
         progress: Option<Py<PyAny>>,
         cancel: Option<Py<PyAny>>,
     ) -> PyResult<PyStarlessFileReport> {
@@ -1802,9 +1805,22 @@ impl PyStarlessModel {
             progress,
             cancel,
             |model, options| {
-                image
-                    .remove_stars(model, &inputs.stars, options)
-                    .map_err(file_error)
+                match region {
+                    Some((x, y, width, height)) => image.remove_stars_region(
+                        model,
+                        &inputs.stars,
+                        options,
+                        seiza_stacking::ReferenceRegion {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                        galaxies_kept,
+                    ),
+                    None => image.remove_stars(model, &inputs.stars, options),
+                }
+                .map_err(file_error)
             },
         )?;
         let own = result.starless().default_shares();
