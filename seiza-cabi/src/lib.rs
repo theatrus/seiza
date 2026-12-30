@@ -28,8 +28,8 @@ use seiza::downloads::{CachePolicy, CatalogManager, CatalogSet, Dataset, Downloa
 use seiza::field_objects::{FieldObject, FieldObjects, FieldOutline};
 use seiza::prior::SolveSource;
 use seiza_background::{
-    BackgroundConfig, BackgroundFit, CorrectionMode, fit_background_against_reference,
-    fit_background_masked,
+    BackgroundConfig, BackgroundFit, CorrectionMode, combine_background_references,
+    fit_background_against_reference, fit_background_masked,
 };
 use seiza_compose::{
     ChannelCoverage, ChannelSamples, ColorComposition, ColorCrop, ColorNormalization, ColorOptions,
@@ -2868,15 +2868,199 @@ pub unsafe extern "C" fn seiza_background_fit(
 }
 
 #[unsafe(no_mangle)]
+/// Protect catalogued structure on a solved image. `wcs_json` contains FITS
+/// keywords. `catalog_path` names objects.bin or its directory, or NULL for
+/// the standard location. `options_json` may be NULL or specify `names`
+/// (designations or IDs, empty for automatic selection) and `padding` in pixels.
+///
+/// Writes one byte per pixel (1 excludes, 0 includes) for either background
+/// fit. Returns JSON with the count `pixels` and lists of object IDs or names
+/// in `outlines`, `extents` and `oversized`. On failure returns NULL and leaves
+/// the mask untouched. Release the result or error with seiza_string_free.
+///
+/// # Safety
+/// All provided strings must be NUL-terminated UTF-8. `mask` must point to
+/// `mask_length` writable bytes, exactly width times height. A non-null
+/// `error_out` must point to separate writable pointer storage.
+pub unsafe extern "C" fn seiza_background_catalog_mask(
+    wcs_json: *const c_char,
+    width: usize,
+    height: usize,
+    catalog_path: *const c_char,
+    options_json: *const c_char,
+    mask: *mut u8,
+    mask_length: usize,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza_background::catalog::{CatalogMaskOptions, background_catalog_mask};
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if mask.is_null() || width.checked_mul(height) != Some(mask_length) {
+            return Err("provide one writable catalog mask byte per pixel".to_owned());
+        }
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let options = if options_json.is_null() {
+            CatalogMaskOptions::default()
+        } else {
+            serde_json::from_str(&required_str(options_json, "catalog mask options")?)
+                .map_err(|e| format!("invalid catalog mask options: {e}"))?
+        };
+        let file = seiza::data_paths::objects(optional_path(catalog_path)?.as_deref())
+            .map_err(|e| e.to_string())?;
+        let catalog = seiza::objects::ObjectCatalog::open(&file)
+            .map_err(|e| format!("could not open {}: {e}", file.display()))?;
+        let result = background_catalog_mask(&catalog, &wcs, width, height, &options)
+            .map_err(|e| e.to_string())?;
+        let info = owned_json(&result.info)?;
+        let output = unsafe { std::slice::from_raw_parts_mut(mask, mask_length) };
+        for (byte, excluded) in output.iter_mut().zip(result.mask) {
+            *byte = u8::from(excluded);
+        }
+        Ok(info)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// Find and cache the original survey FITS for a TAN or TAN-SIP footprint.
+/// `survey` is mdw, shassa, nsns-halpha, nsns-oiii or nsns-sii. `wcs_json` is a
+/// FITS keyword object. Optional `options_json` accepts cacheDir, mdwIndex,
+/// offline, planOnly and maxFields (default 16). A plan skips the images
+/// but can fetch the index. Use offline to forbid all network access.
+/// Sends field IDs to Columbia or Swarthmore, or the footprint to CDS.
+/// SHASSA commercial use needs permission.
+/// NSNS is CC BY-NC-SA 4.0. Returns an array of field, url, path,
+/// credit, terms, coverage, cached and sha256, or NULL on error. Free strings with [`seiza_string_free`].
+///
+/// # Safety
+/// `survey`, `wcs_json` and any non-null `options_json` must be NUL-terminated
+/// UTF-8 strings. A non-null `error_out` must point to writable pointer storage.
+pub unsafe extern "C" fn seiza_background_survey_references_json(
+    survey: *const c_char,
+    wcs_json: *const c_char,
+    width: usize,
+    height: usize,
+    options_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    use seiza_background::survey::{Survey, SurveyOptions, survey_references};
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let survey = required_str(survey, "survey")?
+            .parse::<Survey>()
+            .map_err(|error| error.to_string())?;
+        let wcs = wcs_from_keyword_json(wcs_json)?;
+        let options = if options_json.is_null() {
+            SurveyOptions::default()
+        } else {
+            serde_json::from_str(&required_str(options_json, "survey options")?)
+                .map_err(|error| format!("invalid survey options JSON: {error}"))?
+        };
+        let fields = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?
+            .block_on(survey_references(survey, &wcs, width, height, &options))
+            .map_err(|error| error.to_string())?;
+        owned_json(&fields)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+/// Combines registered survey panels at the same photometric gain. Use
+/// [`seiza_reproject`] to align each panel first if needed. A non-finite
+/// channel marks a gap. Panels need connected overlaps. Returns false on
+/// failure, leaving the outputs untouched.
+///
+/// Each of the 1 to 256 `references` is an interleaved linear mono or RGB
+/// image with `data_length = width * height * channels` floats. `output` gets
+/// the combined reference, with NaN for gaps. `offsets` gets the constants
+/// added to the panels, in panel order, then channel order.
+///
+/// # Safety
+/// `references` must point to `count` pointers, each to `data_length` readable
+/// floats. `output` must point to `output_length` writable floats, `offsets`
+/// to `offset_count` writable doubles. The outputs must not overlap each
+/// other or the inputs. A non-null `error_out` must point to writable
+/// storage for one pointer.
+pub unsafe extern "C" fn seiza_background_combine_references(
+    references: *const *const f32,
+    count: usize,
+    data_length: usize,
+    width: usize,
+    height: usize,
+    channels: usize,
+    output: *mut f32,
+    output_length: usize,
+    offsets: *mut f64,
+    offset_count: usize,
+    error_out: *mut *mut c_char,
+) -> bool {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        if !(1..=seiza_background::MAX_REFERENCE_PANELS).contains(&count)
+            || references.is_null()
+            || !references.is_aligned()
+        {
+            return Err("expected a reference array of 1 to 256 pointers".into());
+        }
+        if !matches!(channels, 1 | 3) || width == 0 || height == 0 {
+            return Err("background references need a nonempty mono or RGB image grid".into());
+        }
+        let expected = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(channels))
+            .filter(|&n| n <= isize::MAX as usize / size_of::<f32>())
+            .ok_or_else(|| "background reference dimensions overflow".to_string())?;
+        if data_length != expected || output_length != expected {
+            return Err(format!(
+                "expected {expected} floats per reference and output"
+            ));
+        }
+        if offset_count != channels * count || offsets.is_null() || !offsets.is_aligned() {
+            return Err(format!(
+                "expected {} doubles for reference offsets",
+                channels * count
+            ));
+        }
+        let references = unsafe { std::slice::from_raw_parts(references, count) };
+        let inputs = references
+            .iter()
+            .map(|&p| unsafe { required_f32_slice(p, data_length, "background reference") })
+            .collect::<Result<Vec<_>, _>>()?;
+        let output =
+            unsafe { required_f32_slice_mut(output, output_length, "combined reference")? };
+        let result = combine_background_references(&inputs, width, height, channels)
+            .map_err(|e| e.to_string())?;
+        let offsets = unsafe { std::slice::from_raw_parts_mut(offsets, offset_count) };
+        for (out, row) in offsets.chunks_exact_mut(channels).zip(&result.offsets) {
+            out.copy_from_slice(row);
+        }
+        output.copy_from_slice(&result.data);
+        Ok(())
+    })
+    .is_some()
+}
+
+#[unsafe(no_mangle)]
 /// Fits the gradient an image has and a reference image of the same sky
 /// has not.
 ///
 /// `reference` is the reference on the image's own pixel grid, with the
 /// same channels and length, and non-finite where it covers nothing. The
-/// configuration's model must be `multiscale`. The returned model is used
-/// and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
-/// holds `diagnostics.reference_scale`, the factor per channel that brings
-/// the reference's brightness to the image's. Returns null on failure.
+/// configuration's model can be `multiscale`, `wavelet` (subtract) or
+/// `illumination` (divide). For a wavelet fit pass, for example,
+/// `{"model":{"kind":"wavelet","scale":0.125,"smoothness":0.5}}`.
+/// An optional `referenceScale` array in that model supplies the positive
+/// reference-to-image multiplier of each channel. Otherwise the wavelet
+/// and illumination fits require a reliable match. Use [`seiza_reproject`]
+/// first for a reference on another grid.
+///
+/// Use and free the model as one from [`seiza_background_fit`]. Its JSON
+/// holds `diagnostics.reference_scale`, the multiplier per channel, and
+/// for wavelet and illumination fits `diagnostics.matching` with coverage,
+/// mode, matches, optional correlation, diffuse flags and levels. Returns null on failure.
 ///
 /// # Safety
 /// `data` and `reference` must each point to as many readable floats as
@@ -14072,6 +14256,154 @@ mod tests {
     }
 
     #[test]
+    fn background_catalog_writes_a_byte_mask_only_after_validating_the_request() {
+        use seiza::objects::{ObjectCatalog, ObjectKind, ObjectMetadata, SkyObject};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("objects.bin");
+        ObjectCatalog::new(vec![SkyObject {
+            kind: ObjectKind::Nebula,
+            ra: 313.1,
+            dec: 44.,
+            mag: None,
+            major_arcmin: Some(3.),
+            minor_arcmin: None,
+            position_angle_deg: None,
+            name: "Puff".into(),
+            common_name: String::new(),
+            metadata: ObjectMetadata {
+                id: "test:1".into(),
+                ..Default::default()
+            },
+        }])
+        .write_to(&file)
+        .unwrap();
+        let catalog = CString::new(file.to_str().unwrap()).unwrap();
+        let wcs = CString::new(
+            r#"{"CRVAL1":313.1,"CRVAL2":44,"CRPIX1":12,"CRPIX2":14,
+            "CTYPE1":"RA---TAN","CTYPE2":"DEC--TAN","CDELT1":-0.01,"CDELT2":0.01}"#,
+        )
+        .unwrap();
+        let run = |mask: &mut [u8], options| {
+            let mut error = ptr::null_mut();
+            let result = unsafe {
+                seiza_background_catalog_mask(
+                    wcs.as_ptr(),
+                    23,
+                    27,
+                    catalog.as_ptr(),
+                    options,
+                    mask.as_mut_ptr(),
+                    mask.len(),
+                    &mut error,
+                )
+            };
+            if error.is_null() {
+                Ok(owned_json_value(result))
+            } else {
+                assert!(result.is_null());
+                let message = unsafe { CStr::from_ptr(error) }
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                unsafe { seiza_string_free(error) };
+                Err(message)
+            }
+        };
+        let mut mask = [7; 23 * 27];
+        assert!(
+            run(&mut mask[1..], ptr::null())
+                .unwrap_err()
+                .contains("byte per pixel")
+        );
+        assert!(
+            run(&mut mask, c"{\"names\":[\"absent\"]}".as_ptr())
+                .unwrap_err()
+                .contains("absent")
+        );
+        assert!(run(&mut mask, c"{\"typo\":1}".as_ptr()).is_err());
+        assert!(mask.iter().all(|&v| v == 7));
+        let auto = run(&mut mask, ptr::null()).unwrap();
+        assert_eq!(auto["extents"], serde_json::json!(["test:1"]));
+        assert_eq!(auto["pixels"], 21);
+        assert_eq!(mask[13 * 23 + 11], 1);
+        assert_eq!(mask[13 * 23 + 14], 0);
+        let info = run(&mut mask, c"{\"names\":[\"Puff\"],\"padding\":1}".as_ptr()).unwrap();
+        assert_eq!(mask[13 * 23 + 14], 1);
+        assert!(mask.iter().all(|&v| v <= 1));
+        assert_eq!(info["pixels"], mask.iter().filter(|&&v| v == 1).count());
+    }
+
+    #[test]
+    fn background_survey_uses_keyword_wcs_and_obeys_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let wcs = CString::new(
+            r#"{"CRVAL1":313.1,"CRVAL2":44,"CRPIX1":12,"CRPIX2":14,
+            "CTYPE1":"RA---TAN","CTYPE2":"DEC--TAN","CDELT1":-0.01,"CDELT2":0.01}"#,
+        )
+        .unwrap();
+        let survey = c"nsns-oiii";
+        for plan in [true, false] {
+            let options = CString::new(
+                serde_json::json!({
+                    "cacheDir": dir.path(), "planOnly": plan, "maxFields": 1, "offline":true
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut error = ptr::null_mut();
+            let result = unsafe {
+                seiza_background_survey_references_json(
+                    survey.as_ptr(),
+                    wcs.as_ptr(),
+                    23,
+                    27,
+                    options.as_ptr(),
+                    &mut error,
+                )
+            };
+            if plan {
+                assert!(error.is_null());
+                assert!(!result.is_null());
+                let fields: Value =
+                    serde_json::from_str(unsafe { CStr::from_ptr(result) }.to_str().unwrap())
+                        .unwrap();
+                assert_eq!(fields[0]["field"], "simg.de/P/NSNS/DR0_2/oiii");
+                assert!(
+                    fields[0]["credit"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Stefan Ziegenbalg")
+                );
+                assert_eq!(fields[0]["terms"], "https://www.simg.de/nebulae3/dr0_2/");
+                assert_eq!(fields[0]["cached"], false);
+                assert!(fields[0]["sha256"].is_null());
+                assert!(
+                    fields[0]["url"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ra=313.10000000&dec=44.00000000")
+                );
+                assert!(
+                    std::path::Path::new(fields[0]["path"].as_str().unwrap())
+                        .starts_with(dir.path())
+                );
+                unsafe { seiza_string_free(result) };
+            } else {
+                assert!(result.is_null());
+                assert!(!error.is_null());
+                assert!(
+                    unsafe { CStr::from_ptr(error) }
+                        .to_str()
+                        .unwrap()
+                        .contains("offline survey cache")
+                );
+                unsafe { seiza_string_free(error) };
+            }
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn background_cabi_fits_renders_and_corrects_a_model() {
         let (width, height) = (96, 72);
         let image = background_plane(width, height);
@@ -14157,6 +14489,191 @@ mod tests {
         });
         assert!((corrected[left] - corrected[right]).abs() < 0.003);
         unsafe { seiza_background_model_free(model) };
+    }
+
+    #[test]
+    fn background_cabi_combines_references_and_fits_both_corrections() {
+        let (width, height) = (384, 288);
+        let samples = width * height;
+        let sky: Vec<_> = (0..samples)
+            .map(|i| {
+                0.1 + 0.024
+                    * (0.046 * (i % width) as f32).sin()
+                    * (0.064 * (i / width) as f32).cos()
+            })
+            .collect();
+        let target: Vec<_> = sky
+            .iter()
+            .enumerate()
+            .map(|(i, s)| 0.3 + 1.7 * s + 0.08 * (i % width) as f32 / width as f32)
+            .collect();
+        let left: Vec<_> = sky
+            .iter()
+            .enumerate()
+            .map(|(i, s)| if i % width < 250 { *s + 0.05 } else { f32::NAN })
+            .collect();
+        let right: Vec<_> = sky
+            .iter()
+            .enumerate()
+            .map(|(i, s)| if i % width > 120 { *s - 0.05 } else { f32::NAN })
+            .collect();
+        let panels = [left.as_ptr(), right.as_ptr()];
+        let mut offsets = [0.0; 2];
+        let mut reference = vec![0.0; samples];
+        let mut error = ptr::null_mut();
+        assert!(unsafe {
+            seiza_background_combine_references(
+                panels.as_ptr(),
+                2,
+                samples,
+                width,
+                height,
+                1,
+                reference.as_mut_ptr(),
+                samples,
+                offsets.as_mut_ptr(),
+                2,
+                &mut error,
+            )
+        });
+        assert!(error.is_null());
+        assert!((offsets[0] + 0.05).abs() < 1e-6 && (offsets[1] - 0.05).abs() < 1e-6);
+        assert!(
+            reference
+                .iter()
+                .zip(&sky)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+        for (cfg, mode, automatic) in [
+            (
+                r#"{"model":{"kind":"wavelet"}}"#,
+                SEIZA_BACKGROUND_CORRECTION_SUBTRACT,
+                true,
+            ),
+            (
+                r#"{"model":{"kind":"wavelet","referenceScale":[1.7]},
+                    "protectedRegions":[{"kind":"ellipse","center":[0.5,0.5],
+                                         "radii":[0.08,0.04],"rotationDegrees":30}]}"#,
+                SEIZA_BACKGROUND_CORRECTION_SUBTRACT,
+                false,
+            ),
+            (
+                r#"{"model":{"kind":"illumination"}}"#,
+                SEIZA_BACKGROUND_CORRECTION_DIVIDE,
+                true,
+            ),
+        ] {
+            let config = CString::new(cfg).unwrap();
+            let model = unsafe {
+                seiza_background_fit_against_reference(
+                    target.as_ptr(),
+                    samples,
+                    reference.as_ptr(),
+                    samples,
+                    width,
+                    height,
+                    1,
+                    ptr::null(),
+                    0,
+                    config.as_ptr(),
+                    &mut error,
+                )
+            };
+            assert!(!model.is_null() && error.is_null());
+            let report: Value = serde_json::from_str(
+                unsafe { CStr::from_ptr(seiza_background_model_diagnostics_json(model)) }
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let matching = &report["diagnostics"]["matching"];
+            assert_eq!(
+                report["diagnostics"]["protected_regions"],
+                usize::from(!automatic)
+            );
+            assert_eq!(
+                matching["mode"],
+                if mode == SEIZA_BACKGROUND_CORRECTION_SUBTRACT {
+                    "subtract"
+                } else {
+                    "divide"
+                }
+            );
+            assert!(matching["coverage"].as_f64().unwrap() > 0.8);
+            assert_eq!(matching["diffuse"][0], false);
+            assert_eq!(matching["matches"][0].as_u64().unwrap() > 0, automatic);
+            assert_eq!(matching.get("correlation").is_some(), automatic);
+            assert!(
+                (report["diagnostics"]["reference_scale"][0]
+                    .as_f64()
+                    .unwrap()
+                    - 1.7)
+                    .abs()
+                    < 0.01
+            );
+            let mut corrected = target.clone();
+            assert!(unsafe {
+                seiza_background_model_correct_in_place(
+                    model,
+                    corrected.as_mut_ptr(),
+                    samples,
+                    mode,
+                    &mut error,
+                )
+            });
+            if mode == SEIZA_BACKGROUND_CORRECTION_DIVIDE {
+                assert!(
+                    corrected
+                        .iter()
+                        .zip(&target)
+                        .all(|(a, b)| (a - b).abs() < 0.0001)
+                );
+            } else {
+                let residual = |i: usize| corrected[i] - 1.7 * sky[i];
+                assert!((residual(width * 30 + 20) - residual(width * 30 + 350)).abs() < 0.0001);
+            }
+            unsafe { seiza_background_model_free(model) };
+        }
+    }
+
+    #[test]
+    fn background_reference_errors_leave_output_buffers_untouched() {
+        let input = [0.0; 64];
+        let panels = [input.as_ptr(), ptr::null()];
+        let mut output = [42.; 64];
+        let mut offsets = [42.; 2];
+        for (length, offset_count, expected) in [
+            (63, 2, "64 floats"),
+            (64, 1, "2 doubles"),
+            (64, 2, "required"),
+        ] {
+            let mut error = ptr::null_mut();
+            let ok = unsafe {
+                seiza_background_combine_references(
+                    panels.as_ptr(),
+                    2,
+                    input.len(),
+                    8,
+                    8,
+                    1,
+                    output.as_mut_ptr(),
+                    length,
+                    offsets.as_mut_ptr(),
+                    offset_count,
+                    &mut error,
+                )
+            };
+            assert!(!ok && !error.is_null());
+            assert!(
+                unsafe { CStr::from_ptr(error) }
+                    .to_str()
+                    .unwrap()
+                    .contains(expected)
+            );
+            unsafe { seiza_string_free(error) };
+            assert_eq!(output, [42.; 64]);
+            assert_eq!(offsets, [42.; 2]);
+        }
     }
 
     #[test]

@@ -91,8 +91,12 @@ The fitting pipeline for these surfaces is:
 Mono and RGB images share sample coordinates while retaining independent
 channel medians, coefficients, and reference levels. Non-finite pixels and an
 optional one-value-per-pixel exclusion mask are omitted from sample windows.
-Normalized protected ellipses and polygons provide a cheaper second seam for
-solver/catalog context. A caller can project a stored OpenNGC outline through
+With the `catalog` feature,
+[`background_catalog_mask`](reference-gradients.md#protecting-catalog-objects)
+fills the mask from closed catalog contours and angular extents using
+the target solution. For callers that want to avoid allocating a mask,
+normalized protected ellipses and polygons are also available.
+A caller can project a stored OpenNGC outline through
 the solved WCS, call `ProtectedRegion::polygon_from_pixels`, and add one polygon
 per connected contour. Catalogs with only center and extent data can use a
 rotated ellipse. The pixel mask remains the finer path for source
@@ -186,7 +190,8 @@ covers nothing, that has no gradient of its own: a survey image, or a wider
 field taken under a dark sky. It need not share the image's brightness
 scale or pedestal.
 
-Both images are measured in the same cells. The factor that brings the
+In `ModelConfig::Multiscale` both images are measured in the same cells.
+The factor that brings the
 reference to the image's brightness is a regression of each cell's mean,
 against the mean of its opposite neighbours, in one image on the other. A
 smooth gradient cancels in that difference, and a cell's mean holds a star's
@@ -212,8 +217,11 @@ within 5 %, under 1 % of the gradient's span is left as a root mean square,
 and the object keeps over 95 % of its flux; the same settings without the
 reference keep 41 %.
 
-Seiza does not fetch a reference. A host that wants a survey image fetches
-it on a person's request and registers it by the image's plate solution.
+The `wavelet` and `illumination` models use the same registered-image API.
+They check for shared structure and reject a weak match. The CLI can
+reproject local files and combine overlapping panels. See
+[reference gradients](reference-gradients.md) for the method, checks
+and reference sources. The estimator makes no network requests.
 
 ## Correction semantics
 

@@ -63,7 +63,8 @@ impl Settings {
                 protection,
             }),
             _ => Err(Error::InvalidConfig(
-                "a fit against a reference needs the multiscale model".into(),
+                "a fit against a reference needs the multiscale, wavelet or illumination model"
+                    .into(),
             )),
         }
     }
@@ -145,7 +146,7 @@ impl Layout {
 /// past the last. A pixel's place is its index over the last index, the
 /// coordinate a fitted model is evaluated in, so a cell holds the pixels
 /// nearest its node.
-fn cell_bounds(extent: usize, count: usize) -> Vec<usize> {
+pub(super) fn cell_bounds(extent: usize, count: usize) -> Vec<usize> {
     let mut bounds: Vec<usize> = (0..count)
         .map(|cell| (cell * extent.saturating_sub(1)).div_ceil(count))
         .collect();
@@ -627,6 +628,7 @@ fn fit_cells(
             protected_regions,
             model_selection: None,
             reference_scale: None,
+            matching: None,
         },
     })
 }
@@ -670,14 +672,22 @@ pub(crate) fn fit(
 /// gradients itself, as a survey image or a wider field taken under a dark
 /// sky is, because whatever gradient it has is added to the image.
 ///
+/// [`ModelConfig::Wavelet`] fits an additive gradient to paired pixel
+/// differences. It requires a reliable brightness match or explicit
+/// reference scales. [`ModelConfig::Illumination`] measures the variation
+/// in the brightness match across the field for multiplicative correction.
+/// Apply that fit by division first if both corrections are needed.
+///
+/// # Multiscale mesh
+///
 /// Both are measured in cells. The factor that brings the reference's
 /// brightness to the image's comes from what the two share below the
 /// model's scale, where a smooth gradient cancels: each cell's mean, stars
 /// and all, against its neighbours'. A cell's mean holds a star's whole
 /// flux whatever either image's resolution. Each cell's background level,
 /// with the stars clipped out, in the image less the scaled reference is
-/// then the gradient plus a constant, and it is modelled with [`ModelConfig::Multiscale`], which
-/// `config.model` must be. An object both images show leaves nothing in the
+/// then the gradient plus a constant, modelled with [`ModelConfig::Multiscale`].
+/// An object both images show leaves nothing in the
 /// difference, so `scale` can be much smaller here than in a fit of the
 /// image alone; the scale is the size above which the reference is trusted.
 /// Where the two disagree, as on a star only one resolves, the cell stays
@@ -707,6 +717,20 @@ pub fn fit_background_against_reference(
         )));
     }
     validate_config(config)?;
+    if matches!(
+        config.model,
+        ModelConfig::Wavelet { .. } | ModelConfig::Illumination
+    ) {
+        return crate::wavelet::fit(
+            data,
+            reference,
+            width,
+            height,
+            channels,
+            exclusion_mask,
+            config,
+        );
+    }
     let settings = Settings::of(config)?;
     let layout = Layout::new(width, height, settings.scale);
     let measure = |data: &[f32]| {

@@ -1120,15 +1120,100 @@ SeizaBackgroundModel *seiza_background_fit(const float *data,
                                            char **error_out);
 
 /*
+ Protect catalogued structure on a solved image. `wcs_json` contains FITS
+ keywords. `catalog_path` names objects.bin or its directory, or NULL for
+ the standard location. `options_json` may be NULL or specify `names`
+ (designations or IDs, empty for automatic selection) and `padding` in pixels.
+
+ Writes one byte per pixel (1 excludes, 0 includes) for either background
+ fit. Returns JSON with the count `pixels` and lists of object IDs or names
+ in `outlines`, `extents` and `oversized`. On failure returns NULL and leaves
+ the mask untouched. Release the result or error with seiza_string_free.
+
+ # Safety
+ All provided strings must be NUL-terminated UTF-8. `mask` must point to
+ `mask_length` writable bytes, exactly width times height. A non-null
+ `error_out` must point to separate writable pointer storage.
+ */
+char *seiza_background_catalog_mask(const char *wcs_json,
+                                    size_t width,
+                                    size_t height,
+                                    const char *catalog_path,
+                                    const char *options_json,
+                                    uint8_t *mask,
+                                    size_t mask_length,
+                                    char **error_out);
+
+/*
+ Find and cache the original survey FITS for a TAN or TAN-SIP footprint.
+ `survey` is mdw, shassa, nsns-halpha, nsns-oiii or nsns-sii. `wcs_json` is a
+ FITS keyword object. Optional `options_json` accepts cacheDir, mdwIndex,
+ offline, planOnly and maxFields (default 16). A plan skips the images
+ but can fetch the index. Use offline to forbid all network access.
+ Sends field IDs to Columbia or Swarthmore, or the footprint to CDS.
+ SHASSA commercial use needs permission.
+ NSNS is CC BY-NC-SA 4.0. Returns an array of field, url, path,
+ credit, terms, coverage, cached and sha256, or NULL on error. Free strings with [`seiza_string_free`].
+
+ # Safety
+ `survey`, `wcs_json` and any non-null `options_json` must be NUL-terminated
+ UTF-8 strings. A non-null `error_out` must point to writable pointer storage.
+ */
+char *seiza_background_survey_references_json(const char *survey,
+                                              const char *wcs_json,
+                                              size_t width,
+                                              size_t height,
+                                              const char *options_json,
+                                              char **error_out);
+
+/*
+ Combines registered survey panels at the same photometric gain. Use
+ [`seiza_reproject`] to align each panel first if needed. A non-finite
+ channel marks a gap. Panels need connected overlaps. Returns false on
+ failure, leaving the outputs untouched.
+
+ Each of the 1 to 256 `references` is an interleaved linear mono or RGB
+ image with `data_length = width * height * channels` floats. `output` gets
+ the combined reference, with NaN for gaps. `offsets` gets the constants
+ added to the panels, in panel order, then channel order.
+
+ # Safety
+ `references` must point to `count` pointers, each to `data_length` readable
+ floats. `output` must point to `output_length` writable floats, `offsets`
+ to `offset_count` writable doubles. The outputs must not overlap each
+ other or the inputs. A non-null `error_out` must point to writable
+ storage for one pointer.
+ */
+bool seiza_background_combine_references(const float *const *references,
+                                         size_t count,
+                                         size_t data_length,
+                                         size_t width,
+                                         size_t height,
+                                         size_t channels,
+                                         float *output,
+                                         size_t output_length,
+                                         double *offsets,
+                                         size_t offset_count,
+                                         char **error_out);
+
+/*
  Fits the gradient an image has and a reference image of the same sky
  has not.
 
  `reference` is the reference on the image's own pixel grid, with the
  same channels and length, and non-finite where it covers nothing. The
- configuration's model must be `multiscale`. The returned model is used
- and freed as one from [`seiza_background_fit`] is; its diagnostics JSON
- holds `diagnostics.reference_scale`, the factor per channel that brings
- the reference's brightness to the image's. Returns null on failure.
+ configuration's model can be `multiscale`, `wavelet` (subtract) or
+ `illumination` (divide). For a wavelet fit pass, for example,
+ `{"model":{"kind":"wavelet","scale":0.125,"smoothness":0.5}}`.
+ An optional `referenceScale` array in that model supplies the positive
+ reference-to-image multiplier of each channel. Otherwise the wavelet
+ and illumination fits require a reliable match. Use [`seiza_reproject`]
+ first for a reference on another grid.
+
+ Use and free the model as one from [`seiza_background_fit`]. Its JSON
+ holds `diagnostics.reference_scale`, the multiplier per channel, and
+ for wavelet and illumination fits `diagnostics.matching` with coverage,
+ mode, matches, optional correlation, diffuse flags and levels. Returns null on failure.
 
  # Safety
  `data` and `reference` must each point to as many readable floats as

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import struct
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -49,6 +52,43 @@ def test_background_model_accepts_a_structure_mask_and_preserves_nan() -> None:
     corrected = model.correct(image, mode="subtract")
     assert np.isnan(corrected[0, 0])
     assert all(not mask[y, x] for x, y, *_ in model.samples())
+
+
+def test_catalog_mask_projects_legacy_objects_and_excludes_samples(tmp_path: Path) -> None:
+    # A v1 catalog has a name and angular size but no ID or outlines.
+    catalog = tmp_path / "objects.bin"
+    catalog.write_bytes(
+        b"SEIZAOB1"
+        + struct.pack("<IBddffff", 1, 3, 10.0, 20.0, np.nan, 4.0, 1.0, 90.0)
+        + struct.pack("<H5sH", 5, b"cloud", 0)
+    )
+    wcs = seiza.Wcs.from_center_scale_rotation((10.0, 20.0), (80.0, 50.0), 6.0)
+    auto, info = seiza.background_catalog_mask(wcs, 161, 101, catalog_path=tmp_path)
+    assert not auto.any()
+    assert info["oversized"] == ["cloud"]
+    mask, info = seiza.background_catalog_mask(wcs, 161, 101, catalog_path=tmp_path, names=["cloud"])
+    assert mask.shape == (101, 161)
+    assert mask.dtype == np.bool_
+    assert mask[50, 98] and not mask[57, 80]
+    assert info == {
+        "extents": ["cloud"],
+        "outlines": [],
+        "oversized": [],
+        "pixels": np.count_nonzero(mask),
+    }
+    padded, report = seiza.background_catalog_mask(
+        wcs, 161, 101, catalog_path=catalog, names=["cloud"], padding=3
+    )
+    assert report["pixels"] > info["pixels"]
+    assert padded[57, 80] and not padded[59, 80]
+    image = gradient(101, 161)
+    image[mask] += 0.6
+    fit = seiza.fit_background(image, mask=padded, degree=1, sample_radius=2)
+    assert all(not padded[y, x] for x, y, *_ in fit.samples())
+    corrected = fit.correct(image)
+    assert corrected[50, 80] - corrected[50, 10] == pytest.approx(0.6, abs=0.003)
+    with pytest.raises(seiza.EngineError, match="absent"):
+        seiza.background_catalog_mask(wcs, 161, 101, catalog_path=catalog, names=["absent"])
 
 
 def test_background_model_rejects_unknown_correction_modes() -> None:
@@ -162,3 +202,85 @@ def test_multiscale_model_follows_a_glow_and_a_reference_scales_to_the_image() -
         seiza.fit_background(image, reference=reference)
     with pytest.raises(ValueError, match="shape"):
         seiza.fit_background(image, model="multiscale", reference=reference[:100])
+
+
+def test_reference_mosaic_keeps_slope_and_reports_additive_offsets() -> None:
+    sky = gradient(120, 180)
+    left = sky + np.float32(0.07)
+    right = sky - np.float32(0.03)
+    left[:, 110:] = np.nan
+    right[:, :70] = np.nan
+    left[:3, :5] = np.nan
+    ref, offsets = seiza.combine_background_references([left, right])
+    np.testing.assert_allclose(offsets, [[-0.05], [0.05]], atol=1e-7)
+    assert ref.dtype == np.float32
+    assert np.isnan(ref[:3, :5]).all()
+    np.testing.assert_allclose(ref[3:], sky[3:] + 0.02, atol=1e-7)
+    with pytest.raises(ValueError, match="same shape"):
+        seiza.combine_background_references([left, right[:-1]])
+    with pytest.raises(ValueError, match="at least one"):
+        seiza.combine_background_references([])
+    right[:, :115] = np.nan
+    with pytest.raises(seiza.EngineError, match="disconnected"):
+        seiza.combine_background_references([left, right])
+
+
+def test_wavelet_and_illumination_fit_matched_structure() -> None:
+    y, x = np.mgrid[:288, :384]
+    ref = np.asarray(0.1 + 0.024 * np.sin(0.046 * x) * np.cos(0.064 * y), dtype=np.float32)
+    target = np.asarray(0.3 + 1.7 * ref + 0.08 * x / 384, dtype=np.float32)
+    fit = seiza.fit_background(target, reference=ref, model="wavelet")
+    assert fit.model_kind == "grid"
+    assert fit.diagnostics["reference_scale"] == pytest.approx([1.7], rel=0.01)
+    match = fit.diagnostics["matching"]
+    assert match["mode"] == "subtract" and match["levels"] > 1
+    assert match["coverage"] > 0.8 and match["matches"][0] > 30
+    assert match["correlation"][0] > 0.99 and match["diffuse"] == [False]
+    residual = fit.correct(target) - 1.7 * ref
+    assert residual.std() < 0.0001
+    manual = seiza.fit_background(
+        target, reference=ref, model="wavelet", reference_scale=[1.7], scale=0.0625
+    )
+    assert manual.diagnostics["matching"]["matches"] == [0]
+    assert "correlation" not in manual.diagnostics["matching"]
+    with pytest.raises(seiza.EngineError, match="subtract"):
+        manual.correct(target, mode="divide")
+    illumination = seiza.fit_background(target, reference=ref, model="illumination")
+    assert illumination.diagnostics["matching"]["mode"] == "divide"
+    np.testing.assert_allclose(illumination.correct(target, mode="divide"), target, atol=0.0001)
+    with pytest.raises(seiza.EngineError, match="divide"):
+        illumination.correct(target)
+
+
+def test_regions_exclude_a_reference_artifact_without_masking_the_correction() -> None:
+    y, x = np.mgrid[:288, :384]
+    sky = np.asarray(0.1 + 0.024 * np.sin(0.046 * x) * np.cos(0.064 * y), dtype=np.float32)
+    target = np.asarray(0.3 + sky + 0.08 * x / 384, dtype=np.float32)
+    ref = sky.copy()
+    ref[132:156, 180:204] += 0.8
+    ref[65:79, 79:102] -= 0.5
+    regions = [
+        {"kind": "ellipse", "center": [0.5, 0.5], "radii": [0.15, 0.09], "rotation_deg": 30},
+        {"kind": "polygon", "points": [[0.16, 0.16], [0.32, 0.16], [0.32, 0.33], [0.16, 0.33]]},
+    ]
+    fit = seiza.fit_background(
+        target, reference=ref, model="wavelet", reference_scale=[1.0], protected_regions=regions
+    )
+    assert fit.diagnostics["protected_regions"] == 2
+    assert 0.6 < fit.diagnostics["matching"]["coverage"] < 0.95
+    assert np.ptp(fit.correct(target) - sky) < 0.001
+    with pytest.raises(seiza.EngineError, match="polygon"):
+        seiza.fit_background(target, protected_regions=[{"kind": "polygon", "points": []}])
+
+
+def test_wavelet_needs_a_reference_and_a_supported_scale() -> None:
+    target = gradient(128, 128)
+    ref = np.zeros_like(target)
+    with pytest.raises(seiza.EngineError, match="registered reference"):
+        seiza.fit_background(target, model="wavelet")
+    with pytest.raises(seiza.EngineError, match="shared structure"):
+        seiza.fit_background(target, model="wavelet", reference=ref)
+    with pytest.raises(seiza.EngineError, match="positive"):
+        seiza.fit_background(target, model="wavelet", reference=ref, reference_scale=[0.0])
+    with pytest.raises(ValueError, match="wavelet"):
+        seiza.fit_background(target, model="multiscale", reference=ref, reference_scale=[1.0])
