@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 const SHALLOW_MAG_LIMITS: [f32; 2] = [7.6, 10.7];
 const SHALLOW_MAX_HYPOTHESES: usize = 1;
 
+type BuildReport<'a> = Box<dyn FnMut(&BlindIndex, Duration) + 'a>;
+
 pub struct IndexLadder<'a> {
     catalog: &'a dyn StarCatalog,
     index: Option<BlindIndex>,
-    on_build: Box<dyn FnMut(&BlindIndex, Duration) + 'a>,
+    on_build: BuildReport<'a>,
     left_out: Duration,
 }
 
