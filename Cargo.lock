@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.73.4"
+version = "0.74.0"
 dependencies = [
  "bytes",
  "directories",
@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "csv",
  "directories",
@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cabi"
-version = "0.73.4"
+version = "0.74.0"
 dependencies = [
  "boon",
  "cbindgen",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-cli"
-version = "0.73.4"
+version = "0.74.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3533,7 +3533,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -3648,7 +3648,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "directories",
  "half",
@@ -3674,7 +3674,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.32.0"
+version = "0.33.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "directories",
  "fs2",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.88.0"
+version = "0.89.0"
 dependencies = [
  "bytemuck",
  "flate2",
