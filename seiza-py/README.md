@@ -3559,3 +3559,25 @@ cells must agree in sign and exceed both the scatter across visits and a
 noise allowance of at least 2% of the calibrated sky level. Keep different
 calibration setups in separate groups. A persistent defect shared by the
 whole group can go undetected.
+
+### Overnight transient flags
+
+For one field, pass independent solved mono images in increasing time order.
+Each midpoint is a Julian date TT. The optional catalog is a local
+`minor-bodies.bin`. Omit the reference to search for moving sources only.
+
+```python
+frames = [seiza.detect_frame(image, wcs, jd, sigma=4.0)
+          for image, wcs, jd in exposures]
+for flag in seiza.flag_transients(frames, reference=deep_frame["sources"],
+                                  catalog_path="minor-bodies.bin"):
+    print(flag["kind"], flag["ra"], flag["dec"], flag["east"], flag["north"])
+    for frame_index, source_index in flag["hits"]:
+        print(frames[frame_index]["sources"][source_index])
+```
+
+A frame is a dict with `jd` and `sources` (J2000 RA and Dec in degrees).
+`radius_arcsec=1.5`, `min_frames=4`, `max_speed=600.0` (arcseconds per hour)
+and `catalog_radius_arcsec=10.0` tune the search. See the
+[science guide](../seiza-science/README.md) for motion units, reference
+coverage and limitations. These flags require review.

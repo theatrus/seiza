@@ -33,6 +33,7 @@ mod stacking;
 mod star_fit;
 mod stars;
 mod stretch;
+mod transients;
 
 use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyFileNotFoundError, PyIOError, PyRuntimeError, PyValueError};
@@ -1678,6 +1679,7 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     parallax::register(m)?;
     calibration::register(m)?;
     constellations::register(m)?;
+    transients::register(m)?;
     flat_response::register(m)?;
     library::register(m)?;
     calibration_files::register(m)?;

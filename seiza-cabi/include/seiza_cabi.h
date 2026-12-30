@@ -8136,6 +8136,39 @@ bool seiza_star_fit_sharpen(const SeizaStarFit *fit,
  */
 void seiza_star_fit_free(SeizaStarFit *fit);
 
+/*
+ Detect sources in a solved linear mono frame. Supply FITS WCS keywords,
+ mid-exposure JD TT and a positive sigma threshold. Returns {jd,sources}
+ with J2000 [RA, Dec] pairs in degrees. Free strings with seiza_string_free.
+ # Safety
+ pixels must hold length readable floats. wcs_json must be NUL-terminated
+ UTF-8. A non-null error_out must point to writable pointer storage.
+ */
+char *seiza_detect_frame_json(const float *pixels,
+                              size_t length,
+                              uint32_t width,
+                              uint32_t height,
+                              const char *wcs_json,
+                              double jd,
+                              float sigma,
+                              char **error_out);
+
+/*
+ Flag transients in a time-ordered JSON array of {jd,sources} frames.
+ Optional reference_json is an array of sky pairs, catalog_path names
+ minor-bodies.bin, options_json accepts radiusArcsec, minFrames, maxSpeed
+ and catalogRadiusArcsec. Returns an array of candidates. Free result
+ or error with seiza_string_free.
+ # Safety
+ Non-null strings must be NUL-terminated UTF-8. A non-null error_out
+ must point to writable pointer storage.
+ */
+char *seiza_flag_transients_json(const char *frames_json,
+                                 const char *reference_json,
+                                 const char *catalog_path,
+                                 const char *options_json,
+                                 char **error_out);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

@@ -1400,3 +1400,15 @@ correlations; it must not be interpreted as independent raw detector samples.
 Both HTML renderers select filter/layout/component explicitly. Schema 1/2
 reports remain renderable; new reports use schema/algorithm version 3.
 Stacking and stretching numerical output versions do not change.
+
+### Overnight transient flags
+
+`seiza_detect_frame_json` takes a linear mono buffer, FITS WCS keywords,
+midpoint Julian date TT and detection threshold in sigma. Collect its
+`{jd,sources}` objects in time order. Each source is a J2000 [RA, Dec] degree
+pair. Pass the array to `seiza_flag_transients_json` with optional reference
+pairs, a minor-bodies.bin path and options (`radiusArcsec`, `minFrames`,
+`maxSpeed`, `catalogRadiusArcsec`). Pass NULL for omitted arguments.
+The result is a candidate array with kind, jd, ra, dec, east, north, speed, pa, rms,
+hits and matches. See the [science guide](../seiza-science/README.md) for
+units and interpretation. Free returned JSON and errors with `seiza_string_free`.
