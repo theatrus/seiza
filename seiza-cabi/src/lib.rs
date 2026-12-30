@@ -7710,6 +7710,21 @@ pub unsafe extern "C" fn seiza_stack_snapshot_coverage(
 }
 
 #[unsafe(no_mangle)]
+/// Borrows the sum of accepted weights per sample until the snapshot is freed.
+/// Returns null for a null snapshot or when no separate weights were stored.
+/// In the latter case use the coverage counts as weights.
+///
+/// # Safety
+/// `snapshot` must be null or a live `SeizaStackSnapshot` pointer.
+pub unsafe extern "C" fn seiza_stack_snapshot_weight_sum(
+    snapshot: *const SeizaStackSnapshot,
+) -> *const f32 {
+    unsafe { snapshot.as_ref() }
+        .and_then(|value| value.snapshot.weight_sum.as_ref())
+        .map_or(ptr::null(), Vec::as_ptr)
+}
+
+#[unsafe(no_mangle)]
 /// Borrows the immutable per-sample rejection count until the snapshot is
 /// freed.
 ///
@@ -14360,6 +14375,10 @@ mod tests {
 
         let snapshot = unsafe { seiza_live_stacker_finish(&mut stacker, &mut error) };
         assert!(!snapshot.is_null());
+        let weights = unsafe { seiza_stack_snapshot_weight_sum(snapshot) };
+        assert!(!weights.is_null());
+        let sums = unsafe { std::slice::from_raw_parts(weights, image.len()) };
+        assert!((sums[60 * width + 80] - 2.0).abs() < 1e-3);
         unsafe { seiza_stack_snapshot_free(snapshot) };
 
         // A raw CFA frame cannot skip preparation.
@@ -14497,6 +14516,8 @@ mod tests {
         let coverage = unsafe {
             std::slice::from_raw_parts(seiza_stack_snapshot_coverage(snapshot), image.len())
         };
+        assert!(unsafe { seiza_stack_snapshot_weight_sum(ptr::null()) }.is_null());
+        assert!(unsafe { seiza_stack_snapshot_weight_sum(snapshot) }.is_null());
         assert!(coverage.iter().all(|count| *count == 2));
         let variance = unsafe {
             std::slice::from_raw_parts(seiza_stack_snapshot_variance(snapshot), image.len())

@@ -900,6 +900,7 @@ class StackSnapshot:
     image: npt.NDArray[np.float32]
     variance: npt.NDArray[np.float32]
     coverage: npt.NDArray[np.uint32]
+    weight_sum: npt.NDArray[np.float32] | None
     rejected_samples: npt.NDArray[np.uint32]
     def write_fits(self, path: str | Path) -> None: ...
 
