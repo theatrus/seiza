@@ -121,7 +121,6 @@ impl<'a> IndexLadder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CancelSignal;
     use crate::catalog::MemoryCatalog;
     use crate::wcs::Wcs;
     use std::sync::Arc;
@@ -215,10 +214,7 @@ mod tests {
     fn an_index_at_hand_is_searched_alone_with_the_caller_parameters() {
         let catalog = MemoryCatalog::new(Vec::new());
         let params = BlindParams::default();
-        let mut ladder = IndexLadder::new(&catalog, None, SolveLimits::default());
-        assert!(ladder.solve(&params, |_, _, _| miss()).is_err());
-        assert_eq!(ladder.index().unwrap().index_mag_limit(), 12.7);
-        let full = ladder.index.take();
+        let full = Some(BlindIndex::build(&catalog, &params));
         let mut opened = IndexLadder::new(&catalog, full, SolveLimits::default())
             .on_build(|_, _| panic!("an index is already at hand"));
         let mut attempts = 0;
@@ -264,9 +260,7 @@ mod tests {
     fn a_cancel_during_a_missed_attempt_builds_no_deeper_index() {
         let catalog = MemoryCatalog::new(Vec::new());
         let cancelled = Arc::new(AtomicBool::new(false));
-        let signal = cancelled.clone();
-        let limits = SolveLimits::default()
-            .with_cancel(CancelSignal::new(move || signal.load(Ordering::Relaxed)));
+        let limits = SolveLimits::default().with_cancel(cancelled.clone().into());
         let mut built = 0;
         let stopped = IndexLadder::new(&catalog, None, limits)
             .on_build(|_, _| built += 1)
