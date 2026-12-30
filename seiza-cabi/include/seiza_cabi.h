@@ -5050,6 +5050,19 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
 char *seiza_measure_light_quality_json(const char *request_json, char **error_out);
 
 /*
+ Sample a raw light before flat correction, without modifying files.
+ Request fields are path and optional bias, dark and flat paths and
+ darkExposureSeconds. Supply masters in the same units as the light.
+ Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
+ units and indeterminate (null, missing_exposure or no_valid_samples).
+ Incompatible masters fail the call. Free result or error with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_calibration_diagnostics_json(const char *request_json, char **error_out);
+
+/*
  Classify an array of complete light measurements, returning advisory flags in input order.
  Free the returned JSON string with seiza_string_free.
 

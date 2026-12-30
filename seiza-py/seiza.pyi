@@ -47,6 +47,18 @@ those calls on it besides the tools' versions and parameters."""
 
 StarInput = Union["Star", tuple[float, float, float]]
 
+def calibration_diagnostics(
+    path: str | Path, *,
+    bias: str | Path | None = None,
+    dark: str | Path | None = None,
+    flat: str | Path | None = None,
+    dark_exposure_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Sample raw_median, corrected_median and negative_fraction before flat
+    correction. Also returns sample_count, dark_scale, units and indeterminate.
+    Supply masters in the light's sample units. Incompatible masters raise ValueError.
+    """
+    ...
 def measure_light_quality(
     path: str | Path, *, group: str | None = None, panel: str | None = None,
     filter: str | None = None, exposure_s: float | None = None,

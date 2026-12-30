@@ -87,6 +87,52 @@ pub unsafe extern "C" fn seiza_measure_light_quality_json(
     .unwrap_or(ptr::null_mut())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiagnosticsRequest {
+    path: PathBuf,
+    bias: Option<PathBuf>,
+    dark: Option<PathBuf>,
+    flat: Option<PathBuf>,
+    dark_exposure_seconds: Option<f64>,
+}
+
+/// Sample a raw light before flat correction, without modifying files.
+/// Request fields are path and optional bias, dark and flat paths and
+/// darkExposureSeconds. Supply masters in the same units as the light.
+/// Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
+/// units and indeterminate (null, missing_exposure or no_valid_samples).
+/// Incompatible masters fail the call. Free result or error with seiza_string_free.
+///
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_calibration_diagnostics_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let request: DiagnosticsRequest = parse_request(request_json, "calibration diagnostics")?;
+        let masters = seiza_stacking::CalibrationMasters::from_fits_paths(
+            request.bias.as_deref(),
+            request.dark.as_deref(),
+            request.flat.as_deref(),
+            request.dark_exposure_seconds,
+        )
+        .map_err(|e| e.to_string())?;
+        let light = seiza_stacking::FitsFrame::open(request.path).map_err(|e| e.to_string())?;
+        let report = masters
+            .calibration_diagnostics(&light)
+            .map_err(|e| e.to_string())?;
+        owned_json(&keys(
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+            true,
+        ))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Classify an array of complete light measurements, returning advisory flags in input order.
 /// Free the returned JSON string with seiza_string_free.
 ///
@@ -460,6 +506,36 @@ mod stack_report_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostics_return_signed_residuals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("light.fit");
+        let bias = dir.path().join("bias.fit");
+        for (file, value) in [(&path, 4.), (&bias, 5.)] {
+            seiza_image_io::save_f32(
+                file,
+                8,
+                8,
+                seiza_fits::F32ImageData::Mono(&[value; 64]),
+                &Default::default(),
+            )
+            .unwrap();
+        }
+        let request =
+            CString::new(serde_json::json!({"path":path,"bias":bias}).to_string()).unwrap();
+        unsafe {
+            let mut error = ptr::null_mut();
+            let result = seiza_calibration_diagnostics_json(request.as_ptr(), &mut error);
+            assert!(error.is_null() && !result.is_null());
+            let report: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(result).to_bytes()).unwrap();
+            seiza_string_free(result);
+            assert_eq!(report["sampleCount"], 64);
+            assert_eq!(report["correctedMedian"], -1.);
+            assert_eq!(report["negativeFraction"], 1.);
+        }
+    }
+
     #[test]
     fn light_quality_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
