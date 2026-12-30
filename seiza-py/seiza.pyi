@@ -4029,3 +4029,14 @@ class CalibrationFiles:
     ) -> dict[str, Any]: ...
     @staticmethod
     def verify(sources: Sequence[Mapping[str, Any]]) -> None: ...
+
+def detect_frame(
+    image: npt.NDArray[np.float32], wcs: Wcs, jd: float, *, sigma: float = 4.0
+) -> dict[str, Any]: ...
+def flag_transients(
+    frames: Sequence[Mapping[str, Any]], *,
+    reference: Sequence[Sequence[float]] | None = None,
+    catalog_path: str | Path | None = None,
+    radius_arcsec: float = 1.5, min_frames: int = 4,
+    max_speed: float = 600.0, catalog_radius_arcsec: float = 10.0,
+) -> list[dict[str, Any]]: ...

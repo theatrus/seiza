@@ -3455,6 +3455,7 @@ dependencies = [
  "seiza-parallax",
  "seiza-pipeline",
  "seiza-satellites",
+ "seiza-science",
  "seiza-sources",
  "seiza-stacking",
  "seiza-stars",
@@ -3727,6 +3728,15 @@ dependencies = [
  "tokio",
  "ts-rs",
  "zstd",
+]
+
+[[package]]
+name = "seiza-science"
+version = "0.1.0"
+dependencies = [
+ "seiza",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

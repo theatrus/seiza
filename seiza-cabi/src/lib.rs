@@ -21,6 +21,7 @@ mod resample;
 mod satellites;
 mod sessions;
 mod star_fit;
+mod transients;
 use resample::{downsample_interleaved_f32, downsample_rgba};
 use seiza::SolveLimits;
 use seiza::catalog::StarCatalog;

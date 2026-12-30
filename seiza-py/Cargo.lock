@@ -2794,6 +2794,7 @@ dependencies = [
  "seiza-parallax",
  "seiza-pipeline",
  "seiza-satellites",
+ "seiza-science",
  "seiza-sources",
  "seiza-stacking",
  "seiza-stars",
@@ -2817,6 +2818,15 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "seiza-science"
+version = "0.1.0"
+dependencies = [
+ "seiza",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

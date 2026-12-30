@@ -736,6 +736,8 @@ seiza_analysis_html = "analysis_html"
 
 # --- constellation figures --------------------------------------------------
 seiza_constellation_figures_json = "constellation_figures"
+seiza_detect_frame_json = "detect_frame"
+seiza_flag_transients_json = "flag_transients"
 seiza_constellations_project_json = "project_constellations"
 
 # --- flat sessions and their dust -------------------------------------------

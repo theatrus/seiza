@@ -26,6 +26,7 @@ seiza-model = { workspace = true, features = ["files"] }
 seiza-parallax = { workspace = true }
 seiza-pipeline = { workspace = true }
 seiza-satellites.workspace = true
+seiza-science.workspace = true
 seiza-xisf = { workspace = true }
 seiza-compose.workspace = true
 seiza-stacking = { workspace = true, features = ["schema"] }
