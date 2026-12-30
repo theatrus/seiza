@@ -48,26 +48,32 @@ fn classify_light_quality<'py>(
 
 /// Screen raw lights for foreground shadows, lost stars, cloud and streaks.
 #[pyfunction]
-#[pyo3(signature = (paths, *, cancel=None, progress=None))]
+#[pyo3(signature = (paths, *, groups=None, cancel=None, progress=None))]
 fn screen_lights<'py>(
     py: Python<'py>,
     paths: Vec<PathBuf>,
+    groups: Option<Vec<String>>,
     cancel: Option<Py<PyAny>>,
     progress: Option<Py<PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let (signal, raised) = python_cancel_signal(cancel);
     let result = py.detach(|| {
-        seiza_analysis::screening::screen_lights(&paths, &signal, |completed, total| {
-            let Some(callback) = &progress else {
-                return;
-            };
-            // The signal stops the work after a callback raises.
-            if raised.lock().is_ok_and(|slot| slot.is_none())
-                && let Err(error) = Python::attach(|py| callback.call1(py, (completed, total)))
-            {
-                keep_first(&raised, error);
-            }
-        })
+        seiza_analysis::screening::screen_lights_with_groups(
+            &paths,
+            groups.as_deref(),
+            &signal,
+            |completed, total| {
+                let Some(callback) = &progress else {
+                    return;
+                };
+                // The signal stops the work after a callback raises.
+                if raised.lock().is_ok_and(|slot| slot.is_none())
+                    && let Err(error) = Python::attach(|py| callback.call1(py, (completed, total)))
+                {
+                    keep_first(&raised, error);
+                }
+            },
+        )
     });
     if let Some(error) = raised.lock().ok().and_then(|mut slot| slot.take()) {
         return Err(error);

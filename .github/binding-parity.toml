@@ -458,6 +458,7 @@ core = "seiza-satellites::PixelSegment"
 # by the C ABI; otherwise an entry says why not. "crate::*" covers a whole
 # crate of building blocks.
 [core_functions]
+"seiza-analysis::screening::screen_lights" = { none = "Rust convenience wrapper for screen_lights_with_groups with groups omitted. C and Python use that same default when callers omit groups." }
 "seiza-stacking::aperture_photometry" = { none = "owned LinearImage convenience call; C and Python perform the same native photometry through AperturePhotometry sampling to avoid copying full host buffers" }
 "seiza-stacking::AperturePhotometry::*" = { none = "native sampling and measurement stages both run in seiza_aperture_photometry_json and Python aperture_photometry; neither binding exposes a staged lifetime" }
 
