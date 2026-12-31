@@ -47,6 +47,18 @@ those calls on it besides the tools' versions and parameters."""
 
 StarInput = Union["Star", tuple[float, float, float]]
 
+def calibration_diagnostics(
+    path: str | Path, *,
+    bias: str | Path | None = None,
+    dark: str | Path | None = None,
+    flat: str | Path | None = None,
+    dark_exposure_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Sample raw_median, corrected_median and negative_fraction before flat
+    correction. Also returns sample_count, dark_scale, units and indeterminate.
+    Supply masters in the light's sample units. Incompatible masters raise ValueError.
+    """
+    ...
 def measure_light_quality(
     path: str | Path, *, group: str | None = None, panel: str | None = None,
     filter: str | None = None, exposure_s: float | None = None,
@@ -2092,6 +2104,7 @@ class SharpenModel:
         hold_noise: float = 0.0,
         binned_rest: float | None = None,
         full_size_only: bool = False,
+        region: tuple[int, int, int, int] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> SharpenReport: ...
@@ -2197,12 +2210,14 @@ class StarlessModel:
         objects: str | Path | None = None,
         nucleus: tuple[float, float] | None = None,
         comet_path: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        region: tuple[int, int, int, int] | None = None,
         progress: Callable[[int, int, int, int], object] | None = None,
         cancel: Callable[[], bool] | None = None,
     ) -> StarlessFileReport:
         """Take the stars out of a whole linear FITS or XISF file and write
         the outputs as linear 32-bit FITS. The run takes out what
-        `starless_inputs` finds."""
+        `starless_inputs` finds. A zero-based `region=(x, y, width, height)`
+        previews each layer over the original image."""
 
 class StarlessInputs:
     """What a star removal of a file takes out, for

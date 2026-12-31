@@ -1,5 +1,7 @@
+mod diagnostics;
 pub(crate) mod meridian;
 mod sky_flat;
+pub use diagnostics::{CalibrationDiagnostics, CalibrationIssue};
 
 use crate::{BayerLayout, Error, FitsFrame, FrameSourceRole, LinearImage, Result};
 use rayon::prelude::*;
@@ -439,6 +441,18 @@ impl CalibrationMasters {
             return Ok(());
         }
         let metadata = frame.metadata();
+        Self::validate_light_role(&metadata)?;
+        match self.validate_light_signature_with(&metadata.signature, tolerances) {
+            Err(Error::FlatRotation(_))
+                if meridian::matches(self, frame, &metadata.signature, tolerances) =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn validate_light_role(metadata: &crate::FrameMetadata) -> Result<()> {
         if metadata.is_master {
             return Err(Error::Calibration(
                 "a calibration master cannot be used as a light while masters are active".into(),
@@ -470,14 +484,7 @@ impl CalibrationMasters {
                 applied.join(", ")
             )));
         }
-        match self.validate_light_signature_with(&metadata.signature, tolerances) {
-            Err(Error::FlatRotation(_))
-                if meridian::matches(self, frame, &metadata.signature, tolerances) =>
-            {
-                Ok(())
-            }
-            result => result,
-        }
+        Ok(())
     }
 
     /// The subset of these masters this light can actually accept, with a
@@ -798,16 +805,13 @@ impl CalibrationMasters {
         None
     }
 
-    /// Calibrate one linear frame in its current sampling.
-    ///
-    /// `bayer` describes the image's raw CFA layout. A known master layout must
-    /// match it before any pixels are mutated.
-    pub fn apply(
+    // A missing scale means only that a required light exposure is absent.
+    fn checked_scale(
         &self,
-        image: &mut LinearImage,
+        image: &LinearImage,
         exposure_seconds: Option<f64>,
         bayer: Option<BayerLayout>,
-    ) -> Result<()> {
+    ) -> Result<Option<f32>> {
         if exposure_seconds.is_some_and(|seconds| !seconds.is_finite() || seconds <= 0.0) {
             return Err(Error::Calibration(
                 "light exposure must be a positive finite number".into(),
@@ -852,30 +856,41 @@ impl CalibrationMasters {
 
         let scale = match (exposure_seconds, self.dark_exposure_seconds) {
             (Some(light), Some(master)) if master > 0.0 => (light / master) as f32,
-            (None, Some(_)) => {
-                return Err(Error::Calibration(
-                    "light exposure is required when scaling a master dark".into(),
-                ));
-            }
+            (None, Some(_)) => return Ok(None),
             _ => 1.0,
         };
+        Ok(Some(scale))
+    }
+
+    fn subtract(&self, mut value: f32, i: usize, scale: f32) -> f32 {
+        if let Some(bias) = &self.bias {
+            value -= bias.data[i];
+        }
+        if let Some(dark) = &self.dark_signal {
+            value -= scale * dark.data[i];
+        }
+        value
+    }
+
+    /// Calibrate one linear frame in its current sampling.
+    ///
+    /// `bayer` describes the image's raw CFA layout. A known master layout must
+    /// match it before any pixels are mutated.
+    pub fn apply(
+        &self,
+        image: &mut LinearImage,
+        exposure_seconds: Option<f64>,
+        bayer: Option<BayerLayout>,
+    ) -> Result<()> {
+        let scale = self
+            .checked_scale(image, exposure_seconds, bayer)?
+            .ok_or_else(|| {
+                Error::Calibration("light exposure is required when scaling a master dark".into())
+            })?;
         let sky_level = self
             .sky_flat_pedestal_adu
             .map(|pedestal| {
-                sky_flat::level(
-                    image,
-                    |i| {
-                        let mut v = image.data[i];
-                        if let Some(b) = &self.bias {
-                            v -= b.data[i];
-                        }
-                        if let Some(d) = &self.dark_signal {
-                            v -= scale * d.data[i];
-                        }
-                        v
-                    },
-                    pedestal,
-                )
+                sky_flat::level(image, |i| self.subtract(image.data[i], i, scale), pedestal)
             })
             .transpose()?;
         if let Some(bias) = &self.bias {
@@ -1201,6 +1216,79 @@ mod tests {
             source: None,
             bounds: None,
         }
+    }
+
+    #[test]
+    fn diagnostics_agree_with_signed_calibration() {
+        for (bias, dark, bias_subtracted, exposure, scale) in [
+            (None, 14., false, 20., 1.),
+            (Some(10.), 14., false, 20., 1.),
+            (Some(10.), 14., false, 10., 0.5),
+            (Some(10.), 4., true, 10., 0.5),
+        ] {
+            let masters = CalibrationMasters::new(
+                bias.map(|level| mono(&[level; 4])),
+                Some(MasterDark {
+                    image: mono(&[dark; 4]),
+                    exposure_seconds: Some(20.),
+                    bias_subtracted,
+                    bayer: None,
+                }),
+                None,
+            )
+            .unwrap();
+            let mut frame = light(Some(exposure), vec![]);
+            frame.image = mono(&[9., 12., 15., 18.]);
+            let report = masters.calibration_diagnostics(&frame).unwrap();
+            assert_eq!(report.sample_count, 4);
+            assert_eq!(report.raw_median, Some(13.5));
+            assert_eq!(report.dark_scale, Some(scale));
+            assert_eq!(frame.image.data, [9., 12., 15., 18.]);
+            masters
+                .apply(&mut frame.image, frame.exposure_seconds, None)
+                .unwrap();
+            assert_eq!(
+                report.corrected_median,
+                seiza_stats::median_in_place(&mut frame.image.data)
+            );
+            assert_eq!(
+                report.negative_fraction,
+                Some(if scale == 1. { 0.5 } else { 0.25 })
+            );
+            frame.exposure_seconds = None;
+            assert_eq!(
+                masters
+                    .calibration_diagnostics(&frame)
+                    .unwrap()
+                    .indeterminate,
+                Some(CalibrationIssue::MissingExposure)
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_keep_normalized_pairs_and_ignore_flat_division() {
+        let masters = CalibrationMasters::new(
+            Some(mono(&[0.25, 0.25, f32::NAN, 0.25])),
+            None,
+            Some(MasterFlat::raw(mono(&[1., 2., 3., 4.]))),
+        )
+        .unwrap();
+        let mut frame = light(None, vec![]);
+        frame.bounds = Some((0., 1.));
+        frame.image = mono(&[0.125, 0.25, 0.75, f32::NAN]);
+        let report = masters.calibration_diagnostics(&frame).unwrap();
+        assert_eq!(report.units, "normalized");
+        assert_eq!(report.sample_count, 2);
+        assert_eq!(report.raw_median, Some(0.1875));
+        assert_eq!(report.corrected_median, Some(-0.0625));
+        assert_eq!(report.negative_fraction, Some(0.5));
+        assert_eq!(report.dark_scale, None);
+        frame.image.data.fill(f32::NAN);
+        let empty = masters.calibration_diagnostics(&frame).unwrap();
+        assert_eq!(empty.indeterminate, Some(CalibrationIssue::NoValidSamples));
+        assert_eq!(empty.negative_fraction, None);
+        assert_eq!(empty.corrected_median, None);
     }
 
     #[test]

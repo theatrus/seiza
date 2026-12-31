@@ -535,3 +535,63 @@ fn a_trained_model_matches_the_harness_on_a_real_image() {
         }
     }
 }
+
+#[cfg(feature = "files")]
+#[test]
+fn regional_sharpening_measures_the_field_but_skips_distant_tiles() {
+    use seiza_model::{FileError, RestorationArea, RestorationImage};
+    use seiza_stacking::{LinearImage, ReferenceRegion, write_processed_image_fits_f32};
+    if !runtime_present() {
+        return;
+    }
+    let directory = fixtures();
+    let want = expected(&directory);
+    let pixels = floats(&directory.join("image.f32"));
+    let image = LinearImage::new(want.width, want.height, 1, pixels.clone()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("input.fits");
+    write_processed_image_fits_f32(&source, &image, &[], &[]).unwrap();
+    let open = || RestorationImage::open(&source, RestorationArea::Full).unwrap();
+    let bundle = ModelBundle::open(directory.join("tiny")).unwrap();
+    let mut model = SharpenModel::open(&bundle, Backend::Cpu, &BackendOptions::default()).unwrap();
+    let calls = AtomicUsize::new(0);
+    let progress = |p: seiza_model::Progress| {
+        assert_eq!(calls.fetch_add(1, Ordering::Relaxed) + 1, p.tile);
+        assert!(p.tile <= p.tiles);
+    };
+    let options = SharpenOptions {
+        progress: Some(&progress),
+        ..Default::default()
+    };
+    let full = open().sharpen(&mut model, &options).unwrap();
+    let total = calls.swap(0, Ordering::Relaxed);
+    let region = ReferenceRegion {
+        x: want.width - 22,
+        y: want.height - 12,
+        width: 22,
+        height: 12,
+    };
+    let preview = open().sharpen_region(&mut model, &options, region).unwrap();
+    assert!((1..total).contains(&calls.load(Ordering::Relaxed)));
+    assert_eq!(full.report().channels, preview.report().channels);
+    for (i, &actual) in preview.sharpened().image().iter().enumerate() {
+        let expected = if i % want.width >= region.x && i / want.width >= region.y {
+            full.sharpened().image()[i]
+        } else {
+            pixels[i]
+        };
+        assert!(actual == expected || (actual.is_nan() && expected.is_nan()));
+    }
+    for bad in [
+        ReferenceRegion { width: 0, ..region },
+        ReferenceRegion {
+            x: usize::MAX,
+            ..region
+        },
+    ] {
+        assert!(matches!(
+            open().sharpen_region(&mut model, &options, bad),
+            Err(FileError::Region)
+        ));
+    }
+}

@@ -1020,8 +1020,11 @@ print(result.report.channels[0].psf_width_px, result.report.channels[0].points)
 
 `model.sharpen_file("stack.fits", "sharp.fits")` does the same from one linear
 FITS or XISF file to another, keeping the input's geometry and recording what
-ran in the output's header. No sharpening model is published yet: open one from
-a bundle's directory, or install that directory with `install_model`.
+ran in the output's header. For a preview, pass `region=(x, y, width, height)`
+with a zero-based origin and positive dimensions inside the image. The model
+measures stars across the full field, then runs only the tiles that contribute
+to the rectangle. The full-size output keeps the original pixels outside the
+rectangle and carries the FITS keyword `MDPREV`. Omit `region` for final output.
 
 `stars` and `rest` are those shares: 1 leaves things as they are, and less is
 sharper. No star is asked to be narrower than the model's floor in pixels, and a
@@ -1126,6 +1129,12 @@ and the `notes`.
 done = model.remove_stars_file("stack.fits", "starless.fits", stars_output="stars.fits")
 print(done.report.channels[0].fit, done.notes)
 ```
+
+Pass `region=(x, y, width, height)` to preview a zero-based rectangle in
+each output. The full-size files carry `MDPREV` and show the input outside
+the rectangle. Only the selected pixels form a layer split. The model fits
+the whole field and skips distant tiles when keeping all galaxies. Separating
+galaxies needs the whole field to measure their extent and surrounding sky.
 
 `seiza.model_backends()` says which backends run here and why the others do not,
 and `install_model`, `installed_models`, `verify_model` and `remove_model` manage
@@ -3458,6 +3467,34 @@ single-plane, with sides of at least 480 pixels.
 
 `progress(completed, total)` hears each light as it is read. `cancel` is a
 callable that returns true to stop, which raises `ValueError`.
+
+### Check the sky after bias and dark subtraction
+
+```python
+sky = seiza.calibration_diagnostics(light_path, bias=bias_path, dark=dark_path)
+if sky["indeterminate"] is None:
+    print(sky["corrected_median"], sky["units"], sky["negative_fraction"])
+```
+
+Pass one FITS or XISF light and optional master paths. `dark_exposure_seconds`
+overrides the master dark's exposure. Seiza checks compatibility, including
+gain and offset, and uses the same bias handling and dark scaling as stacking.
+A supplied `flat` is checked but the measurement precedes flat correction.
+Incompatible masters raise `ValueError`. No files are changed.
+
+Each cell of a 3 by 3 grid contributes a centred patch up to 64 pixels on
+each side. `sample_count` counts finite raw and corrected pairs across all
+channels. `raw_median` and `corrected_median` use those same positions.
+`negative_fraction` counts strictly negative residuals as a share of the
+pairs. `dark_scale` is 1 for an unscaled dark and `None` without a dark
+or when the scale cannot be determined. With no bias or dark, the two
+medians agree.
+
+Supply masters in the light's units. `units` reports declared XISF 0 to 1
+bounds as `normalized`, otherwise the light's `BUNIT` or `native` if absent.
+There is no automatic conversion or rejection threshold. If `indeterminate`
+is `missing_exposure` or `no_valid_samples`, the count is zero and the
+medians and fraction are `None`.
 
 ### Review raw lights before stacking
 

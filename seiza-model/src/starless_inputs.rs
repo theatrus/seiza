@@ -94,8 +94,7 @@ impl fmt::Display for StarlessNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsolved => f.write_str(
-                "the image has no TAN plate solution in its headers, so its stars are the ones \
-                 its detector finds; plate-solve it, or give its stars, for the catalogue's",
+                "No TAN plate solution found. Star removal used stars detected in the image. Plate-solve the image to use catalogue stars.",
             ),
             Self::ShallowCatalogue { faintest } => write!(
                 f,

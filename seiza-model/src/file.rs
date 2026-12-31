@@ -182,6 +182,27 @@ impl RestorationImage {
         Ok(FileSharpening {
             headers: self.headers,
             sharpened,
+            preview: false,
+        })
+    }
+
+    /// Preview a nonempty rectangle on a full image. Measure the field on
+    /// the whole exposure, infer only contributing tiles, and leave all other
+    /// pixels unchanged. The full-size FITS output is marked MDPREV.
+    pub fn sharpen_region(
+        self,
+        model: &mut SharpenModel,
+        options: &SharpenOptions<'_>,
+        region: ReferenceRegion,
+    ) -> Result<FileSharpening, FileError> {
+        let axes = self.preview_axes(region)?;
+        let image = &self.image;
+        let view = ImageView::new(&image.data, image.width, image.height, image.channels)?;
+        let sharpened = model.sharpen_in(view, options, Some(axes))?;
+        Ok(FileSharpening {
+            headers: self.headers,
+            sharpened,
+            preview: true,
         })
     }
 }
@@ -216,9 +237,56 @@ impl RestorationImage {
         let view = ImageView::new(&image.data, image.width, image.height, image.channels)?;
         let starless = model.remove_stars(view, stars, options)?;
         Ok(FileStarless {
+            preview: false,
             headers: self.headers,
             starless,
         })
+    }
+
+    /// Preview star removal within a full exposure. The fit uses the entire
+    /// field. Each output shows the input outside the rectangle and carries
+    /// MDPREV. Use the intended galaxy retention (None for the card default)
+    /// to skip distant tiles when all galaxies stay in the starless image.
+    /// Moving galaxies requires the full field to estimate their extent and sky.
+    pub fn remove_stars_region(
+        self,
+        model: &mut StarlessModel,
+        stars: &[CatalogueStar],
+        options: &StarlessOptions<'_>,
+        region: ReferenceRegion,
+        galaxies_kept: Option<f32>,
+    ) -> Result<FileStarless, FileError> {
+        let axes = self.preview_axes(region)?;
+        let starless = model.preview_stars(self.image, stars, options, axes, galaxies_kept)?;
+        Ok(FileStarless {
+            preview: true,
+            headers: self.headers,
+            starless,
+        })
+    }
+
+    fn preview_axes(
+        &self,
+        region: ReferenceRegion,
+    ) -> Result<[std::ops::Range<usize>; 2], FileError> {
+        if self.headers.is_none() {
+            return Err(FileError::OutputArea);
+        }
+        let image = &self.image;
+        let ReferenceRegion {
+            x,
+            y,
+            width,
+            height,
+        } = region;
+        if width == 0
+            || height == 0
+            || width > image.width.saturating_sub(x)
+            || height > image.height.saturating_sub(y)
+        {
+            return Err(FileError::Region);
+        }
+        Ok([x..x + width, y..y + height])
     }
 }
 
@@ -238,6 +306,7 @@ pub struct StarlessFiles<'a> {
 
 /// The result of taking the stars out of a whole file.
 pub struct FileStarless {
+    preview: bool,
     headers: Option<Vec<(String, HeaderValue)>>,
     starless: Starless,
 }
@@ -276,7 +345,10 @@ impl FileStarless {
         for (layer, path, data) in outputs {
             let Some(path) = path else { continue };
             let image = LinearImage::new(result.width(), result.height(), result.channels(), data)?;
-            let cards = starless_cards(self.report(), shares, layer);
+            let mut cards = starless_cards(self.report(), shares, layer);
+            if self.preview {
+                cards.push(WriteHeaderCard::new("MDPREV", HeaderValue::Logical(true)));
+            }
             write_processed_image_fits_f32(path, &image, headers, &cards)?;
         }
         Ok(())
@@ -285,6 +357,7 @@ impl FileStarless {
 
 /// The result of sharpening a whole file or a part of it.
 pub struct FileSharpening {
+    preview: bool,
     headers: Option<Vec<(String, HeaderValue)>>,
     sharpened: Sharpened,
 }
@@ -312,7 +385,11 @@ impl FileSharpening {
             result.channels(),
             result.image().to_vec(),
         )?;
-        write_processed_image_fits_f32(path, &image, headers, &sharpen_cards(self.report()))?;
+        let mut cards = sharpen_cards(self.report());
+        if self.preview {
+            cards.push(WriteHeaderCard::new("MDPREV", HeaderValue::Logical(true)));
+        }
+        write_processed_image_fits_f32(path, &image, headers, &cards)?;
         Ok(())
     }
 }

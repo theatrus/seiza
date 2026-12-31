@@ -113,7 +113,9 @@ pub use batch::{
     BatchFrameDiagnostics, BatchStackOptions, BatchStackPass, BatchStackResult,
     integrate_registered_frames, integrate_registered_frames_banded,
 };
-pub use calibration::{CalibrationMasters, MasterDark, MasterFlat};
+pub use calibration::{
+    CalibrationDiagnostics, CalibrationIssue, CalibrationMasters, MasterDark, MasterFlat,
+};
 pub use calibration_plan::{
     CalibrationExclusion, CalibrationExclusionReason, CalibrationPlan, CalibrationPlanKind,
     CalibrationPlanRequest, CalibrationRecord, FrameProbe, plan_calibration, probe_frame,
