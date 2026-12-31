@@ -166,6 +166,7 @@ class FileCalibrationSession(TypedDict, total=False):
     dark: str | Path | None
     flat: str | Path | None
     dark_exposure_seconds: float | None
+    light_exposure_seconds: float | None
     pedestal: float | None
     sky_flat_pedestal_adu: float | None
     normalized_full_scale: float | None
