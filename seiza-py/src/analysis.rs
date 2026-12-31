@@ -3,6 +3,51 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::path::PathBuf;
 
+/// Calibration masters loaded once for repeated raw light diagnostics.
+#[pyclass(frozen, name = "CalibrationMasters", module = "seiza")]
+struct PyCalibrationMasters {
+    inner: seiza_stacking::CalibrationMasters,
+}
+
+#[pymethods]
+impl PyCalibrationMasters {
+    #[new]
+    #[pyo3(signature = (*, bias=None, dark=None, flat=None, dark_exposure_seconds=None))]
+    fn new(
+        py: Python<'_>,
+        bias: Option<PathBuf>,
+        dark: Option<PathBuf>,
+        flat: Option<PathBuf>,
+        dark_exposure_seconds: Option<f64>,
+    ) -> PyResult<Self> {
+        let inner = py
+            .detach(|| crate::stacking::load_calibration(bias, dark, flat, dark_exposure_seconds))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Read one light and check it against the loaded masters. An exposure
+    /// override applies only to this call.
+    #[pyo3(signature = (path, *, exposure_seconds=None))]
+    fn diagnostics<'py>(
+        &self,
+        py: Python<'py>,
+        path: PathBuf,
+        exposure_seconds: Option<f64>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let report = py
+            .detach(|| {
+                let mut light = seiza_stacking::FitsFrame::open(path)?;
+                if let Some(seconds) = exposure_seconds {
+                    light.override_exposure(seconds)?;
+                }
+                self.inner.calibration_diagnostics(&light)
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        crate::convert::to_python(py, &report)
+    }
+}
+
 /// Measure signed background levels before flat correction in the light's units.
 #[pyfunction]
 #[pyo3(signature = (path, *, bias=None, dark=None, flat=None, dark_exposure_seconds=None, exposure_seconds=None))]
@@ -15,22 +60,11 @@ fn calibration_diagnostics<'py>(
     dark_exposure_seconds: Option<f64>,
     exposure_seconds: Option<f64>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let report = py
-        .detach(|| {
-            let masters = seiza_stacking::CalibrationMasters::from_fits_paths(
-                bias.as_deref(),
-                dark.as_deref(),
-                flat.as_deref(),
-                dark_exposure_seconds,
-            )?;
-            let mut light = seiza_stacking::FitsFrame::open(path)?;
-            if let Some(seconds) = exposure_seconds {
-                light.override_exposure(seconds)?;
-            }
-            masters.calibration_diagnostics(&light)
-        })
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    crate::convert::to_python(py, &report)
+    PyCalibrationMasters::new(py, bias, dark, flat, dark_exposure_seconds)?.diagnostics(
+        py,
+        path,
+        exposure_seconds,
+    )
 }
 
 /// Measure a single raw light. Pass the complete result to classify_light_quality.
@@ -174,6 +208,7 @@ fn prepare_stack_report<'py>(
     crate::convert::to_python(py, &result)
 }
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyCalibrationMasters>()?;
     m.add_function(wrap_pyfunction!(calibration_diagnostics, m)?)?;
     m.add_function(wrap_pyfunction!(measure_light_quality, m)?)?;
     m.add_function(wrap_pyfunction!(classify_light_quality, m)?)?;

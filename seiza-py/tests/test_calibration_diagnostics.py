@@ -67,3 +67,39 @@ def test_light_override_scales_dark_without_editing_file(tmp_path):
         with pytest.raises(ValueError, match="light exposure"):
             seiza.calibration_diagnostics(light, exposure_seconds=invalid)
     assert light.read_bytes() == original
+
+
+def test_loaded_masters_survive_file_removal_and_check_each_light(tmp_path):
+    bias = write(tmp_path / "bias.fit", 10, GAIN=100)
+    dark = write(tmp_path / "dark.fit", 14, EXPTIME=100, GAIN=100)
+    flat = write(tmp_path / "flat.fit", 1, FLATNORM=True, GAIN=100)
+    first = write(tmp_path / "first.fit", 13, EXPTIME=20, GAIN=100)
+    second = write(tmp_path / "second.fit", 16, EXPTIME=10, GAIN=100)
+    wrong = write(tmp_path / "wrong.fit", 13, EXPTIME=20, GAIN=200)
+    options = dict(bias=bias, dark=dark, flat=flat, dark_exposure_seconds=20)
+    expected = seiza.calibration_diagnostics(first, **options)
+    other = seiza.calibration_diagnostics(second, **options)
+    masters = seiza.CalibrationMasters(**options)
+    for path in (bias, dark, flat):
+        path.unlink()
+
+    assert masters.diagnostics(first) == expected
+    assert masters.diagnostics(first, exposure_seconds=5)["corrected_median"] == 2
+    with pytest.raises(ValueError, match="sensor or readout"):
+        masters.diagnostics(wrong)
+    with pytest.raises(ValueError, match="light exposure"):
+        masters.diagnostics(first, exposure_seconds=0)
+    assert masters.diagnostics(second) == other
+    assert masters.diagnostics(first) == expected
+    with pytest.raises(ValueError):
+        seiza.CalibrationMasters(**options)
+
+
+def test_loaded_masters_missing_exposure_is_local_to_each_call(tmp_path):
+    light = write(tmp_path / "light.fit", 12)
+    dark = write(tmp_path / "dark.fit", 8, EXPTIME=30)
+    masters = seiza.CalibrationMasters(dark=dark)
+    assert masters.diagnostics(light)["indeterminate"] == "missing_exposure"
+    assert masters.diagnostics(light, exposure_seconds=30)["corrected_median"] == 4
+    assert masters.diagnostics(light)["indeterminate"] == "missing_exposure"
+    assert seiza.CalibrationMasters().diagnostics(light) == seiza.calibration_diagnostics(light)

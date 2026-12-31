@@ -3500,6 +3500,19 @@ gain and offset, and uses the same bias handling and dark scaling as stacking.
 A supplied `flat` is checked but the measurement precedes flat correction.
 Incompatible masters raise `ValueError`. No files are changed.
 
+For lights that share masters, load the files once. Each call reads one light,
+checks its compatibility and returns the same report as `calibration_diagnostics`.
+
+```python
+masters = seiza.CalibrationMasters(bias=bias_path, dark=dark_path, dark_exposure_seconds=300)
+reports = [masters.diagnostics(path) for path in light_paths]
+corrected = masters.diagnostics(light_path, exposure_seconds=60)
+```
+
+The light exposure override lasts for one call. The object holds the prepared
+master images in memory until released. If a master file changes, create a new
+object to read the replacement.
+
 Each cell of a 3 by 3 grid contributes a centred patch up to 64 pixels on
 each side. `sample_count` counts finite raw and corrected pairs across all
 channels. `raw_median` and `corrected_median` use those same positions.

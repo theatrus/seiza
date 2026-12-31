@@ -4233,7 +4233,7 @@ fn build_master(
     built.map_err(stack_error)
 }
 
-fn load_calibration(
+pub(crate) fn load_calibration(
     bias: Option<PathBuf>,
     dark: Option<PathBuf>,
     flat: Option<PathBuf>,
