@@ -8,6 +8,8 @@ const SHALLOW_MAX_HYPOTHESES: usize = 1;
 
 type BuildReport<'a> = Box<dyn FnMut(&BlindIndex, Duration) + Send + 'a>;
 
+/// Blind indexes of growing depth for one image: G <= 7.6, then G <= 10.7,
+/// then the depth the caller asks for, each built only after a miss.
 pub struct IndexLadder<'a> {
     catalog: &'a (dyn StarCatalog + Sync),
     index: Option<BlindIndex>,
@@ -17,6 +19,8 @@ pub struct IndexLadder<'a> {
 }
 
 impl<'a> IndexLadder<'a> {
+    /// A ladder over `catalog` under `limits`, which cover one image. An `index`
+    /// that is as deep and as wide as the request is searched alone.
     pub fn new(
         catalog: &'a (dyn StarCatalog + Sync),
         index: Option<BlindIndex>,
@@ -31,23 +35,31 @@ impl<'a> IndexLadder<'a> {
         }
     }
 
+    /// Call `report` after each index build, with the time it took.
     pub fn on_build(mut self, report: impl FnMut(&BlindIndex, Duration) + Send + 'a) -> Self {
         self.on_build = Box::new(report);
         self
     }
 
+    /// The index passed in or the full one built, kept for the next
+    /// [`Self::solve`].
     pub fn index(&self) -> Option<&BlindIndex> {
         self.index.as_ref()
     }
 
+    /// The time spent on index builds and missed shallow attempts.
     pub fn left_out(&self) -> Duration {
         self.left_out
     }
 
+    /// The caller's limits, their deadline moved on by [`Self::left_out`].
     pub fn limits(&self) -> &SolveLimits {
         &self.limits
     }
 
+    /// Run `attempt` on each index until one solves. A shallow index gets one
+    /// hypothesis and the false-match limit of the full search. Any error but
+    /// [`crate::Error::Solve`] ends the ladder at once.
     pub fn solve(
         &mut self,
         params: &BlindParams,
