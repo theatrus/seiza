@@ -5062,7 +5062,8 @@ char *seiza_measure_light_quality_json(const char *request_json, char **error_ou
 /*
  Sample a raw light before flat correction, without modifying files.
  Request fields are path and optional bias, dark and flat paths and
- darkExposureSeconds. Supply masters in the same units as the light.
+ darkExposureSeconds. Optional exposureSeconds replaces the light exposure
+ in memory. Supply masters in the same units as the light.
  Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
  units and indeterminate (null, missing_exposure or no_valid_samples).
  Incompatible masters fail the call. Free result or error with seiza_string_free.
@@ -7946,6 +7947,8 @@ char *seiza_satellite_catalog_tracks_json(const SeizaSatelliteCatalog *catalog,
 void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
 
 /*
+ Each session may set lightExposureSeconds to replace the exposure of
+ its assigned lights during planning, stacking and replay.
  Open an ordinary fixed-size stack. The first light is integrated using its
  assigned calibration. Push the remaining lights. Paths, sessions and
  assignment arrays have the same format as the expanded session opener.

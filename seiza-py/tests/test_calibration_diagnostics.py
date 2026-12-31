@@ -52,3 +52,18 @@ def test_missing_exposure_does_not_hide_incompatible_masters(tmp_path, key):
     dark = write(tmp_path / "dark.fit", 80, **{key: 200})
     with pytest.raises(ValueError, match="sensor or readout"):
         seiza.calibration_diagnostics(light, dark=dark)
+
+
+def test_light_override_scales_dark_without_editing_file(tmp_path):
+    light = write(tmp_path / "light.fit", 510, XPOSURE=300, EXPTIME=200, EXPOSURE=100)
+    original = light.read_bytes()
+    masters = dict(bias=write(tmp_path / "bias.fit", 500),
+                   dark=write(tmp_path / "dark.fit", 800, EXPTIME=300))
+    report = seiza.calibration_diagnostics(light, exposure_seconds=60, **masters)
+    assert report["dark_scale"] == pytest.approx(0.2)
+    assert report["corrected_median"] == pytest.approx(-50)
+    assert seiza.calibration_diagnostics(light, **masters)["dark_scale"] == 1
+    for invalid in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="light exposure"):
+            seiza.calibration_diagnostics(light, exposure_seconds=invalid)
+    assert light.read_bytes() == original

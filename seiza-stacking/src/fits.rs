@@ -167,6 +167,30 @@ impl FitsFrame {
         Ok(frame)
     }
 
+    /// Replace the light's exposure in memory, including the cards used by
+    /// calibration matching and acquisition metadata. Never writes the source.
+    pub fn override_exposure(&mut self, seconds: f64) -> Result<()> {
+        Self::validate_exposure(seconds)?;
+        self.headers.retain(|(key, _)| {
+            !EXPOSURE_HEADER_KEYS
+                .iter()
+                .any(|alias| key.eq_ignore_ascii_case(alias))
+        });
+        self.headers
+            .push(("EXPTIME".into(), HeaderValue::Float(seconds)));
+        self.exposure_seconds = Some(seconds);
+        Ok(())
+    }
+
+    pub(crate) fn validate_exposure(seconds: f64) -> Result<()> {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err(Error::Calibration(
+                "light exposure must be positive and finite".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Put a frame the file declares as normalized onto `full_scale`, and
     /// report whether it did.
     ///

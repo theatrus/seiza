@@ -1219,6 +1219,25 @@ mod tests {
     }
 
     #[test]
+    fn light_exposure_override_updates_matching_and_acquisition_atomically() {
+        let mut frame = light(
+            Some(30.),
+            vec![
+                ("XPOSURE".into(), HeaderValue::Float(30.)),
+                ("EXPOSURE".into(), HeaderValue::Float(20.)),
+            ],
+        );
+        for bad in [0., -1., f64::INFINITY, f64::NAN] {
+            assert!(frame.override_exposure(bad).is_err());
+            assert_eq!(frame.acquisition().total_exposure_seconds, Some(30.));
+        }
+        frame.override_exposure(5.).unwrap();
+        assert_eq!(frame.metadata().signature.exposure_seconds, Some(5.));
+        assert_eq!(frame.acquisition().total_exposure_seconds, Some(5.));
+        assert_eq!(frame.exposure_seconds, Some(5.));
+    }
+
+    #[test]
     fn diagnostics_agree_with_signed_calibration() {
         for (bias, dark, bias_subtracted, exposure, scale) in [
             (None, 14., false, 20., 1.),

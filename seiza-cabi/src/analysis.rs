@@ -95,11 +95,13 @@ struct DiagnosticsRequest {
     dark: Option<PathBuf>,
     flat: Option<PathBuf>,
     dark_exposure_seconds: Option<f64>,
+    exposure_seconds: Option<f64>,
 }
 
 /// Sample a raw light before flat correction, without modifying files.
 /// Request fields are path and optional bias, dark and flat paths and
-/// darkExposureSeconds. Supply masters in the same units as the light.
+/// darkExposureSeconds. Optional exposureSeconds replaces the light exposure
+/// in memory. Supply masters in the same units as the light.
 /// Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
 /// units and indeterminate (null, missing_exposure or no_valid_samples).
 /// Incompatible masters fail the call. Free result or error with seiza_string_free.
@@ -121,7 +123,12 @@ pub unsafe extern "C" fn seiza_calibration_diagnostics_json(
             request.dark_exposure_seconds,
         )
         .map_err(|e| e.to_string())?;
-        let light = seiza_stacking::FitsFrame::open(request.path).map_err(|e| e.to_string())?;
+        let mut light = seiza_stacking::FitsFrame::open(request.path).map_err(|e| e.to_string())?;
+        if let Some(seconds) = request.exposure_seconds {
+            light
+                .override_exposure(seconds)
+                .map_err(|e| e.to_string())?;
+        }
         let report = masters
             .calibration_diagnostics(&light)
             .map_err(|e| e.to_string())?;
@@ -514,7 +521,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("light.fit");
         let bias = dir.path().join("bias.fit");
-        for (file, value) in [(&path, 4.), (&bias, 5.)] {
+        let dark = dir.path().join("dark.fit");
+        for (file, value) in [(&path, 6.), (&bias, 5.), (&dark, 9.)] {
             seiza_image_io::save_f32(
                 file,
                 8,
@@ -524,8 +532,12 @@ mod tests {
             )
             .unwrap();
         }
-        let request =
-            CString::new(serde_json::json!({"path":path,"bias":bias}).to_string()).unwrap();
+        let request = CString::new(
+            serde_json::json!({"path":path,"bias":bias,"dark":dark,
+                "exposureSeconds":10.,"darkExposureSeconds":20.})
+            .to_string(),
+        )
+        .unwrap();
         unsafe {
             let mut error = ptr::null_mut();
             let result = seiza_calibration_diagnostics_json(request.as_ptr(), &mut error);
@@ -535,6 +547,7 @@ mod tests {
             seiza_string_free(result);
             assert_eq!(report["sampleCount"], 64);
             assert_eq!(report["correctedMedian"], -1.);
+            assert_eq!(report["darkScale"], 0.5);
             assert_eq!(report["negativeFraction"], 1.);
         }
     }

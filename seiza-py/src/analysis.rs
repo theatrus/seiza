@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 /// Measure signed background levels before flat correction in the light's units.
 #[pyfunction]
-#[pyo3(signature = (path, *, bias=None, dark=None, flat=None, dark_exposure_seconds=None))]
+#[pyo3(signature = (path, *, bias=None, dark=None, flat=None, dark_exposure_seconds=None, exposure_seconds=None))]
 fn calibration_diagnostics<'py>(
     py: Python<'py>,
     path: PathBuf,
@@ -13,6 +13,7 @@ fn calibration_diagnostics<'py>(
     dark: Option<PathBuf>,
     flat: Option<PathBuf>,
     dark_exposure_seconds: Option<f64>,
+    exposure_seconds: Option<f64>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let report = py
         .detach(|| {
@@ -22,7 +23,11 @@ fn calibration_diagnostics<'py>(
                 flat.as_deref(),
                 dark_exposure_seconds,
             )?;
-            masters.calibration_diagnostics(&seiza_stacking::FitsFrame::open(path)?)
+            let mut light = seiza_stacking::FitsFrame::open(path)?;
+            if let Some(seconds) = exposure_seconds {
+                light.override_exposure(seconds)?;
+            }
+            masters.calibration_diagnostics(&light)
         })
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     crate::convert::to_python(py, &report)
