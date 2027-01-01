@@ -275,6 +275,81 @@ fn estimate(sizes: &Sizes<'_>) -> Result<DrizzleEvaluationMemory> {
     })
 }
 
+/// The sizes a geometry analysis's estimate is worked out from, as plain
+/// numbers.
+#[derive(Clone, Debug)]
+pub(crate) struct GeometrySizes<'a> {
+    /// The reference grid's samples: its pixels times its channels.
+    pub(crate) reference_samples: u64,
+    /// The reference grid's channels.
+    pub(crate) channels: u64,
+    /// The samples of each distinct source shape, for which one image of
+    /// ones is held.
+    pub(crate) source_samples: &'a [u64],
+    /// The nodes of each warped frame's forward map.
+    pub(crate) map_nodes: &'a [u64],
+    /// The most output pixels weighed at once: those of the largest
+    /// candidate and region, or of its sampled tiles.
+    pub(crate) weighed_pixels: u64,
+}
+
+/// What [`crate::analyze_drizzle_geometry`] plans to hold to predict
+/// coverage, every term an upper estimate: in `accumulator_bytes` one
+/// candidate's sums and weights over one region, or over its sampled tiles,
+/// and a copy of one channel's weights for the quantiles; in `source_bytes`
+/// an image of ones per distinct source shape; in `fate_bytes` one set of
+/// fates; in `map_bytes` every warped frame's nodes, one frame's again while
+/// they are solved, and the drop shapes of the frames fed together. They
+/// are all held at once, so `peak_bytes` is their sum. The fields of an
+/// evaluation that a geometry analysis has nothing for are 0.
+pub(crate) fn estimate_geometry(sizes: &GeometrySizes<'_>) -> Result<DrizzleEvaluationMemory> {
+    let sample = std::mem::size_of::<f32>() as u64;
+    // `DrizzleAccumulator`'s sums and weights, and the weights above 0 of
+    // one channel, which the quantiles are selected from.
+    let plane_bytes = buffer_bytes(times(times(sizes.weighed_pixels, sizes.channels)?, sample)?)?;
+    let accumulator_bytes = plus(times(plane_bytes, 2)?, times(sizes.weighed_pixels, sample)?)?;
+
+    let mut source_bytes = 0_u64;
+    for &samples in sizes.source_samples {
+        source_bytes = plus(source_bytes, buffer_bytes(times(samples, sample)?)?)?;
+    }
+
+    // `PackedFates`: two bits a sample in 64-bit words.
+    let fate_bytes = times(sizes.reference_samples.div_ceil(32), 8)?;
+
+    // `ForwardNodes` of every warped frame, held for every candidate; the
+    // vector one frame's are collected in before they are shared; and a
+    // drop shape per node for each frame of the batch being fed.
+    let (mut nodes, mut largest) = (0_u64, 0_u64);
+    for &frame in sizes.map_nodes {
+        nodes = plus(nodes, frame)?;
+        largest = largest.max(frame);
+    }
+    let together = (sizes.map_nodes.len() as u64).min(super::FRAMES_TOGETHER as u64);
+    let map_bytes = plus(
+        buffer_bytes(times(
+            plus(nodes, largest)?,
+            std::mem::size_of::<(f64, f64)>() as u64,
+        )?)?,
+        times(
+            times(together, largest)?,
+            std::mem::size_of::<DropShape>() as u64,
+        )?,
+    )?;
+
+    Ok(DrizzleEvaluationMemory {
+        fate_bytes,
+        source_bytes,
+        map_bytes,
+        accumulator_bytes,
+        peak_bytes: plus(
+            plus(accumulator_bytes, source_bytes)?,
+            plus(fate_bytes, map_bytes)?,
+        )?,
+        ..DrizzleEvaluationMemory::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::plan::DrizzleSourceFrame;
@@ -797,6 +872,127 @@ mod tests {
         ];
         for (case, sizes) in cases.iter().enumerate() {
             match estimate(sizes) {
+                Err(Error::Stack(message)) => {
+                    assert_eq!(message, "drizzle evaluation sizes overflow", "case {case}")
+                }
+                other => panic!("case {case}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    /// A colour grid of 100 by 80 pixels, two source shapes, three warped
+    /// frames and 12,800 output pixels weighed.
+    fn modest() -> GeometrySizes<'static> {
+        GeometrySizes {
+            reference_samples: 100 * 80 * 3,
+            channels: 3,
+            source_samples: &[8_000, 10_800],
+            map_nodes: &[56, 56, 72],
+            weighed_pixels: 12_800,
+        }
+    }
+
+    #[test]
+    fn each_geometry_term_follows_its_formula() {
+        let estimate = estimate_geometry(&modest()).unwrap();
+        // Sums and weights, 4 bytes each for three channels of 12,800
+        // pixels, and 4 bytes a pixel for the quantiles' copy.
+        assert_eq!(estimate.accumulator_bytes, 2 * 4 * 3 * 12_800 + 4 * 12_800);
+        assert_eq!(estimate.source_bytes, 4 * (8_000 + 10_800));
+        // 24,000 samples are 750 words of 32 samples.
+        assert_eq!(estimate.fate_bytes, 8 * 750);
+        // 184 nodes held, the largest frame's 72 once more while they are
+        // solved, and three frames' drop shapes at 72 nodes each.
+        let shape = std::mem::size_of::<DropShape>() as u64;
+        assert_eq!(estimate.map_bytes, (184 + 72) * 16 + 3 * 72 * shape);
+        assert_eq!(
+            estimate.peak_bytes,
+            estimate.accumulator_bytes
+                + estimate.source_bytes
+                + estimate.fate_bytes
+                + estimate.map_bytes
+        );
+        assert_eq!(
+            estimate,
+            DrizzleEvaluationMemory {
+                accumulator_bytes: estimate.accumulator_bytes,
+                source_bytes: estimate.source_bytes,
+                fate_bytes: estimate.fate_bytes,
+                map_bytes: estimate.map_bytes,
+                peak_bytes: estimate.peak_bytes,
+                ..DrizzleEvaluationMemory::default()
+            }
+        );
+    }
+
+    #[test]
+    fn only_the_frames_fed_together_have_drop_shapes() {
+        let nodes = [40_u64; 9];
+        let estimate = estimate_geometry(&GeometrySizes {
+            map_nodes: &nodes,
+            ..modest()
+        })
+        .unwrap();
+        let shape = std::mem::size_of::<DropShape>() as u64;
+        let together = crate::drizzle::FRAMES_TOGETHER as u64;
+        assert_eq!(
+            estimate.map_bytes,
+            (9 * 40 + 40) * 16 + together * 40 * shape
+        );
+        let unwarped = estimate_geometry(&GeometrySizes {
+            map_nodes: &[],
+            ..modest()
+        })
+        .unwrap();
+        assert_eq!(unwarped.map_bytes, 0);
+    }
+
+    #[test]
+    fn geometry_sizes_that_overflow_are_refused() {
+        let cases = [
+            // Sums too large for a buffer, and a count of pixels whose
+            // bytes overflow.
+            GeometrySizes {
+                weighed_pixels: 1 << 60,
+                ..modest()
+            },
+            GeometrySizes {
+                weighed_pixels: u64::MAX / 2,
+                ..modest()
+            },
+            // One source too large for a buffer, and sources whose sum
+            // overflows.
+            GeometrySizes {
+                source_samples: &[1 << 61],
+                ..modest()
+            },
+            GeometrySizes {
+                source_samples: &[1 << 60, 1 << 60, 1 << 60, 1 << 60, 1 << 60],
+                ..modest()
+            },
+            // Nodes too many for a buffer, and nodes whose count overflows.
+            GeometrySizes {
+                map_nodes: &[1 << 58],
+                ..modest()
+            },
+            GeometrySizes {
+                map_nodes: &[1 << 62, 1 << 62, 1 << 62, 1 << 62],
+                ..modest()
+            },
+            // Terms that each fit and whose sum does not.
+            GeometrySizes {
+                reference_samples: u64::MAX,
+                source_samples: &[1 << 60, 1 << 60, 1 << 60],
+                ..modest()
+            },
+        ];
+        for (case, sizes) in cases.iter().enumerate() {
+            match estimate_geometry(sizes) {
                 Err(Error::Stack(message)) => {
                     assert_eq!(message, "drizzle evaluation sizes overflow", "case {case}")
                 }

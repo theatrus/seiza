@@ -463,8 +463,6 @@ impl PackedFates {
 
     /// All integrated, for `len` samples: the fates of a frame no sample of
     /// which was missing or rejected.
-    // Used by drizzle::geometry.
-    #[allow(dead_code)]
     pub(crate) fn integrated(len: usize) -> Self {
         // `SampleFate::Integrated` in every two bits of a word.
         const EVERY: u64 = 0xaaaa_aaaa_aaaa_aaaa;

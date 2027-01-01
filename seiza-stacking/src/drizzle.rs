@@ -403,8 +403,6 @@ impl DrizzleAccumulator {
     /// The sums of `window` of the output grid alone, fed as a window
     /// whatever its size. `window` must hold a pixel and lie inside the
     /// grid.
-    // Used by drizzle::geometry.
-    #[allow(dead_code)]
     fn for_window(
         options: DrizzleOptions,
         reference_width: usize,
