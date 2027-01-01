@@ -96,15 +96,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "atomic-polyfill"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cf2bce30dfe09ef0bfaef228b9d414faaf7e563035494d7fe092dba54b300f4"
-dependencies = [
- "critical-section",
-]
-
-[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,12 +208,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "byteorder-lite"
@@ -413,12 +398,6 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "critical-section"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crossbeam-deque"
@@ -871,15 +850,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hash32"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0c35f58762feb77d74ebe43bdbc3210f09be9fe6742234d573bacc26ed92b67"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -908,20 +878,6 @@ dependencies = [
  "arrayvec",
  "either",
  "triomphe",
-]
-
-[[package]]
-name = "heapless"
-version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdc6457c0eb62c71aac4bc17216026d8410337c4126773b9c5daba343f17964f"
-dependencies = [
- "atomic-polyfill",
- "hash32",
- "rustc_version",
- "serde",
- "spin",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -1944,7 +1900,6 @@ dependencies = [
  "cobs",
  "embedded-io 0.4.0",
  "embedded-io 0.6.1",
- "heapless",
  "serde",
 ]
 
@@ -2510,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "bytes",
  "directories",
@@ -2541,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -2560,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "csv",
  "directories",
@@ -2598,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -2674,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-image-io"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "chrono",
  "image",
@@ -2696,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "directories",
  "half",
@@ -2721,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2738,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2755,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.75.0"
+version = "0.76.0"
 dependencies = [
  "image",
  "numpy",
@@ -2786,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.30.4"
+version = "0.30.5"
 dependencies = [
  "directories",
  "fs2",
@@ -2802,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-science"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "seiza",
  "serde",
@@ -2823,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.90.0"
+version = "0.91.0"
 dependencies = [
  "bytemuck",
  "fs2",
@@ -2886,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-xisf"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "flate2",
  "lz4_flex",
@@ -3086,15 +3041,6 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-dependencies = [
- "lock_api",
 ]
 
 [[package]]
