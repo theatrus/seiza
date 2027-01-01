@@ -267,47 +267,16 @@ pub(crate) fn integrate_registered_frames_banded_with(
     drizzle: bool,
 ) -> Result<BandedIntegration> {
     validate_options(frame_count, options)?;
-    let whole = |load: &mut dyn FnMut(usize) -> Result<LinearImage>,
-                 progress: &mut dyn FnMut(BatchStackPass, usize, usize)| {
-        let mut fates = drizzle.then(|| vec![None; frame_count]);
-        let mut observe = |index: usize, frame: PackedFates| {
-            if let Some(fates) = fates.as_mut() {
-                fates[index] = Some(frame);
-            }
-            Ok(())
-        };
-        let (result, corrections) = integrate_registered_frames_corrected(
-            frame_count,
-            options,
-            |pass, index| {
-                progress(pass, index, frame_count);
-                load(index)
-            },
-            drizzle.then_some(&mut observe as _),
-        )?;
-        let fates = fates
-            .map(|fates| {
-                fates
-                    .into_iter()
-                    .map(|frame| {
-                        frame.ok_or_else(|| {
-                            Error::Stack("a frame's rejections were never recorded".into())
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()?;
-        Ok(BandedIntegration {
-            result,
-            fates,
-            bands: None,
-            corrections,
-        })
-    };
     let Some(mut frames) =
         crate::replay::LoadedFrames::new(options.scratch_directory.as_deref(), frame_count)?
     else {
-        return whole(load, progress);
+        return integrate_registered_frames_whole_with(
+            frame_count,
+            options,
+            load,
+            progress,
+            drizzle,
+        );
     };
     let mut shape = None;
     let mut mosaic = None;
@@ -326,7 +295,13 @@ pub(crate) fn integrate_registered_frames_banded_with(
         }
         if !frames.keep(index, &image)? {
             drop((image, frames));
-            return whole(load, progress);
+            return integrate_registered_frames_whole_with(
+                frame_count,
+                options,
+                load,
+                progress,
+                drizzle,
+            );
         }
     }
     let shape = shape.expect("a batch has at least one frame");
@@ -359,6 +334,54 @@ pub(crate) fn integrate_registered_frames_banded_with(
         result,
         fates,
         bands: Some(counted),
+        corrections,
+    })
+}
+
+/// [`integrate_registered_frames_banded_with`] where the frames cannot be
+/// kept in scratch files: they are integrated whole, as
+/// [`integrate_registered_frames`] integrates them, `load` is called again
+/// for each frame on each pass, `progress` hears each pass and frame before
+/// the load, and no bands are reported.
+pub(crate) fn integrate_registered_frames_whole_with(
+    frame_count: usize,
+    options: &BatchStackOptions,
+    load: &mut dyn FnMut(usize) -> Result<LinearImage>,
+    progress: &mut dyn FnMut(BatchStackPass, usize, usize),
+    drizzle: bool,
+) -> Result<BandedIntegration> {
+    let mut fates = drizzle.then(|| vec![None; frame_count]);
+    let mut observe = |index: usize, frame: PackedFates| {
+        if let Some(fates) = fates.as_mut() {
+            fates[index] = Some(frame);
+        }
+        Ok(())
+    };
+    let (result, corrections) = integrate_registered_frames_corrected(
+        frame_count,
+        options,
+        |pass, index| {
+            progress(pass, index, frame_count);
+            load(index)
+        },
+        drizzle.then_some(&mut observe as _),
+    )?;
+    let fates = fates
+        .map(|fates| {
+            fates
+                .into_iter()
+                .map(|frame| {
+                    frame.ok_or_else(|| {
+                        Error::Stack("a frame's rejections were never recorded".into())
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    Ok(BandedIntegration {
+        result,
+        fates,
+        bands: None,
         corrections,
     })
 }
@@ -436,6 +459,25 @@ impl PackedFates {
             words: vec![0; len.div_ceil(SampleFate::PER_WORD)],
             len,
         }
+    }
+
+    /// All integrated, for `len` samples: the fates of a frame no sample of
+    /// which was missing or rejected.
+    // Used by drizzle::geometry.
+    #[allow(dead_code)]
+    pub(crate) fn integrated(len: usize) -> Self {
+        // `SampleFate::Integrated` in every two bits of a word.
+        const EVERY: u64 = 0xaaaa_aaaa_aaaa_aaaa;
+        let mut words = vec![EVERY; len.div_ceil(SampleFate::PER_WORD)];
+        // Past the last sample the words stay zero, as `missing` leaves
+        // them, so that equal fates are equal values.
+        let used = len % SampleFate::PER_WORD * SampleFate::BITS;
+        if used != 0
+            && let Some(last) = words.last_mut()
+        {
+            *last &= (1 << used) - 1;
+        }
+        Self { words, len }
     }
 
     /// Sample count.
@@ -1497,6 +1539,25 @@ pub(crate) mod tests {
         })
         .unwrap()
         .snapshot
+    }
+
+    #[test]
+    fn fates_made_integrated_are_the_packed_fates_of_integrated_samples() {
+        // Empty, within a word, a whole word, one past it, and several.
+        for len in [0, 1, 31, 32, 33, 64, 97] {
+            let fates = PackedFates::integrated(len);
+            assert_eq!(fates.len(), len);
+            assert_eq!(
+                fates,
+                PackedFates::from_fates(&vec![SampleFate::Integrated; len])
+            );
+            assert!(
+                fates
+                    .to_vec()
+                    .iter()
+                    .all(|&fate| fate == SampleFate::Integrated)
+            );
+        }
     }
 
     /// One frame's bright trail used to inflate the dispersion every other
