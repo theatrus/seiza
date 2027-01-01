@@ -315,6 +315,9 @@ pub(crate) struct GeometrySizes<'a> {
     /// The most separate windows weighed at once: 1, or the tiles of a
     /// sample.
     pub(crate) weighed_tiles: u64,
+    /// The bytes a sample's tiles are told from the others in: 0 without a
+    /// sample.
+    pub(crate) lattice_bytes: u64,
     /// The plan's frames.
     pub(crate) frames: u64,
     /// The plan's regions.
@@ -338,7 +341,8 @@ const GEOMETRY_ENTRY_BYTES: u64 = 1024;
 /// What [`crate::analyze_drizzle_geometry`] plans to hold to predict
 /// coverage, every term an upper estimate: in `accumulator_bytes` one
 /// candidate's sums and weights over one region, or over the tiles weighed
-/// of it, and a copy of one channel's weights for the quantiles; in
+/// of it, a copy of one channel's weights for the quantiles and what a
+/// sample is chosen with; in
 /// `source_bytes` an image of ones per distinct source shape; in
 /// `fate_bytes` one set of fates; in `map_bytes` every warped frame's nodes,
 /// one frame's again while they are solved, the drop shapes of the frames
@@ -352,7 +356,10 @@ pub(crate) fn estimate_geometry(sizes: &GeometrySizes<'_>) -> Result<DrizzleEval
     let plane_bytes = buffer_bytes(times(times(sizes.weighed_pixels, sizes.channels)?, sample)?)?;
     let accumulator_bytes = plus(
         plus(times(plane_bytes, 2)?, times(sizes.weighed_pixels, sample)?)?,
-        times(sizes.weighed_tiles, WEIGHED_TILE_BYTES)?,
+        plus(
+            times(sizes.weighed_tiles, WEIGHED_TILE_BYTES)?,
+            sizes.lattice_bytes,
+        )?,
     )?;
 
     // The answer: a phase histogram per channel of each region, of the
@@ -1019,6 +1026,7 @@ mod geometry_tests {
             map_nodes: &[56, 56, 72],
             weighed_pixels: 12_800,
             weighed_tiles: 5,
+            lattice_bytes: 77,
             frames: 7,
             regions: 2,
             candidates: 6,
@@ -1029,11 +1037,11 @@ mod geometry_tests {
     fn each_geometry_term_follows_its_formula() {
         let estimate = estimate_geometry(&modest()).unwrap();
         // Sums and weights, 4 bytes each for three channels of 12,800
-        // pixels, 4 bytes a pixel for the quantiles' copy and half a
-        // kilobyte a tile.
+        // pixels, 4 bytes a pixel for the quantiles' copy, half a kilobyte
+        // a tile, and what the sample is chosen with.
         assert_eq!(
             estimate.accumulator_bytes,
-            2 * 4 * 3 * 12_800 + 4 * 12_800 + 5 * 512
+            2 * 4 * 3 * 12_800 + 4 * 12_800 + 5 * 512 + 77
         );
         assert_eq!(estimate.source_bytes, 4 * (8_000 + 10_800));
         // 24,000 samples are 750 words of 32 samples.

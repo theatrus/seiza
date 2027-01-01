@@ -96,10 +96,14 @@ pub struct DrizzleGeometryOptions<'a> {
     /// others are, and stand for the rest. The field's edge is therefore
     /// exact, and only holes inside the field carry a sampling error. A
     /// mosaic's canvas, or frames that are turned and shifted far apart, can
-    /// leave most tiles crossed. The tiles are the same on every call, and
-    /// where `n` takes them all the answer is the exact one.
+    /// leave most tiles crossed. How far a warp bends an edge within a tile
+    /// is judged from nine points of it, with room to spare; a warp that
+    /// swings by pixels between those, far more than a lens or a registration
+    /// fit bends a frame, could still hide an edge. The tiles are the same on
+    /// every call, and where `n` takes them all the answer is the exact one.
     pub sampled_tiles: Option<usize>,
-    /// Checked on the calling thread between batches of frames.
+    /// Checked on the calling thread before each candidate's tiles over a
+    /// region are looked through, and between batches of frames.
     pub cancel: Option<CancelSignal>,
 }
 
@@ -694,11 +698,15 @@ fn memory(
             product(along(frame.width), along(frame.height))
         })
         .collect::<Result<Vec<_>>>()?;
-    let (mut weighed_pixels, mut weighed_tiles) = (0, 0);
+    let (mut weighed_pixels, mut weighed_tiles, mut lattice_bytes) = (0, 0, 0);
     for candidate in plan.candidates {
         for &region in &plan.regions {
-            let (pixels, tiles) =
-                TileGrid::of(candidate.scale, region).most_weighed(field, options.sampled_tiles);
+            options.check_cancelled()?;
+            let grid = TileGrid::of(candidate.scale, region);
+            if options.sampled_tiles.is_some() {
+                lattice_bytes = lattice_bytes.max(grid.even_map_bytes());
+            }
+            let (pixels, tiles) = grid.most_weighed(field, options.sampled_tiles);
             weighed_pixels = weighed_pixels.max(pixels);
             weighed_tiles = weighed_tiles.max(tiles);
         }
@@ -714,6 +722,7 @@ fn memory(
         map_nodes: &map_nodes,
         weighed_pixels,
         weighed_tiles,
+        lattice_bytes,
         frames: plan.frames.len() as u64,
         regions: plan.regions.len() as u64,
         candidates: plan.candidates.len() as u64,
@@ -829,10 +838,12 @@ impl<'a> Field<'a> {
         let mut held = [false; 3];
         for &(sensor, warped, weights) in &self.frames {
             // A similarity carries the box's corners to its image's. A warp
-            // bends its sides, over so short a way by less than a pixel.
-            let (steps, bend) = if warped { (3, 1.0) } else { (2, 0.0) };
+            // bends the lines between them: points half-way along show by
+            // how much, `bow` below.
+            let steps = if warped { 3 } else { 2 };
+            let mut points = [(0.0, 0.0); 9];
             let (mut low, mut high) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-            for point in 0..steps * steps {
+            for (point, place) in points.iter_mut().enumerate().take(steps * steps) {
                 let part = |step: usize| step as f64 / (steps - 1) as f64;
                 let (x, y) = sensor.at(
                     left + part(point % steps) * (right - left),
@@ -841,8 +852,28 @@ impl<'a> Field<'a> {
                 if !x.is_finite() || !y.is_finite() {
                     return false;
                 }
-                low = (low.0.min(x - bend), low.1.min(y - bend));
-                high = (high.0.max(x + bend), high.1.max(y + bend));
+                *place = (x, y);
+                low = (low.0.min(x), low.1.min(y));
+                high = (high.0.max(x), high.1.max(y));
+            }
+            if warped {
+                // How far a line's middle lies from where its ends would
+                // have it, twice over. A parabola strays from the chords
+                // between the three by an eighth of that; the whole of it
+                // and a pixel allow for a steeper curve.
+                let mut bow = (1.0_f64, 1.0_f64);
+                for line in 0..3 {
+                    for [a, b, c] in [
+                        [3 * line, 3 * line + 1, 3 * line + 2],
+                        [line, line + 3, line + 6],
+                    ] {
+                        let (a, b, c) = (points[a], points[b], points[c]);
+                        bow.0 = bow.0.max(1.0 + (a.0 - 2.0 * b.0 + c.0).abs());
+                        bow.1 = bow.1.max(1.0 + (a.1 - 2.0 * b.1 + c.1).abs());
+                    }
+                }
+                low = (low.0 - bow.0, low.1 - bow.1);
+                high = (high.0 + bow.0, high.1 + bow.1);
             }
             let (width, height) = (sensor.width - 0.5, sensor.height - 0.5);
             if high.0 < -0.5 || high.1 < -0.5 || low.0 >= width || low.1 >= height {
@@ -888,6 +919,12 @@ impl TileGrid {
 
     fn tiles(&self) -> usize {
         self.rows.len() * self.columns.len()
+    }
+
+    /// The bytes [`Weighing::sample`] notes which tiles are even in: one a
+    /// tile, and a vector a row.
+    fn even_map_bytes(&self) -> u64 {
+        self.tiles() as u64 + (self.rows.len() * std::mem::size_of::<Vec<bool>>()) as u64
     }
 
     /// The tile at `row` and `column` of the lattice, cut to the window.
@@ -2764,6 +2801,59 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_weighs_every_tile_a_warp_bends_an_edge_into() {
+        // One frame on a 256 by 256 grid whose top edge bulges down into
+        // the grid as a power of x, to its lowest at `column`: half-way
+        // between a tile's corners, or between those and its middle.
+        for (column, order, bulge) in [
+            (32.0, 2, 60.0),
+            (32.0, 4, 40.0),
+            (16.0, 2, 250.0),
+            (16.0, 4, 60.0),
+            (16.0, 4, 100.0),
+        ] {
+            let mut missed = 0;
+            for top in (0..24).map(|step| 63.25 + 0.5 * f64::from(step)) {
+                // `bulge * u^order + slope * u + level`, 0 and flat there.
+                let at: f64 = (column - 128.0) / 128.0;
+                let slope = -bulge * f64::from(order) * at.powi(order - 1);
+                let level = -bulge * at.powi(order) - slope * at;
+                let terms = if order == 2 { 6 } else { 15 };
+                let mut x = vec![0.0; terms];
+                (x[0], x[1]) = (148.0, 128.0);
+                let mut y = vec![0.0; terms];
+                (y[0], y[1], y[2]) = (128.0 - top + level, slope, 128.0);
+                y[if order == 2 { 3 } else { 10 }] = bulge;
+                let mut mapping = mapping(256, 256, 1, (-20.0, top));
+                let warp = serde_json::from_value(serde_json::json!({
+                    "order": order, "center_x": 128.0, "center_y": 128.0, "scale": 128.0,
+                    "x": x, "y": y,
+                }))
+                .unwrap();
+                mapping.set_warp(Some(warp)).unwrap();
+                let frames = [DrizzleSourceFrame {
+                    mapping: &mapping,
+                    width: 296,
+                    height: 1200,
+                    layout: None,
+                }];
+                let candidate = scaled(1, Some(1.0));
+                let exact = one_coverage(&frames, candidate, None);
+                let sampled = one_coverage(&frames, candidate, Some(2));
+                assert!(exact.channels[0].boundary_hole_fraction > 0.0);
+                assert_eq!(
+                    sampled.channels[0].boundary_hole_fraction,
+                    exact.channels[0].boundary_hole_fraction,
+                    "column {column}, order {order}, {bulge} pixels, from {top}"
+                );
+                missed += usize::from(sampled.evaluated_tiles < sampled.total_tiles);
+            }
+            // The sample left tiles out, so there was something to miss.
+            assert!(missed > 0, "column {column}, order {order}, {bulge} pixels");
+        }
+    }
+
+    #[test]
     fn a_fraction_s_error_is_its_spread_or_an_unseen_tile_s() {
         // Two of four tiles of 100 pixels, one all holes and one with none:
         // the fraction is a half, each tile lies 50 pixels from it, and the
@@ -3233,7 +3323,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // Eight frames are two batches for each of two candidates over each
-        // of two regions: two regions' phases, then eight batches.
+        // of two regions: the tiles of four pairs, two regions' phases,
+        // then eight batches.
         let shifts = [(0.0, 0.0), (0.5, 0.25)].repeat(4);
         let set = Set::mono((40, 30), &shifts);
         let frames = set.frames();
@@ -3255,7 +3346,7 @@ mod tests {
             let result = analyze_drizzle_geometry(&plan, &options);
             (result, asked.load(Ordering::SeqCst))
         };
-        for stop_at in 1..=10 {
+        for stop_at in 1..=14 {
             let (result, asked) = run(stop_at);
             assert!(
                 matches!(result, Err(Error::Cancelled)),
@@ -3263,9 +3354,9 @@ mod tests {
             );
             assert_eq!(asked, stop_at);
         }
-        let (result, asked) = run(11);
+        let (result, asked) = run(15);
         assert_eq!(result.unwrap().regions.len(), 2);
-        assert_eq!(asked, 10);
+        assert_eq!(asked, 14);
     }
 
     #[test]
@@ -3373,9 +3464,11 @@ mod tests {
             ..Default::default()
         };
         let sample = needed(&plan, &sampled);
+        // Beside them, a byte for each of the 28 and a vector for each of
+        // their four rows, which tell the even ones.
         assert_eq!(
             sample.accumulator_bytes,
-            12 * (80_000 - 8 * 4096) + 20 * 512
+            12 * (80_000 - 8 * 4096) + 20 * 512 + 28 + 4 * 24
         );
         assert_eq!(
             (sample.source_bytes, sample.fate_bytes, sample.map_bytes),

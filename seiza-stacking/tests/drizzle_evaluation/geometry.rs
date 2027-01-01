@@ -1594,7 +1594,12 @@ fn an_exact_geometry_over_budget_is_refused() {
         ..Default::default()
     };
     let sample = need(&plan, &sampled);
-    assert_eq!(sample.accumulator_bytes, 12 * 60 * 4096 + 60 * 512);
+    // Each of the 192 is noted in a byte, and each of their 12 rows in a
+    // vector.
+    assert_eq!(
+        sample.accumulator_bytes,
+        12 * 60 * 4096 + 60 * 512 + 192 + 12 * 24
+    );
     assert_eq!(
         (sample.source_bytes, sample.fate_bytes, sample.map_bytes),
         (

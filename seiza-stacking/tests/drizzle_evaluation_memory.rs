@@ -751,6 +751,15 @@ fn a_geometry_analysis_stays_within_its_estimate() {
             ..plain
         },
         Case {
+            name: "two tiles of many",
+            size: (6000, 6000),
+            count: 1,
+            candidates: &[candidate(4, None)],
+            regions: &[region(16, 16, 5968, 5968)],
+            sampled_tiles: Some(2),
+            ..plain
+        },
+        Case {
             name: "hundreds of warped frames over tiny regions",
             size: (160, 120),
             count: 400,
