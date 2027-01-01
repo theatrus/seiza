@@ -1656,8 +1656,23 @@ impl<'a> InverseMap<'a> {
     }
 }
 
+mod evaluation;
+mod geometry;
+mod memory;
+mod plan;
 #[cfg(test)]
 mod reference;
+
+pub use evaluation::{
+    DrizzleCandidateResult, DrizzleEvaluation, DrizzleEvaluationReport, evaluate_drizzle_candidates,
+};
+pub use geometry::{
+    DRIZZLE_PHASE_BINS, DrizzleCandidateCoverage, DrizzleChannelCoverage, DrizzleChannelPhases,
+    DrizzleFrameMeasure, DrizzleGeometry, DrizzleGeometryOptions, DrizzleRegionGeometry,
+    analyze_drizzle_geometry,
+};
+pub use memory::{DrizzleEvaluationMemory, estimate_drizzle_evaluation_memory};
+pub use plan::{DrizzleEvaluationPlan, DrizzleKernel, DrizzleSourceFrame, DrizzleUnsupported};
 
 #[cfg(test)]
 mod tests {

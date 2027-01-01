@@ -32,8 +32,8 @@ mod writer;
 pub const BAYER_KEYWORDS: [&str; 2] = ["BAYERPAT", "COLORTYP"];
 
 pub use bayer::{
-    BayerPattern, RgbImage16, RgbImageF32, RowOrder, debayer_rgb_f32, debayer_rgb_f32_rows,
-    debayer_rgb16,
+    BayerPattern, ParseBayerPatternError, RgbImage16, RgbImageF32, RowOrder, debayer_rgb_f32,
+    debayer_rgb_f32_rows, debayer_rgb16,
 };
 pub use header::{HeaderValue, parse_header_value};
 pub use seiza_stretch::{

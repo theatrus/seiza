@@ -130,8 +130,13 @@ pub use continuum::{
 pub use cosmetic::{ImpulseFilterOptions, suppress_impulses};
 pub use defects::{DefectDetectionOptions, DefectMap, detect_defects, detect_session_defects};
 pub use drizzle::{
-    BAYER_DROP_SHRINK, DrizzleOptions, DrizzleResult, DrizzleSource, MAX_DRIZZLE_SCALE,
-    MONOCHROME_DROP_SHRINK, integrate_and_drizzle_registered_frames_banded,
+    BAYER_DROP_SHRINK, DRIZZLE_PHASE_BINS, DrizzleCandidateCoverage, DrizzleCandidateResult,
+    DrizzleChannelCoverage, DrizzleChannelPhases, DrizzleEvaluation, DrizzleEvaluationMemory,
+    DrizzleEvaluationPlan, DrizzleEvaluationReport, DrizzleFrameMeasure, DrizzleGeometry,
+    DrizzleGeometryOptions, DrizzleKernel, DrizzleOptions, DrizzleRegionGeometry, DrizzleResult,
+    DrizzleSource, DrizzleSourceFrame, DrizzleUnsupported, MAX_DRIZZLE_SCALE,
+    MONOCHROME_DROP_SHRINK, analyze_drizzle_geometry, estimate_drizzle_evaluation_memory,
+    evaluate_drizzle_candidates, integrate_and_drizzle_registered_frames_banded,
 };
 pub use emission::{
     EmissionBlendLine, EmissionBlendOptions, EmissionNegativePolicy, add_rgb_contribution,
@@ -143,8 +148,8 @@ pub use external::{
     ExternalToolRun, ExternalToolSchema, ProcessedStackImage, RC_ASTRO_TOOLS, RcAstroCli,
 };
 pub use fits::{
-    FitsFrame, FrameCalibrationState, FrameMetadata, FrameSourceRole, drizzle_reference_headers,
-    rescaled_reference_headers, write_drizzle_fits_f32, write_fits_f32,
+    FitsFrame, FrameCalibrationState, FrameMetadata, FrameSourceRole, cropped_reference_headers,
+    drizzle_reference_headers, rescaled_reference_headers, write_drizzle_fits_f32, write_fits_f32,
     write_linear_image_fits_f32, write_master_fits_f32, write_processed_image_fits_f32,
     write_stack_export_fits_f32,
 };
@@ -385,6 +390,24 @@ pub enum Error {
         /// What is wrong with the request.
         message: String,
     },
+    /// A drizzle evaluation or geometry analysis was estimated to need more
+    /// memory than its plan's budget. Nothing was loaded or allocated. Fewer
+    /// candidates, smaller regions or a lower scale can make it fit.
+    #[error(
+        "drizzle evaluation needs an estimated {} bytes, over its budget of {budget_bytes} bytes",
+        estimate.peak_bytes
+    )]
+    DrizzleMemoryBudget {
+        /// What the call would hold. For a geometry analysis `peak_bytes` is the
+        /// analysis's own need and the integration's fields are 0.
+        estimate: DrizzleEvaluationMemory,
+        /// The plan's [`DrizzleEvaluationPlan::memory_budget_bytes`].
+        budget_bytes: u64,
+    },
+    /// A drizzle evaluation or geometry analysis was asked for something Seiza
+    /// does not do. Nothing was loaded.
+    #[error("unsupported drizzle request: {0}")]
+    DrizzleUnsupported(DrizzleUnsupported),
 }
 
 /// Result specialized to this crate's [`Error`].

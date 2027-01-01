@@ -114,6 +114,43 @@ impl BayerPattern {
     }
 }
 
+/// A word that is not `RGGB`, `BGGR`, `GRBG` or `GBRG`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseBayerPatternError {
+    /// The word.
+    pub word: String,
+}
+
+impl std::fmt::Display for ParseBayerPatternError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unknown Bayer pattern `{}`: expected RGGB, BGGR, GRBG or GBRG",
+            self.word
+        )
+    }
+}
+
+impl std::error::Error for ParseBayerPatternError {}
+
+impl std::str::FromStr for BayerPattern {
+    type Err = ParseBayerPatternError;
+
+    /// Read a pattern as [`BayerPattern::parse`] reads a `BAYERPAT` value.
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        Self::parse(word).ok_or_else(|| ParseBayerPatternError {
+            word: word.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for BayerPattern {
+    /// The spelling [`BayerPattern::as_str`] gives.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Interleaved 16-bit RGB image produced by [`debayer_rgb16`].
 #[derive(Debug, Clone)]
 pub struct RgbImage16 {
@@ -473,6 +510,33 @@ mod tests {
         for not in ["", "MONO", "RGB", "RGGBX", "COLOR"] {
             assert_eq!(BayerPattern::parse(not), None, "{not}");
         }
+    }
+
+    #[test]
+    fn a_bayer_pattern_is_parsed_and_displayed_as_a_word() {
+        for pattern in [
+            BayerPattern::Rggb,
+            BayerPattern::Bggr,
+            BayerPattern::Grbg,
+            BayerPattern::Gbrg,
+        ] {
+            assert_eq!(pattern.to_string(), pattern.as_str());
+            assert_eq!(pattern.to_string().parse(), Ok(pattern));
+        }
+        // As a header writes it, too.
+        assert_eq!(" 'gb rg' ".parse(), Ok(BayerPattern::Gbrg));
+        let error = "XTRANS".parse::<BayerPattern>().unwrap_err();
+        assert_eq!(
+            error,
+            ParseBayerPatternError {
+                word: "XTRANS".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "unknown Bayer pattern `XTRANS`: expected RGGB, BGGR, GRBG or GBRG"
+        );
+        assert!("".parse::<BayerPattern>().is_err());
     }
 
     #[test]
