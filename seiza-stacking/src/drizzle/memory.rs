@@ -3,7 +3,7 @@
 
 use super::plan::{DrizzleEvaluationPlan, Plan, buffer_bytes, frames_together, overflow};
 use super::{DropShape, GRID_STEP};
-use crate::batch::{BatchStackOptions, band_rows};
+use crate::batch::{BatchStackOptions, band_rows, tile_scratch_bytes};
 use crate::replay::{KEEP_BYTES, band_read_bytes};
 use crate::{Error, Result};
 
@@ -20,9 +20,12 @@ pub fn estimate_drizzle_evaluation_memory(
 
 /// What a drizzle evaluation plans to hold, in bytes, as upper estimates.
 /// Not counted: the host's loaders, allocator overhead, thread stacks,
-/// per-frame tables under a megabyte, the working space of under a megabyte
-/// each thread of the pool integrates a tile in, and copies a binding makes
-/// of a result.
+/// per-frame tables under a megabyte, and copies a binding makes of a result.
+///
+/// The same plan has the same estimate in every pool of up to 64 threads,
+/// which are allowed for whatever the pool has. In a larger one the
+/// integration's working space grows with the threads, and the estimate with
+/// it: work it out in the pool the evaluation will run in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DrizzleEvaluationMemory {
     /// The integration's outputs, kept to the end: 16 bytes per reference
@@ -39,6 +42,8 @@ pub struct DrizzleEvaluationMemory {
     /// are matched from. A read buffer is a megabyte, or one row of the
     /// reference grid when that is more, and one is counted for every frame,
     /// though no more of them are alive at once than the pool has threads.
+    /// The space a tile is integrated in, some hundred kilobytes, is counted
+    /// for 64 threads, or for the pool's when it has more.
     /// Where the bands and their buffers come to less than the 5 MiB a frame
     /// is written to its scratch file through, those are counted in their
     /// place. When whole frames may be integrated instead
@@ -121,8 +126,13 @@ pub(crate) fn estimate_for(
         mosaic_panels: stack.mosaic_panels.is_some(),
         scratch_directory: stack.scratch_directory.is_some(),
         band_memory_bytes: stack.band_memory_bytes,
+        threads: rayon::current_num_threads().max(THREADS_ALLOWED_FOR),
     })
 }
+
+/// The threads an estimate allows for at least, so that it does not depend
+/// on the pool it is worked out in until the pool has more.
+const THREADS_ALLOWED_FOR: usize = 64;
 
 /// What a mosaic's integration gathers to match its panels' backgrounds, at
 /// most: `SAMPLE_BYTES` of `batch/mosaic.rs`.
@@ -153,6 +163,8 @@ struct Sizes<'a> {
     scratch_directory: bool,
     /// [`BatchStackOptions::band_memory_bytes`].
     band_memory_bytes: usize,
+    /// The threads that may integrate tiles at once.
+    threads: usize,
 }
 
 /// `left` times `right`, or the refusal of sizes that overflow.
@@ -213,7 +225,16 @@ fn estimate(sizes: &Sizes<'_>) -> Result<DrizzleEvaluationMemory> {
     // A row's bytes fit a buffer since a frame's do, so nothing inside
     // `band_read_bytes` can overflow.
     let read_bytes = times(frames, band_read_bytes(as_length(row_samples)?) as u64)?;
-    let bands_bytes = plus(times(band_set_bytes, 2)?, read_bytes)?.max(KEEP_BYTES as u64);
+    // While the other set is read, every thread may be integrating a tile of
+    // this one.
+    let scratch_bytes = tile_scratch_bytes(
+        as_length(frames)?,
+        as_length(channels)?,
+        as_length(times(rows, row_samples)?)?,
+        sizes.threads,
+    );
+    let bands_bytes =
+        plus(plus(times(band_set_bytes, 2)?, read_bytes)?, scratch_bytes)?.max(KEEP_BYTES as u64);
     let banded_bytes = plus(plus(bands_bytes, frame_bytes)?, mosaic_bytes)?;
 
     // `integrate_frames` of batch.rs. Its second pass holds both estimates,
@@ -289,25 +310,60 @@ pub(crate) struct GeometrySizes<'a> {
     /// The nodes of each warped frame's forward map.
     pub(crate) map_nodes: &'a [u64],
     /// The most output pixels weighed at once: those of the largest
-    /// candidate and region, or of its sampled tiles.
+    /// candidate and region, or of the tiles weighed of it.
     pub(crate) weighed_pixels: u64,
+    /// The most separate windows weighed at once: 1, or the tiles of a
+    /// sample.
+    pub(crate) weighed_tiles: u64,
+    /// The plan's frames.
+    pub(crate) frames: u64,
+    /// The plan's regions.
+    pub(crate) regions: u64,
+    /// The plan's candidates.
+    pub(crate) candidates: u64,
 }
+
+/// What a separately weighed window takes beside its sums and weights: its
+/// accumulator, its place among the sample and the tasks that feed it.
+const WEIGHED_TILE_BYTES: u64 = 512;
+
+/// What a frame takes beside its map: its sensor, its shares of the tables
+/// the sampling is worked out from, and its description to the drizzle.
+const GEOMETRY_FRAME_BYTES: u64 = 1024;
+
+/// What a region takes in the answer beside its histograms, and what a
+/// candidate takes in each region.
+const GEOMETRY_ENTRY_BYTES: u64 = 1024;
 
 /// What [`crate::analyze_drizzle_geometry`] plans to hold to predict
 /// coverage, every term an upper estimate: in `accumulator_bytes` one
-/// candidate's sums and weights over one region, or over its sampled tiles,
-/// and a copy of one channel's weights for the quantiles; in `source_bytes`
-/// an image of ones per distinct source shape; in `fate_bytes` one set of
-/// fates; in `map_bytes` every warped frame's nodes, one frame's again while
-/// they are solved, and the drop shapes of the frames fed together. They
-/// are all held at once, so `peak_bytes` is their sum. The fields of an
+/// candidate's sums and weights over one region, or over the tiles weighed
+/// of it, and a copy of one channel's weights for the quantiles; in
+/// `source_bytes` an image of ones per distinct source shape; in
+/// `fate_bytes` one set of fates; in `map_bytes` every warped frame's nodes,
+/// one frame's again while they are solved, the drop shapes of the frames
+/// fed together and each frame's tables; in `retained_bytes` the answer.
+/// They are all held at once, so `peak_bytes` is their sum. The fields of an
 /// evaluation that a geometry analysis has nothing for are 0.
 pub(crate) fn estimate_geometry(sizes: &GeometrySizes<'_>) -> Result<DrizzleEvaluationMemory> {
     let sample = std::mem::size_of::<f32>() as u64;
     // `DrizzleAccumulator`'s sums and weights, and the weights above 0 of
     // one channel, which the quantiles are selected from.
     let plane_bytes = buffer_bytes(times(times(sizes.weighed_pixels, sizes.channels)?, sample)?)?;
-    let accumulator_bytes = plus(times(plane_bytes, 2)?, times(sizes.weighed_pixels, sample)?)?;
+    let accumulator_bytes = plus(
+        plus(times(plane_bytes, 2)?, times(sizes.weighed_pixels, sample)?)?,
+        times(sizes.weighed_tiles, WEIGHED_TILE_BYTES)?,
+    )?;
+
+    // The answer: a phase histogram per channel of each region, of the
+    // larger period's bins, and its numbers.
+    let bins = u64::from(2 * super::DRIZZLE_PHASE_BINS);
+    let histogram_bytes = times(times(bins * bins, 8)?, sizes.channels)?;
+    let entries = plus(1, sizes.candidates)?;
+    let retained_bytes = times(
+        sizes.regions,
+        plus(histogram_bytes, times(entries, GEOMETRY_ENTRY_BYTES)?)?,
+    )?;
 
     let mut source_bytes = 0_u64;
     for &samples in sizes.source_samples {
@@ -331,9 +387,12 @@ pub(crate) fn estimate_geometry(sizes: &GeometrySizes<'_>) -> Result<DrizzleEval
             plus(nodes, largest)?,
             std::mem::size_of::<(f64, f64)>() as u64,
         )?)?,
-        times(
-            times(together, largest)?,
-            std::mem::size_of::<DropShape>() as u64,
+        plus(
+            times(
+                times(together, largest)?,
+                std::mem::size_of::<DropShape>() as u64,
+            )?,
+            times(sizes.frames, GEOMETRY_FRAME_BYTES)?,
         )?,
     )?;
 
@@ -343,9 +402,10 @@ pub(crate) fn estimate_geometry(sizes: &GeometrySizes<'_>) -> Result<DrizzleEval
         map_bytes,
         accumulator_bytes,
         peak_bytes: plus(
-            plus(accumulator_bytes, source_bytes)?,
+            plus(plus(accumulator_bytes, source_bytes)?, retained_bytes)?,
             plus(fate_bytes, map_bytes)?,
         )?,
+        retained_bytes,
         ..DrizzleEvaluationMemory::default()
     })
 }
@@ -386,6 +446,14 @@ mod tests {
             .collect()
     }
 
+    /// The space the integration of `frames` frames of `channels` channels
+    /// works its tiles in, allowed for 64 threads or the pool's, in bands of
+    /// `band_samples` samples.
+    fn scratch(frames: usize, channels: usize, band_samples: usize) -> u64 {
+        let threads = rayon::current_num_threads().max(64);
+        tile_scratch_bytes(frames, channels, band_samples, threads)
+    }
+
     #[test]
     fn each_term_follows_its_formula() {
         // Monochrome: eight 200 by 100 frames, once and twice the scale over
@@ -413,7 +481,7 @@ mod tests {
         let reads = 8 * 1_310 * 800;
         assert_eq!(
             estimate.integration_bytes,
-            2 * 100 * 8 * 800 + reads + 80_000
+            2 * 100 * 8 * 800 + reads + scratch(8, 1, 20_000) + 80_000
         );
         assert!(estimate.whole_frame_fallback);
         // Four sources of 80,000 bytes, and no warp.
@@ -422,12 +490,15 @@ mod tests {
         // 200 by 100 and 400 by 200 output pixels, eight bytes each.
         assert_eq!(estimate.accumulator_bytes, 160_000 + 640_000);
         // The integration is the larger stage.
-        assert_eq!(estimate.peak_bytes, 320_000 + 45_000 + 1_360_000 + reads);
+        assert_eq!(
+            estimate.peak_bytes,
+            320_000 + 45_000 + 1_360_000 + reads + scratch(8, 1, 20_000)
+        );
         assert_eq!(estimate.retained_bytes, 320_000 + 800_000);
         assert_eq!(estimate.scratch_disk_bytes, 8 * 80_000);
-        // Four drizzles at four times the scale, with the four sources, are
+        // Six drizzles at four times the scale, with the four sources, are
         // the larger stage, and the peak is theirs.
-        let candidates = [scaled(4); 4];
+        let candidates = [scaled(4); 6];
         let larger = DrizzleEvaluationPlan {
             candidates: &candidates,
             ..plan
@@ -435,10 +506,10 @@ mod tests {
         let larger =
             estimate_drizzle_evaluation_memory(&larger, &BatchStackOptions::default()).unwrap();
         assert_eq!(larger.integration_bytes, estimate.integration_bytes);
-        assert_eq!(larger.accumulator_bytes, 4 * 2_560_000);
+        assert_eq!(larger.accumulator_bytes, 6 * 2_560_000);
         assert_eq!(
             larger.peak_bytes,
-            320_000 + 45_000 + 4 * 2_560_000 + 320_000
+            320_000 + 45_000 + 6 * 2_560_000 + 320_000
         );
 
         // Warped Bayer: five 70 by 50 mosaics on a 64 by 48 colour
@@ -497,7 +568,7 @@ mod tests {
         // bytes, each of which is read through a buffer of 1,365 rows.
         assert_eq!(
             estimate.integration_bytes,
-            2 * 7 * 5 * 768 + 5 * 1_365 * 768 + 9_216 * 4
+            2 * 7 * 5 * 768 + 5 * 1_365 * 768 + scratch(5, 3, 7 * 192) + 9_216 * 4
         );
         assert!(!estimate.whole_frame_fallback);
         // Two 14,000 byte mosaics fit half the band memory.
@@ -542,7 +613,7 @@ mod tests {
         };
         // Two sets of one row of eight frames, a read buffer of 131 rows
         // for each, and a loaded frame.
-        let banded = 2 * 8 * 8_000 + 8 * 131 * 8_000 + 8_000_000;
+        let banded = 2 * 8 * 8_000 + 8 * 131 * 8_000 + scratch(8, 1, 2_000) + 8_000_000;
         let whole = 36 * 2_000_000 + 8 * 8 * 31_250;
         let with_fallback = estimate_drizzle_evaluation_memory(&plan, &unnamed).unwrap();
         assert!(with_fallback.whole_frame_fallback);
@@ -602,6 +673,7 @@ mod tests {
                 mosaic_panels: false,
                 scratch_directory: true,
                 band_memory_bytes: (2 * rows * frames * width * channels * 4) as usize,
+                threads: 64,
             })
             .unwrap()
             .integration_bytes
@@ -609,25 +681,76 @@ mod tests {
         let sets = |frames: u64| 2 * 16 * frames * 800;
         assert_eq!(
             banded((200, 100, 1), 8, 16),
-            sets(8) + 8 * 1_310 * 800 + 80_000
+            sets(8) + 8 * 1_310 * 800 + scratch(8, 1, 3_200) + 80_000
         );
         // Each frame more adds its rows of both sets and a buffer, whatever
         // the pool the estimate is asked for in.
         assert_eq!(
             banded((200, 100, 1), 300, 16),
-            sets(300) + 300 * 1_310 * 800 + 80_000
+            sets(300) + 300 * 1_310 * 800 + scratch(300, 1, 3_200) + 80_000
         );
         // A row longer than a megabyte is read whole: three channels of
         // 100,000 pixels in one-row bands.
         assert_eq!(
             banded((100_000, 10, 3), 6, 1),
-            2 * 6 * 1_200_000 + 6 * 1_200_000 + 12_000_000
+            2 * 6 * 1_200_000 + 6 * 1_200_000 + scratch(6, 3, 300_000) + 12_000_000
         );
         // Two frames' bands and buffers are less than what each frame was
         // written to its scratch file through, which is counted instead.
-        assert!(sets(2) + 2 * 1_310 * 800 < KEEP_BYTES as u64);
+        assert!(sets(2) + 2 * 1_310 * 800 + scratch(2, 1, 3_200) < KEEP_BYTES as u64);
         assert_eq!(KEEP_BYTES, 5 << 20);
         assert_eq!(banded((200, 100, 1), 2, 16), (5 << 20) + 80_000);
+    }
+
+    #[test]
+    fn a_tile_s_space_is_counted_for_every_thread() {
+        // Three colour frames in bands of every row: tiles of 3,072 samples,
+        // of which a band has 313.
+        let sizes = |threads: usize| Sizes {
+            reference: (800, 400, 3),
+            frames: 3,
+            largest_source_bytes: 1_280_000,
+            largest_map_nodes: 0,
+            scales: &[1],
+            regions: &[(16, 16)],
+            weighted: false,
+            mosaic_panels: false,
+            scratch_directory: true,
+            band_memory_bytes: 1 << 30,
+            threads,
+        };
+        let integration = |threads: usize| estimate(&sizes(threads)).unwrap().integration_bytes;
+        let each = tile_scratch_bytes(3, 3, 3072, 1);
+        assert!(each > 150_000);
+        assert_eq!(integration(128) - integration(64), 64 * each);
+        assert_eq!(integration(313) - integration(64), 249 * each);
+        // No more than the band has tiles.
+        assert_eq!(integration(1000), integration(313));
+
+        // An evaluation is estimated for 64 threads in every pool of fewer,
+        // and for the pool's in a larger one.
+        let colour = vec![mapping(800, 400, 3, (0.0, 0.0)); 3];
+        let frames = frames_of(&colour);
+        let plan = DrizzleEvaluationPlan {
+            frames: &frames,
+            candidates: &[scaled(1)],
+            regions: &[],
+            memory_budget_bytes: None,
+        };
+        let stack = BatchStackOptions {
+            scratch_directory: Some(std::env::temp_dir()),
+            ..Default::default()
+        };
+        let pooled = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| estimate_drizzle_evaluation_memory(&plan, &stack).unwrap())
+        };
+        let small = pooled(1);
+        assert_eq!(pooled(64), small);
+        assert_eq!(pooled(65).integration_bytes, small.integration_bytes + each);
     }
 
     #[test]
@@ -802,6 +925,7 @@ mod tests {
             mosaic_panels: false,
             scratch_directory: false,
             band_memory_bytes: 1 << 30,
+            threads: 64,
         };
         assert!(estimate(&modest).is_ok());
         let half = u64::MAX / 2;
@@ -894,6 +1018,10 @@ mod geometry_tests {
             source_samples: &[8_000, 10_800],
             map_nodes: &[56, 56, 72],
             weighed_pixels: 12_800,
+            weighed_tiles: 5,
+            frames: 7,
+            regions: 2,
+            candidates: 6,
         }
     }
 
@@ -901,21 +1029,33 @@ mod geometry_tests {
     fn each_geometry_term_follows_its_formula() {
         let estimate = estimate_geometry(&modest()).unwrap();
         // Sums and weights, 4 bytes each for three channels of 12,800
-        // pixels, and 4 bytes a pixel for the quantiles' copy.
-        assert_eq!(estimate.accumulator_bytes, 2 * 4 * 3 * 12_800 + 4 * 12_800);
+        // pixels, 4 bytes a pixel for the quantiles' copy and half a
+        // kilobyte a tile.
+        assert_eq!(
+            estimate.accumulator_bytes,
+            2 * 4 * 3 * 12_800 + 4 * 12_800 + 5 * 512
+        );
         assert_eq!(estimate.source_bytes, 4 * (8_000 + 10_800));
         // 24,000 samples are 750 words of 32 samples.
         assert_eq!(estimate.fate_bytes, 8 * 750);
         // 184 nodes held, the largest frame's 72 once more while they are
-        // solved, and three frames' drop shapes at 72 nodes each.
+        // solved, three frames' drop shapes at 72 nodes each, and a kilobyte
+        // for each of the seven frames.
         let shape = std::mem::size_of::<DropShape>() as u64;
-        assert_eq!(estimate.map_bytes, (184 + 72) * 16 + 3 * 72 * shape);
+        assert_eq!(
+            estimate.map_bytes,
+            (184 + 72) * 16 + 3 * 72 * shape + 7 * 1024
+        );
+        // Two regions, each with a histogram of 24 by 24 bins a channel, a
+        // kilobyte of its own and one for each candidate.
+        assert_eq!(estimate.retained_bytes, 2 * (3 * 576 * 8 + 1024 + 6 * 1024));
         assert_eq!(
             estimate.peak_bytes,
             estimate.accumulator_bytes
                 + estimate.source_bytes
                 + estimate.fate_bytes
                 + estimate.map_bytes
+                + estimate.retained_bytes
         );
         assert_eq!(
             estimate,
@@ -925,6 +1065,7 @@ mod geometry_tests {
                 fate_bytes: estimate.fate_bytes,
                 map_bytes: estimate.map_bytes,
                 peak_bytes: estimate.peak_bytes,
+                retained_bytes: estimate.retained_bytes,
                 ..DrizzleEvaluationMemory::default()
             }
         );
@@ -942,14 +1083,14 @@ mod geometry_tests {
         let together = crate::drizzle::FRAMES_TOGETHER as u64;
         assert_eq!(
             estimate.map_bytes,
-            (9 * 40 + 40) * 16 + together * 40 * shape
+            (9 * 40 + 40) * 16 + together * 40 * shape + 7 * 1024
         );
         let unwarped = estimate_geometry(&GeometrySizes {
             map_nodes: &[],
             ..modest()
         })
         .unwrap();
-        assert_eq!(unwarped.map_bytes, 0);
+        assert_eq!(unwarped.map_bytes, 7 * 1024);
     }
 
     #[test]
@@ -982,6 +1123,23 @@ mod geometry_tests {
             },
             GeometrySizes {
                 map_nodes: &[1 << 62, 1 << 62, 1 << 62, 1 << 62],
+                ..modest()
+            },
+            // Tiles, frames, regions and candidates without number.
+            GeometrySizes {
+                weighed_tiles: u64::MAX / 2,
+                ..modest()
+            },
+            GeometrySizes {
+                frames: u64::MAX / 2,
+                ..modest()
+            },
+            GeometrySizes {
+                regions: u64::MAX / 2,
+                ..modest()
+            },
+            GeometrySizes {
+                candidates: u64::MAX,
                 ..modest()
             },
             // Terms that each fit and whose sum does not.

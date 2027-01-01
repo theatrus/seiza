@@ -727,9 +727,7 @@ fn a_close_pair_is_recovered_only_where_the_sampling_allows() {
             )
         })
         .collect::<Vec<_>>();
-    // The candidate the pair is read in, and the drizzle at the reference's
-    // scale beside it.
-    let candidates = [candidate(2, Some(0.6)), candidate(1, Some(0.6))];
+    let candidates = [candidate(2, Some(0.6))];
     let within = region(8, 12, 160, 92);
     let mut depths = Vec::new();
     for (name, transforms) in [

@@ -1157,12 +1157,21 @@ impl Built {
         assert_eq!(memory.source_bytes, 4 * width * height * 4, "{name}");
         assert_eq!(memory.map_bytes, 0, "{name}");
         // The frames are small enough to be integrated in one band: two
-        // sets of every frame's rows, a read buffer for every frame, and
-        // the frame being loaded. Whole frames would take less.
+        // sets of every frame's rows, a read buffer for every frame, the
+        // space each tile of 1,024 pixels is integrated in, and the frame
+        // being loaded. Whole frames would take less. The band has fewer
+        // tiles than the threads allowed for in any pool, so each is
+        // counted: 49 bytes a sample for the estimates and the fates' codes,
+        // a bit a sample for each frame, two bits a sample and a word for
+        // the packed fates, and 24 bytes a frame.
         assert_eq!(bands, Some(1), "{name}");
         let row = 4 * width * channels;
         let read = (MEBIBYTE / row).max(1) * row;
-        let banded = (2 * height * frames * row + frames * read).max(5 * MEBIBYTE) + 4 * samples;
+        let tile = 1024 * channels;
+        let space = 49 * tile + frames * (tile / 64) * 8 + (tile / 32 + 1) * 8 + 24 * frames;
+        let spaces = samples.div_ceil(tile) * space;
+        let banded =
+            (2 * height * frames * row + frames * read + spaces).max(5 * MEBIBYTE) + 4 * samples;
         let whole = 36 * samples + frames * samples.div_ceil(64) * 8;
         assert!(whole < banded, "{name}");
         assert_eq!(memory.integration_bytes, banded, "{name}");

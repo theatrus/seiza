@@ -626,7 +626,7 @@ fn run(pool: &rayon::ThreadPool, inputs: &Inputs) -> Vec<(&'static str, Vec<u32>
             &sampled.regions[0].coverage[0],
             &exact.regions[0].coverage[0],
         );
-        assert_eq!(sample.evaluated_tiles, 6);
+        assert!((6..every.total_tiles).contains(&sample.evaluated_tiles));
         assert!(every.evaluated_tiles == every.total_tiles && every.total_tiles > 6);
         let mut geometry = geometry_bits(&exact);
         geometry.extend(geometry_bits(&sampled));

@@ -18,25 +18,30 @@ use std::collections::BinaryHeap;
 /// Reads no pixel and runs no rejection: it takes no loader and no path.
 /// Predicted weights are, to the bit, the weight map of a drizzle of constant
 /// frames with nothing rejected and no mosaic panel blending, made by the
-/// drizzle's own accumulation: for every output pixel, or for a sample of
-/// 64-pixel output tiles with its sampling error
+/// drizzle's own accumulation: for every output pixel, or for every 64-pixel
+/// output tile a frame's edge crosses and a sample of the others, with the
+/// sampling error
 /// ([`DrizzleGeometryOptions::sampled_tiles`]). Bad pixels, clipped samples,
 /// rejected transients and panel blending lower a real drizzle's weights
 /// below these. Nothing here measures sharpness.
 ///
 /// The plan's budget is compared with this call's own need (one pair's sums
 /// and weights at a time, a constant image per distinct source shape, one
-/// set of fates and the maps).
+/// set of fates, the maps and the answer), before any of it is allocated.
 pub fn analyze_drizzle_geometry(
     plan: &DrizzleEvaluationPlan<'_>,
     options: &DrizzleGeometryOptions<'_>,
 ) -> Result<DrizzleGeometry> {
     let plan = Plan::for_geometry(plan)?;
     options.validate(&plan)?;
-    plan.admit(&memory(&plan, options)?)?;
-
     let weights = FrameWeights::of(&plan, options);
     let sensors = plan.frames.iter().map(Sensor::of).collect::<Vec<_>>();
+    plan.admit(&memory(
+        &plan,
+        options,
+        &Field::of(&plan, &weights, &sensors),
+    )?)?;
+
     let mut regions = Vec::with_capacity(plan.regions.len());
     for &region in &plan.regions {
         options.check_cancelled()?;
@@ -75,7 +80,8 @@ pub fn analyze_drizzle_geometry(
 pub struct DrizzleGeometryOptions<'a> {
     /// Each frame's weight per reference channel, as
     /// [`crate::BatchStackOptions::frame_weights`] holds them; `None` weighs
-    /// every frame 1.
+    /// every frame 1. A weight of 0 is allowed here, and leaves the frame out
+    /// of that channel; an integration, and so an evaluation, refuses it.
     pub frame_weights: Option<&'a [Vec<f32>]>,
     /// Each frame's stellar FWHM in that frame's own source pixels, `None`
     /// where it was not measured.
@@ -84,12 +90,14 @@ pub struct DrizzleGeometryOptions<'a> {
     /// program that registered it reports it; `None` where unknown.
     pub registration_rms_pixels: Option<&'a [Option<f64>]>,
     /// `None` weighs every output pixel of every region. `Some(n)`, `n` at
-    /// least 2, weighs `n` of the 64-pixel output tiles each region's window
-    /// touches (all of them when there are no more), each exactly, and
-    /// reports the sampling error. The tiles are the same on every call. A
-    /// sample can miss holes gathered in a few tiles, as along the field's
-    /// edge: it then reports fewer of them than there are, down to a
-    /// fraction of 0 with an error of 0.
+    /// least 2, samples the 64-pixel output tiles each region's window
+    /// touches. Every tile a frame's edge crosses, or that some channel has
+    /// no frame over, is weighed, since holes gather there; `n` of the
+    /// others are, and stand for the rest. The field's edge is therefore
+    /// exact, and only holes inside the field carry a sampling error. A
+    /// mosaic's canvas, or frames that are turned and shifted far apart, can
+    /// leave most tiles crossed. The tiles are the same on every call, and
+    /// where `n` takes them all the answer is the exact one.
     pub sampled_tiles: Option<usize>,
     /// Checked on the calling thread between batches of frames.
     pub cancel: Option<CancelSignal>,
@@ -232,9 +240,11 @@ pub struct DrizzleChannelPhases {
     /// probe point or more.
     pub contributing_frames: usize,
     /// Distinct sample positions at each probe point, rows of y then x
-    /// (nine entries; 0 where no frame reaches): positions within half a bin
-    /// of each other along both axes count as one. Eight frames at
-    /// whole-pixel shifts give 1; a two by two half-pixel dither gives 4.
+    /// (nine entries; 0 where no frame with a weight in the channel has a
+    /// sample): positions within half a bin of each other along both axes
+    /// count as one. Eight monochrome frames at whole-pixel shifts give 1,
+    /// and at a two by two half-pixel dither 4; a Bayer set at even whole
+    /// shifts gives red 1, green 2 and blue 1.
     pub distinct_phases: Vec<u32>,
     /// The smallest of `distinct_phases`: the worst place in the region,
     /// which is what rotation and warps change across it.
@@ -265,7 +275,8 @@ pub struct DrizzleCandidateCoverage {
     pub bayer_drop_shrink: Option<f32>,
     /// The 64-pixel output tiles the region's window touches.
     pub total_tiles: usize,
-    /// The tiles that were weighed: `total_tiles` when nothing was sampled.
+    /// The tiles that were weighed, those a frame's edge crosses among them:
+    /// `total_tiles` when nothing was left to a sample.
     pub evaluated_tiles: usize,
     /// The region's median FWHM in this candidate's output pixels
     /// (reference pixels times `scale`); `None` with it.
@@ -281,21 +292,29 @@ pub struct DrizzleCandidateCoverage {
 pub struct DrizzleChannelCoverage {
     /// Output pixels weighed.
     pub pixels: u64,
-    /// The fraction of them with no weight: what a drizzle would leave NaN.
+    /// The fraction of the region's output pixels with no weight: what a
+    /// drizzle of constant frames with nothing rejected would leave NaN. A
+    /// real drizzle leaves at least as many.
     /// `interior_hole_fraction + boundary_hole_fraction`.
     pub zero_weight_fraction: f64,
-    /// Its standard error; 0 when every tile was weighed.
+    /// Its standard error: that of `interior_hole_fraction`.
     pub zero_weight_fraction_error: f64,
     /// The fraction with no weight although the centre of the pixel lies on
     /// the sensor of a frame with a weight above 0 in this channel: gaps the
-    /// dithers and the drop size left.
+    /// dithers and the drop size left. Only a weight of exactly 0 is a hole:
+    /// a pixel that a sliver of a drop touches is not, so read
+    /// `weight_lower_decile` beside this.
     pub interior_hole_fraction: f64,
-    /// Its standard error; 0 when every tile was weighed.
+    /// Its standard error; 0 when every tile was weighed, and never 0 when
+    /// some were not. It is that of a ratio of the sampled tiles' totals, and
+    /// no less than what one wholly empty tile, unseen for every tile
+    /// sampled, would add: 64 tiles sampled of very many that show no hole
+    /// give 0 with an error of 1/64. A spread, not a bound.
     pub interior_hole_fraction_error: f64,
     /// The fraction with no weight where no such frame reaches: the field's
-    /// edge.
+    /// edge. Exact, sampled or not: every tile the edge crosses is weighed.
     pub boundary_hole_fraction: f64,
-    /// Its standard error; 0 when every tile was weighed.
+    /// Its standard error: always 0.
     pub boundary_hole_fraction_error: f64,
     /// The median weight over the pixels inside the field: every pixel with
     /// a weight, and every interior hole counted as 0. Boundary holes are
@@ -496,12 +515,14 @@ fn measure(values: impl Iterator<Item = f64>) -> Option<DrizzleFrameMeasure> {
 /// The source pixels of `frame` that sample `channel` nearest source
 /// position `(x, y)`: the pixel it lies in, or for a Bayer frame the nearest
 /// photosite of each place the channel has in the 2 by 2 cell, rows of the
-/// cell first, where the source has one.
+/// cell first: the nearest the source has, which at its edge is the one
+/// inside. A source too small to have one leaves it out.
 fn sites(
     frame: &DrizzleSourceFrame<'_>,
     channel: usize,
     (x, y): (f64, f64),
 ) -> impl Iterator<Item = (f64, f64)> {
+    let (width, height) = (frame.width as f64, frame.height as f64);
     let mut sites = [None; 4];
     match frame.layout {
         // The pixel whose centre is within half a pixel: the nearest whole
@@ -513,15 +534,21 @@ fn sites(
                 if layout.channel_at(dx, dy) != channel {
                     continue;
                 }
-                let nearest = |at: f64, parity: usize| {
+                let nearest = |at: f64, parity: usize, size: f64| {
                     let parity = parity as f64;
-                    parity + 2.0 * ((at - parity) / 2.0).round()
+                    let site = parity + 2.0 * ((at - parity) / 2.0).round();
+                    if site < 0.0 {
+                        site + 2.0
+                    } else if site >= size {
+                        site - 2.0
+                    } else {
+                        site
+                    }
                 };
-                *site = Some((nearest(x, dx), nearest(y, dy)));
+                *site = Some((nearest(x, dx, width), nearest(y, dy, height)));
             }
         }
     }
-    let (width, height) = (frame.width as f64, frame.height as f64);
     sites
         .into_iter()
         .flatten()
@@ -637,9 +664,13 @@ fn source_shapes(plan: &Plan<'_>) -> (Vec<(usize, usize, usize)>, Vec<usize>) {
 /// What the analysis plans to hold to predict coverage, as
 /// [`estimate_geometry`] counts it: nothing when the plan names no
 /// candidate, since the sampling alone is worked out from the mappings.
+///
+/// Allocates nothing that grows with the grid, so that a request over the
+/// budget is refused without the sample it asks for being chosen.
 fn memory(
     plan: &Plan<'_>,
     options: &DrizzleGeometryOptions<'_>,
+    field: &Field<'_>,
 ) -> Result<DrizzleEvaluationMemory> {
     if plan.candidates.is_empty() {
         return Ok(DrizzleEvaluationMemory::default());
@@ -663,11 +694,13 @@ fn memory(
             product(along(frame.width), along(frame.height))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut weighed_pixels = 0;
+    let (mut weighed_pixels, mut weighed_tiles) = (0, 0);
     for candidate in plan.candidates {
         for &region in &plan.regions {
-            let weighing = Weighing::of(candidate.scale, region, options.sampled_tiles);
-            weighed_pixels = weighed_pixels.max(weighing.pixels());
+            let (pixels, tiles) =
+                TileGrid::of(candidate.scale, region).most_weighed(field, options.sampled_tiles);
+            weighed_pixels = weighed_pixels.max(pixels);
+            weighed_tiles = weighed_tiles.max(tiles);
         }
     }
     let channels = plan.channels as u64;
@@ -680,6 +713,10 @@ fn memory(
         source_samples: &source_samples,
         map_nodes: &map_nodes,
         weighed_pixels,
+        weighed_tiles,
+        frames: plan.frames.len() as u64,
+        regions: plan.regions.len() as u64,
+        candidates: plan.candidates.len() as u64,
     })
 }
 
@@ -748,6 +785,162 @@ fn tile_key(row: usize, column: usize) -> u64 {
     splitmix64(TILE_SEED ^ ((row as u64) << 32 | column as u64))
 }
 
+/// The frames that give some channel a weight, as the tiles of an output
+/// grid meet them.
+struct Field<'a> {
+    /// Each such frame's sensor, whether its map is a warp, and its weight
+    /// per channel.
+    frames: Vec<(&'a Sensor<'a>, bool, &'a [f32])>,
+    channels: usize,
+}
+
+impl<'a> Field<'a> {
+    fn of(plan: &Plan<'_>, weights: &'a FrameWeights<'_>, sensors: &'a [Sensor<'a>]) -> Self {
+        Self {
+            frames: sensors
+                .iter()
+                .zip(plan.frames)
+                .enumerate()
+                .map(|(index, (sensor, frame))| {
+                    let warped = frame.mapping.warp().is_some();
+                    (sensor, warped, weights.frame(index))
+                })
+                .filter(|(_, _, weights)| weights.iter().any(|&weight| weight > 0.0))
+                .collect(),
+            channels: plan.channels,
+        }
+    }
+
+    /// Whether the output pixels of `tile`, at `scale` of them a reference
+    /// pixel, can be left to a sample: no frame's edge comes within a
+    /// reference pixel of them, and every channel has a frame that holds
+    /// them all. No pixel of such a tile lies past the field's edge.
+    fn is_even_over(&self, tile: &OutputWindow, scale: u32) -> bool {
+        let scale = f64::from(scale);
+        // The tile's outer edges on the reference grid, a pixel further out.
+        let (left, right) = (
+            tile.left as f64 / scale - 1.5,
+            tile.right as f64 / scale + 0.5,
+        );
+        let (top, bottom) = (
+            tile.top as f64 / scale - 1.5,
+            tile.bottom as f64 / scale + 0.5,
+        );
+        let mut held = [false; 3];
+        for &(sensor, warped, weights) in &self.frames {
+            // A similarity carries the box's corners to its image's. A warp
+            // bends its sides, over so short a way by less than a pixel.
+            let (steps, bend) = if warped { (3, 1.0) } else { (2, 0.0) };
+            let (mut low, mut high) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+            for point in 0..steps * steps {
+                let part = |step: usize| step as f64 / (steps - 1) as f64;
+                let (x, y) = sensor.at(
+                    left + part(point % steps) * (right - left),
+                    top + part(point / steps) * (bottom - top),
+                );
+                if !x.is_finite() || !y.is_finite() {
+                    return false;
+                }
+                low = (low.0.min(x - bend), low.1.min(y - bend));
+                high = (high.0.max(x + bend), high.1.max(y + bend));
+            }
+            let (width, height) = (sensor.width - 0.5, sensor.height - 0.5);
+            if high.0 < -0.5 || high.1 < -0.5 || low.0 >= width || low.1 >= height {
+                continue;
+            }
+            if low.0 < -0.5 || low.1 < -0.5 || high.0 >= width || high.1 >= height {
+                return false;
+            }
+            for (held, &weight) in held.iter_mut().zip(weights) {
+                *held |= weight > 0.0;
+            }
+        }
+        held[..self.channels].iter().all(|&held| held)
+    }
+}
+
+/// A region's window on an output grid, and the tiles of the grid's lattice
+/// it touches.
+#[derive(Clone, Debug)]
+struct TileGrid {
+    scale: u32,
+    window: OutputWindow,
+    rows: std::ops::Range<usize>,
+    columns: std::ops::Range<usize>,
+}
+
+impl TileGrid {
+    fn of(scale: u32, region: ReferenceRegion) -> Self {
+        let size = scale as usize;
+        let window = OutputWindow {
+            left: region.x * size,
+            top: region.y * size,
+            right: (region.x + region.width) * size,
+            bottom: (region.y + region.height) * size,
+        };
+        Self {
+            scale,
+            rows: window.top / TILE..window.bottom.div_ceil(TILE),
+            columns: window.left / TILE..window.right.div_ceil(TILE),
+            window,
+        }
+    }
+
+    fn tiles(&self) -> usize {
+        self.rows.len() * self.columns.len()
+    }
+
+    /// The tile at `row` and `column` of the lattice, cut to the window.
+    fn tile(&self, row: usize, column: usize) -> OutputWindow {
+        OutputWindow {
+            left: (column * TILE).max(self.window.left),
+            top: (row * TILE).max(self.window.top),
+            right: ((column + 1) * TILE).min(self.window.right),
+            bottom: ((row + 1) * TILE).min(self.window.bottom),
+        }
+    }
+
+    /// The most output pixels and separate tiles a [`Weighing`] of this
+    /// window with `sampled_tiles` takes, without choosing any: a sampled
+    /// tile counts whole.
+    fn most_weighed(&self, field: &Field<'_>, sampled_tiles: Option<usize>) -> (u64, u64) {
+        let whole = (pixels(&self.window), 1);
+        let Some(count) = sampled_tiles else {
+            return whole;
+        };
+        let (crossed, crossed_pixels) = self
+            .rows
+            .clone()
+            .into_par_iter()
+            .map(|row| {
+                self.columns
+                    .clone()
+                    .map(|column| self.tile(row, column))
+                    .filter(|tile| !field.is_even_over(tile, self.scale))
+                    .fold((0_usize, 0_u64), |(tiles, sum), tile| {
+                        (tiles + 1, sum + pixels(&tile))
+                    })
+            })
+            .reduce(
+                || (0, 0),
+                |left, right| (left.0 + right.0, left.1 + right.1),
+            );
+        if count >= self.tiles() - crossed {
+            return whole;
+        }
+        let sampled_pixels = count as u64 * (TILE * TILE) as u64;
+        (
+            (crossed_pixels + sampled_pixels).min(whole.0),
+            (crossed + count) as u64,
+        )
+    }
+}
+
+/// The output pixels of `window`.
+fn pixels(window: &OutputWindow) -> u64 {
+    window.width() as u64 * window.height() as u64
+}
+
 /// The part of a region's window one candidate's weights are worked out
 /// for.
 struct Weighing {
@@ -755,70 +948,100 @@ struct Weighing {
     window: OutputWindow,
     /// The tiles of the output grid's lattice the window touches.
     total_tiles: usize,
-    /// The sampled tiles, each cut to the window, rows of tiles first;
-    /// `None` when every pixel of the window is weighed.
-    tiles: Option<Vec<OutputWindow>>,
+    /// What is weighed when that is not all of the window.
+    sample: Option<Sample>,
+}
+
+/// The tiles weighed for a window that is not weighed whole, each cut to the
+/// window.
+struct Sample {
+    /// Every tile a frame's edge crosses, rows of tiles first, and then the
+    /// sampled ones, rows first.
+    tiles: Vec<OutputWindow>,
+    /// How many of `tiles` a frame's edge crosses.
+    crossed: usize,
+    /// The tiles the sampled ones were drawn from, themselves included.
+    even_tiles: usize,
+    /// The output pixels of those.
+    even_pixels: u64,
 }
 
 impl Weighing {
     /// What is weighed of `region` at `scale` output pixels a reference
-    /// pixel, with `sampled_tiles` of its tiles or all of it.
-    fn of(scale: u32, region: ReferenceRegion, sampled_tiles: Option<usize>) -> Self {
-        let scale = scale as usize;
-        let window = OutputWindow {
-            left: region.x * scale,
-            top: region.y * scale,
-            right: (region.x + region.width) * scale,
-            bottom: (region.y + region.height) * scale,
-        };
-        let rows = window.top / TILE..window.bottom.div_ceil(TILE);
-        let columns = window.left / TILE..window.right.div_ceil(TILE);
-        let total_tiles = rows.len() * columns.len();
-        let tiles = sampled_tiles.map(|count| {
-            // The `count` smallest keys, the largest of them on top.
-            let mut chosen = BinaryHeap::new();
-            for row in rows {
-                for column in columns.clone() {
-                    let tile = (tile_key(row, column), row, column);
-                    if chosen.len() < count {
-                        chosen.push(tile);
-                    } else if chosen.peek().is_some_and(|largest| tile < *largest) {
-                        chosen.pop();
-                        chosen.push(tile);
-                    }
-                }
-            }
-            let mut chosen = chosen.into_vec();
-            chosen.sort_unstable_by_key(|&(_, row, column)| (row, column));
-            chosen
-                .into_iter()
-                .map(|(_, row, column)| OutputWindow {
-                    left: (column * TILE).max(window.left),
-                    top: (row * TILE).max(window.top),
-                    right: ((column + 1) * TILE).min(window.right),
-                    bottom: ((row + 1) * TILE).min(window.bottom),
-                })
-                .collect()
-        });
+    /// pixel: all of it, or with `sampled_tiles` every tile that is not even
+    /// over `field` and that many of the others.
+    fn of(
+        scale: u32,
+        region: ReferenceRegion,
+        sampled_tiles: Option<usize>,
+        field: &Field<'_>,
+    ) -> Self {
+        let grid = TileGrid::of(scale, region);
         Self {
-            window,
-            total_tiles,
-            tiles,
+            window: grid.window,
+            total_tiles: grid.tiles(),
+            sample: sampled_tiles.and_then(|count| Self::sample(&grid, count, field)),
         }
     }
 
-    /// The output pixels weighed.
-    fn pixels(&self) -> u64 {
-        let pixels = |window: &OutputWindow| window.width() as u64 * window.height() as u64;
-        match &self.tiles {
-            Some(tiles) => tiles.iter().map(pixels).sum(),
-            None => pixels(&self.window),
+    /// The tiles weighed of `grid`; `None` when that is every one.
+    fn sample(grid: &TileGrid, count: usize, field: &Field<'_>) -> Option<Sample> {
+        let even = grid
+            .rows
+            .clone()
+            .into_par_iter()
+            .map(|row| {
+                grid.columns
+                    .clone()
+                    .map(|column| field.is_even_over(&grid.tile(row, column), grid.scale))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut tiles = Vec::new();
+        let (mut even_tiles, mut even_pixels) = (0, 0);
+        // The `count` smallest keys, the largest of them on top.
+        let mut chosen = BinaryHeap::new();
+        for (row, even) in grid.rows.clone().zip(even) {
+            for (column, even) in grid.columns.clone().zip(even) {
+                if !even {
+                    tiles.push(grid.tile(row, column));
+                    continue;
+                }
+                even_tiles += 1;
+                even_pixels += pixels(&grid.tile(row, column));
+                let tile = (tile_key(row, column), row, column);
+                if chosen.len() < count {
+                    chosen.push(tile);
+                } else if chosen.peek().is_some_and(|largest| tile < *largest) {
+                    chosen.pop();
+                    chosen.push(tile);
+                }
+            }
         }
+        if chosen.len() == even_tiles {
+            return None;
+        }
+        let crossed = tiles.len();
+        let mut chosen = chosen.into_vec();
+        chosen.sort_unstable_by_key(|&(_, row, column)| (row, column));
+        tiles.extend(
+            chosen
+                .into_iter()
+                .map(|(_, row, column)| grid.tile(row, column)),
+        );
+        Some(Sample {
+            tiles,
+            crossed,
+            even_tiles,
+            even_pixels,
+        })
     }
 
     /// The tiles weighed.
     fn evaluated_tiles(&self) -> usize {
-        self.tiles.as_ref().map_or(self.total_tiles, Vec::len)
+        self.sample
+            .as_ref()
+            .map_or(self.total_tiles, |sample| sample.tiles.len())
     }
 }
 
@@ -847,11 +1070,12 @@ impl Scene<'_> {
         let plan = self.plan;
         let (width, height, channels) =
             (plan.reference_width, plan.reference_height, plan.channels);
-        let mut parts = match &weighing.tiles {
+        let mut parts = match &weighing.sample {
             None => vec![DrizzleAccumulator::for_region(
                 settings, width, height, channels, region,
             )?],
-            Some(tiles) => tiles
+            Some(sample) => sample
+                .tiles
                 .iter()
                 .map(|&tile| {
                     DrizzleAccumulator::for_window(settings, width, height, channels, tile)
@@ -874,15 +1098,14 @@ impl Scene<'_> {
     ) -> Result<DrizzleCandidateCoverage> {
         let plan = self.plan;
         let settings = plan.candidates[candidate];
-        let weighing = Weighing::of(settings.scale, geometry.region, self.options.sampled_tiles);
+        let weighing = Weighing::of(
+            settings.scale,
+            geometry.region,
+            self.options.sampled_tiles,
+            &Field::of(plan, self.weights, self.sensors),
+        );
         let parts = self.weigh(settings, geometry.region, &weighing)?;
         let scale = f64::from(settings.scale);
-        // Without a sample the one part is the whole window: every tile.
-        let tiles = if weighing.tiles.is_some() {
-            weighing.total_tiles
-        } else {
-            parts.len()
-        };
         let mut weights = Vec::new();
         let channels = (0..plan.channels)
             .map(|channel| {
@@ -896,7 +1119,7 @@ impl Scene<'_> {
                     .filter(|&(frame, _)| self.weights.frame(frame)[channel] > 0.0)
                     .map(|(_, sensor)| sensor)
                     .collect::<Vec<_>>();
-                channel_coverage(&parts, tiles, channel, scale, &sensors, &mut weights)
+                channel_coverage(&parts, &weighing, channel, scale, &sensors, &mut weights)
             })
             .collect();
         let in_output_pixels =
@@ -960,28 +1183,28 @@ fn holes(
         )
 }
 
-/// One channel's coverage over `parts`, which are `parts.len()` of `tiles`
-/// tiles, or all that is weighed when `tiles` is their number. `weights` is
-/// scratch space.
+/// One channel's coverage over `parts`, the sums of what `weighing` names.
+/// `weights` is scratch space.
 fn channel_coverage(
     parts: &[DrizzleAccumulator],
-    tiles: usize,
+    weighing: &Weighing,
     channel: usize,
     scale: f64,
     sensors: &[&Sensor<'_>],
     weights: &mut Vec<f32>,
 ) -> DrizzleChannelCoverage {
     // Room for every pixel weighed, which is what the estimate counts.
+    let weighed = parts.iter().map(|part| pixels(&part.window)).sum::<u64>();
     weights.clear();
-    let weighed = |part: &DrizzleAccumulator| part.window.width() * part.window.height();
-    weights.reserve_exact(parts.iter().map(weighed).sum());
-    let (mut interior, mut boundary, mut every) = (Vec::new(), Vec::new(), Vec::new());
-    for part in parts {
-        let pixels = weighed(part) as u64;
+    weights.reserve_exact(weighed as usize);
+    let known_parts = match &weighing.sample {
+        Some(sample) => sample.crossed,
+        None => parts.len(),
+    };
+    let (mut interior, mut boundary, mut known_weights) = (0, 0, 0);
+    let mut sampled = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
         let (inside, edge) = holes(part, channel, scale, sensors);
-        interior.push((inside, pixels));
-        boundary.push((edge, pixels));
-        every.push((inside + edge, pixels));
         weights.extend(
             part.weight
                 .iter()
@@ -990,48 +1213,74 @@ fn channel_coverage(
                 .copied()
                 .filter(|&weight| weight > 0.0),
         );
+        // A sampled tile lies inside the field, so it has no edge to count.
+        boundary += edge;
+        if index < known_parts {
+            interior += inside;
+            known_weights = weights.len();
+        } else {
+            debug_assert_eq!(edge, 0, "a sampled tile reaches past the field's edge");
+            sampled.push((inside, pixels(&part.window)));
+        }
     }
-    let (interior_hole_fraction, interior_hole_fraction_error) = ratio(&interior, tiles);
-    let (boundary_hole_fraction, boundary_hole_fraction_error) = ratio(&boundary, tiles);
-    let (_, zero_weight_fraction_error) = ratio(&every, tiles);
-    // The field's pixels: those with a weight, and the holes inside it as
-    // zeros.
-    let inside = interior.iter().map(|&(holes, _)| holes).sum();
-    let quantiles = quantiles(weights, inside);
+
+    let total = pixels(&weighing.window) as f64;
+    let boundary_hole_fraction = boundary as f64 / total;
+    let (interior_hole_fraction, interior_hole_fraction_error, quantiles) = match &weighing.sample {
+        // The field's pixels are those with a weight, and the holes inside
+        // it as zeros.
+        None => (interior as f64 / total, 0.0, quantiles(weights, interior)),
+        Some(sample) => {
+            let (fraction, error) = ratio(&sampled, sample.even_tiles);
+            let even = sample.even_pixels as f64;
+            let sampled_pixels: u64 = sampled.iter().map(|&(_, pixels)| pixels).sum();
+            let sampled_holes = sampled.iter().map(|&(holes, _)| holes).sum();
+            let (known, sampled) = weights.split_at_mut(known_weights);
+            (
+                (interior as f64 + fraction * even) / total,
+                error * even / total,
+                weighted_quantiles(
+                    (known, interior),
+                    (sampled, sampled_holes),
+                    even / sampled_pixels as f64,
+                ),
+            )
+        }
+    };
     DrizzleChannelCoverage {
-        pixels: every.iter().map(|&(_, pixels)| pixels).sum(),
+        pixels: weighed,
         zero_weight_fraction: interior_hole_fraction + boundary_hole_fraction,
-        zero_weight_fraction_error,
+        zero_weight_fraction_error: interior_hole_fraction_error,
         interior_hole_fraction,
         interior_hole_fraction_error,
         boundary_hole_fraction,
-        boundary_hole_fraction_error,
+        boundary_hole_fraction_error: 0.0,
         weight_median: quantiles.map(|(median, _)| median),
         weight_lower_decile: quantiles.map(|(_, decile)| decile),
     }
 }
 
 /// The fraction of pixels counted in `counts`, each a sampled tile's count
-/// beside its pixels, and the fraction's standard error when the tiles are
-/// a sample of `tiles`: that of a ratio of totals from a sample drawn
-/// without replacement, in which a tile counts by how far its count lies
-/// from the fraction of its own pixels. The error is 0 when every tile was
-/// counted.
+/// beside its pixels, and the fraction's standard error, the tiles being a
+/// sample of two or more of `tiles`: that of a ratio of totals from a sample
+/// drawn without replacement, in which a tile counts by how far its count
+/// lies from the fraction of its own pixels.
+///
+/// Holes can gather in tiles the sample missed, which the spread of those it
+/// took does not show. So the error is no less than one wholly empty tile
+/// for every tile sampled would make it among those that were not.
 fn ratio(counts: &[(u64, u64)], tiles: usize) -> (f64, f64) {
     let counted: u64 = counts.iter().map(|&(count, _)| count).sum();
     let pixels: u64 = counts.iter().map(|&(_, pixels)| pixels).sum();
     let fraction = counted as f64 / pixels as f64;
-    let sampled = counts.len();
-    if sampled >= tiles || sampled < 2 {
-        return (fraction, 0.0);
-    }
     let squares: f64 = counts
         .iter()
         .map(|&(count, pixels)| (count as f64 - fraction * pixels as f64).powi(2))
         .sum();
-    let (sampled, tiles) = (sampled as f64, tiles as f64);
-    let error = ((1.0 - sampled / tiles) * sampled / (sampled - 1.0) * squares).sqrt();
-    (fraction, error / pixels as f64)
+    let sampled = counts.len() as f64;
+    let left_out = 1.0 - sampled / tiles as f64;
+    let spread = (left_out * sampled / (sampled - 1.0) * squares).sqrt() / pixels as f64;
+    (fraction, spread.max(left_out / sampled))
 }
 
 /// The median and the lower decile of `weights`, every one above 0, and
@@ -1061,6 +1310,54 @@ fn quantiles(weights: &mut [f32], zeros: u64) -> Option<(f64, f64)> {
     Some((median, decile))
 }
 
+/// The median and the lower decile of two sets of weights, every one above
+/// 0, each beside its zeros: `known`, each of whose values counts once, and
+/// `sampled`, each of whose values stands for `share` of them. The smallest
+/// value that, with all below it, makes up half the count, and a tenth.
+/// `None` when there is no value. Both are left sorted.
+fn weighted_quantiles(
+    (known, known_zeros): (&mut [f32], u64),
+    (sampled, sampled_zeros): (&mut [f32], u64),
+    share: f64,
+) -> Option<(f64, f64)> {
+    let zeros = known_zeros as f64 + share * sampled_zeros as f64;
+    let count = zeros + known.len() as f64 + share * sampled.len() as f64;
+    if count == 0.0 {
+        return None;
+    }
+    known.sort_unstable_by(f32::total_cmp);
+    sampled.sort_unstable_by(f32::total_cmp);
+    let (mut next_known, mut next_sampled) = (0, 0);
+    let mut last = 0.0;
+    let mut at_part = |part: f64| {
+        let reached = |known: usize, sampled: usize| {
+            zeros + known as f64 + share * sampled as f64 >= part * count
+        };
+        while !reached(next_known, next_sampled) {
+            last = match (known.get(next_known), sampled.get(next_sampled)) {
+                (Some(&left), Some(&right)) if left <= right => {
+                    next_known += 1;
+                    f64::from(left)
+                }
+                (_, Some(&right)) => {
+                    next_sampled += 1;
+                    f64::from(right)
+                }
+                (Some(&left), None) => {
+                    next_known += 1;
+                    f64::from(left)
+                }
+                // Rounding alone can leave the count short of its whole.
+                (None, None) => break,
+            };
+        }
+        last
+    };
+    let decile = at_part(0.1);
+    let median = at_part(0.5);
+    Some((median, decile))
+}
+
 /// The weight map a drizzle of constant frames would give candidate
 /// `candidate` of the plan over `region`: the window's samples, a row after
 /// another.
@@ -1086,7 +1383,12 @@ pub(crate) fn predicted_weights(
         let mut parts = scene.weigh(
             settings,
             region,
-            &Weighing::of(settings.scale, region, None),
+            &Weighing::of(
+                settings.scale,
+                region,
+                None,
+                &Field::of(&plan, &weights, &[]),
+            ),
         )?;
         Ok(parts.remove(0).weight)
     })
@@ -1304,6 +1606,29 @@ mod tests {
                 size: reference,
                 layout: Some(RGGB),
             }
+        }
+
+        /// `run` on the field of these frames under `weights`.
+        fn in_field<T>(
+            &self,
+            weights: Option<&[Vec<f32>]>,
+            run: impl FnOnce(&Field<'_>) -> T,
+        ) -> T {
+            let frames = self.frames();
+            let plan = Plan::for_geometry(&DrizzleEvaluationPlan {
+                frames: &frames,
+                candidates: &[],
+                regions: &[],
+                memory_budget_bytes: None,
+            })
+            .unwrap();
+            let options = DrizzleGeometryOptions {
+                frame_weights: weights,
+                ..Default::default()
+            };
+            let weights = FrameWeights::of(&plan, &options);
+            let sensors = plan.frames.iter().map(Sensor::of).collect::<Vec<_>>();
+            run(&Field::of(&plan, &weights, &sensors))
         }
 
         fn frames(&self) -> Vec<DrizzleSourceFrame<'_>> {
@@ -1945,7 +2270,7 @@ mod tests {
         }
         let checked = Plan::for_geometry(&plan).unwrap();
         assert_eq!(
-            memory(&checked, &options).unwrap(),
+            set.in_field(None, |field| memory(&checked, &options, field).unwrap()),
             DrizzleEvaluationMemory::default()
         );
     }
@@ -2204,15 +2529,17 @@ mod tests {
         let plan = Plan::for_geometry(plan).unwrap();
         let weights = FrameWeights::of(&plan, options);
         with_frames(&plan, &weights, |frames| {
+            let sensors = plan.frames.iter().map(Sensor::of).collect::<Vec<_>>();
             let scene = Scene {
                 plan: &plan,
                 options,
                 weights: &weights,
-                sensors: &[],
+                sensors: &sensors,
                 frames,
             };
             let settings = plan.candidates[candidate];
-            let weighing = Weighing::of(settings.scale, region, options.sampled_tiles);
+            let field = Field::of(&plan, &weights, &sensors);
+            let weighing = Weighing::of(settings.scale, region, options.sampled_tiles, &field);
             let parts = scene.weigh(settings, region, &weighing)?;
             Ok(parts
                 .into_iter()
@@ -2225,6 +2552,7 @@ mod tests {
     #[test]
     fn sampled_tiles_hold_the_exact_weights() {
         let regions = [region(0, 0, 80, 56), region(7, 5, 41, 23)];
+        let mut samples = 0;
         for (name, set, weights) in fixtures() {
             let frames = set.frames();
             let candidates = settings();
@@ -2255,8 +2583,7 @@ mod tests {
                             ..exact_options.clone()
                         };
                         let sampled = sampled_weights(&plan, &options, index, region);
-                        let weighing = Weighing::of(candidate.scale, region, Some(tiles));
-                        assert_eq!(sampled.len(), tiles.min(weighing.total_tiles));
+                        samples += usize::from(sampled.len() > 1);
                         for (tile, weights) in sampled {
                             assert!(
                                 bits(&weights) == bits(&cropped(&exact, tile)),
@@ -2267,6 +2594,7 @@ mod tests {
                 }
             }
         }
+        assert!(samples >= 4, "{samples}");
     }
 
     #[test]
@@ -2284,87 +2612,187 @@ mod tests {
             right,
             bottom,
         };
-        // A 200 by 100 grid at twice the scale: seven columns of four rows
-        // of tiles, the last column 16 pixels wide and the last row 8 high.
-        let weighing = Weighing::of(2, region(0, 0, 200, 100), Some(5));
-        assert_eq!(weighing.window, tile(0, 0, 400, 200));
-        assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (28, 5));
-        // Tiles (row 0, column 2), (1, 3), (1, 5), (2, 2) and (2, 6).
-        assert_eq!(
-            weighing.tiles.as_deref(),
-            Some(
-                &[
-                    tile(128, 0, 192, 64),
+        let pixels_of = |weighing: &Weighing| {
+            let tiles = &weighing.sample.as_ref().unwrap().tiles;
+            tiles.iter().map(pixels).sum::<u64>()
+        };
+        let set = Set::mono((200, 100), &[(0.0, 0.0)]);
+        set.in_field(None, |field| {
+            // A 200 by 100 grid at twice the scale: seven columns of four
+            // rows of tiles, the last column 16 pixels wide and the last row
+            // 8 high. The one frame ends with the grid, so its edge is
+            // within a pixel of the outer columns and rows, and 2 rows of 5
+            // are even.
+            let whole = region(0, 0, 200, 100);
+            let weighing = Weighing::of(2, whole, Some(3), field);
+            assert_eq!(weighing.window, tile(0, 0, 400, 200));
+            assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (28, 21));
+            let sample = weighing.sample.as_ref().unwrap();
+            assert_eq!((sample.crossed, sample.even_tiles), (18, 10));
+            assert_eq!(sample.even_pixels, 10 * 4096);
+            // Crossed: the first row, two tiles of each row between, and the
+            // last row.
+            assert_eq!(sample.tiles[6], tile(384, 0, 400, 64));
+            assert_eq!(sample.tiles[7], tile(0, 64, 64, 128));
+            assert_eq!(sample.tiles[8], tile(384, 64, 400, 128));
+            assert_eq!(sample.tiles[17], tile(384, 192, 400, 200));
+            // Sampled: tiles (row 1, column 3), (1, 5) and (2, 2).
+            assert_eq!(
+                sample.tiles[18..],
+                [
                     tile(192, 64, 256, 128),
                     tile(320, 64, 384, 128),
                     tile(128, 128, 192, 192),
-                    tile(384, 128, 400, 192),
-                ][..]
-            )
-        );
-        assert_eq!(weighing.pixels(), 4 * 4096 + 16 * 64);
+                ]
+            );
+            assert_eq!(pixels_of(&weighing), 80_000 - 7 * 4096);
+            let grid = TileGrid::of(2, whole);
+            assert_eq!(grid.most_weighed(field, Some(3)), (80_000 - 7 * 4096, 21));
 
-        // A region whose window starts and ends inside tiles, at three
-        // times the scale: columns 1 to 6 of rows 1 to 3 of the grid's
-        // tiles, each cut to the window.
-        let inner = region(40, 30, 100, 50);
-        let weighing = Weighing::of(3, inner, Some(4));
-        assert_eq!(weighing.window, tile(120, 90, 420, 240));
-        assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (18, 4));
-        // Tiles (1, 3), (1, 5), (2, 2) and (2, 6).
-        assert_eq!(
-            weighing.tiles.as_deref(),
-            Some(
-                &[
+            // A region whose window starts and ends inside tiles, at three
+            // times the scale, and no edge near it: columns 1 to 6 of rows 1
+            // to 3 of the grid's tiles, each cut to the window.
+            let inner = region(40, 30, 100, 50);
+            let weighing = Weighing::of(3, inner, Some(4), field);
+            assert_eq!(weighing.window, tile(120, 90, 420, 240));
+            assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (18, 4));
+            let sample = weighing.sample.as_ref().unwrap();
+            assert_eq!((sample.crossed, sample.even_tiles), (0, 18));
+            assert_eq!(sample.even_pixels, 300 * 150);
+            // Tiles (1, 3), (1, 5), (2, 2) and (2, 6).
+            assert_eq!(
+                sample.tiles,
+                [
                     tile(192, 90, 256, 128),
                     tile(320, 90, 384, 128),
                     tile(128, 128, 192, 192),
                     tile(384, 128, 420, 192),
-                ][..]
-            )
-        );
-        assert_eq!(weighing.pixels(), 2 * 64 * 38 + 64 * 64 + 36 * 64);
+                ]
+            );
+            // What is held for the sample is not less than it takes.
+            assert_eq!(
+                TileGrid::of(3, inner).most_weighed(field, Some(4)),
+                (4 * 4096, 4)
+            );
 
-        // More tiles than there are takes them all, each once; no sample
-        // weighs the window in one piece.
-        let every = Weighing::of(3, inner, Some(100));
-        assert_eq!((every.total_tiles, every.evaluated_tiles()), (18, 18));
-        assert_eq!(every.pixels(), 300 * 150);
-        let tiles = every.tiles.unwrap();
-        assert_eq!(tiles[0], tile(120, 90, 128, 128));
-        assert_eq!(tiles[17], tile(384, 192, 420, 240));
-        assert!(
-            tiles
-                .windows(2)
-                .all(|pair| { (pair[0].top, pair[0].left) < (pair[1].top, pair[1].left) })
-        );
-        let exact = Weighing::of(3, inner, None);
-        assert_eq!(exact.tiles, None);
-        assert_eq!((exact.total_tiles, exact.evaluated_tiles()), (18, 18));
-        assert_eq!(exact.pixels(), 300 * 150);
+            // As many tiles as are even, or more, is the window in one
+            // piece, as without a sample.
+            for (scale, region, tiles) in [
+                (2, whole, Some(10)),
+                (3, inner, Some(18)),
+                (3, inner, Some(usize::MAX)),
+                (3, inner, None),
+            ] {
+                let weighing = Weighing::of(scale, region, tiles, field);
+                assert!(weighing.sample.is_none());
+                assert_eq!(weighing.evaluated_tiles(), weighing.total_tiles);
+                assert_eq!(
+                    TileGrid::of(scale, region).most_weighed(field, tiles),
+                    (pixels(&weighing.window), 1)
+                );
+            }
+        });
     }
 
     #[test]
-    fn a_fraction_s_error_is_that_of_a_ratio_of_totals() {
-        // Two of four tiles: 10 of 100 pixels and 30 of 50. The fraction is
-        // 40 / 150. The tiles lie 10 - 26.667 and 30 - 13.333 from it,
-        // 16.667 either way: the error is
-        // sqrt((1 - 2/4) * 2/1 * 2 * 16.667^2) / 150.
-        let (fraction, error) = ratio(&[(10, 100), (30, 50)], 4);
-        assert_eq!(fraction, 40.0 / 150.0);
-        assert!((error - (5000.0_f64 / 9.0).sqrt() / 150.0).abs() < 1.0e-15);
-        assert!((error - 0.157_134_840).abs() < 1.0e-9);
-        // Tiles of one fraction have no error, whatever their sizes.
-        assert_eq!(ratio(&[(10, 100), (5, 50), (1, 10)], 9), (0.1, 0.0));
-        // Every tile counted is the answer.
-        assert_eq!(ratio(&[(10, 100), (30, 50)], 2), (40.0 / 150.0, 0.0));
-        assert_eq!(ratio(&[(7, 100)], 1), (0.07, 0.0));
-        // Three of ten tiles of 64 pixels, with 0, 32 and 64 counted: the
-        // fraction is a half, and the error
+    fn a_tile_is_even_where_no_edge_crosses_it_and_every_channel_is_held() {
+        // Two 60 by 40 colour frames on a 200 by 100 grid: one over columns
+        // 20 to 79 of rows 10 to 49, one over columns 50 to 109.
+        let frames = |second: SimilarityTransform| Set {
+            mappings: vec![
+                mapping(200, 100, 3, (20.0, 10.0)),
+                placed(200, 100, 3, second),
+            ],
+            size: (60, 40),
+            layout: None,
+        };
+        let moved = mapping(200, 100, 1, (50.0, 10.0)).transform();
+        let tile = |left, top| OutputWindow {
+            left,
+            top,
+            right: left + 16,
+            bottom: top + 16,
+        };
+        let even = |second, weights: Option<&[Vec<f32>]>, tiles: &[OutputWindow]| {
+            frames(second).in_field(weights, |field| {
+                tiles
+                    .iter()
+                    .map(|tile| field.is_even_over(tile, 1))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Under the first frame alone, under both, and under the second
+        // alone; across the second's left edge, across the top edge, and
+        // past both.
+        let tiles = [
+            tile(30, 20),
+            tile(60, 20),
+            tile(90, 20),
+            tile(40, 20),
+            tile(60, 0),
+            tile(150, 60),
+        ];
+        assert_eq!(
+            even(moved, None, &tiles),
+            [true, true, true, false, false, false]
+        );
+        // An edge less than a pixel away is too near, on either side.
+        assert_eq!(
+            even(
+                moved,
+                None,
+                &[tile(20, 20), tile(21, 20), tile(33, 20), tile(32, 20)]
+            ),
+            [false, true, false, true]
+        );
+        // A frame with no weight is no edge and holds nothing; one without a
+        // weight in a channel does not hold that channel.
+        let first_alone = [vec![1.0; 3], vec![0.0; 3]];
+        assert_eq!(
+            even(moved, Some(&first_alone), &tiles),
+            [true, true, false, true, false, false]
+        );
+        let second_lacks_green = [vec![1.0; 3], vec![1.0, 0.0, 1.0]];
+        assert_eq!(
+            even(moved, Some(&second_lacks_green), &tiles),
+            [true, true, false, false, false, false]
+        );
+        // Turned an eighth about a point of its own, the second frame's
+        // corner reaches into a tile whose corners it holds none of.
+        let corner = turned(std::f64::consts::FRAC_PI_4, (0.0, 0.0), (40.0, 22.0));
+        assert!(!even(corner, None, &[tile(32, 20)])[0]);
+    }
+
+    #[test]
+    fn a_fraction_s_error_is_its_spread_or_an_unseen_tile_s() {
+        // Two of four tiles of 100 pixels, one all holes and one with none:
+        // the fraction is a half, each tile lies 50 pixels from it, and the
+        // error is sqrt((1 - 2/4) * 2/1 * 2 * 50^2) / 200.
+        let (fraction, error) = ratio(&[(0, 100), (100, 100)], 4);
+        assert_eq!(fraction, 0.5);
+        assert!((error - 5000.0_f64.sqrt() / 200.0).abs() < 1.0e-15);
+        // Three of ten tiles of 64 pixels, with 0, 32 and 64 counted:
         // sqrt((1 - 3/10) * 3/2 * 2 * 32^2) / 192.
         let (fraction, error) = ratio(&[(0, 64), (32, 64), (64, 64)], 10);
         assert_eq!(fraction, 0.5);
         assert!((error - (0.7_f64 * 1.5 * 2048.0).sqrt() / 192.0).abs() < 1.0e-15);
+        // Tiles of unlike sizes, four empty of 100 pixels and four all holes
+        // of 50: a third, from which each lies 33.3 pixels.
+        let tiles = [(0, 100), (50, 50)].repeat(4);
+        let (fraction, error) = ratio(&tiles, 100);
+        assert_eq!(fraction, 1.0 / 3.0);
+        let squares = 8.0 * (100.0_f64 / 3.0).powi(2);
+        assert!((error - (0.92 * 8.0 / 7.0 * squares).sqrt() / 600.0).abs() < 1.0e-15);
+        // Tiles of one fraction, whatever their sizes, have no spread. Three
+        // of nine leave two thirds unseen, a third of which one empty tile
+        // for every one sampled would be.
+        let (fraction, error) = ratio(&[(10, 100), (5, 50), (1, 10)], 9);
+        assert_eq!(fraction, 0.1);
+        assert!((error - 2.0 / 9.0).abs() < 1.0e-15);
+        // So has a sample without a hole.
+        let (fraction, error) = ratio(&[(0, 4096); 64], 6400);
+        assert_eq!(fraction, 0.0);
+        assert!((error - 0.99 / 64.0).abs() < 1.0e-15);
     }
 
     #[test]
@@ -2497,11 +2925,109 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_s_fractions_carry_the_error_of_its_tiles() {
-        // One 64 by 64 frame on a 256 by 64 grid, over columns 128 to 191:
-        // the third of the grid's four tiles at the reference scale. Two
-        // tiles are sampled, the first and the third: one all edge, one all
-        // covered.
+    fn a_sampled_value_stands_for_its_share_in_the_quantiles() {
+        let of = |known: &[f32], known_zeros, sampled: &[f32], sampled_zeros, share| {
+            weighted_quantiles(
+                (&mut known.to_vec(), known_zeros),
+                (&mut sampled.to_vec(), sampled_zeros),
+                share,
+            )
+        };
+        assert_eq!(of(&[], 0, &[], 0, 3.0), None);
+        // One for one it is the plain quantile of both.
+        for zeros in [0, 1, 3] {
+            let mut every = vec![5.0, 1.0, 4.0, 2.0, 3.0, 8.0, 7.0];
+            let expected = quantiles(&mut every, zeros);
+            assert_eq!(
+                of(&[5.0, 1.0, 4.0], zeros, &[2.0, 3.0, 8.0, 7.0], 0, 1.0),
+                expected
+            );
+            assert_eq!(
+                of(&[5.0, 1.0, 4.0], 0, &[2.0, 3.0, 8.0, 7.0], zeros, 1.0),
+                expected
+            );
+        }
+        // Three known values against one sampled that stands for four: the
+        // fourth of seven is the sampled one, and the first of them known.
+        assert_eq!(of(&[1.0, 2.0, 3.0], 0, &[9.0], 0, 4.0), Some((9.0, 1.0)));
+        assert_eq!(of(&[1.0, 2.0, 3.0], 0, &[9.0], 0, 2.0), Some((3.0, 1.0)));
+        // A sampled hole stands for as many.
+        assert_eq!(of(&[1.0, 2.0, 3.0], 0, &[9.0], 1, 4.0), Some((2.0, 0.0)));
+    }
+
+    /// The one coverage of a plan of `frames` on their whole grid.
+    fn one_coverage(
+        frames: &[DrizzleSourceFrame<'_>],
+        candidate: DrizzleOptions,
+        sampled_tiles: Option<usize>,
+    ) -> DrizzleCandidateCoverage {
+        let plan = DrizzleEvaluationPlan {
+            frames,
+            candidates: &[candidate],
+            regions: &[],
+            memory_budget_bytes: None,
+        };
+        let options = DrizzleGeometryOptions {
+            sampled_tiles,
+            ..Default::default()
+        };
+        let mut geometry = analyze_drizzle_geometry(&plan, &options).unwrap();
+        geometry.regions.remove(0).coverage.remove(0)
+    }
+
+    #[test]
+    fn a_sample_s_holes_carry_an_error_and_the_field_s_edge_none() {
+        // One 256 by 192 frame over the right part of a 320 by 192 grid at
+        // three times the scale, its drops nine tenths of an output pixel
+        // wide: each reference pixel's middle output pixel has a weight of
+        // 0.81 and the eight about it none. The frame starts at column 64,
+        // output column 192, which is a tile's edge.
+        let mappings = [mapping(320, 192, 1, (64.0, 0.0))];
+        let frames = [DrizzleSourceFrame {
+            mapping: &mappings[0],
+            width: 256,
+            height: 192,
+            layout: None,
+        }];
+        let candidate = scaled(3, Some(0.3));
+        let exact = one_coverage(&frames, candidate, None);
+        assert_eq!((exact.total_tiles, exact.evaluated_tiles), (15 * 9, 15 * 9));
+        let whole = exact.channels[0];
+        assert_eq!(whole.boundary_hole_fraction, 0.2);
+        assert!((whole.interior_hole_fraction - 0.8 * 8.0 / 9.0).abs() < 1.0e-15);
+
+        // Seven rows of ten tiles are even: columns 4 to 13 of rows 1 to 7.
+        let sampled = one_coverage(&frames, candidate, Some(5));
+        assert_eq!(
+            (sampled.total_tiles, sampled.evaluated_tiles),
+            (15 * 9, 15 * 9 - 65)
+        );
+        let sample = sampled.channels[0];
+        assert_eq!(sample.pixels, (15 * 9 - 65) * 4096);
+        // The edge is exact.
+        assert_eq!(sample.boundary_hole_fraction, 0.2);
+        assert_eq!(sample.boundary_hole_fraction_error, 0.0);
+        // Every tile holds much the same holes, so the error is that of an
+        // unseen empty tile for each of the five: a fifth of the 65 of 70
+        // that were not weighed, of the 70 in 135 tiles.
+        let error = (65.0 / 70.0) / 5.0 * (70.0 / 135.0);
+        assert!((sample.interior_hole_fraction_error - error).abs() < 1.0e-15);
+        assert_eq!(
+            sample.zero_weight_fraction_error,
+            sample.interior_hole_fraction_error
+        );
+        assert!((sample.interior_hole_fraction - whole.interior_hole_fraction).abs() < 0.001);
+        assert_eq!(
+            sample.zero_weight_fraction,
+            sample.interior_hole_fraction + 0.2
+        );
+        assert_eq!(
+            (sample.weight_median, sample.weight_lower_decile),
+            (Some(0.0), Some(0.0))
+        );
+
+        // One 64 by 64 frame on a 256 by 64 grid: its edges cross or come
+        // near every tile, or nothing holds them, and a sample is exact.
         let mappings = [mapping(256, 64, 1, (128.0, 0.0))];
         let frames = [DrizzleSourceFrame {
             mapping: &mappings[0],
@@ -2509,71 +3035,74 @@ mod tests {
             height: 64,
             layout: None,
         }];
-        let analyzed = |sampled_tiles: Option<usize>| {
-            let plan = DrizzleEvaluationPlan {
-                frames: &frames,
-                candidates: &[scaled(1, Some(1.0))],
-                regions: &[],
-                memory_budget_bytes: None,
-            };
-            let options = DrizzleGeometryOptions {
-                sampled_tiles,
-                ..Default::default()
-            };
-            analyze_drizzle_geometry(&plan, &options)
-                .unwrap()
-                .regions
-                .remove(0)
-                .coverage
-                .remove(0)
-        };
-        let sampled = analyzed(Some(2));
-        assert_eq!((sampled.total_tiles, sampled.evaluated_tiles), (4, 2));
-        // Half the sampled pixels are holes. Each tile lies 2,048 pixels
-        // from that: sqrt((1 - 2/4) * 2/1 * 2 * 2048^2) / 8192.
-        let error = 2.0_f64.sqrt() / 4.0;
-        assert_eq!(
-            sampled.channels,
-            [DrizzleChannelCoverage {
-                pixels: 8192,
-                zero_weight_fraction: 0.5,
-                zero_weight_fraction_error: error,
-                interior_hole_fraction: 0.0,
-                interior_hole_fraction_error: 0.0,
-                boundary_hole_fraction: 0.5,
-                boundary_hole_fraction_error: error,
-                weight_median: Some(1.0),
-                weight_lower_decile: Some(1.0),
-            }]
-        );
-        // Three tiles: the second, all edge, as well.
-        let sampled = analyzed(Some(3));
-        assert_eq!((sampled.total_tiles, sampled.evaluated_tiles), (4, 3));
-        assert_eq!(sampled.channels[0].pixels, 3 * 4096);
-        assert_eq!(sampled.channels[0].boundary_hole_fraction, 2.0 / 3.0);
-        // sqrt((1 - 3/4) * 3/2 * (2 * (4096/3)^2 + (8192/3)^2)) / 12288.
-        let expected = (0.25_f64 * 1.5 * 6.0 * (4096.0_f64 / 3.0).powi(2)).sqrt() / 12288.0;
-        assert!((sampled.channels[0].boundary_hole_fraction_error - expected).abs() < 1.0e-15);
-        // Every tile, sampled or not: three in four are edge, with no
-        // error.
-        for tiles in [None, Some(4), Some(9)] {
-            let every = analyzed(tiles);
-            assert_eq!((every.total_tiles, every.evaluated_tiles), (4, 4));
-            assert_eq!(
-                every.channels,
-                [DrizzleChannelCoverage {
-                    pixels: 4 * 4096,
-                    zero_weight_fraction: 0.75,
-                    zero_weight_fraction_error: 0.0,
-                    interior_hole_fraction: 0.0,
-                    interior_hole_fraction_error: 0.0,
-                    boundary_hole_fraction: 0.75,
-                    boundary_hole_fraction_error: 0.0,
-                    weight_median: Some(1.0),
-                    weight_lower_decile: Some(1.0),
-                }]
-            );
+        let exact = one_coverage(&frames, scaled(1, Some(1.0)), None);
+        assert_eq!(exact.channels[0].boundary_hole_fraction, 0.75);
+        assert_eq!(one_coverage(&frames, scaled(1, Some(1.0)), Some(2)), exact);
+    }
+
+    #[test]
+    fn a_mosaic_s_probes_on_the_sensor_s_edge_find_every_colour() {
+        // Over the whole grid the outer probes lie on the sensor's first and
+        // last rows and columns, where the nearest site of a colour can lie
+        // off the sensor: each finds the one inside.
+        for shifts in [
+            &[(0.0, 0.0)][..],
+            &[(0.0, 0.0), (2.0, 0.0), (0.0, 2.0), (-2.0, 2.0), (4.0, -2.0)],
+        ] {
+            let set = Set::bayer((64, 48), shifts);
+            let geometry = set.analyze(&[], &[region(0, 0, 64, 48)], &Default::default());
+            let sampling = &geometry.regions[0];
+            assert_eq!(sampling.reaching_frames, shifts.len());
+            for (phases, distinct) in sampling.phases.iter().zip([1, 2, 1]) {
+                assert_eq!(phases.distinct_phases, [distinct; 9], "{shifts:?}");
+                assert_eq!(phases.distinct_phases_minimum, distinct);
+                assert_eq!(phases.contributing_frames, shifts.len());
+            }
         }
+        // A frame that holds every probe counts once at each.
+        let set = Set::bayer((64, 48), &[(0.0, 0.0)]);
+        let geometry = set.analyze(&[], &[region(0, 0, 64, 48)], &Default::default());
+        let totals = geometry.regions[0]
+            .phases
+            .iter()
+            .map(|phases| phases.total_weight);
+        assert_eq!(totals.collect::<Vec<_>>(), [1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn each_bayer_pattern_s_colours_fall_on_their_own_sites() {
+        // The bins, x before y, of red and of blue on an unmoved sensor: 12
+        // bins are a pixel. Green and red and green and blue are told apart
+        // by row and by column.
+        for (pattern, red, blue) in [
+            (seiza_fits::BayerPattern::Rggb, (0, 0), (12, 12)),
+            (seiza_fits::BayerPattern::Grbg, (12, 0), (0, 12)),
+            (seiza_fits::BayerPattern::Gbrg, (0, 12), (12, 0)),
+            (seiza_fits::BayerPattern::Bggr, (12, 12), (0, 0)),
+        ] {
+            let set = Set {
+                layout: Some(BayerLayout {
+                    pattern,
+                    x_offset: 0,
+                    y_offset: 0,
+                }),
+                ..Set::bayer((32, 32), &[(0.0, 0.0)])
+            };
+            let geometry = set.analyze(&[], &[region(8, 8, 16, 16)], &Default::default());
+            let phases = &geometry.regions[0].phases;
+            assert_eq!(phases[0].histogram, histogram(24, &[(red, 1.0)]));
+            assert_eq!(phases[2].histogram, histogram(24, &[(blue, 1.0)]));
+        }
+    }
+
+    #[test]
+    fn a_frame_over_one_corner_of_a_region_reaches_it() {
+        // Of two frames the second holds the region's last corner alone.
+        let set = Set::mono((64, 48), &[(0.0, 0.0), (30.0, 30.0)]);
+        let geometry = set.analyze(&[], &[region(4, 4, 28, 28)], &Default::default());
+        let sampling = &geometry.regions[0];
+        assert_eq!(sampling.reaching_frames, 2);
+        assert_eq!(sampling.phases[0].contributing_frames, 2);
     }
 
     #[test]
@@ -2740,6 +3269,25 @@ mod tests {
     }
 
     #[test]
+    fn the_options_are_checked_before_the_budget() {
+        let mappings = mappings();
+        let plan = DrizzleEvaluationPlan {
+            frames: &frames_of(&mappings),
+            candidates: &[scaled(2, None)],
+            regions: &[],
+            memory_budget_bytes: Some(0),
+        };
+        let options = DrizzleGeometryOptions {
+            sampled_tiles: Some(1),
+            ..Default::default()
+        };
+        assert!(matches!(
+            analyze_drizzle_geometry(&plan, &options),
+            Err(Error::Stack(_))
+        ));
+    }
+
+    #[test]
     fn the_budget_is_held_to_what_the_analysis_holds() {
         // A 40 by 30 grid: an unmoved frame, a warped one, and one of
         // another shape.
@@ -2761,22 +3309,32 @@ mod tests {
             memory_budget_bytes,
         };
         let options = DrizzleGeometryOptions::default();
+        let needed = |plan: &DrizzleEvaluationPlan<'_>, options: &DrizzleGeometryOptions<'_>| {
+            let plan = Plan::for_geometry(plan).unwrap();
+            let weights = FrameWeights::of(&plan, options);
+            let sensors = plan.frames.iter().map(Sensor::of).collect::<Vec<_>>();
+            memory(&plan, options, &Field::of(&plan, &weights, &sensors)).unwrap()
+        };
         let plan = planned(None);
-        let estimate = memory(&Plan::for_geometry(&plan).unwrap(), &options).unwrap();
+        let estimate = needed(&plan, &options);
         // The largest candidate and region is 80 by 60 output pixels: its
         // sums and weights, and a copy of its weights. Two shapes of ones.
         // 1,200 reference samples are 38 words of fates. The warped frame's
         // map has 4 by 3 nodes, held, held once more while they are solved,
-        // and a drop shape for each.
+        // and a drop shape for each. Each frame has a kilobyte of tables.
+        // The answer is two regions' histograms of 576 bins, and a kilobyte
+        // for each region and for each candidate in it.
         let shape = std::mem::size_of::<super::super::DropShape>() as u64;
+        let answer = 2 * (576 * 8 + 3 * 1024);
         assert_eq!(
             estimate,
             DrizzleEvaluationMemory {
-                accumulator_bytes: 8 * 4800 + 4 * 4800,
+                accumulator_bytes: 8 * 4800 + 4 * 4800 + 512,
                 source_bytes: 4 * (40 * 30 + 48 * 30),
                 fate_bytes: 8 * 38,
-                map_bytes: 24 * 16 + 12 * shape,
-                peak_bytes: 57_600 + 10_560 + 304 + 24 * 16 + 12 * shape,
+                map_bytes: 24 * 16 + 12 * shape + 3 * 1024,
+                peak_bytes: 57_600 + 512 + 10_560 + 304 + 24 * 16 + 12 * shape + 3 * 1024 + answer,
+                retained_bytes: answer,
                 ..DrizzleEvaluationMemory::default()
             }
         );
@@ -2792,9 +3350,9 @@ mod tests {
             other => panic!("{other:?}"),
         }
 
-        // A sample holds its tiles alone: two of the 28 tiles of the
-        // 400 by 200 window of a 200 by 100 grid at twice the scale hold at
-        // most 4,096 pixels each, where the whole window holds 80,000.
+        // A sample holds its tiles alone: of the 28 tiles of the 400 by 200
+        // window of a 200 by 100 grid at twice the scale, the 18 the frame's
+        // edge is near and two of the 10 even ones.
         let wide = mapping(200, 100, 1, (0.0, 0.0));
         let frames = [DrizzleSourceFrame {
             mapping: &wide,
@@ -2808,17 +3366,17 @@ mod tests {
             regions: &[],
             memory_budget_bytes: None,
         };
-        let checked = Plan::for_geometry(&plan).unwrap();
-        let exact = memory(&checked, &options).unwrap();
-        assert_eq!(exact.accumulator_bytes, 12 * 80_000);
+        let exact = needed(&plan, &options);
+        assert_eq!(exact.accumulator_bytes, 12 * 80_000 + 512);
         let sampled = DrizzleGeometryOptions {
             sampled_tiles: Some(2),
             ..Default::default()
         };
-        let sample = memory(&checked, &sampled).unwrap();
-        let pixels = Weighing::of(2, region(0, 0, 200, 100), Some(2)).pixels();
-        assert!(pixels <= 2 * 4096);
-        assert_eq!(sample.accumulator_bytes, 12 * pixels);
+        let sample = needed(&plan, &sampled);
+        assert_eq!(
+            sample.accumulator_bytes,
+            12 * (80_000 - 8 * 4096) + 20 * 512
+        );
         assert_eq!(
             (sample.source_bytes, sample.fate_bytes, sample.map_bytes),
             (exact.source_bytes, exact.fate_bytes, exact.map_bytes)

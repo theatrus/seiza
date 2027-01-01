@@ -460,20 +460,25 @@ pub(crate) mod tests {
     /// A mapping onto a reference grid too large for any buffer, which no
     /// image could be built for.
     fn vast_mapping() -> RegisteredFrameMapping {
-        let side = usize::MAX / 2;
+        wide_mapping(usize::MAX / 2, usize::MAX / 2)
+    }
+
+    /// An unmoved frame's mapping onto a `width` by `height` reference no
+    /// image of which is made.
+    fn wide_mapping(width: usize, height: usize) -> RegisteredFrameMapping {
         let normalization = serde_json::from_value(serde_json::json!({
             "schema_version": 1,
-            "width": side,
-            "height": side,
+            "width": width,
+            "height": height,
             "channels": 1,
-            "tile_size": side,
+            "tile_size": width.max(height),
             "columns": 1,
             "rows": 1,
             "gains": [1.0],
             "offsets": [0.0],
         }))
         .unwrap();
-        RegisteredFrameMapping::new(side, side, SimilarityTransform::IDENTITY, normalization)
+        RegisteredFrameMapping::new(width, height, SimilarityTransform::IDENTITY, normalization)
             .unwrap()
     }
 
@@ -855,6 +860,30 @@ pub(crate) mod tests {
         }];
         assert_eq!(
             refusal(&plan(&frames, &[ONCE], &[])),
+            "drizzle evaluation sizes overflow"
+        );
+        // One that fits at the first candidate's scale and not at the
+        // second's.
+        let wide = wide_mapping(1 << 30, 1 << 32);
+        let frames = [DrizzleSourceFrame {
+            mapping: &wide,
+            width: 40,
+            height: 30,
+            layout: None,
+        }];
+        let scaled = |scale| DrizzleOptions {
+            scale,
+            drop_shrink: None,
+        };
+        let small = [ReferenceRegion {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        }];
+        assert!(Plan::new(&plan(&frames, &[ONCE], &small)).is_ok());
+        assert_eq!(
+            refusal(&plan(&frames, &[ONCE, scaled(4)], &small)),
             "drizzle evaluation sizes overflow"
         );
         // A source whose samples do.

@@ -7,9 +7,10 @@
 //! that a loader costs the frame it returns and nothing else.
 
 use seiza_stacking::{
-    BatchStackOptions, DrizzleEvaluation, DrizzleEvaluationMemory, DrizzleEvaluationPlan,
-    DrizzleOptions, DrizzleSource, DrizzleSourceFrame, Error, LinearImage, NormalizationMap,
-    ReferenceRegion, RegisteredFrameMapping, SimilarityTransform,
+    BatchStackOptions, BayerLayout, DrizzleEvaluation, DrizzleEvaluationMemory,
+    DrizzleEvaluationPlan, DrizzleGeometryOptions, DrizzleOptions, DrizzleSource,
+    DrizzleSourceFrame, Error, LinearImage, NormalizationMap, PolynomialWarp, ReferenceRegion,
+    RegisteredFrameMapping, SimilarityTransform, analyze_drizzle_geometry,
     estimate_drizzle_evaluation_memory, evaluate_drizzle_candidates,
     integrate_and_drizzle_registered_frames_banded,
 };
@@ -325,13 +326,14 @@ fn the_heap_peak_stays_within_the_estimate() {
     }
 }
 
-/// One integration in bands, measured: `count` monochrome frames of `width`
-/// by `height` read `rows` rows at a time, in a pool of `threads` threads,
+/// One integration in bands, measured: `count` frames of `channels` channels
+/// and `width` by `height` read `rows` rows at a time, in a pool of `threads` threads,
 /// with `region` to drizzle.
 struct Banded {
     name: &'static str,
     width: usize,
     height: usize,
+    channels: usize,
     count: usize,
     rows: usize,
     threads: usize,
@@ -353,6 +355,9 @@ struct Banded {
 /// of the buffers were alive at once when this was measured on 24 cores,
 /// which alone is more than twice the slack: an estimate that left them out
 /// would be passed by more than the slack allows.
+///
+/// Last what each thread integrates a tile in is: two colour frames in a
+/// pool of 384 threads, 150 kilobytes each.
 fn the_integration_s_bands_stay_within_the_estimate() {
     const SLACK: u64 = 16 * MIB;
     let cases = [
@@ -360,6 +365,7 @@ fn the_integration_s_bands_stay_within_the_estimate() {
             name: "the integration's bands",
             width: 1024,
             height: 768,
+            channels: 1,
             count: 24,
             rows: 720,
             threads: 24,
@@ -369,16 +375,28 @@ fn the_integration_s_bands_stay_within_the_estimate() {
             name: "the bands' read buffers",
             width: 128,
             height: 96,
+            channels: 1,
             count: 192,
             rows: 16,
             threads: 192,
             region: region(40, 24, 48, 32),
+        },
+        Banded {
+            name: "the threads' tiles",
+            width: 1024,
+            height: 768,
+            channels: 3,
+            count: 2,
+            rows: 600,
+            threads: 384,
+            region: region(300, 200, 48, 32),
         },
     ];
     for Banded {
         name,
         width,
         height,
+        channels,
         count,
         rows,
         threads,
@@ -389,10 +407,10 @@ fn the_integration_s_bands_stay_within_the_estimate() {
             .num_threads(threads)
             .build()
             .unwrap();
-        let frames = Frames::new(width, height, 1, count);
+        let frames = Frames::new(width, height, channels, count);
         let descriptions = frames.descriptions();
         let scratch = tempfile::tempdir().unwrap();
-        let band_sets = 2 * rows * count * width * 4;
+        let band_sets = 2 * rows * count * width * channels * 4;
         let stack = BatchStackOptions {
             scratch_directory: Some(scratch.path().to_path_buf()),
             band_memory_bytes: band_sets,
@@ -407,7 +425,11 @@ fn the_integration_s_bands_stay_within_the_estimate() {
             regions: &regions,
             memory_budget_bytes,
         };
-        let estimate = estimate_drizzle_evaluation_memory(&plan(None), &stack).unwrap();
+        // In the pool the evaluation runs in, which the estimate depends on
+        // past 64 threads.
+        let estimate = pool
+            .install(|| estimate_drizzle_evaluation_memory(&plan(None), &stack))
+            .unwrap();
         assert!(
             estimate.integration_bytes >= band_sets,
             "{name}: {estimate:?}"
@@ -434,7 +456,7 @@ fn the_integration_s_bands_stay_within_the_estimate() {
         );
         assert_eq!(evaluation.report.registered_loads, count as u64, "{name}");
         println!(
-            "{name}, {count} frames of {width} by {height}, {threads} threads: peak {:.1} MiB of \
+            "{name}, {count} frames of {width} by {height} by {channels}, {threads} threads: peak {:.1} MiB of \
              an estimated {:.1} MiB; {:?} bands",
             allocated.peak as f64 / MIB as f64,
             estimate.peak_bytes as f64 / MIB as f64,
@@ -459,6 +481,68 @@ fn the_integration_s_bands_stay_within_the_estimate() {
             "{name}"
         );
     }
+}
+
+/// Where no scratch file can be made the integration takes whole frames,
+/// which the estimate allows for when no directory is named.
+fn whole_frames_stay_within_the_estimate() {
+    const SLACK: u64 = 16 * MIB;
+    let frames = Frames::new(1600, 1200, 1, 8);
+    let descriptions = frames.descriptions();
+    let candidates = [candidate(2, Some(0.6))];
+    let regions = [region(300, 200, 96, 64)];
+    // Bands of a few rows, which whole frames take far more than.
+    let stack = BatchStackOptions {
+        band_memory_bytes: 2 * 8 * 8 * 1600 * 4,
+        ..Default::default()
+    };
+    let plan = |memory_budget_bytes| DrizzleEvaluationPlan {
+        frames: &descriptions,
+        candidates: &candidates,
+        regions: &regions,
+        memory_budget_bytes,
+    };
+    let estimate = estimate_drizzle_evaluation_memory(&plan(None), &stack).unwrap();
+    assert!(estimate.whole_frame_fallback);
+    let scratch = tempfile::tempdir().unwrap();
+    let missing = scratch.path().join("missing");
+    let names = ["TMP", "TEMP", "TMPDIR"];
+    let kept = names.map(|name| (name, std::env::var_os(name)));
+    for name in names {
+        // SAFETY: this is the binary's one test, and no other thread reads
+        // or writes the environment while it is set here and below.
+        unsafe { std::env::set_var(name, &missing) };
+    }
+    let (result, allocated, loads) = frames.evaluate(&plan(Some(estimate.peak_bytes)), &stack);
+    for (name, value) in kept {
+        // SAFETY: as above.
+        match value {
+            Some(value) => unsafe { std::env::set_var(name, value) },
+            None => unsafe { std::env::remove_var(name) },
+        }
+    }
+    let evaluation = result.unwrap();
+    println!(
+        "whole frames: peak {:.1} MiB of an estimated {:.1} MiB",
+        allocated.peak as f64 / MIB as f64,
+        estimate.peak_bytes as f64 / MIB as f64,
+    );
+    assert_eq!(evaluation.report.integration_bands, None);
+    assert!(loads > 2 * 8);
+    assert!(
+        allocated.peak <= estimate.peak_bytes + SLACK,
+        "{allocated:?} against {estimate:?}"
+    );
+    // Past what the bands would have taken: the whole frames' share tells.
+    let named = BatchStackOptions {
+        scratch_directory: Some(scratch.path().to_path_buf()),
+        ..stack
+    };
+    let banded = estimate_drizzle_evaluation_memory(&plan(None), &named).unwrap();
+    assert!(
+        allocated.peak > banded.peak_bytes + SLACK,
+        "{allocated:?} against {banded:?}"
+    );
 }
 
 /// The bytes of every result's image and weight.
@@ -541,6 +625,195 @@ fn a_regional_sweep_allocates_no_whole_drizzle() {
     assert!(single.largest >= plane, "{}", single.largest);
 }
 
+/// `count` dithered frames the size of their `width` by `height` reference,
+/// each bent by a warp of its own when `warped`.
+fn mappings(
+    (width, height): (usize, usize),
+    channels: usize,
+    count: usize,
+    warped: bool,
+) -> Vec<RegisteredFrameMapping> {
+    let canvas = LinearImage::new(
+        width,
+        height,
+        channels,
+        vec![0.0; width * height * channels],
+    )
+    .unwrap();
+    let identity = NormalizationMap::identity(&canvas);
+    (0..count)
+        .map(|frame| {
+            let (dx, dy) = SHIFTS[frame % SHIFTS.len()];
+            let transform = SimilarityTransform {
+                translation_x: dx + (frame / SHIFTS.len()) as f64 * 0.37,
+                translation_y: dy,
+                ..SimilarityTransform::IDENTITY
+            };
+            let mut mapping =
+                RegisteredFrameMapping::new(width, height, transform, identity.clone()).unwrap();
+            if warped {
+                let (x, y) = (width as f64 * 0.5, height as f64 * 0.5);
+                let scale = width.max(height) as f64 * 0.5;
+                let bend = 0.5 + 0.1 * (frame % 8) as f64;
+                let warp: PolynomialWarp = serde_json::from_value(serde_json::json!({
+                    "order": 2, "center_x": x, "center_y": y, "scale": scale,
+                    "x": [x - transform.translation_x, scale, 0.0,
+                          0.8 * bend, -0.3 * bend, 0.5 * bend],
+                    "y": [y - transform.translation_y, 0.0, scale,
+                          -0.4 * bend, 0.6 * bend, 0.7 * bend],
+                }))
+                .unwrap();
+                mapping.set_warp(Some(warp)).unwrap();
+            }
+            mapping
+        })
+        .collect()
+}
+
+/// The need a geometry analysis of `plan` is refused a budget of nothing
+/// with.
+fn geometry_need(
+    plan: &DrizzleEvaluationPlan<'_>,
+    options: &DrizzleGeometryOptions<'_>,
+) -> DrizzleEvaluationMemory {
+    let plan = DrizzleEvaluationPlan {
+        memory_budget_bytes: Some(0),
+        ..*plan
+    };
+    match analyze_drizzle_geometry(&plan, options) {
+        Err(Error::DrizzleMemoryBudget { estimate, .. }) => estimate,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A geometry analysis stays within what its budget is held to, with no
+/// slack: weighing every pixel or a sample, of monochrome frames and of
+/// mosaics, warped or not, of few frames and of many, over the whole grid
+/// and over regions too small to hold anything else.
+fn a_geometry_analysis_stays_within_its_estimate() {
+    let rggb = BayerLayout {
+        pattern: seiza_fits::BayerPattern::Rggb,
+        x_offset: 0,
+        y_offset: 0,
+    };
+    let small = (512, 384);
+    let candidates = [candidate(2, Some(0.6)), candidate(3, None)];
+    let many_candidates = (0..40)
+        .map(|step| candidate(2, Some(0.5 + 0.01 * step as f32)))
+        .collect::<Vec<_>>();
+    let tiny = (0..30)
+        .map(|place| region(10 + 16 * place, 31, 2, 2))
+        .collect::<Vec<_>>();
+    struct Case<'a> {
+        name: &'static str,
+        size: (usize, usize),
+        layout: Option<BayerLayout>,
+        count: usize,
+        warped: bool,
+        candidates: &'a [DrizzleOptions],
+        regions: &'a [ReferenceRegion],
+        sampled_tiles: Option<usize>,
+    }
+    let plain = Case {
+        name: "every pixel",
+        size: small,
+        layout: None,
+        count: 8,
+        warped: false,
+        candidates: &candidates,
+        regions: &[],
+        sampled_tiles: None,
+    };
+    let cases = [
+        Case {
+            name: "warped frames",
+            warped: true,
+            ..plain
+        },
+        Case {
+            name: "mosaics",
+            layout: Some(rggb),
+            ..plain
+        },
+        Case {
+            name: "a sample of warped mosaics",
+            layout: Some(rggb),
+            warped: true,
+            sampled_tiles: Some(64),
+            ..plain
+        },
+        Case {
+            name: "a sample of thousands of tiles",
+            size: (3000, 2000),
+            count: 4,
+            candidates: &candidates[..1],
+            sampled_tiles: Some(2500),
+            ..plain
+        },
+        Case {
+            name: "hundreds of warped frames over tiny regions",
+            size: (160, 120),
+            count: 400,
+            warped: true,
+            regions: &tiny[..4],
+            sampled_tiles: Some(2),
+            ..plain
+        },
+        Case {
+            name: "many regions and candidates",
+            candidates: &many_candidates,
+            regions: &tiny,
+            ..plain
+        },
+        plain,
+    ];
+    for case in cases {
+        let channels = if case.layout.is_some() { 3 } else { 1 };
+        let mappings = mappings(case.size, channels, case.count, case.warped);
+        let frames = mappings
+            .iter()
+            .map(|mapping| DrizzleSourceFrame {
+                mapping,
+                width: case.size.0,
+                height: case.size.1,
+                layout: case.layout,
+            })
+            .collect::<Vec<_>>();
+        let plan = DrizzleEvaluationPlan {
+            frames: &frames,
+            candidates: case.candidates,
+            regions: case.regions,
+            memory_budget_bytes: None,
+        };
+        let options = DrizzleGeometryOptions {
+            sampled_tiles: case.sampled_tiles,
+            ..Default::default()
+        };
+        let estimate = geometry_need(&plan, &options);
+        // Admitted at exactly its need.
+        let budgeted = DrizzleEvaluationPlan {
+            memory_budget_bytes: Some(estimate.peak_bytes),
+            ..plan
+        };
+        let (geometry, allocated) =
+            measure(|| analyze_drizzle_geometry(&budgeted, &options).unwrap());
+        let coverage = &geometry.regions[0].coverage[0];
+        println!(
+            "geometry, {}: {} of {} tiles, peak {:.3} MiB of an estimated {:.3} MiB",
+            case.name,
+            coverage.evaluated_tiles,
+            coverage.total_tiles,
+            allocated.peak as f64 / MIB as f64,
+            estimate.peak_bytes as f64 / MIB as f64,
+        );
+        assert!(
+            allocated.peak <= estimate.peak_bytes,
+            "{}: {allocated:?} against {estimate:?}",
+            case.name
+        );
+    }
+}
+
 /// A request over its budget is refused before a loader is called or a
 /// buffer allocated.
 fn a_request_over_budget_allocates_nothing() {
@@ -576,6 +849,40 @@ fn a_request_over_budget_allocates_nothing() {
     assert!(result.is_ok());
     assert!(loads >= 16);
     assert!(allocated.peak >= estimate.accumulator_bytes);
+
+    // So is a geometry analysis, before the sample it asks for is chosen:
+    // of the two million tiles of a 23,000 pixel square at four times the
+    // scale, nearly all.
+    let mut large = frames.sources[0].mapping.clone();
+    let mut normalization = serde_json::to_value(large.normalization()).unwrap();
+    for (field, value) in [("width", 23_000), ("height", 23_000), ("tile_size", 23_000)] {
+        normalization[field] = value.into();
+    }
+    large = RegisteredFrameMapping::new(
+        23_000,
+        23_000,
+        large.transform(),
+        serde_json::from_value(normalization).unwrap(),
+    )
+    .unwrap();
+    let plan = DrizzleEvaluationPlan {
+        frames: &[DrizzleSourceFrame {
+            mapping: &large,
+            width: 23_000,
+            height: 23_000,
+            layout: None,
+        }],
+        candidates: &[candidate(4, None)],
+        regions: &[],
+        memory_budget_bytes: Some(1 << 30),
+    };
+    let options = DrizzleGeometryOptions {
+        sampled_tiles: Some(2_000_000),
+        ..Default::default()
+    };
+    let (result, allocated) = measure(|| analyze_drizzle_geometry(&plan, &options));
+    assert!(matches!(result, Err(Error::DrizzleMemoryBudget { .. })));
+    assert!(allocated.peak < 64 * 1024, "{allocated:?}");
 }
 
 /// Every measurement, one after another: tests in one binary run side by
@@ -586,4 +893,6 @@ fn a_drizzle_evaluation_allocates_what_it_estimates() {
     a_regional_sweep_allocates_no_whole_drizzle();
     the_heap_peak_stays_within_the_estimate();
     the_integration_s_bands_stay_within_the_estimate();
+    a_geometry_analysis_stays_within_its_estimate();
+    whole_frames_stay_within_the_estimate();
 }

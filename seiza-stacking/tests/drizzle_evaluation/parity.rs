@@ -783,7 +783,7 @@ fn regions_across_a_mosaic_seam_match_the_crop() {
         region(0, 0, 128, 64),
     ];
     let mut candidates = six();
-    candidates.push(candidate(3, None));
+    candidates.extend([candidate(3, None), candidate(4, None)]);
     let evaluation = assert_matches_single_calls(&set, &candidates, &regions);
     // The seam is inside the first region: both panels' frames are in it.
     let coverage = evaluation
@@ -794,6 +794,21 @@ fn regions_across_a_mosaic_seam_match_the_crop() {
         .coverage;
     assert!(coverage.iter().any(|&count| count > 4));
     assert!(coverage.iter().any(|&count| count <= 4));
+
+    // So they are with a gradient taken out of each panel and the frames
+    // weighted, both of which reach the drizzle from the integration.
+    let mut corrected = Set::of("two weighted panels less a gradient", mosaic());
+    corrected.stack.correct_mosaic_gradient = true;
+    corrected.stack.frame_weights = Some(
+        (0..corrected.count())
+            .map(|frame| vec![1.0 + 0.25 * frame as f32])
+            .collect(),
+    );
+    let weighted = assert_matches_single_calls(&corrected, &candidates[4..], &regions);
+    assert!(
+        bits(&weighted.result(0, 0).unwrap().weight.data)
+            != bits(&evaluation.result(4, 0).unwrap().weight.data)
+    );
 
     // Without the panels named, the same frames integrate and drizzle
     // otherwise: the match across the seam reached the results above.
@@ -1057,6 +1072,50 @@ fn a_drop_centred_outside_a_region_lands_in_it() {
         assert!((value - count).abs() < 1e-3 * count, "{at}: {weight:?}");
     }
     assert!(weight.data[3] > 0.25 * count + 0.7 * count);
+}
+
+/// Bands of a few rows, which hold one or two sources at a time rather than
+/// four, change no result.
+#[test]
+fn sources_taken_one_or_two_at_a_time_match_the_single_call() {
+    for mut set in [bayer(96, 80), mixed(96, 80)] {
+        // Two mosaics fit half of this, and one colour frame does.
+        set.stack.band_memory_bytes = 2 * 2 * 96 * 80 * 4;
+        let scratch = tempfile::tempdir().unwrap();
+        set.stack.scratch_directory = Some(scratch.path().to_path_buf());
+        let evaluation = assert_matches_single_calls(
+            &set,
+            &six(),
+            &[region(0, 0, 96, 80), region(31, 7, 33, 41)],
+        );
+        assert!(evaluation.report.integration_bands.unwrap() > 1);
+    }
+}
+
+/// The smallest stacks and drops an evaluation takes are the single call's
+/// too: one frame, a frame without a sample, a grid of 16 pixels a side, and
+/// a drop that all but vanishes.
+#[test]
+fn the_least_an_evaluation_takes_matches_the_single_call() {
+    let drops = [
+        candidate(1, Some(1.0e-3)),
+        candidate(3, Some(1.0e-3)),
+        candidate(4, Some(1.0)),
+    ];
+    let mut one = mono(40, 30);
+    one.name = "one frame".to_owned();
+    one.sources.truncate(1);
+    one.registered.truncate(1);
+    assert_matches_single_calls(&one, &drops, &[region(0, 0, 40, 30), region(39, 29, 1, 1)]);
+
+    let mut blank = mono(40, 30);
+    blank.name = "a frame without a sample".to_owned();
+    blank.sources[2].image.data.fill(f32::NAN);
+    blank.registered[2].data.fill(f32::NAN);
+    assert_matches_single_calls(&blank, &drops, &[region(3, 5, 20, 20)]);
+
+    assert_matches_single_calls(&mono(16, 16), &drops, &[]);
+    assert_matches_single_calls(&bayer(16, 16), &drops, &[region(15, 0, 1, 16)]);
 }
 
 /// The progress an evaluation reports is the progress the single call

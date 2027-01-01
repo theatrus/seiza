@@ -8,7 +8,7 @@ pub(crate) use mosaic::{Corrections, Feather, FrameCorrection};
 #[cfg(test)]
 mod reference;
 
-pub(crate) use bands::{BandSource, band_rows, for_each_band, integrate_bands};
+pub(crate) use bands::{BandSource, band_rows, for_each_band, integrate_bands, tile_scratch_bytes};
 
 /// The most distinct panels [`BatchStackOptions::mosaic_panels`] may name.
 pub(crate) const MAXIMUM_MOSAIC_PANELS: usize = 256;

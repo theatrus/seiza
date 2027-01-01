@@ -53,9 +53,11 @@ use std::time::Instant;
 /// region takes them.
 ///
 /// `progress` hears what the single call reports. [`BatchStackOptions::cancel`]
-/// is checked on the calling thread before each load, between the
-/// integration's bands, before each group of candidates takes a batch of
-/// sources and before each result is finished. On cancellation
+/// is checked before each load, between the integration's bands, before each
+/// group of candidates takes a batch of sources and before each result is
+/// finished, on the calling thread; while it integrates a band the
+/// integration also asks it from the pool's threads, as the single call
+/// does. On cancellation
 /// ([`Error::Cancelled`]) or any error nothing is returned, every buffer is
 /// released and no scratch file is left. A loader's own error is returned
 /// unchanged.
@@ -67,10 +69,12 @@ pub fn evaluate_drizzle_candidates(
     mut progress: impl FnMut(BatchStackPass, usize, usize),
 ) -> Result<DrizzleEvaluation> {
     let plan = Plan::new(plan)?;
-    plan.admit(&estimate_for(&plan, stack)?)?;
+    let memory = estimate_for(&plan, stack)?;
+    plan.admit(&memory)?;
     let frame_count = plan.frames.len();
     evaluate_with(
         &plan,
+        memory,
         stack,
         |load, progress| {
             integrate_registered_frames_banded_with(frame_count, stack, load, progress, true)
@@ -81,13 +85,14 @@ pub fn evaluate_drizzle_candidates(
     )
 }
 
-/// [`evaluate_drizzle_candidates`] for a plan already checked and admitted,
-/// with the integration it follows handed in as `integrate`, which is given
+/// [`evaluate_drizzle_candidates`] for a plan already checked and admitted
+/// at an estimate of `memory`, with the integration it follows handed in as `integrate`, which is given
 /// the registered frames' loader and the progress callback to integrate
 /// with. Tests hand in the whole-frame integration, which no caller can
 /// force from outside.
 pub(crate) fn evaluate_with(
     plan: &Plan<'_>,
+    memory: DrizzleEvaluationMemory,
     stack: &BatchStackOptions,
     integrate: impl FnOnce(
         &mut dyn FnMut(usize) -> Result<LinearImage>,
@@ -99,7 +104,6 @@ pub(crate) fn evaluate_with(
 ) -> Result<DrizzleEvaluation> {
     let (width, height, channels) = (plan.reference_width, plan.reference_height, plan.channels);
     let frame_count = plan.frames.len();
-    let memory = estimate_for(plan, stack)?;
 
     // The one integration. Every registered frame is counted, timed and
     // held to the reference grid on every call, whichever way it runs.
@@ -362,8 +366,9 @@ pub struct DrizzleEvaluationReport {
     /// Building maps, accumulating drops and dividing the sums; loader time
     /// excluded.
     pub drizzle_seconds: f64,
-    /// Of `drizzle_seconds`, building the frames' forward maps: the part
-    /// that does not shrink with a region.
+    /// Of `drizzle_seconds`, solving the nodes of each warped frame's
+    /// forward map, once a frame whatever the candidates and regions: the
+    /// part that does not shrink with a region. Near 0 without a warp.
     pub map_seconds: f64,
 }
 
@@ -827,6 +832,7 @@ mod tests {
         let tell = |event: Heard| (*heard.borrow_mut())(event);
         evaluate_with(
             &plan,
+            estimate_for(&plan, stack)?,
             stack,
             |load, progress| {
                 let integrated = match integration {
@@ -1277,6 +1283,7 @@ mod tests {
         let mut asked = Vec::new();
         let error = evaluate_with(
             &plan,
+            estimate_for(&plan, &stack).unwrap(),
             &stack,
             |load, progress| {
                 integrate_registered_frames_banded_with(count, &stack, load, progress, true)
@@ -1469,6 +1476,7 @@ mod tests {
             let mut sources = 0;
             let error = evaluate_with(
                 &plan,
+                estimate_for(&plan, &stack).unwrap(),
                 &stack,
                 |load, progress| {
                     integrate_registered_frames_banded_with(5, &stack, load, progress, true)
@@ -1671,6 +1679,7 @@ mod tests {
         let started = Instant::now();
         let evaluation = evaluate_with(
             &plan,
+            estimate_for(&plan, &stack).unwrap(),
             &stack,
             |load, progress| {
                 integrate_registered_frames_banded_with(5, &stack, load, progress, true)
