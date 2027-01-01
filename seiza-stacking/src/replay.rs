@@ -1289,11 +1289,12 @@ impl FrameCache {
         keep_zeros: bool,
     ) -> std::io::Result<()> {
         use std::io::Write;
-        let mut file = std::io::BufWriter::with_capacity(1 << 22, std::fs::File::create(path)?);
+        let mut file =
+            std::io::BufWriter::with_capacity(WRITER_BYTES, std::fs::File::create(path)?);
         for &dimension in header {
             file.write_all(&(dimension as u64).to_le_bytes())?;
         }
-        let mut bytes = vec![0_u8; 1 << 20];
+        let mut bytes = vec![0_u8; WRITE_BLOCK_BYTES];
         for values in runs {
             for chunk in values.chunks(bytes.len() / 4) {
                 for (&sample, out) in chunk.iter().zip(bytes.as_chunks_mut::<4>().0.iter_mut()) {
@@ -1494,8 +1495,8 @@ impl FrameCache {
             .filter(|map| !map.is_identity())
             .map(|map| RowNormalizer::new(map, region.x, region.width));
         let mut residual_coefficients = RowCoefficients::default();
-        let rows_per_read = ((1 << 20) / (run * 4)).max(1);
-        let mut bytes = vec![0_u8; rows_per_read * run * 4];
+        let mut bytes = vec![0_u8; band_read_bytes(run)];
+        let rows_per_read = bytes.len() / (run * 4);
         let mut coefficients = RowCoefficients::default();
         for first_read in (first..last).step_by(rows_per_read) {
             let count = rows_per_read.min(last - first_read);
@@ -1575,6 +1576,25 @@ impl BandTarget<'_> {
 
 /// The bytes of [`FrameCache::write_placed`]'s header: seven `u64`s.
 const KEPT_HEADER_BYTES: usize = 56;
+
+/// The bytes of the buffer [`FrameCache::write_values`] writes a file
+/// through.
+const WRITER_BYTES: usize = 1 << 22;
+
+/// The bytes of the block [`FrameCache::write_values`] turns samples into
+/// bytes in, before they reach its writer.
+const WRITE_BLOCK_BYTES: usize = 1 << 20;
+
+/// What [`FrameCache::write_values`] holds while it writes a file: its
+/// writer's buffer and the block samples become bytes in.
+pub(crate) const KEEP_BYTES: usize = WRITER_BYTES + WRITE_BLOCK_BYTES;
+
+/// The bytes of the buffer [`FrameCache::read_band_target`] reads rows of
+/// `run` samples through: as many whole rows as a megabyte holds, and one row
+/// when a row is longer than that. Each frame being read has one.
+pub(crate) fn band_read_bytes(run: usize) -> usize {
+    ((1 << 20) / (run * 4)).max(1) * run * 4
+}
 
 /// An ephemeral sample-cache format: version, sample count and footprint.
 const SAMPLE_CACHE_VERSION: usize = 1;

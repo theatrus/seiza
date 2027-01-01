@@ -4,6 +4,7 @@
 use super::plan::{DrizzleEvaluationPlan, Plan, buffer_bytes, frames_together, overflow};
 use super::{DropShape, GRID_STEP};
 use crate::batch::{BatchStackOptions, band_rows};
+use crate::replay::{KEEP_BYTES, band_read_bytes};
 use crate::{Error, Result};
 
 /// The memory [`crate::evaluate_drizzle_candidates`] would plan to hold for
@@ -19,7 +20,9 @@ pub fn estimate_drizzle_evaluation_memory(
 
 /// What a drizzle evaluation plans to hold, in bytes, as upper estimates.
 /// Not counted: the host's loaders, allocator overhead, thread stacks,
-/// per-frame tables under a megabyte, and copies a binding makes of a result.
+/// per-frame tables under a megabyte, the working space of under a megabyte
+/// each thread of the pool integrates a tile in, and copies a binding makes
+/// of a result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct DrizzleEvaluationMemory {
     /// The integration's outputs, kept to the end: 16 bytes per reference
@@ -30,9 +33,15 @@ pub struct DrizzleEvaluationMemory {
     pub fate_bytes: u64,
     /// The most the integration holds beyond its outputs and the fates: two
     /// bands of every frame within
-    /// [`BatchStackOptions::band_memory_bytes`] and the frame being loaded,
+    /// [`BatchStackOptions::band_memory_bytes`], the buffers the bands are
+    /// read back from the scratch files through, and the frame being loaded,
     /// and with mosaic panels 128 MiB more for the samples their backgrounds
-    /// are matched from. When whole frames may be integrated instead
+    /// are matched from. A read buffer is a megabyte, or one row of the
+    /// reference grid when that is more, and one is counted for every frame,
+    /// though no more of them are alive at once than the pool has threads.
+    /// Where the bands and their buffers come to less than the 5 MiB a frame
+    /// is written to its scratch file through, those are counted in their
+    /// place. When whole frames may be integrated instead
     /// ([`Self::whole_frame_fallback`]), what that holds if it is more: 36
     /// bytes per reference sample and one bit per sample per frame, or with
     /// panels a frame and two sets of their samples.
@@ -177,8 +186,14 @@ fn estimate(sizes: &Sizes<'_>) -> Result<DrizzleEvaluationMemory> {
     let fate_bytes = times(plus(frames, 1)?, times(fate_words, 8)?)?;
 
     // `for_each_band` of batch/bands.rs holds two sets of `rows` rows of
-    // every frame. The frame being loaded is gone before them, and is
-    // counted with them all the same.
+    // every frame, and reads a set with one task per frame, each of which
+    // holds the buffer `FrameCache::read_band_target` of replay.rs reads
+    // whole rows of the grid through for as long as it reads. Only one set
+    // is read at a time and only the pool's threads read, so a buffer per
+    // frame is the most there can be in any pool. Before the bands, each
+    // frame is written through `FrameCache::write_values`' buffers while it
+    // is the frame being loaded. That frame is gone before the bands, and
+    // is counted with them all the same.
     let mosaic_bytes = if sizes.mosaic_panels {
         MOSAIC_SAMPLE_BYTES
     } else {
@@ -192,9 +207,14 @@ fn estimate(sizes: &Sizes<'_>) -> Result<DrizzleEvaluationMemory> {
         as_length(frames)?,
         sizes.band_memory_bytes,
     ) as u64;
-    let row_bytes = times(times(width, channels)?, sample)?;
+    let row_samples = times(width, channels)?;
+    let row_bytes = times(row_samples, sample)?;
     let band_set_bytes = times(times(rows, frames)?, row_bytes)?;
-    let banded_bytes = plus(plus(times(band_set_bytes, 2)?, frame_bytes)?, mosaic_bytes)?;
+    // A row's bytes fit a buffer since a frame's do, so nothing inside
+    // `band_read_bytes` can overflow.
+    let read_bytes = times(frames, band_read_bytes(as_length(row_samples)?) as u64)?;
+    let bands_bytes = plus(times(band_set_bytes, 2)?, read_bytes)?.max(KEEP_BYTES as u64);
+    let banded_bytes = plus(plus(bands_bytes, frame_bytes)?, mosaic_bytes)?;
 
     // `integrate_frames` of batch.rs. Its second pass holds both estimates,
     // 32 and 16 bytes a sample, the frame it reads and a bit per sample per
@@ -311,9 +331,15 @@ mod tests {
         // 625 words a frame, nine times.
         assert_eq!(estimate.fate_bytes, 9 * 8 * 625);
         // Every row fits a band: two sets of 100 rows of eight frames of 800
-        // bytes, and a loaded frame. Whole frames would take less: 36 bytes
-        // a sample and eight frames' 313 words of decisions, 740,032.
-        assert_eq!(estimate.integration_bytes, 2 * 100 * 8 * 800 + 80_000);
+        // bytes, a buffer of the 1,310 rows a megabyte holds for each frame
+        // to be read through, and a loaded frame. Whole frames would take
+        // less: 36 bytes a sample and eight frames' 313 words of decisions,
+        // 740,032.
+        let reads = 8 * 1_310 * 800;
+        assert_eq!(
+            estimate.integration_bytes,
+            2 * 100 * 8 * 800 + reads + 80_000
+        );
         assert!(estimate.whole_frame_fallback);
         // Four sources of 80,000 bytes, and no warp.
         assert_eq!(estimate.source_bytes, 320_000);
@@ -321,9 +347,24 @@ mod tests {
         // 200 by 100 and 400 by 200 output pixels, eight bytes each.
         assert_eq!(estimate.accumulator_bytes, 160_000 + 640_000);
         // The integration is the larger stage.
-        assert_eq!(estimate.peak_bytes, 320_000 + 45_000 + 1_360_000);
+        assert_eq!(estimate.peak_bytes, 320_000 + 45_000 + 1_360_000 + reads);
         assert_eq!(estimate.retained_bytes, 320_000 + 800_000);
         assert_eq!(estimate.scratch_disk_bytes, 8 * 80_000);
+        // Four drizzles at four times the scale, with the four sources, are
+        // the larger stage, and the peak is theirs.
+        let candidates = [scaled(4); 4];
+        let larger = DrizzleEvaluationPlan {
+            candidates: &candidates,
+            ..plan
+        };
+        let larger =
+            estimate_drizzle_evaluation_memory(&larger, &BatchStackOptions::default()).unwrap();
+        assert_eq!(larger.integration_bytes, estimate.integration_bytes);
+        assert_eq!(larger.accumulator_bytes, 4 * 2_560_000);
+        assert_eq!(
+            larger.peak_bytes,
+            320_000 + 45_000 + 4 * 2_560_000 + 320_000
+        );
 
         // Warped Bayer: five 70 by 50 mosaics on a 64 by 48 colour
         // reference, one of them warped, weighted, three times the scale
@@ -377,8 +418,12 @@ mod tests {
         // 9,216 samples, with a weight sum.
         assert_eq!(estimate.baseline_bytes, 9_216 * 20);
         assert_eq!(estimate.fate_bytes, 6 * 8 * 288);
-        // Half the band memory holds seven rows of five frames of 768 bytes.
-        assert_eq!(estimate.integration_bytes, 2 * 7 * 5 * 768 + 9_216 * 4);
+        // Half the band memory holds seven rows of five frames of 768
+        // bytes, each of which is read through a buffer of 1,365 rows.
+        assert_eq!(
+            estimate.integration_bytes,
+            2 * 7 * 5 * 768 + 5 * 1_365 * 768 + 9_216 * 4
+        );
         assert!(!estimate.whole_frame_fallback);
         // Two 14,000 byte mosaics fit half the band memory.
         assert_eq!(estimate.source_bytes, 2 * 14_000);
@@ -388,10 +433,12 @@ mod tests {
         // 30 by 24 and 192 by 144 output pixels of three channels.
         let accumulators = 8 * 3 * (30 * 24) + 8 * 3 * (192 * 144);
         assert_eq!(estimate.accumulator_bytes, accumulators);
-        // The drizzle is the larger stage.
+        // The integration is the larger stage, by its read buffers: the
+        // drizzle holds the results, two sources and their maps.
+        assert!(accumulators + 28_000 + 60 * node < estimate.integration_bytes);
         assert_eq!(
             estimate.peak_bytes,
-            9_216 * 20 + 6 * 8 * 288 + accumulators + 28_000 + 60 * node
+            9_216 * 20 + 6 * 8 * 288 + estimate.integration_bytes
         );
         assert_eq!(estimate.retained_bytes, 9_216 * 20 + accumulators);
         assert_eq!(estimate.scratch_disk_bytes, 5 * 9_216 * 4);
@@ -399,8 +446,9 @@ mod tests {
 
     #[test]
     fn the_fallback_is_budgeted_without_a_scratch_directory() {
-        // Band memory for one row a band: whole frames hold far more.
-        let mappings = mono_mappings();
+        // Eight 2,000 by 1,000 frames with band memory for one row a band:
+        // whole frames hold far more.
+        let mappings = vec![mapping(2_000, 1_000, 1, (0.0, 0.0)); 8];
         let frames = frames_of(&mappings);
         let candidates = [scaled(1)];
         let plan = DrizzleEvaluationPlan {
@@ -410,15 +458,17 @@ mod tests {
             memory_budget_bytes: None,
         };
         let unnamed = BatchStackOptions {
-            band_memory_bytes: 2 * 8 * 800,
+            band_memory_bytes: 2 * 8 * 8_000,
             ..Default::default()
         };
         let named = BatchStackOptions {
             scratch_directory: Some(std::env::temp_dir()),
             ..unnamed.clone()
         };
-        let banded = 2 * 8 * 800 + 80_000;
-        let whole = 36 * 20_000 + 8 * 8 * 313;
+        // Two sets of one row of eight frames, a read buffer of 131 rows
+        // for each, and a loaded frame.
+        let banded = 2 * 8 * 8_000 + 8 * 131 * 8_000 + 8_000_000;
+        let whole = 36 * 2_000_000 + 8 * 8 * 31_250;
         let with_fallback = estimate_drizzle_evaluation_memory(&plan, &unnamed).unwrap();
         assert!(with_fallback.whole_frame_fallback);
         assert_eq!(with_fallback.integration_bytes, whole);
@@ -436,7 +486,7 @@ mod tests {
             DrizzleEvaluationMemory {
                 integration_bytes: banded,
                 whole_frame_fallback: false,
-                peak_bytes: without.baseline_bytes + without.fate_bytes + 160_000 + 80_000,
+                peak_bytes: without.baseline_bytes + without.fate_bytes + 16_000_000 + 8_000_000,
                 ..with_fallback
             },
             without
@@ -445,13 +495,64 @@ mod tests {
         // there are outputs: the peak covers that, and the third pass.
         assert_eq!(std::mem::size_of::<crate::batch::FirstEstimate>(), 32);
         assert_eq!(std::mem::size_of::<crate::batch::Moments>(), 16);
-        let second_pass = (32 + 16 + 4) * 20_000 + 8 * 8 * 313;
+        let second_pass = (32 + 16 + 4) * 2_000_000 + 8 * 8 * 31_250;
         let third_pass = with_fallback.baseline_bytes
             + with_fallback.fate_bytes
-            + (16 + 4) * 20_000
-            + 8 * 8 * 313;
+            + (16 + 4) * 2_000_000
+            + 8 * 8 * 31_250;
         assert!(with_fallback.peak_bytes >= second_pass);
         assert!(with_fallback.peak_bytes >= third_pass);
+    }
+
+    #[test]
+    fn a_read_buffer_is_counted_for_every_frame() {
+        // As many whole rows as a megabyte holds, and one row at least.
+        assert_eq!(band_read_bytes(200), 1_310 * 800);
+        assert_eq!(band_read_bytes(1), 1 << 20);
+        assert_eq!(band_read_bytes(1 << 18), 1 << 20);
+        assert_eq!(band_read_bytes((1 << 17) + 1), (1 << 19) + 4);
+        assert_eq!(band_read_bytes(300_000), 1_200_000);
+
+        // Bands of 16 rows of 200 by 100 frames, from a scratch directory.
+        let banded = |reference: (u64, u64, u64), frames: u64, rows: u64| {
+            let (width, _, channels) = reference;
+            estimate(&Sizes {
+                reference,
+                frames,
+                largest_source_bytes: 80_000,
+                largest_map_nodes: 0,
+                scales: &[1],
+                regions: &[(16, 16)],
+                weighted: false,
+                mosaic_panels: false,
+                scratch_directory: true,
+                band_memory_bytes: (2 * rows * frames * width * channels * 4) as usize,
+            })
+            .unwrap()
+            .integration_bytes
+        };
+        let sets = |frames: u64| 2 * 16 * frames * 800;
+        assert_eq!(
+            banded((200, 100, 1), 8, 16),
+            sets(8) + 8 * 1_310 * 800 + 80_000
+        );
+        // Each frame more adds its rows of both sets and a buffer, whatever
+        // the pool the estimate is asked for in.
+        assert_eq!(
+            banded((200, 100, 1), 300, 16),
+            sets(300) + 300 * 1_310 * 800 + 80_000
+        );
+        // A row longer than a megabyte is read whole: three channels of
+        // 100,000 pixels in one-row bands.
+        assert_eq!(
+            banded((100_000, 10, 3), 6, 1),
+            2 * 6 * 1_200_000 + 6 * 1_200_000 + 12_000_000
+        );
+        // Two frames' bands and buffers are less than what each frame was
+        // written to its scratch file through, which is counted instead.
+        assert!(sets(2) + 2 * 1_310 * 800 < KEEP_BYTES as u64);
+        assert_eq!(KEEP_BYTES, 5 << 20);
+        assert_eq!(banded((200, 100, 1), 2, 16), (5 << 20) + 80_000);
     }
 
     #[test]

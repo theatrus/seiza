@@ -354,8 +354,6 @@ impl DrizzleAccumulator {
     /// output pixels over it, each of which takes what it would take in a
     /// drizzle of the whole grid, to the bit. `region` must hold a pixel and
     /// lie inside the reference grid.
-    // Used by drizzle::evaluation.
-    #[allow(dead_code)]
     fn for_region(
         options: DrizzleOptions,
         reference_width: usize,

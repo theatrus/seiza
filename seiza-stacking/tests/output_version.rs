@@ -2474,6 +2474,102 @@ fn a_host_s_monochrome_drizzles_keep_their_output() {
     );
 }
 
+/// A host's evaluation of those monochrome drizzles together, from one
+/// integration and one read of each source: each candidate's result over the
+/// whole grid is the drizzle its own call makes, and is held to that
+/// drizzle's recorded output.
+#[test]
+fn a_host_s_drizzle_evaluation_keeps_its_output() {
+    let frames = host_frames(HostSource::Mono, shifted, |_| 1.0, false);
+    let cases: [(&str, u32, f32, &[f64]); 7] = [
+        (
+            "HOST_DRIZZLED_MONO_1X_060",
+            1,
+            0.6,
+            HOST_DRIZZLED_MONO_1X_060,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_1X_085",
+            1,
+            0.85,
+            HOST_DRIZZLED_MONO_1X_085,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_1X_100",
+            1,
+            1.0,
+            HOST_DRIZZLED_MONO_1X_100,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_2X_060",
+            2,
+            0.6,
+            HOST_DRIZZLED_MONO_2X_060,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_2X_085",
+            2,
+            0.85,
+            HOST_DRIZZLED_MONO_2X_085,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_2X_100",
+            2,
+            1.0,
+            HOST_DRIZZLED_MONO_2X_100,
+        ),
+        (
+            "HOST_DRIZZLED_MONO_4X_100",
+            4,
+            1.0,
+            HOST_DRIZZLED_MONO_4X_100,
+        ),
+    ];
+    let described = frames
+        .mappings
+        .iter()
+        .zip(&frames.sources)
+        .map(|(mapping, source)| seiza_stacking::DrizzleSourceFrame {
+            mapping,
+            width: source.width,
+            height: source.height,
+            layout: frames.layout,
+        })
+        .collect::<Vec<_>>();
+    let candidates = cases.map(|(_, scale, shrink, _)| DrizzleOptions {
+        scale,
+        drop_shrink: Some(shrink),
+    });
+    let evaluation = seiza_stacking::evaluate_drizzle_candidates(
+        &seiza_stacking::DrizzleEvaluationPlan {
+            frames: &described,
+            candidates: &candidates,
+            regions: &[],
+            memory_budget_bytes: None,
+        },
+        &BatchStackOptions::default(),
+        |index| Ok(frames.registered[index].clone()),
+        |index| {
+            Ok(seiza_stacking::DrizzleSource {
+                image: frames.sources[index].clone(),
+                layout: frames.layout,
+                mapping: frames.mappings[index].clone(),
+            })
+        },
+        |_, _, _| {},
+    )
+    .unwrap();
+    check_each(
+        cases
+            .iter()
+            .enumerate()
+            .map(|(index, &(case, _, _, expected))| {
+                let drizzled = evaluation.result(index, 0).unwrap();
+                (case, drizzle_summary(drizzled), expected)
+            }),
+    );
+}
+
 /// A host's drizzle of Bayer frames, each photosite into its own colour: at
 /// the reference scale and twice it, with small and medium drops and the
 /// whole drops a Bayer frame takes by default; then one registered a

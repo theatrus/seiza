@@ -170,8 +170,6 @@ pub(crate) struct Plan<'a> {
     /// The reference grid's channels: 1 or 3.
     pub(crate) channels: usize,
     /// Each candidate's drop sides, in candidate order.
-    // Used by drizzle::evaluation and drizzle::geometry.
-    #[allow(dead_code)]
     pub(crate) drop_shrinks: Vec<DropShrinks>,
     /// The largest source's samples, in bytes.
     pub(crate) largest_source_bytes: u64,
@@ -379,8 +377,6 @@ impl<'a> Plan<'a> {
 
     /// The channels of frame `index`'s calibrated source: one with a
     /// layout, otherwise the reference grid's.
-    // Used by drizzle::evaluation.
-    #[allow(dead_code)]
     pub(crate) fn source_channels(&self, index: usize) -> usize {
         if self.frames[index].layout.is_some() {
             1
