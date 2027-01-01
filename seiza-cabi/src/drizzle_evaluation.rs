@@ -1290,7 +1290,12 @@ mod tests {
             assert!(error.is_null());
             let (whole, cropped) = (&(*snapshot).snapshot, &(*part).snapshot);
             assert_eq!((cropped.image.width, cropped.image.height), (24, 18));
-            for (row, values) in cropped.image.data.chunks_exact(24).enumerate() {
+            for (row, values) in cropped
+                .image
+                .data
+                .chunks_exact(cropped.image.width)
+                .enumerate()
+            {
                 let start = (12 + row) * whole.image.width + 20;
                 assert_eq!(bits(values), bits(&whole.image.data[start..start + 24]));
                 assert_eq!(

@@ -277,7 +277,7 @@ fn run(directory: &Path, mode: &str, candidates: &[DrizzleOptions], side: usize)
     } else {
         let evaluation =
             evaluate_drizzle_candidates(&plan, &stack, load, load_source, |_, _, _| {}).unwrap();
-        serde_json::to_value(&evaluation.report).unwrap()
+        serde_json::to_value(evaluation.report).unwrap()
     };
     json!({
         "mode": mode,
@@ -449,13 +449,10 @@ fn coverage(size: (usize, usize)) {
                     (Some(sampled), Some(exact)) if exact > 0.0 => (sampled / exact - 1.0).abs(),
                     (sampled, exact) => f64::from(u8::from(sampled != exact)),
                 };
-                worst[2] = worst[2].max(relative(
-                    sampled.weight_median.map(f64::from),
-                    exact.weight_median.map(f64::from),
-                ));
+                worst[2] = worst[2].max(relative(sampled.weight_median, exact.weight_median));
                 worst[3] = worst[3].max(relative(
-                    sampled.weight_lower_decile.map(f64::from),
-                    exact.weight_lower_decile.map(f64::from),
+                    sampled.weight_lower_decile,
+                    exact.weight_lower_decile,
                 ));
             }
             json!({

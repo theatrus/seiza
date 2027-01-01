@@ -209,8 +209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 label(&coverage.options),
                 100.0 * channel.interior_hole_fraction,
                 100.0 * channel.boundary_hole_fraction,
-                channel.weight_median.unwrap_or(f32::NAN.into()),
-                channel.weight_lower_decile.unwrap_or(f32::NAN.into()),
+                channel.weight_median.unwrap_or(f64::NAN),
+                channel.weight_lower_decile.unwrap_or(f64::NAN),
             );
         }
     }
