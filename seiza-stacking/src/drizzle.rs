@@ -822,9 +822,10 @@ fn drizzle_band(frames: &[BandContext<'_>], top: usize, sum: &mut [f32], weight:
 /// the drops that reach more than [`SPAN`] output pixels along an axis: a
 /// tile takes such a drop's first [`SPAN`] columns and rows inside it, so
 /// where the drop is cut short depends on where the tiles lie. Smaller
-/// drops land the same whatever the tiles. Only a build without debug
-/// assertions drizzles the larger ones, so only there does a test hold the
-/// windows to the grid's tiles.
+/// drops land the same whatever the tiles, and only a build without debug
+/// assertions drizzles the larger ones: no sum shows a build with them
+/// where the tiles lie, so there [`BandContext::tile_within`] stops at a
+/// tile that is not one of the grid's.
 #[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1"))]
 fn drizzle_window_band(
     frames: &[BandContext<'_>],
@@ -911,6 +912,10 @@ impl BandContext<'_> {
     /// pixels, each drop's reach and its overlaps are worked out for the
     /// whole tile either way, so a sample takes the same additions in the
     /// same order.
+    ///
+    /// A build with debug assertions stops at a tile off the lattice. Its
+    /// sums would not show one: only a drop wider than the overlap buffers
+    /// lands differently there, and such a build stops at that drop too.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn tile_within<const WINDOWED: bool>(
@@ -924,6 +929,13 @@ impl BandContext<'_> {
         sum: &mut [f32],
         weight: &mut [f32],
     ) {
+        debug_assert!(
+            top.is_multiple_of(TILE)
+                && left.is_multiple_of(TILE)
+                && bottom == (top + TILE).min(self.height)
+                && right == (left + TILE).min(self.width),
+            "a drizzle tile is one of the output grid's"
+        );
         let source = self.frame.image;
         let channels = self.channels;
         let row_samples = if WINDOWED {
@@ -2959,7 +2971,9 @@ mod tests {
     }
 
     /// Run with `cargo test --release -p seiza-stacking --lib drizzle`: a
-    /// build with debug assertions refuses the drops this test is about.
+    /// build with debug assertions refuses the drops this test is about,
+    /// and is held to the grid's tiles by
+    /// `a_tile_off_the_grid_s_lattice_stops_a_build_with_debug_assertions`.
     #[test]
     #[cfg_attr(
         debug_assertions,
@@ -3020,6 +3034,83 @@ mod tests {
                     expected.assert_holds(accumulator, &format!("{options:?}"));
                 }
             }
+        }
+    }
+
+    /// Where a window's tiles lie shows in no sum a build with debug
+    /// assertions makes, so such a build checks each tile instead, and every
+    /// test that drizzles a window there holds the walk to the grid's
+    /// tiles. This holds the check: each tile here is one a walk from the
+    /// window's own corner, or to its own edges, would make.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_tile_off_the_grid_s_lattice_stops_a_build_with_debug_assertions() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x1f83_d9ab_fb41_bd6b);
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: None,
+        };
+        let inputs = clean(width, height, 0.25, -0.5, &mut noise);
+        let frames = [inputs.frame()];
+        let shared = share_frames(&frames, (width, height, 1)).unwrap();
+        // Rows 70 to 99 and columns 70 to 149 of a grid of 192 by 128: the
+        // grid's tiles over them start at row 64 and at columns 64 and 128.
+        let window = OutputWindow {
+            left: 70,
+            top: 70,
+            right: 150,
+            bottom: 100,
+        };
+        let sums = DrizzleAccumulator::for_window(options, width, height, 1, window).unwrap();
+        let maps = sums.maps(&shared);
+        let contexts = sums.contexts(&shared, &maps);
+        let slab = Slab {
+            top: window.top,
+            bottom: window.bottom,
+            left: window.left,
+            right: window.right,
+            row_samples: window.width(),
+        };
+        let drizzle = |top: usize, bottom: usize, left: usize, right: usize| {
+            let mut sum = vec![0.0_f32; window.width() * window.height()];
+            let mut weight = sum.clone();
+            let every = (0, 0, width, height);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                contexts[0].tile_within::<true>(
+                    every,
+                    top,
+                    bottom,
+                    left,
+                    right,
+                    &slab,
+                    &mut sum,
+                    &mut weight,
+                )
+            }))
+            .map(|()| weight.iter().any(|&weight| weight > 0.0))
+            .map_err(|panic| *panic.downcast::<&str>().unwrap())
+        };
+        // The grid's own tiles drizzle, the last of each row and column
+        // short where the grid ends.
+        assert_eq!(drizzle(64, 128, 64, 128), Ok(true));
+        assert_eq!(drizzle(64, 128, 128, 192), Ok(true));
+        let refused = Err("a drizzle tile is one of the output grid's");
+        for (top, bottom, left, right) in [
+            // From the window's top, and from its left edge.
+            (70, 128, 64, 128),
+            (64, 128, 70, 128),
+            // To the window's bottom, and to its right edge.
+            (64, 100, 64, 128),
+            (64, 128, 128, 150),
+            // A tile's size from the window's corner.
+            (70, 134, 70, 134),
+        ] {
+            assert_eq!(
+                drizzle(top, bottom, left, right),
+                refused,
+                "rows {top}..{bottom}, columns {left}..{right}"
+            );
         }
     }
 
