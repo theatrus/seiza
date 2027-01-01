@@ -92,7 +92,8 @@ rustls = { version = "0.23", default-features = false, features = ["std", "aws_l
 serde_json = { version = "1", features = ["float_roundtrip"] }
 csv = "1"
 toml = "1"
-postcard = { version = "1", features = ["use-std"] }
+# The std serializers do not need the default heapless support.
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 memmap2 = "0.9"
 sha2 = "0.11"
 sha3 = "0.12"
