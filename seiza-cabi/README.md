@@ -1375,7 +1375,9 @@ counted from 0 at the top left; without any, the whole grid is one region.
   at the cost of an error its answer states. Rejection is not foreseen, so a
   real drizzle's weights are at most these.
 - `seiza_stack_estimate_drizzle_evaluation_memory_json` gives the bytes the
-  next call would hold, `peakBytes` at most.
+  next call would hold, `peakBytes` at most, which `memoryBudgetBytes` is
+  compared with. Decoding the files is not counted, and takes up to about one
+  registered frame and one source more.
 - `seiza_stack_evaluate_drizzle_candidates_json` also takes `inputs` (the
   registered frames), `sources` (the same frames calibrated, neither debayered
   nor resampled), and the rejection, weight, mosaic and scratch fields of

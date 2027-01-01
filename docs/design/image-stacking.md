@@ -477,6 +477,7 @@ Integrating a third of the sequence leaves a grainier background than the
 1. Exact two-pass sigma/MAD/Winsorized rejection for final batch integration.
 2. Watched-directory CLI mode with atomic snapshots and restartable state.
 3. Disk-backed/memory-mapped moment buffers for very large mono and RGB data.
-4. Drizzle, distortion-aware WCS reprojection, weighting, and mosaic framing.
+4. Distortion-aware WCS reprojection and mosaic framing. Drizzle and
+   weighting are done; see [drizzle evaluation](drizzle-evaluation.md).
 5. Raw calibration-frame integration, and defect maps from master darks
    (lights without a dark already teach one: `detect_defects`).

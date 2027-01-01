@@ -21,6 +21,9 @@ pub fn estimate_drizzle_evaluation_memory(
 /// What a drizzle evaluation plans to hold, in bytes, as upper estimates.
 /// Not counted: the host's loaders, allocator overhead, thread stacks,
 /// per-frame tables under a megabyte, and copies a binding makes of a result.
+/// A loader that calls [`crate::FitsFrame::open`] takes up to about one
+/// registered frame and one source more: the file's own samples while they
+/// are decoded, and a color frame's planes, kept for the next to reuse.
 ///
 /// The same plan has the same estimate in every pool of up to 64 threads,
 /// which are allowed for whatever the pool has. In a larger one the

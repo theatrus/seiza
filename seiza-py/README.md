@@ -1969,7 +1969,8 @@ A result over the whole grid is, to the bit, what
 crop. Omitting `regions` evaluates the whole grid, which at 2x takes 32 bytes
 per reference pixel, channel and candidate; `estimate_drizzle_evaluation_memory`
 gives the figure first, and `DrizzleMemoryBudgetError` is raised before a file
-is read when it is over the budget. Only the square kernel is drizzled: asking
+is read when it is over the budget. Neither counts decoding the files, which
+takes up to about one registered frame and one source more. Only the square kernel is drizzled: asking
 for another raises `DrizzleUnsupportedError`. Ranking the candidates is left to
 the caller. `examples/drizzle_evaluation.py` runs the whole procedure on frames
 it makes, and [drizzle evaluation](../docs/design/drizzle-evaluation.md) says

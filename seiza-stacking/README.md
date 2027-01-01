@@ -205,6 +205,15 @@ as `BatchStackOptions::frame_weights` does. With
 `BatchStackOptions::mosaic_panels`, each pixel also takes the background
 correction and seam blending its registered sample took.
 
+To choose a scale and drop size first, `analyze_drizzle_geometry` predicts each
+setting's coverage from the mappings alone, and `evaluate_drizzle_candidates`
+makes several settings over the whole grid or regions of it from one
+integration and one read of each source, within
+`estimate_drizzle_evaluation_memory`'s bytes. Each result equals the single
+call's, or its crop, bit for bit. See
+[drizzle evaluation](../docs/design/drizzle-evaluation.md) and
+`examples/drizzle_evaluation.rs`.
+
 The estimator uses leave-one-out sigma clipping rather than comparing a
 transient to statistics that include its own pixels. It removes sufficiently
 strong isolated early or late trails at three or more finite observations;

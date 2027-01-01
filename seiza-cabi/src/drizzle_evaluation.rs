@@ -268,7 +268,8 @@ pub unsafe extern "C" fn seiza_stack_analyze_drizzle_geometry_json(
 /// `sourceBytes`, `mapBytes`, `accumulatorBytes`, `peakBytes` (the most held
 /// at once, which a budget is compared with), `retainedBytes` (what the
 /// results and the integration keep), `scratchDiskBytes`, and
-/// `wholeFrameFallback`. Free it and `*error_out` with
+/// `wholeFrameFallback`. Decoding the files is not counted, and takes up to
+/// about one registered frame and one source more. Free it and `*error_out` with
 /// [`seiza_string_free`]; on failure the answer is null and `error_out`
 /// says why.
 ///

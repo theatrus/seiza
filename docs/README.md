@@ -62,6 +62,7 @@ internals, tradeoffs, and proposals.
   [ASTAP compatibility](design/astap-mode.md), [solve-field compatibility](design/solve-field-mode.md)
 - Processing: [stacking](design/image-stacking.md), [GPU stacking](design/gpu-stacking.md),
   [distributed stacking](design/distributed-stacking.md), [binning](design/binned-stacking.md),
+  [drizzle evaluation](design/drizzle-evaluation.md),
   [background](design/background-extraction.md),
   [survey references and wavelet gradients](design/reference-gradients.md),
   [stretching](design/stretching.md), [composition](design/color-composition.md),

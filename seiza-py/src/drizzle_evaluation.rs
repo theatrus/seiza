@@ -233,8 +233,9 @@ fn analyze_drizzle_geometry<'py>(
 ///
 /// Returns a :class:`DrizzleEvaluationMemory` dict: ``peak_bytes`` is the
 /// most held at once, which a ``memory_budget_bytes`` is compared with, and
-/// ``retained_bytes`` what the returned evaluation keeps. The copies that
-/// reading ``.image`` or ``.weight`` makes are not counted.
+/// ``retained_bytes`` what the returned evaluation keeps. Not counted:
+/// decoding the files, up to about one registered frame and one source more,
+/// and the copies that reading ``.image`` or ``.weight`` makes.
 #[pyfunction]
 #[pyo3(signature = (
     frames,
