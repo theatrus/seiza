@@ -174,6 +174,24 @@ core = "seiza-stacking::BatchStackOptions"
 cancel = { none = "the C call takes a cancel signal as an argument" }
 band_memory_bytes = { none = "hosts take the default bands, at most 256 MiB, as reintegration does" }
 
+[rust.DrizzleEvaluationRequest]
+core = "seiza-stacking::BatchStackOptions"
+cancel = { none = "the C call takes a cancel signal as an argument" }
+band_memory_bytes = { none = "hosts take the default bands, at most 256 MiB, as reintegration does" }
+
+[rust.DrizzleFrameRequest]
+core = "seiza-stacking::DrizzleSourceFrame"
+
+[rust.DrizzleBayerRequest]
+core = "seiza-stacking::BayerLayout"
+
+[rust.DrizzleCandidateRequest]
+core = "seiza-stacking::DrizzleOptions"
+
+[rust.DrizzleGeometryRequest]
+core = "seiza-stacking::DrizzleGeometryOptions"
+cancel = { none = "the C call takes a cancel signal as an argument" }
+
 [rust.RegisteredFrameResponse]
 core = "seiza-stacking::BatchFrameDiagnostics"
 
@@ -898,6 +916,11 @@ seiza_stack_select_frames_json = "select_frames"
 seiza_stack_detect_defects_json = "detect_defects"
 seiza_stack_integrate_registered_json = "integrate_registered_frames"
 seiza_stack_integrate_and_drizzle_registered_json = "integrate_and_drizzle_registered_frames"
+seiza_stack_analyze_drizzle_geometry_json = "analyze_drizzle_geometry"
+seiza_stack_estimate_drizzle_evaluation_memory_json = "estimate_drizzle_evaluation_memory"
+seiza_stack_evaluate_drizzle_candidates_json = "evaluate_drizzle_candidates"
+seiza_drizzle_evaluation_take_result = "DrizzleEvaluation.result"
+seiza_drizzle_evaluation_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
 
 # distributed stacking: the C ABI's one-call workflows over the native types
 # Python binds
@@ -919,6 +942,7 @@ seiza_stack_snapshot_variance = "StackSnapshot.variance"
 seiza_stack_snapshot_coverage = "StackSnapshot.coverage"
 seiza_stack_snapshot_weight_sum = "StackSnapshot.weight_sum"
 seiza_stack_snapshot_rejected_samples = "StackSnapshot.rejected_samples"
+seiza_stack_snapshot_crop = "StackSnapshot.crop"
 seiza_stack_snapshot_write_fits = "StackSnapshot.write_fits"
 seiza_stack_snapshot_free = { none = "frees a C handle; Python's garbage collector frees its objects" }
 # Python writes the running stack straight from the stacker, with no export
@@ -1455,6 +1479,7 @@ CatalogSetupProgressResponse = { none = "download progress for the apps' setup s
 "ExperimentalFlatPreprocessingRequest.noise_floor_adu" = { python = "spatial_noise_floor_adu" }
 "MasterBuildRequest.inputs" = { python = "images" }
 "RegisteredIntegrationRequest.inputs" = { python = "images" }
+"DrizzleEvaluationRequest.inputs" = { python = "images" }
 "ImpulseFilterRequest.low_sigma" = { python = "defect_sigma_low" }
 "ImpulseFilterRequest.high_sigma" = { python = "defect_sigma_high" }
 "MasterRejectionRequest.low_sigma" = { python = "sigma_low" }

@@ -130,6 +130,13 @@ class SolveError(RuntimeError):
 class StackError(RuntimeError):
     """Calibration, registration, or stacking failed."""
 
+class DrizzleMemoryBudgetError(StackError):
+    """A drizzle evaluation would hold more than its memory_budget_bytes; args
+    holds the message, the estimated peak and the budget, in bytes."""
+
+class DrizzleUnsupportedError(StackError):
+    """A kernel or mapping Seiza's drizzle evaluation does not take."""
+
 class Star:
     x: float
     y: float
@@ -916,6 +923,7 @@ class StackSnapshot:
     coverage: npt.NDArray[np.uint32]
     weight_sum: npt.NDArray[np.float32] | None
     rejected_samples: npt.NDArray[np.uint32]
+    def crop(self, x: int, y: int, width: int, height: int) -> StackSnapshot: ...
     def write_fits(self, path: str | Path) -> None: ...
 
 class DrizzleResult:
@@ -931,6 +939,116 @@ class DrizzleResult:
     image: npt.NDArray[np.float32]
     weight: npt.NDArray[np.float32]
     def write_fits(self, path: str | Path) -> None: ...
+
+class DrizzleBayerLayout(TypedDict, total=False):
+    """A Bayer source's colour filter array, as its file gives it."""
+    pattern: Required[str]
+    x_offset: int
+    y_offset: int
+
+class DrizzleSourceFrame(TypedDict, total=False):
+    """One frame of a drizzle, without its pixels."""
+    mapping: Required[Mapping[str, Any]]
+    width: Required[int]
+    height: Required[int]
+    layout: DrizzleBayerLayout | None
+
+class DrizzleRegion(TypedDict):
+    x: int
+    y: int
+    width: int
+    height: int
+
+class DrizzleOptionsRecord(TypedDict):
+    scale: int
+    drop_shrink: float | None
+
+class DrizzleCandidateRecord(TypedDict):
+    options: DrizzleOptionsRecord
+    monochrome_drop_shrink: float | None
+    bayer_drop_shrink: float | None
+
+class DrizzleEvaluationReport(TypedDict):
+    registered_loads: int
+    source_loads: int
+    integration_bands: int | None
+    integration_seconds: float
+    registered_load_seconds: float
+    source_load_seconds: float
+    drizzle_seconds: float
+    map_seconds: float
+
+class DrizzleEvaluationMemory(TypedDict):
+    baseline_bytes: int
+    fate_bytes: int
+    integration_bytes: int
+    source_bytes: int
+    map_bytes: int
+    accumulator_bytes: int
+    peak_bytes: int
+    retained_bytes: int
+    scratch_disk_bytes: int
+    whole_frame_fallback: bool
+
+class DrizzleFrameMeasure(TypedDict):
+    frames: int
+    minimum: float
+    median: float
+    maximum: float
+
+class DrizzleChannelPhases(TypedDict):
+    period_pixels: int
+    bins_per_pixel: int
+    histogram: list[float]
+    total_weight: float
+    contributing_frames: int
+    distinct_phases: list[int]
+    distinct_phases_minimum: int
+
+class DrizzleChannelCoverage(TypedDict):
+    pixels: int
+    zero_weight_fraction: float
+    zero_weight_fraction_error: float
+    interior_hole_fraction: float
+    interior_hole_fraction_error: float
+    boundary_hole_fraction: float
+    boundary_hole_fraction_error: float
+    weight_median: float | None
+    weight_lower_decile: float | None
+
+class DrizzleCandidateCoverage(TypedDict):
+    options: DrizzleOptionsRecord
+    monochrome_drop_shrink: float | None
+    bayer_drop_shrink: float | None
+    total_tiles: int
+    evaluated_tiles: int
+    fwhm_output_pixels: float | None
+    registration_rms_output_pixels: float | None
+    channels: list[DrizzleChannelCoverage]
+
+class DrizzleRegionGeometry(TypedDict):
+    region: DrizzleRegion
+    reaching_frames: int
+    phases: list[DrizzleChannelPhases]
+    fwhm_pixels: DrizzleFrameMeasure | None
+    registration_rms_pixels: DrizzleFrameMeasure | None
+    coverage: list[DrizzleCandidateCoverage]
+
+class DrizzleGeometry(TypedDict):
+    reference_width: int
+    reference_height: int
+    channels: int
+    regions: list[DrizzleRegionGeometry]
+
+class DrizzleEvaluation:
+    """Several drizzle settings over several regions, from one integration."""
+    baseline: StackSnapshot
+    frames: list[IntegratedFrame]
+    regions: list[DrizzleRegion]
+    candidates: list[DrizzleCandidateRecord]
+    report: DrizzleEvaluationReport
+    memory: DrizzleEvaluationMemory
+    def result(self, candidate: int, region: int = 0) -> DrizzleResult: ...
 
 class LiveStackState:
     configuration_fingerprint: str
@@ -2773,6 +2891,48 @@ def integrate_and_drizzle_registered_frames(
     cancel: Callable[[], bool] | None = None,
     gpu: GpuOptions | None = None,
 ) -> tuple[StackSnapshot, DrizzleResult, list[IntegratedFrame]]: ...
+def analyze_drizzle_geometry(
+    frames: Sequence[DrizzleSourceFrame],
+    candidates: Sequence[tuple[int, float | None]] = (),
+    *,
+    regions: Sequence[tuple[int, int, int, int]] = (),
+    memory_budget_bytes: int | None = None,
+    frame_weights: Sequence[Sequence[float]] | None = None,
+    fwhm_pixels: Sequence[float | None] | None = None,
+    registration_rms_pixels: Sequence[float | None] | None = None,
+    sampled_tiles: int | None = None,
+    kernel: str = "square",
+    cancel: Callable[[], bool] | None = None,
+) -> DrizzleGeometry: ...
+def estimate_drizzle_evaluation_memory(
+    frames: Sequence[DrizzleSourceFrame],
+    candidates: Sequence[tuple[int, float | None]],
+    *,
+    regions: Sequence[tuple[int, int, int, int]] = (),
+    frame_weights: Sequence[Sequence[float]] | None = None,
+    mosaic_panels: Sequence[int] | None = None,
+    scratch_directory: str | Path | None = None,
+    kernel: str = "square",
+) -> DrizzleEvaluationMemory: ...
+def evaluate_drizzle_candidates(
+    images: Sequence[str | Path],
+    sources: Sequence[str | Path],
+    frames: Sequence[DrizzleSourceFrame],
+    candidates: Sequence[tuple[int, float | None]],
+    *,
+    regions: Sequence[tuple[int, int, int, int]] = (),
+    memory_budget_bytes: int | None = None,
+    sigma_low: float = 3.0,
+    sigma_high: float = 3.0,
+    minimum_sigma: float | None = None,
+    frame_weights: Sequence[Sequence[float]] | None = None,
+    mosaic_panels: Sequence[int] | None = None,
+    correct_mosaic_gradient: bool = False,
+    scratch_directory: str | Path | None = None,
+    kernel: str = "square",
+    cancel: Callable[[], bool] | None = None,
+    gpu: GpuOptions | None = None,
+) -> DrizzleEvaluation: ...
 def frame_noise(image: npt.NDArray[np.float32]) -> list[float] | None: ...
 def noise_at_scale(
     image: npt.NDArray[np.float32], block: int

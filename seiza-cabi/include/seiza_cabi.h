@@ -38,6 +38,12 @@
  *   - SeizaStackExportSnapshot* returned by
  *     seiza_live_stacker_export_snapshot
  *       -> release with seiza_stack_export_snapshot_free().
+ *   - SeizaDrizzleEvaluation* returned by
+ *     seiza_stack_evaluate_drizzle_candidates_json
+ *       -> release with seiza_drizzle_evaluation_free(). Results taken from
+ *          it with seiza_drizzle_evaluation_take_result() are the caller's
+ *          own, outlive it, and are released with
+ *          seiza_drizzle_result_free().
  *   - SeizaParallax* returned by seiza_parallax_prepare_json or
  *     seiza_parallax_reconfigure_json
  *       -> release with seiza_parallax_free() once no call using it runs.
@@ -275,6 +281,12 @@ typedef struct SeizaCancelSignal SeizaCancelSignal;
  and what it lends stays valid until it is freed.
  */
 typedef struct SeizaDenoised SeizaDenoised;
+
+/*
+ Results of one evaluation, each held until it is taken. Release it with
+ [`seiza_drizzle_evaluation_free`].
+ */
+typedef struct SeizaDrizzleEvaluation SeizaDrizzleEvaluation;
 
 /*
  A drizzled stack from [`seiza_live_stacker_reintegrate_drizzled`]. Its
@@ -5275,6 +5287,164 @@ bool seiza_continuum_subtract_json(const float *data,
                                    const char *request_json,
                                    float *output,
                                    char **error_out);
+
+/*
+ Where registered frames' pixels fall on the reference grid, and the
+ weight each drizzle setting would give each output pixel, from the
+ mappings alone: no file is read and no rejection is run, so bad pixels
+ and clipped samples lower a real drizzle's weights below these.
+
+ `request_json` holds `frames`, one object per frame with its `mapping`
+ (the core's versioned form, as
+ [`seiza_stack_integrate_and_drizzle_registered_json`] takes it), the
+ calibrated source's `width` and `height` and, for a Bayer source, its
+ `layout` (`pattern`, such as `"RGGB"`, and optional `xOffset` and
+ `yOffset`). Optional: `candidates`, objects with `scale` (1 to 4, by
+ default 1) and `dropShrink` (by default 0.9 for monochrome and 1.0 for
+ Bayer sources), none giving the sampling alone; `regions`, rectangles of
+ the reference grid as `x`, `y`, `width` and `height`, none meaning the
+ whole grid; `frameWeights`, one weight per channel for each frame;
+ `fwhmPixels`, each frame's stellar FWHM in its own source pixels, and
+ `registrationRmsPixels`, its registration residual in reference pixels,
+ each null where unknown; `sampledTiles`, to weigh every 64-pixel output
+ tile a frame's edge crosses and only that many of the others, which is
+ far quicker over a whole field; `memoryBudgetBytes`, over which the call
+ is refused before it allocates; and `kernel`, where only `"square"` is
+ drizzled and any other is refused.
+
+ Returns JSON: `referenceWidth`, `referenceHeight`, `channels` and
+ `regions`, in request order. Each region has `reachingFrames`, `phases`
+ per channel (`distinctPhases` at nine points, a `histogram` of where
+ pixel centres fall within a pixel), and `coverage` per candidate:
+ `totalTiles`, `evaluatedTiles` and, per channel, `zeroWeightFraction`
+ split into `interiorHoleFraction` and `boundaryHoleFraction`, each with
+ its standard error, and `weightMedian` and `weightLowerDecile`. A value
+ that was not given or cannot be had is null. Free the answer and
+ `*error_out` with [`seiza_string_free`]; on failure the answer is null
+ and `error_out` says why. `cancel` may be null.
+
+ # Safety
+ `request_json` must be a valid NUL-terminated string. `cancel` must be
+ null or a live `SeizaCancelSignal` pointer that outlives the call. When
+ non-null, `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_stack_analyze_drizzle_geometry_json(const char *request_json,
+                                                const SeizaCancelSignal *cancel,
+                                                char **error_out);
+
+/*
+ The memory [`seiza_stack_evaluate_drizzle_candidates_json`] would plan to
+ hold for the same request, without reading a file or allocating a result.
+ `inputs` and `sources` may be left out, and `memoryBudgetBytes` is not
+ applied.
+
+ Returns JSON in bytes: `baselineBytes`, `fateBytes`, `integrationBytes`,
+ `sourceBytes`, `mapBytes`, `accumulatorBytes`, `peakBytes` (the most held
+ at once, which a budget is compared with), `retainedBytes` (what the
+ results and the integration keep), `scratchDiskBytes`, and
+ `wholeFrameFallback`. Free it and `*error_out` with
+ [`seiza_string_free`]; on failure the answer is null and `error_out`
+ says why.
+
+ # Safety
+ `request_json` must be a valid NUL-terminated string. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+char *seiza_stack_estimate_drizzle_evaluation_memory_json(const char *request_json,
+                                                          char **error_out);
+
+/*
+ [`seiza_stack_integrate_and_drizzle_registered_json`] for several drizzle
+ settings at once, over the whole grid or parts of it: the frames are
+ integrated once and each calibrated source is read once, whatever the
+ number of candidates and regions.
+
+ `request_json` holds `inputs`, the registered frames' paths, and
+ `sources`, the same frames calibrated but neither debayered nor
+ resampled; `frames`, `candidates`, `regions`, `memoryBudgetBytes` and
+ `kernel` as for [`seiza_stack_analyze_drizzle_geometry_json`], with at
+ least one candidate; and the integration's optional `rejection`,
+ `minimumSigma`, `frameWeights`, `mosaicPanels`, `correctMosaicGradient`,
+ `scratchDirectory` and `gpu`, as for
+ [`seiza_stack_integrate_registered_json`]. Each source must have the size
+ and colour filter layout its frame gives.
+
+ A candidate over the whole grid is what the single call makes with those
+ settings, to the bit, and a region is the crop of that which starts at
+ output pixel `(scale * x, scale * y)`. Take each result from the returned
+ handle with [`seiza_drizzle_evaluation_take_result`], and free the handle
+ with [`seiza_drizzle_evaluation_free`].
+
+ When non-null, `*snapshot_out` takes the integration, on the whole grid;
+ [`seiza_stack_snapshot_crop`] gives the part beside a region. When
+ non-null, `*report_out` takes JSON: `frames` as the single call reports
+ them, `regions`, `candidates` with the drop sides each used, `report`
+ (files read and seconds spent) and `memory`, the estimate the call was
+ admitted under. Free each with its own `_free` function. `cancel`,
+ `progress` and `context` work as for the single call. A request over
+ `memoryBudgetBytes`, or for what Seiza does not drizzle, is refused
+ before a file is read. On failure the handle, snapshot and report are
+ null and `error_out` says why.
+
+ # Safety
+ As for [`seiza_stack_integrate_and_drizzle_registered_json`].
+ */
+SeizaDrizzleEvaluation *seiza_stack_evaluate_drizzle_candidates_json(const char *request_json,
+                                                                     const SeizaCancelSignal *cancel,
+                                                                     SeizaStackReintegrateProgressCallback progress,
+                                                                     void *context,
+                                                                     SeizaStackSnapshot **snapshot_out,
+                                                                     char **report_out,
+                                                                     char **error_out);
+
+/*
+ Move candidate `candidate`'s result over region `region`, each counted
+ from 0 in request order, out of an evaluation. With no region named,
+ region 0 is the whole grid. The result is an ordinary
+ `SeizaDrizzleResult`, the caller's to free with
+ [`seiza_drizzle_result_free`]; a region's writes with its own part of the
+ reference's WCS. A result can be taken once: null, with `error_out`
+ saying why, when it was taken before or there is no such result.
+
+ # Safety
+ `evaluation` must be a live `SeizaDrizzleEvaluation` pointer that no
+ other thread is using. When non-null, `error_out` must point to writable
+ storage for one pointer.
+ */
+SeizaDrizzleResult *seiza_drizzle_evaluation_take_result(SeizaDrizzleEvaluation *evaluation,
+                                                         size_t candidate,
+                                                         size_t region,
+                                                         char **error_out);
+
+/*
+ Free an evaluation and every result not taken from it.
+
+ # Safety
+ `evaluation` must be null or a live pointer returned by
+ [`seiza_stack_evaluate_drizzle_candidates_json`] and must not already be
+ freed.
+ */
+void seiza_drizzle_evaluation_free(SeizaDrizzleEvaluation *evaluation);
+
+/*
+ A stack over one rectangle of its grid: the image and every plane beside
+ it cropped alike, the frame counts kept, and the reference WCS moved with
+ the corner, so the part writes with the sky it has in the whole. It is
+ what stands beside a region of a drizzle evaluation. The snapshot is left
+ as it is; free the new one with [`seiza_stack_snapshot_free`]. Null, with
+ `error_out` saying why, when the rectangle is empty or not inside the
+ image.
+
+ # Safety
+ `snapshot` must be a live `SeizaStackSnapshot` pointer. When non-null,
+ `error_out` must point to writable storage for one pointer.
+ */
+SeizaStackSnapshot *seiza_stack_snapshot_crop(const SeizaStackSnapshot *snapshot,
+                                              size_t x,
+                                              size_t y,
+                                              size_t width,
+                                              size_t height,
+                                              char **error_out);
 
 /*
  Add linear mono residuals to linear RGB using exact continuum plans and

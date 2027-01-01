@@ -41,6 +41,12 @@ after_includes = """
  *   - SeizaStackExportSnapshot* returned by
  *     seiza_live_stacker_export_snapshot
  *       -> release with seiza_stack_export_snapshot_free().
+ *   - SeizaDrizzleEvaluation* returned by
+ *     seiza_stack_evaluate_drizzle_candidates_json
+ *       -> release with seiza_drizzle_evaluation_free(). Results taken from
+ *          it with seiza_drizzle_evaluation_take_result() are the caller's
+ *          own, outlive it, and are released with
+ *          seiza_drizzle_result_free().
  *   - SeizaParallax* returned by seiza_parallax_prepare_json or
  *     seiza_parallax_reconfigure_json
  *       -> release with seiza_parallax_free() once no call using it runs.

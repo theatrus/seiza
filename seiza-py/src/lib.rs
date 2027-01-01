@@ -12,6 +12,7 @@ mod constellations;
 mod continuum;
 mod convert;
 mod deconvolution;
+mod drizzle_evaluation;
 mod emission;
 mod field_deconvolution;
 mod field_objects;
@@ -1668,6 +1669,7 @@ fn seiza_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     field_objects::register(m)?;
     imgproc::register(m)?;
     stacking::register(m)?;
+    drizzle_evaluation::register(m)?;
     fusion::register(m)?;
     pipeline::register(m)?;
     stars::register(m)?;
