@@ -817,6 +817,14 @@ fn drizzle_band(frames: &[BandContext<'_>], top: usize, sum: &mut [f32], weight:
 /// finds and walks them, and only what a tile adds outside the window is
 /// left out: each sample takes the additions it takes in a drizzle of the
 /// whole grid, in the same order. Built as [`drizzle_band`] is.
+///
+/// The walk starts at the grid's tile, not at the window's left edge, for
+/// the drops that reach more than [`SPAN`] output pixels along an axis: a
+/// tile takes such a drop's first [`SPAN`] columns and rows inside it, so
+/// where the drop is cut short depends on where the tiles lie. Smaller
+/// drops land the same whatever the tiles. Only a build without debug
+/// assertions drizzles the larger ones, so only there does a test hold the
+/// windows to the grid's tiles.
 #[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1"))]
 fn drizzle_window_band(
     frames: &[BandContext<'_>],
@@ -840,8 +848,11 @@ fn drizzle_window_band(
         right: window.right,
         row_samples: window.width() * frames[0].channels,
     };
+    // The grid has no tile past its right edge, so the walk ends there
+    // whatever the window says.
+    let end = window.right.min(grid_width);
     let mut left = window.left / TILE * TILE;
-    while left < window.right {
+    while left < end {
         let right = (left + TILE).min(grid_width);
         for frame in frames {
             if let Some(bounds) = frame.source_bounds(tile_top, tile_bottom, left, right) {
@@ -2679,6 +2690,22 @@ mod tests {
                 .unwrap()
                 .windowed
         );
+        // So is a region across the whole width or down the whole height,
+        // but not both.
+        for strip in [
+            region(0, 7, 40, 2),
+            region(0, 0, 40, 29),
+            region(5, 0, 11, 30),
+            region(1, 0, 39, 30),
+        ] {
+            let sums = DrizzleAccumulator::for_region(options, 40, 30, 3, strip).unwrap();
+            assert!(sums.windowed, "{strip:?}");
+            assert_eq!(
+                sums.sum.len(),
+                strip.width * 3 * strip.height * 3 * 3,
+                "{strip:?}"
+            );
+        }
         for refused in [
             region(5, 7, 0, 2),
             region(5, 7, 11, 0),
@@ -2877,6 +2904,187 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn strips_across_the_whole_width_or_height_match_the_crop() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0xcbbb_9d5d_c105_9ed8);
+        // Across the whole width at the top, in the middle and at the
+        // bottom, and down the whole height at the left, in the middle and
+        // at the right: as wide or as high as the grid, and still a window
+        // of it. The middle strips cross a row or a column of tiles at
+        // twice and four times the scale.
+        let strips = [
+            region(0, 0, width, 5),
+            region(0, 30, width, 9),
+            region(0, height - 3, width, 3),
+            region(0, 0, 4, height),
+            region(30, 0, 7, height),
+            region(width - 2, 0, 2, height),
+        ];
+        for channels in [1, 3] {
+            let frames = plain_frames(channels, &mut noise);
+            for scale in 1..=4 {
+                let options = DrizzleOptions {
+                    scale,
+                    drop_shrink: None,
+                };
+                let expected = whole(options, width, height, channels, &frames);
+                let sums = || {
+                    strips.map(|strip| {
+                        DrizzleAccumulator::for_region(options, width, height, channels, strip)
+                            .unwrap()
+                    })
+                };
+                // Every strip fed with the others, and each fed alone.
+                let mut together = sums();
+                assert!(together.iter().all(|sums| sums.windowed));
+                feed(&mut together, &frames);
+                for accumulator in together {
+                    expected.assert_holds(
+                        accumulator,
+                        &format!("{channels} channels, {options:?}, together"),
+                    );
+                }
+                let list = frames.iter().map(Inputs::frame).collect::<Vec<_>>();
+                for mut alone in sums() {
+                    alone.add_frames(&list).unwrap();
+                    expected
+                        .assert_holds(alone, &format!("{channels} channels, {options:?}, alone"));
+                }
+            }
+        }
+    }
+
+    /// Run with `cargo test --release -p seiza-stacking --lib drizzle`: a
+    /// build with debug assertions refuses the drops this test is about.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "drops wider than the overlap buffers need a build without debug assertions"
+    )]
+    fn windows_cut_drops_wider_than_the_overlap_buffers_where_the_grid_s_tiles_do() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0x629a_292a_367c_d507);
+        // Frames of pixels about six times the reference's, square to it
+        // and turned: at three and four times the scale every drop is wider
+        // than the buffers, and each tile takes what it can hold of it.
+        let transforms = [
+            turned(0.0, 6.0, -3.0, -2.0),
+            turned(17.0, 6.5, 40.0, -60.0),
+            turned(-40.0, 5.8, -30.0, 70.0),
+        ];
+        let frames = transforms
+            .map(|transform| inputs(width, height, 1, false, transform, false, 16, &mut noise));
+        for scale in [3, 4] {
+            for drop_shrink in [None, Some(1.0)] {
+                let options = DrizzleOptions { scale, drop_shrink };
+                let side = f64::from(options.shrink_for(false)) * f64::from(scale);
+                assert!(
+                    transforms
+                        .iter()
+                        .all(|transform| side * transform.scale > (SPAN - 1) as f64)
+                );
+                let expected = whole(options, width, height, 1, &frames);
+                let (grid_width, grid_height) = (width * scale as usize, height * scale as usize);
+                // Windows anywhere on the grid, few of them on its tiles.
+                let mut accumulators = (0..48)
+                    .map(|_| {
+                        let mut span = |length: usize| {
+                            let first = (noise.next() * (length - 1) as f64) as usize;
+                            let size = 1 + (noise.next() * 150.0) as usize;
+                            (first, (first + size).min(length))
+                        };
+                        let (left, right) = span(grid_width);
+                        let (top, bottom) = span(grid_height);
+                        let window = OutputWindow {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        };
+                        DrizzleAccumulator::for_window(options, width, height, 1, window).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    accumulators
+                        .iter()
+                        .filter(|sums| !sums.window.left.is_multiple_of(TILE))
+                        .count()
+                        >= 40
+                );
+                feed(&mut accumulators, &frames);
+                for accumulator in accumulators {
+                    expected.assert_holds(accumulator, &format!("{options:?}"));
+                }
+            }
+        }
+    }
+
+    /// No constructor makes such a window. Should one be made, a build with
+    /// debug assertions stops at it, and any other drizzles what the grid
+    /// holds of it and ends.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "a drizzle window lies inside the output grid")
+    )]
+    fn a_window_past_the_grid_s_right_edge_ends_at_the_edge() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x9159_015a_3070_dd17);
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: None,
+        };
+        let frames = [
+            clean(width, height, 0.0, 0.0, &mut noise),
+            clean(width, height, 0.5, -0.25, &mut noise),
+        ];
+        let expected = whole(options, width, height, 1, &frames);
+        let (grid_width, grid_height) = (width * 2, height * 2);
+        // Ten columns past the grid, across two rows of tiles.
+        let window = OutputWindow {
+            left: grid_width - 70,
+            top: 50,
+            right: grid_width + 10,
+            bottom: 90,
+        };
+        let mut sums = DrizzleAccumulator::over(
+            options,
+            (width, height, 1),
+            (grid_width, grid_height),
+            window,
+            true,
+        )
+        .unwrap();
+        feed(std::slice::from_mut(&mut sums), &frames);
+        for (row, (sum, weight)) in sums
+            .sum
+            .chunks(window.width())
+            .zip(sums.weight.chunks(window.width()))
+            .enumerate()
+        {
+            let inside = OutputWindow {
+                left: window.left,
+                top: window.top + row,
+                right: grid_width,
+                bottom: window.top + row + 1,
+            };
+            let (held, past) = sum.split_at(inside.width());
+            assert_eq!(
+                bits(held),
+                bits(&cropped(&expected.sum, grid_width, 1, inside))
+            );
+            assert!(past.iter().all(|&sum| sum == 0.0));
+            let (held, past) = weight.split_at(inside.width());
+            assert_eq!(
+                bits(held),
+                bits(&cropped(&expected.weight, grid_width, 1, inside))
+            );
+            assert!(held.iter().all(|&weight| weight > 0.0));
+            assert!(past.iter().all(|&weight| weight == 0.0));
         }
     }
 
