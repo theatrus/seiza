@@ -2415,8 +2415,9 @@ fn drizzle_summary(drizzled: &seiza_stacking::DrizzleResult) -> Vec<f64> {
 }
 
 /// A host's drizzle of monochrome frames at the reference scale and twice
-/// it, with small, medium and whole drops: each leaves out the samples the
-/// integration rejected under the fourth frame's trail.
+/// it, with small, medium and whole drops, and with whole drops at four times
+/// it, the widest a drop spreads: each leaves out the samples the integration
+/// rejected under the fourth frame's trail.
 #[test]
 fn a_host_s_monochrome_drizzles_keep_their_output() {
     let frames = host_frames(HostSource::Mono, shifted, |_| 1.0, false);
@@ -2457,6 +2458,12 @@ fn a_host_s_monochrome_drizzles_keep_their_output() {
                 2,
                 1.0,
                 HOST_DRIZZLED_MONO_2X_100,
+            ),
+            (
+                "HOST_DRIZZLED_MONO_4X_100",
+                4,
+                1.0,
+                HOST_DRIZZLED_MONO_4X_100,
             ),
         ]
         .map(|(case, scale, shrink, expected)| {
@@ -2938,6 +2945,65 @@ const HOST_DRIZZLED_MONO_2X_100: &[f64] = &[
     8.0000000e0,
     8.0000000e0,
     8.0000000e0,
+];
+const HOST_DRIZZLED_MONO_4X_100: &[f64] = &[
+    1.5026508e2,
+    2.8803126e2,
+    4.2021758e3,
+    9.9601021e1,
+    1.0238012e2,
+    1.0480977e2,
+    1.0744141e2,
+    1.0949984e2,
+    1.0077821e2,
+    1.0563649e2,
+    1.0504604e2,
+    1.0800254e2,
+    1.0995025e2,
+    1.0184619e2,
+    1.0496445e2,
+    1.0816816e2,
+    1.1113407e2,
+    1.1224309e2,
+    1.0495348e2,
+    1.0558244e2,
+    1.0792465e2,
+    1.1023519e2,
+    1.1325019e2,
+    1.0374001e2,
+    1.0713140e2,
+    1.0924281e2,
+    1.1187926e2,
+    1.1431580e2,
+    0.0000000e0,
+    7.7471758e0,
+    7.7896079e0,
+    8.0000000e0,
+    7.2000008e0,
+    8.0000000e0,
+    8.0000000e0,
+    8.0000000e0,
+    7.0000000e0,
+    7.2000008e0,
+    8.0000000e0,
+    8.0000000e0,
+    8.0000000e0,
+    7.0000000e0,
+    7.2000008e0,
+    8.0000000e0,
+    8.0000000e0,
+    8.0000000e0,
+    7.0000000e0,
+    7.2000008e0,
+    8.0000000e0,
+    8.0000000e0,
+    8.0000000e0,
+    7.0000000e0,
+    6.2000008e0,
+    7.0000000e0,
+    7.0000000e0,
+    7.0000000e0,
+    6.0000000e0,
 ];
 const HOST_DRIZZLED_BAYER_1X_060: &[f64] = &[
     4.5040800e2,
