@@ -25,6 +25,10 @@ pub struct FileCalibrationSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky_flat_pedestal_adu: Option<f32>,
     pub dark_exposure_seconds: Option<f64>,
+    /// Replace each assigned light's exposure in seconds, including during
+    /// planning and replay. None keeps the exposure read from each file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_exposure_seconds: Option<f64>,
     /// PSF Guard's fitted-pedestal fallback: a calibrated/normalized flat
     /// plus a synthetic constant bias applied to the lights. Requires no
     /// bias or dark file. The host retains the fit's evidence in its recipe.
@@ -46,8 +50,21 @@ impl TryFrom<&FileCalibrationSession> for CalibrationMasters {
 }
 
 impl FileCalibrationSession {
+    pub(crate) fn prepare_input(&self, frame: &mut FitsFrame) -> Result<()> {
+        if let Some(seconds) = self.light_exposure_seconds {
+            frame.override_exposure(seconds)?;
+        }
+        if let Some(scale) = self.normalized_full_scale {
+            frame.rescale_declared_unit_bounds(scale);
+        }
+        Ok(())
+    }
+
     /// Refuse a gate or recipe no plan can apply, before any file is read.
     fn check(&self) -> Result<()> {
+        if let Some(seconds) = self.light_exposure_seconds {
+            FitsFrame::validate_exposure(seconds)?;
+        }
         self.tolerances
             .validate()
             .map_err(|e| error(e.to_string()))?;
@@ -582,9 +599,7 @@ impl<'a> PlanningSessions<'a> {
     ) -> Result<(Arc<CalibrationMasters>, MatchTolerances)> {
         let index = self.plan.assignment(path)?;
         let session = &self.plan.sessions[index];
-        if let Some(scale) = session.normalized_full_scale {
-            frame.rescale_declared_unit_bounds(scale);
-        }
+        session.prepare_input(frame)?;
         let masters = {
             let mut cache = self
                 .cache

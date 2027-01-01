@@ -3019,6 +3019,24 @@ For faster reference mode when a saved canvas already covers all filters, use
 geometry pass over every group; do it once and reuse its result. Stellar overlap
 is required between panels; normalization needs overlap within each filter.
 
+### Correct a light's exposure
+
+Pass a positive, finite duration in seconds to override a missing or incorrect
+light header. The original file stays unchanged. The dark's duration is
+independent. Omit the light override to use the file's own exposure.
+
+```python
+masters = {"bias": bias, "dark": dark, "dark_exposure_seconds": 300}
+sky = seiza.calibration_diagnostics(paths[0], exposure_seconds=60, **masters)
+sessions = [dict(masters, light_exposure_seconds=60), masters]
+stack = seiza.LiveStacker.open_fits_sessions(paths, sessions, [0, 1])
+stack.push_fits(paths[1])
+```
+
+Here only the first of two lights is corrected. Assign lights with different
+corrections to separate sessions. The assignment also applies to expanded
+planning, reference selection within the session, and replay after a checkpoint.
+
 ### Expanded mosaics with calibration sessions
 
 For an ordinary fixed-size stack, pass Python records and paths directly.

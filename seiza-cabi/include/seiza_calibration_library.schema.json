@@ -2012,6 +2012,14 @@
             "null"
           ]
         },
+        "lightExposureSeconds": {
+          "description": "Replace each assigned light's exposure in seconds, including during\nplanning and replay. None keeps the exposure read from each file.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "normalizedFullScale": {
           "default": null,
           "description": "Convert only a declared 0:1 source range to this full scale, as PSF\nGuard's image loader does with 65535 ADU. None preserves stored units.",

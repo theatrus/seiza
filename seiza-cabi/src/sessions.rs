@@ -26,6 +26,8 @@ fn read_sessions(
     Ok((paths, sessions, assignments))
 }
 
+/// Each session may set lightExposureSeconds to replace the exposure of
+/// its assigned lights during planning, stacking and replay.
 /// Open an ordinary fixed-size stack. The first light is integrated using its
 /// assigned calibration. Push the remaining lights. Paths, sessions and
 /// assignment arrays have the same format as the expanded session opener.
@@ -278,7 +280,9 @@ mod tests {
     fn assigned_recipe(fitted: bool) {
         let root = tempfile::tempdir().unwrap();
         let paths = crate::tests::overlapping_panels(root.path());
-        let sessions = recipes(root.path(), &paths, fitted);
+        let mut sessions = recipes(root.path(), &paths, fitted);
+        sessions[0]["lightExposureSeconds"] = serde_json::json!(30.);
+        sessions[1]["lightExposureSeconds"] = serde_json::json!(10.);
         let paths_json = CString::new(serde_json::to_string(&paths).unwrap()).unwrap();
         let sessions_json = CString::new(serde_json::to_string(&sessions).unwrap()).unwrap();
         let options=c"{\"normalization\":{\"mode\":\"none\"},\"rejection\":{\"mode\":\"none\"},\"acceptance\":{\"minimum_overlap_fraction\":0.1}}";
@@ -340,6 +344,8 @@ mod tests {
             }
         }
         assert_eq!(unsafe { seiza_live_stacker_accepted_frames(handle) }, 3);
+        let snapshot = unsafe { &*handle }.stacker.snapshot().unwrap();
+        assert_eq!(snapshot.acquisition.total_exposure_seconds, Some(70.));
         unsafe {
             seiza_live_stacker_free(handle);
         }
