@@ -47,15 +47,29 @@ those calls on it besides the tools' versions and parameters."""
 
 StarInput = Union["Star", tuple[float, float, float]]
 
+class CalibrationMasters:
+    """Load integrated masters once and check each light against them."""
+    def __init__(
+        self, *, bias: str | Path | None = None, dark: str | Path | None = None,
+        flat: str | Path | None = None, dark_exposure_seconds: float | None = None,
+    ) -> None: ...
+    def diagnostics(
+        self, path: str | Path, *, exposure_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """Return the same report as calibration_diagnostics for one light."""
+        ...
+
 def calibration_diagnostics(
     path: str | Path, *,
     bias: str | Path | None = None,
     dark: str | Path | None = None,
     flat: str | Path | None = None,
     dark_exposure_seconds: float | None = None,
+    exposure_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Sample raw_median, corrected_median and negative_fraction before flat
     correction. Also returns sample_count, dark_scale, units and indeterminate.
+    exposure_seconds overrides the light header without changing the file.
     Supply masters in the light's sample units. Incompatible masters raise ValueError.
     """
     ...
@@ -3945,6 +3959,7 @@ class FileCalibrationSession(TypedDict, total=False):
     dark: str | Path | None
     flat: str | Path | None
     dark_exposure_seconds: float | None
+    light_exposure_seconds: float | None
     pedestal: float | None
     sky_flat_pedestal_adu: float | None
     normalized_full_scale: float | None

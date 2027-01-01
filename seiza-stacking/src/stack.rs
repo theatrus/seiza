@@ -1778,9 +1778,7 @@ impl LiveStacker {
         options.match_tolerances = session.tolerances;
         let calibration = plan.load_session(index)?;
         let mut reference = FitsFrame::open(&reference_path)?;
-        if let Some(scale) = session.normalized_full_scale {
-            reference.rescale_declared_unit_bounds(scale);
-        }
+        session.prepare_input(&mut reference)?;
         plan.assignment(&reference_path)?;
         let mut stacker = Self::new(reference, calibration, options)?;
         stacker.record_input_path(&reference_path);
@@ -1923,9 +1921,7 @@ impl LiveStacker {
         };
         let calibration = file_plan.load_session(reference_session)?;
         let mut channel_reference = FitsFrame::open(&paths[channel_reference])?;
-        if let Some(scale) = session.normalized_full_scale {
-            channel_reference.rescale_declared_unit_bounds(scale);
-        }
+        session.prepare_input(&mut channel_reference)?;
         let mut stacker = Self::with_reference_image(
             FitsFrame::open(reference_image_path)?,
             channel_reference,
@@ -2327,9 +2323,7 @@ impl LiveStacker {
     /// reject this path so later inputs cannot skip the caller's preparation.
     pub fn push(&mut self, mut frame: FitsFrame) -> Result<FrameDisposition> {
         self.require_fits_input_mode()?;
-        if let Some(scale) = self.select_file_session(frame.source.as_mut())? {
-            frame.rescale_declared_unit_bounds(scale);
-        }
+        self.select_file_session(&mut frame)?;
         // Before the clip mask, so the mask covers the pixels that are kept.
         self.options.trim_overscan(&mut frame)?;
         let source = crate::replay::FrameSource::of(&frame);
@@ -2869,11 +2863,11 @@ impl LiveStacker {
         Ok(())
     }
 
-    fn select_file_session(&mut self, path: Option<&mut PathBuf>) -> Result<Option<f32>> {
+    fn select_file_session(&mut self, frame: &mut FitsFrame) -> Result<()> {
         let Some(plan) = &self.file_sessions else {
-            return Ok(None);
+            return Ok(());
         };
-        let path = path.ok_or_else(|| {
+        let path = frame.source.as_mut().ok_or_else(|| {
             Error::Calibration("a session-planned stack requires original file inputs".into())
         })?;
         // The ledger must resolve these files when another process or working
@@ -2889,7 +2883,7 @@ impl LiveStacker {
         }
         let index = plan.assignment(path)?;
         if self.active_file_session == Some(index) {
-            return Ok(plan.sessions[index].normalized_full_scale);
+            return plan.sessions[index].prepare_input(frame);
         }
         let session = plan.sessions[index].clone();
         let calibration = plan.load_session(index)?;
@@ -2900,7 +2894,7 @@ impl LiveStacker {
             .expect("session plan")
             .bind(self.ledger.current_calibration(), index);
         self.active_file_session = Some(index);
-        Ok(session.normalized_full_scale)
+        session.prepare_input(frame)
     }
 
     pub(crate) fn require_fits_input_mode(&self) -> Result<()> {

@@ -95,11 +95,117 @@ struct DiagnosticsRequest {
     dark: Option<PathBuf>,
     flat: Option<PathBuf>,
     dark_exposure_seconds: Option<f64>,
+    exposure_seconds: Option<f64>,
+}
+
+/// Prepared calibration images shared by repeated light diagnostics.
+pub struct SeizaCalibrationMasters {
+    inner: seiza_stacking::CalibrationMasters,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MasterPaths {
+    bias: Option<PathBuf>,
+    dark: Option<PathBuf>,
+    flat: Option<PathBuf>,
+    dark_exposure_seconds: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiagnosticLight {
+    path: PathBuf,
+    exposure_seconds: Option<f64>,
+}
+
+impl MasterPaths {
+    fn load(self) -> Result<SeizaCalibrationMasters, String> {
+        let inner = seiza_stacking::CalibrationMasters::from_fits_paths(
+            self.bias.as_deref(),
+            self.dark.as_deref(),
+            self.flat.as_deref(),
+            self.dark_exposure_seconds,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(SeizaCalibrationMasters { inner })
+    }
+}
+
+impl SeizaCalibrationMasters {
+    fn diagnostics(&self, input: DiagnosticLight) -> Result<*mut c_char, String> {
+        let mut light = seiza_stacking::FitsFrame::open(input.path).map_err(|e| e.to_string())?;
+        if let Some(seconds) = input.exposure_seconds {
+            light
+                .override_exposure(seconds)
+                .map_err(|e| e.to_string())?;
+        }
+        let report = self
+            .inner
+            .calibration_diagnostics(&light)
+            .map_err(|e| e.to_string())?;
+        owned_json(&keys(
+            serde_json::to_value(report).map_err(|e| e.to_string())?,
+            true,
+        ))
+    }
+}
+
+/// Load optional bias, dark and flat paths and darkExposureSeconds once.
+/// Free the handle with seiza_calibration_masters_free. Returns null on
+/// error. Free any error string with seiza_string_free.
+///
+/// # Safety
+/// request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_calibration_masters_open_json(
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut SeizaCalibrationMasters {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let paths: MasterPaths = parse_request(request_json, "calibration masters")?;
+        Ok(Box::into_raw(Box::new(paths.load()?)))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Check one light (path and optional exposureSeconds) against loaded masters.
+/// Returns the same JSON as seiza_calibration_diagnostics_json, or null on
+/// error. Free the result or error with seiza_string_free.
+///
+/// # Safety
+/// masters must be a live handle for the duration of this call.
+/// request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_calibration_masters_diagnostics_json(
+    masters: *const SeizaCalibrationMasters,
+    request_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    clear_error(error_out);
+    ffi_result(error_out, || {
+        let masters = unsafe { masters.as_ref() }.ok_or("null calibration masters")?;
+        masters.diagnostics(parse_request(request_json, "diagnostic light")?)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Release the loaded images. Null is allowed.
+///
+/// # Safety
+/// Free a live handle exactly once, after all calls borrowing it have returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn seiza_calibration_masters_free(masters: *mut SeizaCalibrationMasters) {
+    if !masters.is_null() {
+        drop(unsafe { Box::from_raw(masters) });
+    }
 }
 
 /// Sample a raw light before flat correction, without modifying files.
 /// Request fields are path and optional bias, dark and flat paths and
-/// darkExposureSeconds. Supply masters in the same units as the light.
+/// darkExposureSeconds. Optional exposureSeconds replaces the light exposure
+/// in memory. Supply masters in the same units as the light.
 /// Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
 /// units and indeterminate (null, missing_exposure or no_valid_samples).
 /// Incompatible masters fail the call. Free result or error with seiza_string_free.
@@ -114,21 +220,17 @@ pub unsafe extern "C" fn seiza_calibration_diagnostics_json(
     clear_error(error_out);
     ffi_result(error_out, || {
         let request: DiagnosticsRequest = parse_request(request_json, "calibration diagnostics")?;
-        let masters = seiza_stacking::CalibrationMasters::from_fits_paths(
-            request.bias.as_deref(),
-            request.dark.as_deref(),
-            request.flat.as_deref(),
-            request.dark_exposure_seconds,
-        )
-        .map_err(|e| e.to_string())?;
-        let light = seiza_stacking::FitsFrame::open(request.path).map_err(|e| e.to_string())?;
-        let report = masters
-            .calibration_diagnostics(&light)
-            .map_err(|e| e.to_string())?;
-        owned_json(&keys(
-            serde_json::to_value(report).map_err(|e| e.to_string())?,
-            true,
-        ))
+        MasterPaths {
+            bias: request.bias,
+            dark: request.dark,
+            flat: request.flat,
+            dark_exposure_seconds: request.dark_exposure_seconds,
+        }
+        .load()?
+        .diagnostics(DiagnosticLight {
+            path: request.path,
+            exposure_seconds: request.exposure_seconds,
+        })
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -514,6 +616,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("light.fit");
         let bias = dir.path().join("bias.fit");
+        let dark = dir.path().join("dark.fit");
+        for (file, value) in [(&path, 6.), (&bias, 5.), (&dark, 9.)] {
+            seiza_image_io::save_f32(
+                file,
+                8,
+                8,
+                seiza_fits::F32ImageData::Mono(&[value; 64]),
+                &Default::default(),
+            )
+            .unwrap();
+        }
+        let request = CString::new(
+            serde_json::json!({"path":path,"bias":bias,"dark":dark,
+                "exposureSeconds":10.,"darkExposureSeconds":20.})
+            .to_string(),
+        )
+        .unwrap();
+        unsafe {
+            let mut error = ptr::null_mut();
+            let result = seiza_calibration_diagnostics_json(request.as_ptr(), &mut error);
+            assert!(error.is_null() && !result.is_null());
+            let report: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(result).to_bytes()).unwrap();
+            seiza_string_free(result);
+            assert_eq!(report["sampleCount"], 64);
+            assert_eq!(report["correctedMedian"], -1.);
+            assert_eq!(report["darkScale"], 0.5);
+            assert_eq!(report["negativeFraction"], 1.);
+        }
+    }
+
+    #[test]
+    fn reusable_diagnostics_do_not_reopen_masters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("light.fit");
+        let bias = dir.path().join("bias.fit");
         for (file, value) in [(&path, 4.), (&bias, 5.)] {
             seiza_image_io::save_f32(
                 file,
@@ -524,18 +662,31 @@ mod tests {
             )
             .unwrap();
         }
-        let request =
-            CString::new(serde_json::json!({"path":path,"bias":bias}).to_string()).unwrap();
+        let paths = CString::new(serde_json::json!({"bias":bias}).to_string()).unwrap();
+        let light = CString::new(serde_json::json!({"path":path,"exposureSeconds":15}).to_string())
+            .unwrap();
         unsafe {
             let mut error = ptr::null_mut();
-            let result = seiza_calibration_diagnostics_json(request.as_ptr(), &mut error);
-            assert!(error.is_null() && !result.is_null());
-            let report: serde_json::Value =
-                serde_json::from_slice(CStr::from_ptr(result).to_bytes()).unwrap();
-            seiza_string_free(result);
-            assert_eq!(report["sampleCount"], 64);
-            assert_eq!(report["correctedMedian"], -1.);
-            assert_eq!(report["negativeFraction"], 1.);
+            let masters = seiza_calibration_masters_open_json(paths.as_ptr(), &mut error);
+            assert!(!masters.is_null() && error.is_null());
+            std::fs::remove_file(bias).unwrap();
+            for handle in [ptr::null(), masters.cast_const()] {
+                let result =
+                    seiza_calibration_masters_diagnostics_json(handle, c"{}".as_ptr(), &mut error);
+                assert!(result.is_null() && !error.is_null());
+                seiza_string_free(error);
+            }
+            for _ in 0..2 {
+                let result =
+                    seiza_calibration_masters_diagnostics_json(masters, light.as_ptr(), &mut error);
+                assert!(!result.is_null() && error.is_null());
+                let report: serde_json::Value =
+                    serde_json::from_slice(CStr::from_ptr(result).to_bytes()).unwrap();
+                seiza_string_free(result);
+                assert_eq!(report["correctedMedian"], -1.);
+            }
+            seiza_calibration_masters_free(masters);
+            seiza_calibration_masters_free(ptr::null_mut());
         }
     }
 

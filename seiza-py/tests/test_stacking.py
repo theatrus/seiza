@@ -2715,3 +2715,44 @@ def test_session_checkpoint_replays_relative_lights_from_another_directory(tmp_p
     monkeypatch.chdir(tmp_path.parent)
     restored = seiza.LiveStacker.open_context(checkpoint)
     np.testing.assert_array_equal(restored.reintegrate().image, expected)
+
+
+@pytest.mark.parametrize("mode", ["fixed", "expanded", "external"])
+def test_session_light_exposures_survive_replay(tmp_path, mode):
+    image = synthetic_star_field()
+    bias, dark = tmp_path / "bias.fit", tmp_path / "dark.fit"
+    fits.writeto(bias, np.full_like(image, 10))
+    fits.writeto(dark, np.full_like(image, 40), fits.Header({"EXPTIME": 30}))
+    masters = dict(bias=bias, dark=dark)
+    sessions = [dict(masters, light_exposure_seconds=t) for t in (10, 20)] + [masters]
+    paths = []
+    for i, (duration, header) in enumerate([(10, {"XPOSURE": 99}), (20, {}), (30, {"EXPTIME": 30})]):
+        path = tmp_path / f"light-{i}.fit"
+        fits.writeto(path, image + 10 + duration, fits.Header(header))
+        paths.append(path)
+    original = [path.read_bytes() for path in paths]
+    inputs = (paths, sessions, [0, 1, 2])
+    options = no_adjustment_options()
+    if mode == "external":
+        stack = seiza.LiveStacker.open_fits_sessions_with_reference_image(
+            paths[2], *inputs, 0, options=options)
+    elif mode == "expanded":
+        stack = seiza.LiveStacker.open_fits_expanding_sessions(*inputs, options=options)
+    else:
+        stack = seiza.LiveStacker.open_fits_sessions(*inputs, options=options)
+    for path in paths[stack.accepted_frames:]:
+        result = stack.push_fits(path)
+        assert result.accepted, result.reason
+    checkpoint = tmp_path / "exposure.context"
+    stack.save_context(checkpoint)
+    restored = seiza.LiveStacker.open_context(checkpoint)
+    for snap in (stack.snapshot(), restored.reintegrate()):
+        assert snap.total_exposure_seconds == 60
+        assert np.nanmedian(snap.image) == pytest.approx(np.median(image), abs=1)
+    assert [path.read_bytes() for path in paths] == original
+
+
+def test_invalid_session_exposure_is_rejected_before_loading(tmp_path):
+    with pytest.raises(seiza.StackError, match="light exposure"):
+        seiza.LiveStacker.open_fits_sessions(
+            [tmp_path / "missing.fit"], [{"light_exposure_seconds": 0}], [0])

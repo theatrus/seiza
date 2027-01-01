@@ -3623,6 +3623,11 @@ impl LiveStacker {
             .as_ref()
             .ok_or_else(|| Error::Stack("an admitted frame has no source file".into()))?;
         let mut frame = FitsFrame::open(&source.path)?;
+        if let Some(plan) = &self.file_sessions
+            && let Some(seconds) = plan.recipe(admitted.calibration)?.light_exposure_seconds
+        {
+            frame.override_exposure(seconds)?;
+        }
         if let Some(full_scale) = source.rescale_to {
             frame.rescale_declared_unit_bounds(full_scale);
         }

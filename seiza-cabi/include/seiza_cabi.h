@@ -264,6 +264,11 @@
 typedef struct SeizaBackgroundModel SeizaBackgroundModel;
 
 /*
+ Prepared calibration images shared by repeated light diagnostics.
+ */
+typedef struct SeizaCalibrationMasters SeizaCalibrationMasters;
+
+/*
  An opaque, thread-safe cooperative cancellation flag. Release it with
  [`seiza_cancel_signal_free`] after every operation borrowing it has
  returned.
@@ -5060,9 +5065,42 @@ bool seiza_live_stacker_light_rotation(const SeizaLiveStacker *stacker,
 char *seiza_measure_light_quality_json(const char *request_json, char **error_out);
 
 /*
+ Load optional bias, dark and flat paths and darkExposureSeconds once.
+ Free the handle with seiza_calibration_masters_free. Returns null on
+ error. Free any error string with seiza_string_free.
+
+ # Safety
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+SeizaCalibrationMasters *seiza_calibration_masters_open_json(const char *request_json,
+                                                             char **error_out);
+
+/*
+ Check one light (path and optional exposureSeconds) against loaded masters.
+ Returns the same JSON as seiza_calibration_diagnostics_json, or null on
+ error. Free the result or error with seiza_string_free.
+
+ # Safety
+ masters must be a live handle for the duration of this call.
+ request_json must be NUL-terminated UTF-8. error_out must be null or writable.
+ */
+char *seiza_calibration_masters_diagnostics_json(const SeizaCalibrationMasters *masters,
+                                                 const char *request_json,
+                                                 char **error_out);
+
+/*
+ Release the loaded images. Null is allowed.
+
+ # Safety
+ Free a live handle exactly once, after all calls borrowing it have returned.
+ */
+void seiza_calibration_masters_free(SeizaCalibrationMasters *masters);
+
+/*
  Sample a raw light before flat correction, without modifying files.
  Request fields are path and optional bias, dark and flat paths and
- darkExposureSeconds. Supply masters in the same units as the light.
+ darkExposureSeconds. Optional exposureSeconds replaces the light exposure
+ in memory. Supply masters in the same units as the light.
  Returns sampleCount, rawMedian, correctedMedian, darkScale, negativeFraction,
  units and indeterminate (null, missing_exposure or no_valid_samples).
  Incompatible masters fail the call. Free result or error with seiza_string_free.
@@ -7946,6 +7984,8 @@ char *seiza_satellite_catalog_tracks_json(const SeizaSatelliteCatalog *catalog,
 void seiza_satellite_catalog_free(SeizaSatelliteCatalog *catalog);
 
 /*
+ Each session may set lightExposureSeconds to replace the exposure of
+ its assigned lights during planning, stacking and replay.
  Open an ordinary fixed-size stack. The first light is integrated using its
  assigned calibration. Push the remaining lights. Paths, sessions and
  assignment arrays have the same format as the expanded session opener.

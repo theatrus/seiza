@@ -3019,6 +3019,24 @@ For faster reference mode when a saved canvas already covers all filters, use
 geometry pass over every group; do it once and reuse its result. Stellar overlap
 is required between panels; normalization needs overlap within each filter.
 
+### Correct a light's exposure
+
+Pass a positive, finite duration in seconds to override a missing or incorrect
+light header. The original file stays unchanged. The dark's duration is
+independent. Omit the light override to use the file's own exposure.
+
+```python
+masters = {"bias": bias, "dark": dark, "dark_exposure_seconds": 300}
+sky = seiza.calibration_diagnostics(paths[0], exposure_seconds=60, **masters)
+sessions = [dict(masters, light_exposure_seconds=60), masters]
+stack = seiza.LiveStacker.open_fits_sessions(paths, sessions, [0, 1])
+stack.push_fits(paths[1])
+```
+
+Here only the first of two lights is corrected. Assign lights with different
+corrections to separate sessions. The assignment also applies to expanded
+planning, reference selection within the session, and replay after a checkpoint.
+
 ### Expanded mosaics with calibration sessions
 
 For an ordinary fixed-size stack, pass Python records and paths directly.
@@ -3481,6 +3499,19 @@ overrides the master dark's exposure. Seiza checks compatibility, including
 gain and offset, and uses the same bias handling and dark scaling as stacking.
 A supplied `flat` is checked but the measurement precedes flat correction.
 Incompatible masters raise `ValueError`. No files are changed.
+
+For lights that share masters, load the files once. Each call reads one light,
+checks its compatibility and returns the same report as `calibration_diagnostics`.
+
+```python
+masters = seiza.CalibrationMasters(bias=bias_path, dark=dark_path, dark_exposure_seconds=300)
+reports = [masters.diagnostics(path) for path in light_paths]
+corrected = masters.diagnostics(light_path, exposure_seconds=60)
+```
+
+The light exposure override lasts for one call. The object holds the prepared
+master images in memory until released. If a master file changes, create a new
+object to read the replacement.
 
 Each cell of a 3 by 3 grid contributes a centred patch up to 64 pixels on
 each side. `sample_count` counts finite raw and corrected pairs across all
