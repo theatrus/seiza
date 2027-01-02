@@ -91,16 +91,23 @@ pub struct DrizzleGeometryOptions<'a> {
     pub registration_rms_pixels: Option<&'a [Option<f64>]>,
     /// `None` weighs every output pixel of every region. `Some(n)`, `n` at
     /// least 2, samples the 64-pixel output tiles each region's window
-    /// touches. Every tile a frame's edge crosses, or that some channel has
-    /// no frame over, is weighed, since holes gather there; `n` of the
-    /// others are, and stand for the rest. The field's edge is therefore
-    /// exact, and only holes inside the field carry a sampling error. A
-    /// mosaic's canvas, or frames that are turned and shifted far apart, can
-    /// leave most tiles crossed. How far a warp bends an edge within a tile
-    /// is judged from nine points of it, with room to spare; a warp that
-    /// swings by pixels between those, far more than a lens or a registration
-    /// fit bends a frame, could still hide an edge. The tiles are the same on
-    /// every call, and where `n` takes them all the answer is the exact one.
+    /// touches, in three groups:
+    ///
+    /// - Every tile that no one frame holds whole, in some channel, is
+    ///   weighed. The field's edge runs through these alone, so it is exact.
+    /// - Of the others that some frame's edge crosses, `n` are weighed, and
+    ///   stand for the rest. Coverage changes at an edge, so they are a
+    ///   group of their own. A mosaic's panels, or frames turned and shifted
+    ///   far apart, can leave nearly every tile in it.
+    /// - Of those no edge crosses, `n` are weighed likewise.
+    ///
+    /// A group of `n` tiles or fewer is weighed whole, and where both are,
+    /// the answer is the exact one. Only holes inside the field carry a
+    /// sampling error. How far a warp bends an edge within a tile is judged
+    /// from nine points of it, with room to spare; a warp that swings by
+    /// pixels between those, far more than a lens or a registration fit
+    /// bends a frame, could still hide an edge. The tiles are the same on
+    /// every call.
     pub sampled_tiles: Option<usize>,
     /// Checked on the calling thread before each candidate's tiles over a
     /// region are looked through, and between batches of frames.
@@ -279,8 +286,8 @@ pub struct DrizzleCandidateCoverage {
     pub bayer_drop_shrink: Option<f32>,
     /// The 64-pixel output tiles the region's window touches.
     pub total_tiles: usize,
-    /// The tiles that were weighed, those a frame's edge crosses among them:
-    /// `total_tiles` when nothing was left to a sample.
+    /// The tiles that were weighed: `total_tiles` when nothing was left to a
+    /// sample.
     pub evaluated_tiles: usize,
     /// The region's median FWHM in this candidate's output pixels
     /// (reference pixels times `scale`); `None` with it.
@@ -310,13 +317,14 @@ pub struct DrizzleChannelCoverage {
     /// `weight_lower_decile` beside this.
     pub interior_hole_fraction: f64,
     /// Its standard error; 0 when every tile was weighed, and never 0 when
-    /// some were not. It is that of a ratio of the sampled tiles' totals, and
-    /// no less than what one wholly empty tile, unseen for every tile
-    /// sampled, would add: 64 tiles sampled of very many that show no hole
-    /// give 0 with an error of 1/64. A spread, not a bound.
+    /// some were not. For each group of tiles a sample stands for it is that
+    /// of a ratio of the sampled tiles' totals, and no less than what one
+    /// wholly empty tile, unseen for every tile sampled, would add: 64 tiles
+    /// sampled of very many that show no hole give 0 with an error of 1/64.
+    /// The groups' errors are added in quadrature. A spread, not a bound.
     pub interior_hole_fraction_error: f64,
     /// The fraction with no weight where no such frame reaches: the field's
-    /// edge. Exact, sampled or not: every tile the edge crosses is weighed.
+    /// edge. Exact, sampled or not: every tile it runs through is weighed.
     pub boundary_hole_fraction: f64,
     /// Its standard error: always 0.
     pub boundary_hole_fraction_error: f64,
@@ -704,7 +712,7 @@ fn memory(
             options.check_cancelled()?;
             let grid = TileGrid::of(candidate.scale, region);
             if options.sampled_tiles.is_some() {
-                lattice_bytes = lattice_bytes.max(grid.even_map_bytes());
+                lattice_bytes = lattice_bytes.max(grid.reach_map_bytes());
             }
             let (pixels, tiles) = grid.most_weighed(field, options.sampled_tiles);
             weighed_pixels = weighed_pixels.max(pixels);
@@ -794,6 +802,19 @@ fn tile_key(row: usize, column: usize) -> u64 {
     splitmix64(TILE_SEED ^ ((row as u64) << 32 | column as u64))
 }
 
+/// How the frames that give some channel a weight lie over a tile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TileReach {
+    /// Some channel has no frame that holds the whole tile, so the field's
+    /// edge can run through it.
+    Open,
+    /// Every channel has a frame that holds the whole tile, and another
+    /// frame's edge crosses it.
+    Crossed,
+    /// Every channel has such a frame and no edge comes near.
+    Even,
+}
+
 /// The frames that give some channel a weight, as the tiles of an output
 /// grid meet them.
 struct Field<'a> {
@@ -820,11 +841,11 @@ impl<'a> Field<'a> {
         }
     }
 
-    /// Whether the output pixels of `tile`, at `scale` of them a reference
-    /// pixel, can be left to a sample: no frame's edge comes within a
-    /// reference pixel of them, and every channel has a frame that holds
-    /// them all. No pixel of such a tile lies past the field's edge.
-    fn is_even_over(&self, tile: &OutputWindow, scale: u32) -> bool {
+    /// How the frames lie over the output pixels of `tile`, at `scale` of
+    /// them a reference pixel. A frame holds the tile when its edge comes no
+    /// nearer than a reference pixel, and crosses it when it does. No pixel
+    /// of a tile that is not [`TileReach::Open`] lies past the field's edge.
+    fn reach(&self, tile: &OutputWindow, scale: u32) -> TileReach {
         let scale = f64::from(scale);
         // The tile's outer edges on the reference grid, a pixel further out.
         let (left, right) = (
@@ -836,7 +857,12 @@ impl<'a> Field<'a> {
             tile.bottom as f64 / scale + 0.5,
         );
         let mut held = [false; 3];
+        let mut crossed = false;
         for &(sensor, warped, weights) in &self.frames {
+            let all_held = held[..self.channels].iter().all(|&held| held);
+            if crossed && all_held {
+                return TileReach::Crossed;
+            }
             // A similarity carries the box's corners to its image's. A warp
             // bends the lines between them: points half-way along show by
             // how much, `bow` below.
@@ -850,7 +876,7 @@ impl<'a> Field<'a> {
                     top + part(point / steps) * (bottom - top),
                 );
                 if !x.is_finite() || !y.is_finite() {
-                    return false;
+                    return TileReach::Open;
                 }
                 *place = (x, y);
                 low = (low.0.min(x), low.1.min(y));
@@ -880,13 +906,34 @@ impl<'a> Field<'a> {
                 continue;
             }
             if low.0 < -0.5 || low.1 < -0.5 || high.0 >= width || high.1 >= height {
-                return false;
+                crossed = true;
+                continue;
             }
             for (held, &weight) in held.iter_mut().zip(weights) {
                 *held |= weight > 0.0;
             }
         }
-        held[..self.channels].iter().all(|&held| held)
+        match (held[..self.channels].iter().all(|&held| held), crossed) {
+            (false, _) => TileReach::Open,
+            (true, true) => TileReach::Crossed,
+            (true, false) => TileReach::Even,
+        }
+    }
+}
+
+/// How many tiles a [`TileGrid`] has of a kind, and their output pixels.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct TileCount {
+    tiles: usize,
+    pixels: u64,
+}
+
+impl TileCount {
+    fn add(self, other: Self) -> Self {
+        Self {
+            tiles: self.tiles + other.tiles,
+            pixels: self.pixels + other.pixels,
+        }
     }
 }
 
@@ -921,10 +968,10 @@ impl TileGrid {
         self.rows.len() * self.columns.len()
     }
 
-    /// The bytes [`Weighing::sample`] notes which tiles are even in: one a
-    /// tile, and a vector a row.
-    fn even_map_bytes(&self) -> u64 {
-        self.tiles() as u64 + (self.rows.len() * std::mem::size_of::<Vec<bool>>()) as u64
+    /// The bytes [`Weighing::sample`] notes each tile's [`TileReach`] in: one
+    /// a tile, and a vector a row.
+    fn reach_map_bytes(&self) -> u64 {
+        self.tiles() as u64 + (self.rows.len() * std::mem::size_of::<Vec<TileReach>>()) as u64
     }
 
     /// The tile at `row` and `column` of the lattice, cut to the window.
@@ -945,31 +992,42 @@ impl TileGrid {
         let Some(count) = sampled_tiles else {
             return whole;
         };
-        let (crossed, crossed_pixels) = self
+        let counts = self
             .rows
             .clone()
             .into_par_iter()
             .map(|row| {
-                self.columns
-                    .clone()
-                    .map(|column| self.tile(row, column))
-                    .filter(|tile| !field.is_even_over(tile, self.scale))
-                    .fold((0_usize, 0_u64), |(tiles, sum), tile| {
-                        (tiles + 1, sum + pixels(&tile))
-                    })
+                let mut counts = [TileCount::default(); 3];
+                for column in self.columns.clone() {
+                    let tile = self.tile(row, column);
+                    let count = &mut counts[field.reach(&tile, self.scale) as usize];
+                    *count = count.add(TileCount {
+                        tiles: 1,
+                        pixels: pixels(&tile),
+                    });
+                }
+                counts
             })
-            .reduce(
-                || (0, 0),
-                |left, right| (left.0 + right.0, left.1 + right.1),
-            );
-        if count >= self.tiles() - crossed {
+            .reduce(Default::default, |left, right| {
+                std::array::from_fn(|kind| left[kind].add(right[kind]))
+            });
+        let sampled = [TileReach::Crossed, TileReach::Even].map(|kind| counts[kind as usize]);
+        if sampled.iter().all(|kind| kind.tiles <= count) {
             return whole;
         }
-        let sampled_pixels = count as u64 * (TILE * TILE) as u64;
-        (
-            (crossed_pixels + sampled_pixels).min(whole.0),
-            (crossed + count) as u64,
-        )
+        let most = sampled
+            .into_iter()
+            .map(|kind| {
+                if kind.tiles <= count {
+                    return kind;
+                }
+                TileCount {
+                    tiles: count,
+                    pixels: kind.pixels.min(count as u64 * (TILE * TILE) as u64),
+                }
+            })
+            .fold(counts[TileReach::Open as usize], TileCount::add);
+        (most.pixels, most.tiles as u64)
     }
 }
 
@@ -992,21 +1050,29 @@ struct Weighing {
 /// The tiles weighed for a window that is not weighed whole, each cut to the
 /// window.
 struct Sample {
-    /// Every tile a frame's edge crosses, rows of tiles first, and then the
-    /// sampled ones, rows first.
+    /// Every tile of the groups weighed whole, rows of tiles first, and then
+    /// each of `drawn` in turn, rows first.
     tiles: Vec<OutputWindow>,
-    /// How many of `tiles` a frame's edge crosses.
-    crossed: usize,
-    /// The tiles the sampled ones were drawn from, themselves included.
-    even_tiles: usize,
-    /// The output pixels of those.
-    even_pixels: u64,
+    /// How many of `tiles` are weighed for themselves alone.
+    known: usize,
+    /// The groups a sample stands for, in the order their tiles follow.
+    drawn: Vec<Drawn>,
+}
+
+/// A group of tiles some of which are weighed for all of them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Drawn {
+    /// How many are weighed.
+    sampled: usize,
+    /// The tiles they were drawn from, themselves included.
+    of: TileCount,
 }
 
 impl Weighing {
     /// What is weighed of `region` at `scale` output pixels a reference
-    /// pixel: all of it, or with `sampled_tiles` every tile that is not even
-    /// over `field` and that many of the others.
+    /// pixel: all of it, or with `sampled_tiles` every tile that is open to
+    /// `field`'s edge, that many of those a frame's edge crosses and that
+    /// many of the even ones.
     fn of(
         scale: u32,
         region: ReferenceRegion,
@@ -1023,29 +1089,57 @@ impl Weighing {
 
     /// The tiles weighed of `grid`; `None` when that is every one.
     fn sample(grid: &TileGrid, count: usize, field: &Field<'_>) -> Option<Sample> {
-        let even = grid
+        let reaches = grid
             .rows
             .clone()
             .into_par_iter()
             .map(|row| {
                 grid.columns
                     .clone()
-                    .map(|column| field.is_even_over(&grid.tile(row, column), grid.scale))
+                    .map(|column| field.reach(&grid.tile(row, column), grid.scale))
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let mut tiles = Vec::new();
-        let (mut even_tiles, mut even_pixels) = (0, 0);
-        // The `count` smallest keys, the largest of them on top.
-        let mut chosen = BinaryHeap::new();
-        for (row, even) in grid.rows.clone().zip(even) {
-            for (column, even) in grid.columns.clone().zip(even) {
-                if !even {
-                    tiles.push(grid.tile(row, column));
-                    continue;
-                }
-                even_tiles += 1;
-                even_pixels += pixels(&grid.tile(row, column));
+        // The places of the tiles of some kinds, rows first.
+        let places = |wanted: [bool; 3]| {
+            let reaches = &reaches;
+            grid.rows.clone().zip(reaches).flat_map(move |(row, line)| {
+                grid.columns
+                    .clone()
+                    .zip(line)
+                    .filter(move |&(_, &reach)| wanted[reach as usize])
+                    .map(move |(column, _)| (row, column))
+            })
+        };
+        let only = |kind: TileReach| std::array::from_fn(|other| other == kind as usize);
+        let kinds = [TileReach::Crossed, TileReach::Even].map(|kind| {
+            let of = places(only(kind)).fold(TileCount::default(), |sum, (row, column)| {
+                sum.add(TileCount {
+                    tiles: 1,
+                    pixels: pixels(&grid.tile(row, column)),
+                })
+            });
+            (kind, of)
+        });
+        if kinds.iter().all(|(_, of)| of.tiles <= count) {
+            return None;
+        }
+        let mut whole = [true; 3];
+        for (kind, of) in kinds {
+            whole[kind as usize] = of.tiles <= count;
+        }
+        let mut tiles = places(whole)
+            .map(|(row, column)| grid.tile(row, column))
+            .collect::<Vec<_>>();
+        let known = tiles.len();
+        let mut drawn = Vec::new();
+        for (kind, of) in kinds {
+            if whole[kind as usize] {
+                continue;
+            }
+            // The `count` smallest keys, the largest of them on top.
+            let mut chosen = BinaryHeap::with_capacity(count);
+            for (row, column) in places(only(kind)) {
                 let tile = (tile_key(row, column), row, column);
                 if chosen.len() < count {
                     chosen.push(tile);
@@ -1054,23 +1148,19 @@ impl Weighing {
                     chosen.push(tile);
                 }
             }
+            let mut chosen = chosen.into_vec();
+            chosen.sort_unstable_by_key(|&(_, row, column)| (row, column));
+            tiles.extend(
+                chosen
+                    .into_iter()
+                    .map(|(_, row, column)| grid.tile(row, column)),
+            );
+            drawn.push(Drawn { sampled: count, of });
         }
-        if chosen.len() == even_tiles {
-            return None;
-        }
-        let crossed = tiles.len();
-        let mut chosen = chosen.into_vec();
-        chosen.sort_unstable_by_key(|&(_, row, column)| (row, column));
-        tiles.extend(
-            chosen
-                .into_iter()
-                .map(|(_, row, column)| grid.tile(row, column)),
-        );
         Some(Sample {
             tiles,
-            crossed,
-            even_tiles,
-            even_pixels,
+            known,
+            drawn,
         })
     }
 
@@ -1234,12 +1324,15 @@ fn channel_coverage(
     let weighed = parts.iter().map(|part| pixels(&part.window)).sum::<u64>();
     weights.clear();
     weights.reserve_exact(weighed as usize);
-    let known_parts = match &weighing.sample {
-        Some(sample) => sample.crossed,
-        None => parts.len(),
+    let (known_parts, drawn) = match &weighing.sample {
+        Some(sample) => (sample.known, &sample.drawn[..]),
+        None => (parts.len(), &[][..]),
     };
-    let (mut interior, mut boundary, mut known_weights) = (0, 0, 0);
-    let mut sampled = Vec::new();
+    // Each part's holes inside the field, beside its pixels, and where its
+    // weights end in `weights`.
+    let mut counts = Vec::with_capacity(parts.len());
+    let mut ends = Vec::with_capacity(parts.len());
+    let mut boundary = 0;
     for (index, part) in parts.iter().enumerate() {
         let (inside, edge) = holes(part, channel, scale, sensors);
         weights.extend(
@@ -1251,38 +1344,57 @@ fn channel_coverage(
                 .filter(|&weight| weight > 0.0),
         );
         // A sampled tile lies inside the field, so it has no edge to count.
+        debug_assert!(
+            index < known_parts || edge == 0,
+            "a sampled tile reaches past the field's edge"
+        );
         boundary += edge;
-        if index < known_parts {
-            interior += inside;
-            known_weights = weights.len();
-        } else {
-            debug_assert_eq!(edge, 0, "a sampled tile reaches past the field's edge");
-            sampled.push((inside, pixels(&part.window)));
-        }
+        counts.push((inside, pixels(&part.window)));
+        ends.push(weights.len());
     }
 
     let total = pixels(&weighing.window) as f64;
     let boundary_hole_fraction = boundary as f64 / total;
-    let (interior_hole_fraction, interior_hole_fraction_error, quantiles) = match &weighing.sample {
+    let interior = |counts: &[(u64, u64)]| counts.iter().map(|&(holes, _)| holes).sum::<u64>();
+    let known_holes = interior(&counts[..known_parts]);
+    let (interior_hole_fraction, interior_hole_fraction_error, quantiles) = if drawn.is_empty() {
         // The field's pixels are those with a weight, and the holes inside
         // it as zeros.
-        None => (interior as f64 / total, 0.0, quantiles(weights, interior)),
-        Some(sample) => {
-            let (fraction, error) = ratio(&sampled, sample.even_tiles);
-            let even = sample.even_pixels as f64;
-            let sampled_pixels: u64 = sampled.iter().map(|&(_, pixels)| pixels).sum();
-            let sampled_holes = sampled.iter().map(|&(holes, _)| holes).sum();
-            let (known, sampled) = weights.split_at_mut(known_weights);
-            (
-                (interior as f64 + fraction * even) / total,
-                error * even / total,
-                weighted_quantiles(
-                    (known, interior),
-                    (sampled, sampled_holes),
-                    even / sampled_pixels as f64,
-                ),
-            )
+        (
+            known_holes as f64 / total,
+            0.0,
+            quantiles(weights, known_holes),
+        )
+    } else {
+        let end = |parts: usize| parts.checked_sub(1).map_or(0, |last| ends[last]);
+        let (known, mut rest) = weights.split_at_mut(end(known_parts));
+        let mut shares = vec![Share {
+            weights: known,
+            zeros: known_holes,
+            each: 1.0,
+        }];
+        let (mut holes, mut variance) = (known_holes as f64, 0.0);
+        let mut first = known_parts;
+        for group in drawn {
+            let counts = &counts[first..first + group.sampled];
+            let (fraction, error) = ratio(counts, group.of.tiles);
+            let of = group.of.pixels as f64;
+            holes += fraction * of;
+            variance += (error * of).powi(2);
+            let (weights, after) = rest.split_at_mut(end(first + group.sampled) - end(first));
+            rest = after;
+            shares.push(Share {
+                weights,
+                zeros: interior(counts),
+                each: of / counts.iter().map(|&(_, pixels)| pixels).sum::<u64>() as f64,
+            });
+            first += group.sampled;
         }
+        (
+            holes / total,
+            variance.sqrt() / total,
+            weighted_quantiles(&mut shares),
+        )
     };
     DrizzleChannelCoverage {
         pixels: weighed,
@@ -1347,46 +1459,59 @@ fn quantiles(weights: &mut [f32], zeros: u64) -> Option<(f64, f64)> {
     Some((median, decile))
 }
 
-/// The median and the lower decile of two sets of weights, every one above
-/// 0, each beside its zeros: `known`, each of whose values counts once, and
-/// `sampled`, each of whose values stands for `share` of them. The smallest
-/// value that, with all below it, makes up half the count, and a tenth.
-/// `None` when there is no value. Both are left sorted.
-fn weighted_quantiles(
-    (known, known_zeros): (&mut [f32], u64),
-    (sampled, sampled_zeros): (&mut [f32], u64),
-    share: f64,
-) -> Option<(f64, f64)> {
-    let zeros = known_zeros as f64 + share * sampled_zeros as f64;
-    let count = zeros + known.len() as f64 + share * sampled.len() as f64;
+/// Weights that each stand for a number of them.
+struct Share<'a> {
+    /// The weights above 0.
+    weights: &'a mut [f32],
+    /// How many zeros lie beside them.
+    zeros: u64,
+    /// How many values each of both stands for.
+    each: f64,
+}
+
+/// The median and the lower decile of `shares` together: the smallest value
+/// that, with all below it, makes up half the count, and a tenth. `None`
+/// when there is no value. Each share's weights are left sorted.
+fn weighted_quantiles(shares: &mut [Share<'_>]) -> Option<(f64, f64)> {
+    let zeros = shares
+        .iter()
+        .map(|share| share.each * share.zeros as f64)
+        .sum::<f64>();
+    let count = shares.iter().fold(zeros, |count, share| {
+        count + share.each * share.weights.len() as f64
+    });
     if count == 0.0 {
         return None;
     }
-    known.sort_unstable_by(f32::total_cmp);
-    sampled.sort_unstable_by(f32::total_cmp);
-    let (mut next_known, mut next_sampled) = (0, 0);
+    for share in &mut *shares {
+        share.weights.sort_unstable_by(f32::total_cmp);
+    }
+    // How many of each share's weights are passed, and the last of them.
+    let mut passed = vec![0; shares.len()];
     let mut last = 0.0;
     let mut at_part = |part: f64| {
-        let reached = |known: usize, sampled: usize| {
-            zeros + known as f64 + share * sampled as f64 >= part * count
-        };
-        while !reached(next_known, next_sampled) {
-            last = match (known.get(next_known), sampled.get(next_sampled)) {
-                (Some(&left), Some(&right)) if left <= right => {
-                    next_known += 1;
-                    f64::from(left)
-                }
-                (_, Some(&right)) => {
-                    next_sampled += 1;
-                    f64::from(right)
-                }
-                (Some(&left), None) => {
-                    next_known += 1;
-                    f64::from(left)
-                }
-                // Rounding alone can leave the count short of its whole.
-                (None, None) => break,
+        loop {
+            let reached = shares
+                .iter()
+                .zip(&passed)
+                .fold(zeros, |sum, (share, &passed)| {
+                    sum + share.each * passed as f64
+                });
+            if reached >= part * count {
+                break;
+            }
+            let next = shares
+                .iter()
+                .zip(&passed)
+                .enumerate()
+                .filter_map(|(index, (share, &passed))| Some((*share.weights.get(passed)?, index)))
+                .min_by(|left, right| left.0.total_cmp(&right.0));
+            // Rounding alone can leave the count short of its whole.
+            let Some((weight, index)) = next else {
+                break;
             };
+            passed[index] += 1;
+            last = f64::from(weight);
         }
         last
     };
@@ -2665,9 +2790,13 @@ mod tests {
             assert_eq!(weighing.window, tile(0, 0, 400, 200));
             assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (28, 21));
             let sample = weighing.sample.as_ref().unwrap();
-            assert_eq!((sample.crossed, sample.even_tiles), (18, 10));
-            assert_eq!(sample.even_pixels, 10 * 4096);
-            // Crossed: the first row, two tiles of each row between, and the
+            let drawn = |sampled, tiles, pixels| Drawn {
+                sampled,
+                of: TileCount { tiles, pixels },
+            };
+            assert_eq!(sample.known, 18);
+            assert_eq!(sample.drawn, [drawn(3, 10, 10 * 4096)]);
+            // Open: the first row, two tiles of each row between, and the
             // last row.
             assert_eq!(sample.tiles[6], tile(384, 0, 400, 64));
             assert_eq!(sample.tiles[7], tile(0, 64, 64, 128));
@@ -2694,8 +2823,8 @@ mod tests {
             assert_eq!(weighing.window, tile(120, 90, 420, 240));
             assert_eq!((weighing.total_tiles, weighing.evaluated_tiles()), (18, 4));
             let sample = weighing.sample.as_ref().unwrap();
-            assert_eq!((sample.crossed, sample.even_tiles), (0, 18));
-            assert_eq!(sample.even_pixels, 300 * 150);
+            assert_eq!(sample.known, 0);
+            assert_eq!(sample.drawn, [drawn(4, 18, 300 * 150)]);
             // Tiles (1, 3), (1, 5), (2, 2) and (2, 6).
             assert_eq!(
                 sample.tiles,
@@ -2732,7 +2861,70 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_is_even_where_no_edge_crosses_it_and_every_channel_is_held() {
+    fn crossed_tiles_and_even_ones_are_sampled_apart() {
+        // One frame over the whole 384 by 256 grid and one over its columns
+        // from 200 on, whose edge crosses the fourth of six columns of tiles.
+        // The outer two of four rows and the first column are open: no frame
+        // holds them. The second frame holds the last column, where the
+        // first ends, so four tiles are crossed and six even.
+        let set = Set::mono((384, 256), &[(0.0, 0.0), (200.0, 0.0)]);
+        let tile = |row: usize, column: usize| OutputWindow {
+            left: 64 * column,
+            top: 64 * row,
+            right: 64 * (column + 1),
+            bottom: 64 * (row + 1),
+        };
+        set.in_field(None, |field| {
+            let whole = region(0, 0, 384, 256);
+            let grid = TileGrid::of(1, whole);
+            let drawn = |sampled, tiles: usize| Drawn {
+                sampled,
+                of: TileCount {
+                    tiles,
+                    pixels: tiles as u64 * 4096,
+                },
+            };
+            let sample = |tiles| Weighing::sample(&grid, tiles, field).unwrap();
+            let count =
+                |sample: &Sample| (sample.tiles.len() as u64 * 4096, sample.tiles.len() as u64);
+
+            // One of each: the smallest keys of each group, crossed first.
+            let one = sample(1);
+            assert_eq!(one.known, 14);
+            assert_eq!(one.drawn, [drawn(1, 4), drawn(1, 6)]);
+            let smallest = |places: &[(usize, usize)]| {
+                let &(row, column) = places
+                    .iter()
+                    .min_by_key(|&&(row, column)| tile_key(row, column))
+                    .unwrap();
+                tile(row, column)
+            };
+            let even = [(1, 1), (1, 2), (1, 4), (2, 1), (2, 2), (2, 4)];
+            assert_eq!(
+                one.tiles[14..],
+                [smallest(&[(1, 3), (1, 5), (2, 3), (2, 5)]), smallest(&even)]
+            );
+            assert_eq!(grid.most_weighed(field, Some(1)), count(&one));
+
+            // Four are all the crossed ones, which then stand for themselves
+            // in their places among the open ones.
+            let four = sample(4);
+            assert_eq!((four.known, &four.drawn[..]), (18, &[drawn(4, 6)][..]));
+            assert_eq!(
+                four.tiles[6..10],
+                [tile(1, 0), tile(1, 3), tile(1, 5), tile(2, 0)]
+            );
+            assert_eq!(grid.most_weighed(field, Some(4)), count(&four));
+
+            // Six are all of both.
+            assert!(Weighing::sample(&grid, 6, field).is_none());
+            assert_eq!(grid.most_weighed(field, Some(6)), (384 * 256, 1));
+        });
+    }
+
+    #[test]
+    fn a_tile_is_held_crossed_or_open_to_the_field_s_edge() {
+        use TileReach::{Crossed, Even, Open};
         // Two 60 by 40 colour frames on a 200 by 100 grid: one over columns
         // 20 to 79 of rows 10 to 49, one over columns 50 to 109.
         let frames = |second: SimilarityTransform| Set {
@@ -2750,11 +2942,11 @@ mod tests {
             right: left + 16,
             bottom: top + 16,
         };
-        let even = |second, weights: Option<&[Vec<f32>]>, tiles: &[OutputWindow]| {
+        let reach = |second, weights: Option<&[Vec<f32>]>, tiles: &[OutputWindow]| {
             frames(second).in_field(weights, |field| {
                 tiles
                     .iter()
-                    .map(|tile| field.is_even_over(tile, 1))
+                    .map(|tile| field.reach(tile, 1))
                     .collect::<Vec<_>>()
             })
         };
@@ -2770,34 +2962,34 @@ mod tests {
             tile(150, 60),
         ];
         assert_eq!(
-            even(moved, None, &tiles),
-            [true, true, true, false, false, false]
+            reach(moved, None, &tiles),
+            [Even, Even, Even, Crossed, Open, Open]
         );
         // An edge less than a pixel away is too near, on either side.
         assert_eq!(
-            even(
+            reach(
                 moved,
                 None,
                 &[tile(20, 20), tile(21, 20), tile(33, 20), tile(32, 20)]
             ),
-            [false, true, false, true]
+            [Open, Even, Crossed, Even]
         );
         // A frame with no weight is no edge and holds nothing; one without a
         // weight in a channel does not hold that channel.
         let first_alone = [vec![1.0; 3], vec![0.0; 3]];
         assert_eq!(
-            even(moved, Some(&first_alone), &tiles),
-            [true, true, false, true, false, false]
+            reach(moved, Some(&first_alone), &tiles),
+            [Even, Even, Open, Even, Open, Open]
         );
         let second_lacks_green = [vec![1.0; 3], vec![1.0, 0.0, 1.0]];
         assert_eq!(
-            even(moved, Some(&second_lacks_green), &tiles),
-            [true, true, false, false, false, false]
+            reach(moved, Some(&second_lacks_green), &tiles),
+            [Even, Even, Open, Crossed, Open, Open]
         );
         // Turned an eighth about a point of its own, the second frame's
         // corner reaches into a tile whose corners it holds none of.
         let corner = turned(std::f64::consts::FRAC_PI_4, (0.0, 0.0), (40.0, 22.0));
-        assert!(!even(corner, None, &[tile(32, 20)])[0]);
+        assert_eq!(reach(corner, None, &[tile(32, 20)]), [Crossed]);
     }
 
     #[test]
@@ -3017,11 +3209,18 @@ mod tests {
     #[test]
     fn a_sampled_value_stands_for_its_share_in_the_quantiles() {
         let of = |known: &[f32], known_zeros, sampled: &[f32], sampled_zeros, share| {
-            weighted_quantiles(
-                (&mut known.to_vec(), known_zeros),
-                (&mut sampled.to_vec(), sampled_zeros),
-                share,
-            )
+            weighted_quantiles(&mut [
+                Share {
+                    weights: &mut known.to_vec(),
+                    zeros: known_zeros,
+                    each: 1.0,
+                },
+                Share {
+                    weights: &mut sampled.to_vec(),
+                    zeros: sampled_zeros,
+                    each: share,
+                },
+            ])
         };
         assert_eq!(of(&[], 0, &[], 0, 3.0), None);
         // One for one it is the plain quantile of both.
@@ -3043,6 +3242,21 @@ mod tests {
         assert_eq!(of(&[1.0, 2.0, 3.0], 0, &[9.0], 0, 2.0), Some((3.0, 1.0)));
         // A sampled hole stands for as many.
         assert_eq!(of(&[1.0, 2.0, 3.0], 0, &[9.0], 1, 4.0), Some((2.0, 0.0)));
+        // Three shares: a one, five twos and four threes, by five.
+        let mut weights = ([1.0], [2.0], [3.0, 3.0]);
+        let share = |weights, each| Share {
+            weights,
+            zeros: 0,
+            each,
+        };
+        assert_eq!(
+            weighted_quantiles(&mut [
+                share(&mut weights.0[..], 1.0),
+                share(&mut weights.1[..], 5.0),
+                share(&mut weights.2[..], 2.0),
+            ]),
+            Some((2.0, 1.0))
+        );
     }
 
     /// The one coverage of a plan of `frames` on their whole grid.

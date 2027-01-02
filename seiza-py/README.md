@@ -1947,7 +1947,8 @@ for region in geometry["regions"]:
 ```
 
 `sampled_tiles` makes a whole field quick and gives the fractions standard
-errors; leave it out for exact figures. Rejection is not foreseen, so a real
+errors; 256 serves one field, a mosaic wants about 1,024, and without it the
+figures are exact. Rejection is not foreseen, so a real
 drizzle's weights are at most these.
 
 `evaluate_drizzle_candidates` then makes the results, from one integration and

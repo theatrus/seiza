@@ -106,15 +106,24 @@ reference's pixels. Frames that share one sub-pixel position narrow nothing.
 
 ## Sampled or exact coverage
 
-`sampled_tiles` weighs every 64-pixel output tile that a frame's edge crosses,
-and that many of the others. The [benchmark](../benchmarks/drizzle-evaluation/README.md#sampled-against-exact-coverage)
+`sampled_tiles` sorts the 64-pixel output tiles into three groups. Those that
+no single frame holds whole are all weighed: the field's edge runs through them
+alone, so it stays exact. Of those that one frame holds and another's edge
+crosses, that many are weighed, and as many again of those no edge crosses.
+Each sample stands for its own group. The [benchmark](../benchmarks/drizzle-evaluation/README.md#sampled-against-exact-coverage)
 compares it with the exact accumulation.
 
-- **Screen a whole field with 256 tiles.** That is exact at the edges, was
-  within 1.5% in the median and 3% in the lower decile on every set studied,
-  and was about twenty times quicker on a large one. Shifted frames repeat one
-  pattern over the field and need no more than 16; turned and bent ones need
-  the 256.
+- **Screen a whole field with 256 tiles.** That is exact at the field's edge,
+  was within 1.5% in the median and 3.2% in the lower decile on every set of
+  one field, and was about thirty times quicker on a large one. Shifted frames
+  repeat one pattern over the field and need no more than 16; turned and bent
+  ones need the 256.
+- **Give a mosaic more.** Its coverage changes from panel to panel, which the
+  weights' median and decile follow and the sample only estimates. On a real
+  one of 199 turned colour frames, 8 megapixels, 256 tiles took 7.1 s against
+  62 s exactly and were within 1.3% and 2.4%; 1,024 took 22 s and were within
+  0.3%. A made-up one of 60 panels was 3.9% and 6.5% off at 256, and 0.8% and
+  3.2% at 1,024.
 - **Read a hole fraction with its error.** Every miss in the study was within
   three stated errors. A sample that finds no hole does not show there are
   none: that is why its stated error is never zero.
@@ -133,7 +142,7 @@ drops of 0.6, 0.85 and 1.0.
 | One evaluation, whole field | 114 s | 9.07 GiB, of 9.08 estimated |
 | One evaluation, three 512 x 512 regions | 24 to 28 s | 2.32 GiB, of 2.33 estimated |
 | Exact coverage, whole field | 96 s | 3.13 GiB |
-| Coverage from 256 tiles, whole field | 5.0 s | 0.52 GiB |
+| Coverage from 256 tiles, whole field | 2.6 s | 0.47 GiB |
 
 All results agreed by hash. The analysis predicted no holes, and none was
 found. A 256-tile sample gave every median within 0.1% and the worst decile

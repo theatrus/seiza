@@ -208,8 +208,9 @@ fn answer(value: &impl Serialize) -> Result<Value, String> {
 /// `fwhmPixels`, each frame's stellar FWHM in its own source pixels, and
 /// `registrationRmsPixels`, its registration residual in reference pixels,
 /// each null where unknown; `sampledTiles`, to weigh every 64-pixel output
-/// tile a frame's edge crosses and only that many of the others, which is
-/// far quicker over a whole field; `memoryBudgetBytes`, over which the call
+/// tile the field's edge can run through and only that many of those a
+/// frame's edge crosses inside it, and of the rest, which is far quicker
+/// over a whole field; `memoryBudgetBytes`, over which the call
 /// is refused before it allocates; and `kernel`, where only `"square"` is
 /// drizzled and any other is refused.
 ///

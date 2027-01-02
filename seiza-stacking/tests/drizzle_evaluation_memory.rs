@@ -760,6 +760,14 @@ fn a_geometry_analysis_stays_within_its_estimate() {
             ..plain
         },
         Case {
+            name: "a sample of crossed tiles",
+            size: (3000, 2000),
+            count: 4,
+            candidates: &[candidate(4, None)],
+            sampled_tiles: Some(64),
+            ..plain
+        },
+        Case {
             name: "hundreds of warped frames over tiny regions",
             size: (160, 120),
             count: 400,

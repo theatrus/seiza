@@ -1846,6 +1846,70 @@ fn sampled_fractions_stay_within_their_error() {
 }
 
 #[test]
+fn a_mosaic_s_crossed_tiles_are_sampled_and_its_edge_is_not() {
+    // One frame holds all but a margin of the grid, and thirty more, turned
+    // a little further each and spread below its top edge, cross nearly every tile: a
+    // sample that weighed each of those would be no sample.
+    let field = Field {
+        trail: None,
+        frames: 31,
+        source_width: 760,
+        source_height: 560,
+        ..Field::default().sized(800, 600)
+    };
+    let placed = (0..31)
+        .map(|frame| {
+            let step = frame as f64;
+            let (x, y) = match frame {
+                0 => (20.0, 20.0),
+                _ => (
+                    20.0 + 700.0 * ((step * 0.618_034).fract() - 0.5),
+                    20.0 + 300.0 * (step * 0.754_878).fract(),
+                ),
+            };
+            SimilarityTransform {
+                scale: 1.0,
+                rotation_radians: (1.5 * step).to_radians(),
+                translation_x: x,
+                translation_y: y,
+            }
+        })
+        .collect::<Vec<_>>();
+    let described = Described::of(&field, |frame| (placed[frame], None));
+    let frames = described.frames();
+    let candidates = [
+        candidate(1, Some(0.6)),
+        candidate(2, Some(0.6)),
+        candidate(3, Some(0.3)),
+    ];
+    let whole = [region(0, 0, 800, 600)];
+    let exact = analyzed(&frames, &candidates, &whole, &Default::default());
+    for channel in &exact.regions[0].coverage[2].channels {
+        assert!(channel.interior_hole_fraction > 0.01 && channel.boundary_hole_fraction > 0.0);
+    }
+    for tiles in [16, 64, 128] {
+        // Within its errors, and the edge exact. The quantiles carry none.
+        let (worst, samples) = sample_error("mosaic", &frames, &candidates, &whole, &exact, tiles);
+        println!("{tiles} tiles: {worst:?}");
+        assert!(samples >= 2, "{tiles}");
+        let options = DrizzleGeometryOptions {
+            sampled_tiles: Some(tiles),
+            ..Default::default()
+        };
+        let sampled = analyzed(&frames, &candidates, &whole, &options);
+        let largest = &sampled.regions[0].coverage[2];
+        println!("{} of {}", largest.evaluated_tiles, largest.total_tiles);
+        // The tiles the field ends in, and at most two samples.
+        assert!(
+            largest.evaluated_tiles <= 200 + 2 * tiles && largest.total_tiles == 38 * 29,
+            "{} of {}",
+            largest.evaluated_tiles,
+            largest.total_tiles
+        );
+    }
+}
+
+#[test]
 fn holes_gathered_where_a_sample_misses_them_are_within_its_error() {
     // One frame covers the whole grid and three, with the other phases of a
     // half-pixel dither, all but its last columns. At three times the scale
@@ -1948,8 +2012,9 @@ fn tile_key(row: usize, column: usize) -> u64 {
 #[test]
 fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
     // Four frames smaller than the reference, two panels of two, which leave
-    // its edges to no sensor and overlap in the middle; and a region that
-    // cuts the tiles of either grid unevenly.
+    // its edges to no sensor and overlap in the middle, so that the edges of
+    // each panel cross tiles the other holds; and a region that cuts the
+    // tiles of either grid unevenly.
     let field = Field {
         trail: None,
         frames: 4,
@@ -1976,11 +2041,11 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
             left + regions[0].width * grid,
             top + regions[0].height * grid,
         );
-        // Whether a tile is left to the sample: of every frame, either all
-        // the reference positions within a pixel of the tile are on its
-        // sensor or none is, and one frame's all are. The frames are moved
-        // alone, so the corners and the sides' ends tell.
-        let even = |(left, top, right, bottom): Part| {
+        // Whether one frame holds a tile whole, all the reference positions
+        // within a pixel of the tile being on its sensor, and whether
+        // another holds only some of them. The frames are moved alone, so
+        // the corners and the sides' ends tell.
+        let reach = |(left, top, right, bottom): Part| {
             let edge = |output: usize, out: f64| output as f64 / grid as f64 - 0.5 + out;
             let steps = |low: usize, high: usize| {
                 let (low, high) = (edge(low, -1.0), edge(high, 1.0));
@@ -1990,7 +2055,7 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
                     .collect::<Vec<_>>()
             };
             let (across, down) = (steps(left, right), steps(top, bottom));
-            let mut held = false;
+            let (mut held, mut crossed) = (false, false);
             for frame in &descriptions {
                 let count = down
                     .iter()
@@ -2000,13 +2065,13 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
                 if count == across.len() * down.len() {
                     held = true;
                 } else if count > 0 {
-                    return false;
+                    crossed = true;
                 }
             }
-            held
+            (held, crossed)
         };
         // The tiles of the grid's lattice the window touches, each cut to
-        // the window, the even ones with the smallest keys first.
+        // the window.
         let tiles = (top / 64..bottom.div_ceil(64))
             .flat_map(|row| (left / 64..right.div_ceil(64)).map(move |column| (row, column)))
             .map(|(row, column)| {
@@ -2019,16 +2084,29 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
                 (tile_key(row, column), part)
             })
             .collect::<Vec<_>>();
-        let (mut inner, crossed): (Vec<_>, Vec<_>) =
-            tiles.iter().copied().partition(|&(_, part)| even(part));
-        inner.sort();
-        let (left_out, taken) = (&inner[sampled_tiles..], &inner[..sampled_tiles]);
-        assert!(!left_out.is_empty() && !crossed.is_empty());
+        // Those no frame holds are all weighed. Of those one holds, the ones
+        // an edge crosses and the ones none does are a group each, which the
+        // seven with the smallest keys stand for.
+        let of = |wanted: fn((bool, bool)) -> bool| {
+            let mut group = tiles
+                .iter()
+                .copied()
+                .filter(|&(_, part)| wanted(reach(part)))
+                .collect::<Vec<_>>();
+            group.sort();
+            group
+        };
+        let open = of(|(held, _)| !held);
+        let groups = [
+            of(|reach| reach == (true, true)),
+            of(|reach| reach == (true, false)),
+        ];
+        assert!(!open.is_empty() && groups.iter().all(|group| group.len() > sampled_tiles));
 
         let coverage = &sampled.regions[0].coverage[place];
         assert_eq!(
             (coverage.total_tiles, coverage.evaluated_tiles),
-            (tiles.len(), crossed.len() + sampled_tiles)
+            (tiles.len(), open.len() + 2 * sampled_tiles)
         );
         let weight = &evaluation.result(place, 0).unwrap().weight;
         let count = |&(_, part): &(u64, Part)| {
@@ -2047,38 +2125,47 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
             let size = |part: Part| (part.2 - part.0) * (part.3 - part.1);
             tiles.iter().map(|&(_, part)| size(part)).sum::<usize>() as f64
         };
-        let (known, sample) = (
-            crossed.iter().map(count).collect::<Vec<_>>(),
-            taken.iter().map(count).collect::<Vec<_>>(),
-        );
         let interior = |parts: &[Counted]| parts.iter().map(|part| part.interior).sum::<u64>();
+        let known = open.iter().map(count).collect::<Vec<_>>();
         let boundary = known.iter().map(|part| part.boundary).sum::<u64>();
-        assert!(boundary > 0 && sample.iter().all(|part| part.boundary == 0));
-        assert!(interior(&known) > 0 && interior(&sample) > 0);
+        assert!(boundary > 0 && interior(&known) > 0);
 
-        // The even tiles' holes are the sample's over its pixels.
         let whole = (regions[0].width * regions[0].height * grid * grid) as f64;
-        let (even_pixels, sampled_pixels) = (pixels(&inner), pixels(taken));
-        let fraction = interior(&sample) as f64 / sampled_pixels;
-        let share = sampled_tiles as f64 / inner.len() as f64;
-        let squares = sample
-            .iter()
-            .map(|part| (part.interior as f64 - fraction * part.pixels as f64).powi(2))
-            .sum::<f64>();
-        let size = sampled_tiles as f64;
-        let spread = ((1.0 - share) * size / (size - 1.0) * squares).sqrt() / sampled_pixels;
-        let error = spread.max((1.0 - share) / size) * even_pixels / whole;
-        let holes = (interior(&known) as f64 + fraction * even_pixels) / whole;
-        // Each sampled value stands for as many as the even tiles have
-        // pixels to the sample's.
+        let mut holes = interior(&known) as f64;
+        let mut variance = 0.0;
+        let mut weighed = pixels(&open);
         let mut field = known
             .iter()
             .flat_map(|part| part.field.iter().map(|&value| (value, 1.0)))
-            .chain(sample.iter().flat_map(|part| {
-                let stands_for = even_pixels / sampled_pixels;
-                part.field.iter().map(move |&value| (value, stands_for))
-            }))
             .collect::<Vec<_>>();
+        for group in &groups {
+            let taken = &group[..sampled_tiles];
+            let sample = taken.iter().map(count).collect::<Vec<_>>();
+            assert!(interior(&sample) > 0 && sample.iter().all(|part| part.boundary == 0));
+            // The group's holes are the sample's over its pixels.
+            let (group_pixels, sampled_pixels) = (pixels(group), pixels(taken));
+            let fraction = interior(&sample) as f64 / sampled_pixels;
+            let share = sampled_tiles as f64 / group.len() as f64;
+            let squares = sample
+                .iter()
+                .map(|part| (part.interior as f64 - fraction * part.pixels as f64).powi(2))
+                .sum::<f64>();
+            let size = sampled_tiles as f64;
+            let spread = ((1.0 - share) * size / (size - 1.0) * squares).sqrt() / sampled_pixels;
+            let error = spread.max((1.0 - share) / size);
+            holes += fraction * group_pixels;
+            variance += (error * group_pixels).powi(2);
+            weighed += sampled_pixels;
+            // Each sampled value stands for as many as the group has pixels
+            // to the sample's.
+            let stands_for = group_pixels / sampled_pixels;
+            field.extend(
+                sample
+                    .iter()
+                    .flat_map(|part| part.field.iter().map(|&value| (value, stands_for))),
+            );
+        }
+        let (holes, error) = (holes / whole, variance.sqrt() / whole);
         field.sort_by(|left, right| left.0.total_cmp(&right.0));
         let count = field.iter().map(|&(_, share)| share).sum::<f64>();
         let at = |part: f64| {
@@ -2094,7 +2181,7 @@ fn a_sample_is_its_tiles_counts_and_the_error_of_their_ratio() {
 
         let reported = coverage.channels[0];
         let near = |reported: f64, counted: f64| (reported - counted).abs() <= 1.0e-12 * counted;
-        assert_eq!(reported.pixels as f64, pixels(&crossed) + sampled_pixels);
+        assert_eq!(reported.pixels as f64, weighed);
         assert_eq!(reported.boundary_hole_fraction, boundary as f64 / whole);
         assert_eq!(reported.boundary_hole_fraction_error, 0.0);
         assert!(

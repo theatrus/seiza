@@ -1372,7 +1372,8 @@ counted from 0 at the top left; without any, the whole grid is one region.
   the reference grid and the weight each setting would give each output pixel.
   It reads no file. It also takes `frameWeights`, `fwhmPixels`,
   `registrationRmsPixels` and `sampledTiles`, which makes a whole field quick
-  at the cost of an error its answer states. Rejection is not foreseen, so a
+  at the cost of an error its answer states: 256 serves one field, and a mosaic
+  wants about 1,024. Rejection is not foreseen, so a
   real drizzle's weights are at most these.
 - `seiza_stack_estimate_drizzle_evaluation_memory_json` gives the bytes the
   next call would hold, `peakBytes` at most, which `memoryBudgetBytes` is

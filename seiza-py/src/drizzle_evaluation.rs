@@ -171,9 +171,9 @@ impl Request {
 /// ``fwhm_pixels`` each frame's stellar FWHM in its own source pixels and
 /// ``registration_rms_pixels`` its registration residual in reference
 /// pixels, None where unknown. ``sampled_tiles`` weighs every 64-pixel
-/// output tile a frame's edge crosses and only that many of the others,
-/// which is far quicker over a whole field; the fractions then carry
-/// standard errors. ``cancel`` is a callable polled during the work.
+/// output tile the field's edge can run through and only that many of those
+/// a frame's edge crosses inside it, and of the rest, which is far quicker
+/// over a whole field; the fractions then carry standard errors. ``cancel`` is a callable polled during the work.
 ///
 /// Returns a :class:`DrizzleGeometry` dict, in which a value that was not
 /// given or cannot be had is None. Raises :class:`DrizzleUnsupportedError`

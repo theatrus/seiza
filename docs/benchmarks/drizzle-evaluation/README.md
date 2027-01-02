@@ -62,22 +62,29 @@ all settings and channels. The stated error is the largest the sample gives.
 
 | Frames | Seconds: exact / 64 / 256 tiles | Largest hole fraction | Its miss at 64 (stated error) | At 256 | Median / decile off at 64, % | At 256, % |
 |---|---:|---:|---:|---:|---:|---:|
-| whole-pixel shifts, 8 | 1.38 / 0.21 / 0.29 | 0.8889 | 0.0001 (± 0.015) | 0.0004 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| half-pixel grid, 8 | 1.53 / 0.19 / 0.31 | 0.0023 | 0.0000 (± 0.015) | 0.0000 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| random dithers, 4 | 1.14 / 0.14 / 0.26 | 0.0024 | 0.0002 (± 0.015) | 0.0001 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| random dithers, 8 | 1.61 / 0.22 / 0.34 | 0.0020 | 0.0000 (± 0.015) | 0.0000 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| random dithers, 24 | 3.31 / 0.35 / 0.57 | 0.0000 | 0.0000 (± 0.015) | 0.0000 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| random dithers, turned, 4 | 1.13 / 0.21 / 0.36 | 0.1270 | 0.0077 (± 0.015) | 0.0095 (± 0.006) | 3.4 / 2.3 | 0.9 / 0.8 |
-| random dithers, turned, 8 | 1.62 / 0.32 / 0.51 | 0.0290 | 0.0040 (± 0.015) | 0.0032 (± 0.004) | 0.8 / 8.2 | 1.0 / 2.8 |
-| random dithers, bent, 8 | 1.69 / 0.35 / 0.53 | 0.0108 | 0.0048 (± 0.015) | 0.0008 (± 0.004) | 3.0 / 2.7 | 1.5 / 3.0 |
-| Bayer, even whole shifts, 16 | 1.98 / 0.39 / 0.55 | 0.9722 | 0.0001 (± 0.015) | 0.0002 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
-| Bayer, random dithers, 16 | 3.61 / 0.72 / 1.15 | 0.1426 | 0.0006 (± 0.015) | 0.0002 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| whole-pixel shifts, 8 | 1.25 / 0.19 / 0.33 | 0.8889 | 0.0001 (± 0.015) | 0.0004 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| half-pixel grid, 8 | 1.48 / 0.18 / 0.35 | 0.0023 | 0.0000 (± 0.015) | 0.0000 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| random dithers, 4 | 1.08 / 0.12 / 0.23 | 0.0024 | 0.0002 (± 0.015) | 0.0001 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| random dithers, 8 | 1.49 / 0.09 / 0.31 | 0.0020 | 0.0002 (± 0.015) | 0.0001 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| random dithers, 24 | 3.10 / 0.17 / 0.51 | 0.0000 | 0.0000 (± 0.015) | 0.0000 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| random dithers, turned, 4 | 1.06 / 0.16 / 0.36 | 0.1270 | 0.0076 (± 0.015) | 0.0094 (± 0.006) | 3.4 / 2.2 | 0.9 / 0.8 |
+| random dithers, turned, 8 | 1.51 / 0.13 / 0.43 | 0.0290 | 0.0038 (± 0.015) | 0.0032 (± 0.004) | 0.8 / 7.7 | 1.0 / 3.2 |
+| random dithers, bent, 8 | 1.58 / 0.24 / 0.53 | 0.0108 | 0.0048 (± 0.015) | 0.0008 (± 0.004) | 3.1 / 2.7 | 1.5 / 3.0 |
+| Bayer, even whole shifts, 16 | 1.82 / 0.25 / 0.51 | 0.9722 | 0.0001 (± 0.015) | 0.0002 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| Bayer, random dithers, 16 | 3.27 / 0.27 / 1.01 | 0.1426 | 0.0007 (± 0.015) | 0.0004 (± 0.004) | 0.0 / 0.0 | 0.0 / 0.0 |
+| mosaic, turned, 60 | 17.76 / 0.73 / 2.73 | 0.0000 | 0.0000 (± 0.011) | 0.0000 (± 0.003) | 6.0 / 16.2 | 3.9 / 6.5 |
 
 No hole fraction missed by more than three of its own stated errors, at 16, 64,
 256 or 1,024 tiles. Shifts alone repeat one pattern over the field, so any
 sample is as good as the whole. Frames turned against each other beat across
 it, and there the median and decile need 256 tiles or more. Exact analysis
-held 650 to 1,480 MiB and the 256-tile sample 53 to 119.
+held 650 to 1,480 MiB and the 256-tile sample 48 to 102.
+
+The mosaic's sixty panels lie up to a fifth of the field from its middle and
+are turned over thirty degrees, so that some frame's edge crosses most tiles.
+Those are sampled as a group of their own. Coverage varies across such a field
+by more than a sampled weight shows: with 1,024 tiles its median was 0.8% off
+and its decile 3.2%.
 
 ## What this does not show
 

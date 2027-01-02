@@ -321,6 +321,11 @@ fn coverage(size: (usize, usize)) {
         let (x, y) = whole_pixels(frame);
         (2.0 * x, 2.0 * y)
     };
+    let panels = move |frame: u64| {
+        let value =
+            |axis: u64, span: usize| 0.4 * span as f64 * (random(8 + 2 * frame + axis) - 0.5);
+        (value(0, size.0), value(1, size.1))
+    };
     type Shift = Box<dyn Fn(u64) -> (f64, f64)>;
     // A name, its frames, each one's shift and turn, a bend and a Bayer
     // pattern.
@@ -383,7 +388,9 @@ fn coverage(size: (usize, usize)) {
             0.0,
             false,
             true,
-        ),
+        ), // Panels up to a fifth of the field from its middle, turned over
+        // thirty degrees: their edges cross most of the grid.
+        ("mosaic, turned", 60, Box::new(panels), 30.0, false, false),
     ];
     let candidates = parse("1:0.6,1:1.0,2:0.6,2:0.85,2:1.0,3:0.3");
     for (name, count, shift, degrees, bent, bayer) in cases {
