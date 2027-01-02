@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "seiza"
-version = "0.76.0"
+version = "0.77.0"
 dependencies = [
  "bytes",
  "directories",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-analysis"
-version = "0.40.0"
+version = "0.41.0"
 dependencies = [
  "chrono",
  "rayon",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-background"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "csv",
  "directories",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-compose"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "bytemuck",
  "half",
@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-fits"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "memmap2",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-image-io"
-version = "0.20.1"
+version = "0.21.0"
 dependencies = [
  "chrono",
  "image",
@@ -2651,7 +2651,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-model"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "directories",
  "half",
@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-parallax"
-version = "0.48.0"
+version = "0.49.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-pipeline"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "rayon",
  "seiza-calibration",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-py"
-version = "0.76.0"
+version = "0.77.0"
 dependencies = [
  "image",
  "numpy",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-satellites"
-version = "0.30.5"
+version = "0.30.6"
 dependencies = [
  "directories",
  "fs2",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-science"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "seiza",
  "serde",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stacking"
-version = "0.91.0"
+version = "0.92.0"
 dependencies = [
  "bytemuck",
  "fs2",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-stars"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "nalgebra",
  "rayon",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "seiza-xisf"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "flate2",
  "lz4_flex",

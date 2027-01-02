@@ -57,6 +57,13 @@ mod experimental_flat;
 pub use experimental_flat::{ExperimentalFlatPreprocessingOptions, preprocess_flat_spatial};
 mod defects;
 mod drizzle;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    /// The frames, requests, and answers shared by the drizzle binding tests.
+    pub const DRIZZLE_EVALUATION_FIXTURE: &str =
+        include_str!("../tests/fixtures/drizzle_evaluation/fixture.json");
+}
 mod emission;
 mod emission_flux;
 mod exchange;

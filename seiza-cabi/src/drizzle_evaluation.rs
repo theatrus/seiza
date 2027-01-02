@@ -581,11 +581,7 @@ pub unsafe extern "C" fn seiza_stack_snapshot_crop(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The frames, requests and answers the Rust, C and Python tests share;
-    /// its `notes` say what each number is.
-    const FIXTURE: &str =
-        include_str!("../../seiza-stacking/tests/fixtures/drizzle_evaluation/fixture.json");
+    use seiza_stacking::test_support::DRIZZLE_EVALUATION_FIXTURE as FIXTURE;
 
     /// Keys of the fixture's answers that the core's do not have.
     const FIXTURE_ONLY: [&str; 9] = [
