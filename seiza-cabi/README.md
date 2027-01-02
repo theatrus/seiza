@@ -1346,6 +1346,59 @@ light/dark mode, expandable inputs and downloadable JSON. Free all returned
 strings with `seiza_string_free`. Matching context/result counts are checked,
 but callers must ensure they came from the same run.
 
+### Comparing drizzle settings
+
+Three calls answer whether registered frames are worth drizzling, and with
+which settings, before a full integration. They take one request shape, of
+which the first two need only the frames' mappings:
+
+```json
+{
+  "frames": [
+    { "mapping": { "schema_version": 1, "...": "as diagnostics give it" },
+      "width": 6248, "height": 4176,
+      "layout": { "pattern": "RGGB", "xOffset": 0, "yOffset": 0 } }
+  ],
+  "candidates": [ { "scale": 1, "dropShrink": 1.0 }, { "scale": 2, "dropShrink": 0.85 } ],
+  "regions": [ { "x": 1024, "y": 2048, "width": 512, "height": 512 } ],
+  "memoryBudgetBytes": 4294967296
+}
+```
+
+`layout` is null for a monochrome source. Regions are in reference pixels,
+counted from 0 at the top left; without any, the whole grid is one region.
+
+- `seiza_stack_analyze_drizzle_geometry_json` reports where the frames sample
+  the reference grid and the weight each setting would give each output pixel.
+  It reads no file. It also takes `frameWeights`, `fwhmPixels`,
+  `registrationRmsPixels` and `sampledTiles`, which makes a whole field quick
+  at the cost of an error its answer states: 256 serves one field, and a mosaic
+  wants about 1,024. Rejection is not foreseen, so a
+  real drizzle's weights are at most these.
+- `seiza_stack_estimate_drizzle_evaluation_memory_json` gives the bytes the
+  next call would hold, `peakBytes` at most, which `memoryBudgetBytes` is
+  compared with. Decoding the files is not counted, and takes up to about one
+  registered frame and one source more.
+- `seiza_stack_evaluate_drizzle_candidates_json` also takes `inputs` (the
+  registered frames), `sources` (the same frames calibrated, neither debayered
+  nor resampled), and the rejection, weight, mosaic and scratch fields of
+  `seiza_stack_integrate_and_drizzle_registered_json`. It integrates once and
+  reads each source once, whatever the number of candidates and regions. It
+  returns the integration as a `SeizaStackSnapshot`, a JSON report, and a
+  `SeizaDrizzleEvaluation`.
+
+Take each result once with `seiza_drizzle_evaluation_take_result(evaluation,
+candidate, region, &error)`: a `SeizaDrizzleResult` the caller owns, whose
+`seiza_drizzle_result_write_fits` carries the region's own part of the WCS.
+Over the whole grid it is, to the bit, what the single call makes; over a
+region, that result's crop from output pixel `(scale * x, scale * y)`.
+`seiza_stack_snapshot_crop` cuts the integration to the same region.
+
+Only `"kernel": "square"` is drizzled, and a request for another is refused, as
+are mappings for binned frames or for channels with their own sites. Ranking
+the candidates is the host's. See
+[drizzle evaluation](../docs/design/drizzle-evaluation.md).
+
 ### Combining completed stacks
 
 Report generation is optional. A collection contains independent stack results; it

@@ -1924,6 +1924,59 @@ stack, drizzled, frames = seiza.integrate_and_drizzle_registered_frames(
 drizzled.write_fits("drizzled.fits")             # WCS on the finer grid
 ```
 
+#### Comparing drizzle settings
+
+Before a full integration, ask whether the frames are worth drizzling. From the
+mappings alone, `analyze_drizzle_geometry` reports where they sample the
+reference grid and the weight each `(scale, drop_shrink)` would give each output
+pixel, over the whole grid or `(x, y, width, height)` regions of it:
+
+```python
+frames = [
+    {"mapping": mapping, "width": 6248, "height": 4176,
+     "layout": {"pattern": "RGGB"}}              # or None for monochrome
+    for mapping in mappings
+]
+candidates = [(1, 1.0), (2, 0.6), (2, 0.85), (2, 1.0)]
+geometry = seiza.analyze_drizzle_geometry(frames, candidates, sampled_tiles=256)
+for region in geometry["regions"]:
+    print(region["phases"][0]["distinct_phases_minimum"])   # sub-pixel positions
+    for coverage in region["coverage"]:
+        channel = coverage["channels"][0]
+        print(channel["interior_hole_fraction"], channel["weight_lower_decile"])
+```
+
+`sampled_tiles` makes a whole field quick and gives the fractions standard
+errors; 256 serves one field, a mosaic wants about 1,024, and without it the
+figures are exact. Rejection is not foreseen, so a real
+drizzle's weights are at most these.
+
+`evaluate_drizzle_candidates` then makes the results, from one integration and
+one read of each source, whatever the number of candidates and regions:
+
+```python
+regions = [(1024, 2048, 512, 512), (4000, 300, 512, 512)]
+evaluation = seiza.evaluate_drizzle_candidates(
+    registered_paths, source_paths, frames, candidates,
+    regions=regions, memory_budget_bytes=4 * 2**30,
+)
+finer = evaluation.result(2, region=0)           # a DrizzleResult
+plain = evaluation.baseline.crop(*regions[0])    # the same sky, integrated
+finer.write_fits("region.fits")                  # with its own part of the WCS
+```
+
+A result over the whole grid is, to the bit, what
+`integrate_and_drizzle_registered_frames` makes, and a region is that result's
+crop. Omitting `regions` evaluates the whole grid, which at 2x takes 32 bytes
+per reference pixel, channel and candidate; `estimate_drizzle_evaluation_memory`
+gives the figure first, and `DrizzleMemoryBudgetError` is raised before a file
+is read when it is over the budget. Neither counts decoding the files, which
+takes up to about one registered frame and one source more. Only the square kernel is drizzled: asking
+for another raises `DrizzleUnsupportedError`. Ranking the candidates is left to
+the caller. `examples/drizzle_evaluation.py` runs the whole procedure on frames
+it makes, and [drizzle evaluation](../docs/design/drizzle-evaluation.md) says
+what each figure means.
+
 
 For expanded-canvas replay, open the stack with
 `StackOptions(match_mosaic_backgrounds=True)` to match panel backgrounds.

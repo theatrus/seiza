@@ -52,6 +52,15 @@ the star table, Seiza remeasures stellar flux from the pixels for brightness
 ranking and uses the table's coordinate system. See the
 [solve-field compatibility specification](design/solve-field-mode.md).
 
+## PixInsight and WBPP
+
+Seiza reads no WBPP project. A host that does can use Seiza to judge whether a
+registered set is worth drizzling, and with which settings, before the full
+integration. See [drizzle evaluation](design/drizzle-evaluation.md#wbpp-files)
+for the files that hold what it needs, and the conversions one sample called
+for. Seiza's drizzle uses square drops and has not been compared with
+PixInsight's.
+
 ## Application APIs
 
 - [Python API](../seiza-py/README.md): install with `pip install seiza`; use

@@ -25,7 +25,7 @@ pyo3::create_exception!(
     "Calibration, registration, or stacking failed."
 );
 
-fn stack_error(error: seiza_stacking::Error) -> PyErr {
+pub(crate) fn stack_error(error: seiza_stacking::Error) -> PyErr {
     StackError::new_err(error.to_string())
 }
 
@@ -200,7 +200,7 @@ pub(crate) struct PyGpuOptions {
 }
 
 impl PyGpuOptions {
-    fn or_default(options: Option<Self>) -> GpuOptions {
+    pub(crate) fn or_default(options: Option<Self>) -> GpuOptions {
         options.map_or_else(GpuOptions::default, |options| options.inner)
     }
 }
@@ -1339,10 +1339,10 @@ const CHANNEL_REFERENCE_ATTEMPTS: usize = 5;
 
 #[pyclass(frozen, name = "StackSnapshot", module = "seiza")]
 pub(crate) struct PyStackSnapshot {
-    final_samples: Option<Vec<seiza_stacking::BatchFrameDiagnostics>>,
-    inner: StackSnapshot,
-    reference_headers: Vec<(String, seiza_fits::HeaderValue)>,
-    input_paths: Vec<PathBuf>,
+    pub(crate) final_samples: Option<Vec<seiza_stacking::BatchFrameDiagnostics>>,
+    pub(crate) inner: StackSnapshot,
+    pub(crate) reference_headers: Vec<(String, seiza_fits::HeaderValue)>,
+    pub(crate) input_paths: Vec<PathBuf>,
 }
 
 impl PyStackSnapshot {
@@ -1415,6 +1415,32 @@ impl PyStackSnapshot {
     #[getter]
     fn rejected_frames(&self) -> u32 {
         self.inner.rejected_frames
+    }
+
+    /// The stack over one rectangle of its grid: the image and every plane
+    /// beside it cropped alike, the frame counts kept, and the reference WCS
+    /// moved with the corner. It is what stands beside a region of a
+    /// :class:`DrizzleEvaluation`. Raises :class:`StackError` when the
+    /// rectangle is empty or not inside the image.
+    fn crop(&self, x: usize, y: usize, width: usize, height: usize) -> PyResult<Self> {
+        let region = seiza_stacking::ReferenceRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        let inner = self.inner.crop(region).map_err(stack_error)?;
+        // The frames' counts are of the whole grid: kept for that alone.
+        let same = inner.image.dimensions_match(&self.inner.image);
+        Ok(Self {
+            final_samples: self.final_samples.clone().filter(|_| same),
+            inner,
+            reference_headers: seiza_stacking::cropped_reference_headers(
+                &self.reference_headers,
+                region,
+            ),
+            input_paths: self.input_paths.clone(),
+        })
     }
 
     /// The sum of the accepted frames' exposures in seconds, which
@@ -1511,12 +1537,12 @@ impl PyStackSnapshot {
 /// A drizzled stack from :meth:`LiveStacker.reintegrate_drizzled`.
 #[pyclass(frozen, name = "DrizzleResult", module = "seiza")]
 pub(crate) struct PyDrizzleResult {
-    final_samples: Option<Vec<seiza_stacking::BatchFrameDiagnostics>>,
-    inner: DrizzleResult,
-    accepted_frames: u32,
-    rejected_frames: u32,
-    reference_headers: Vec<(String, seiza_fits::HeaderValue)>,
-    input_paths: Vec<PathBuf>,
+    pub(crate) final_samples: Option<Vec<seiza_stacking::BatchFrameDiagnostics>>,
+    pub(crate) inner: DrizzleResult,
+    pub(crate) accepted_frames: u32,
+    pub(crate) rejected_frames: u32,
+    pub(crate) reference_headers: Vec<(String, seiza_fits::HeaderValue)>,
+    pub(crate) input_paths: Vec<PathBuf>,
 }
 
 #[pymethods]
@@ -1631,7 +1657,7 @@ impl PyDrizzleResult {
     }
 }
 
-fn batch_options(
+pub(crate) fn batch_options(
     sigma_low: f32,
     sigma_high: f32,
     scratch_directory: Option<PathBuf>,
@@ -3860,13 +3886,13 @@ pub(crate) fn keep_first(raised: &Mutex<Option<PyErr>>, error: PyErr) {
 )]
 pub(crate) struct PyIntegratedFrame {
     #[pyo3(get)]
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// Samples the frame covers.
     #[pyo3(get)]
-    finite_samples: usize,
+    pub(crate) finite_samples: usize,
     /// Of those, the samples rejection kept.
     #[pyo3(get)]
-    integrated_samples: usize,
+    pub(crate) integrated_samples: usize,
 }
 
 #[pymethods]

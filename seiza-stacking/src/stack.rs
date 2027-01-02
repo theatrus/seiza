@@ -759,6 +759,57 @@ pub struct StackSnapshot {
     pub acquisition: crate::Acquisition,
 }
 
+impl StackSnapshot {
+    /// The same stack over `region` only: image, variance, coverage, weight
+    /// sum and rejected samples cropped alike; frame counts and acquisition
+    /// kept. `region` must hold a pixel and lie inside the image. Shift its
+    /// reference headers with [`crate::cropped_reference_headers`] before
+    /// writing it.
+    pub fn crop(&self, region: ReferenceRegion) -> Result<StackSnapshot> {
+        let image = self.image.crop(region)?;
+        let (width, channels) = (self.image.width, self.image.channels);
+        let samples = self.image.data.len();
+        let planes = [
+            self.coverage.len(),
+            self.rejected_samples.len(),
+            self.weight_sum.as_ref().map_or(samples, Vec::len),
+        ];
+        if !self.variance.dimensions_match(&self.image)
+            || planes.iter().any(|&length| length != samples)
+        {
+            return Err(Error::InvalidImage(
+                "a stack snapshot's planes must have its image's shape".into(),
+            ));
+        }
+        fn rows<T: Copy>(
+            plane: &[T],
+            region: ReferenceRegion,
+            width: usize,
+            channels: usize,
+        ) -> Vec<T> {
+            let mut cropped = Vec::with_capacity(region.width * region.height * channels);
+            for row in region.y..region.y + region.height {
+                let start = (row * width + region.x) * channels;
+                cropped.extend_from_slice(&plane[start..start + region.width * channels]);
+            }
+            cropped
+        }
+        Ok(StackSnapshot {
+            image,
+            variance: self.variance.crop(region)?,
+            coverage: rows(&self.coverage, region, width, channels),
+            weight_sum: self
+                .weight_sum
+                .as_ref()
+                .map(|weights| rows(weights, region, width, channels)),
+            rejected_samples: rows(&self.rejected_samples, region, width, channels),
+            accepted_frames: self.accepted_frames,
+            rejected_frames: self.rejected_frames,
+            acquisition: self.acquisition.clone(),
+        })
+    }
+}
+
 /// A compact immutable copy of the current stack for non-destructive output.
 ///
 /// Unlike [`StackSnapshot`], this owns only the finalized mean and scalar frame
@@ -8791,5 +8842,149 @@ mod weighting_tests {
         };
         let error = error.to_string();
         assert!(error.contains("cannot hold a weighted stack"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod snapshot_crop_tests {
+    use super::*;
+
+    /// A 5 by 4 stack of `channels` channels in which every plane's sample
+    /// tells where it is, with a weight sum when `weighted`.
+    fn snapshot(channels: usize, weighted: bool) -> StackSnapshot {
+        let (width, height) = (5, 4);
+        let samples = width * height * channels;
+        let plane = |offset: f32| {
+            let data = (0..samples).map(|at| offset + at as f32).collect();
+            LinearImage::new(width, height, channels, data).unwrap()
+        };
+        StackSnapshot {
+            image: plane(1000.0),
+            variance: plane(2000.0),
+            coverage: (0..samples as u32).map(|at| 3000 + at).collect(),
+            weight_sum: weighted.then(|| (0..samples).map(|at| 4000.0 + at as f32).collect()),
+            rejected_samples: (0..samples as u32).map(|at| 5000 + at).collect(),
+            accepted_frames: 7,
+            rejected_frames: 2,
+            acquisition: serde_json::from_value(serde_json::json!({
+                "total_exposure_seconds": 420.0,
+                "filter": "OIII",
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_cropped_stack_keeps_every_plane_aligned() {
+        let region = ReferenceRegion {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 2,
+        };
+        for (channels, weighted) in [(1, false), (1, true), (3, false), (3, true)] {
+            let whole = snapshot(channels, weighted);
+            let cropped = whole.crop(region).unwrap();
+            // Each kept sample's place in the whole stack.
+            let places = (2..4)
+                .flat_map(|y| (1..4).map(move |x| (x, y)))
+                .flat_map(|(x, y)| {
+                    (0..channels).map(move |channel| (y * 5 + x) * channels + channel)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(places.len(), 3 * 2 * channels);
+            for (image, offset) in [(&cropped.image, 1000.0), (&cropped.variance, 2000.0)] {
+                assert_eq!(
+                    (image.width, image.height, image.channels),
+                    (3, 2, channels)
+                );
+                let expected = places.iter().map(|&at| offset + at as f32);
+                assert_eq!(image.data, expected.collect::<Vec<_>>());
+            }
+            // The image is the image's own crop.
+            assert_eq!(cropped.image.data, whole.image.crop(region).unwrap().data);
+            let counts = |offset: u32| {
+                places
+                    .iter()
+                    .map(|&at| offset + at as u32)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(cropped.coverage, counts(3000));
+            assert_eq!(cropped.rejected_samples, counts(5000));
+            assert_eq!(
+                cropped.weight_sum,
+                weighted.then(|| places.iter().map(|&at| 4000.0 + at as f32).collect())
+            );
+            // What the frames say of themselves does not depend on the part.
+            assert_eq!(cropped.accepted_frames, 7);
+            assert_eq!(cropped.rejected_frames, 2);
+            assert_eq!(cropped.acquisition, whole.acquisition);
+            assert_eq!(cropped.acquisition.filter.as_deref(), Some("OIII"));
+        }
+    }
+
+    #[test]
+    fn the_whole_stack_crops_to_itself() {
+        let whole = snapshot(3, true);
+        let cropped = whole
+            .crop(ReferenceRegion {
+                x: 0,
+                y: 0,
+                width: 5,
+                height: 4,
+            })
+            .unwrap();
+        assert_eq!(cropped.image.data, whole.image.data);
+        assert_eq!(cropped.variance.data, whole.variance.data);
+        assert_eq!(cropped.coverage, whole.coverage);
+        assert_eq!(cropped.weight_sum, whole.weight_sum);
+        assert_eq!(cropped.rejected_samples, whole.rejected_samples);
+    }
+
+    #[test]
+    fn a_region_outside_the_stack_is_refused() {
+        let whole = snapshot(1, true);
+        for (x, y, width, height) in [
+            (0, 0, 0, 2),
+            (0, 0, 2, 0),
+            (3, 0, 3, 2),
+            (0, 3, 2, 2),
+            (5, 0, 1, 1),
+            (1, 1, usize::MAX, 1),
+            (1, usize::MAX, 1, 2),
+        ] {
+            let region = ReferenceRegion {
+                x,
+                y,
+                width,
+                height,
+            };
+            assert!(
+                matches!(whole.crop(region), Err(Error::InvalidImage(_))),
+                "{region:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn planes_of_another_shape_are_refused() {
+        let region = ReferenceRegion {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        let mut short = snapshot(1, true);
+        short.coverage.pop();
+        assert!(matches!(short.crop(region), Err(Error::InvalidImage(_))));
+        let mut short = snapshot(1, true);
+        short.weight_sum.as_mut().unwrap().pop();
+        assert!(matches!(short.crop(region), Err(Error::InvalidImage(_))));
+        let mut short = snapshot(1, true);
+        short.rejected_samples.clear();
+        assert!(matches!(short.crop(region), Err(Error::InvalidImage(_))));
+        let mut other = snapshot(1, true);
+        other.variance = LinearImage::new(4, 5, 1, vec![0.0; 20]).unwrap();
+        assert!(matches!(other.crop(region), Err(Error::InvalidImage(_))));
     }
 }

@@ -20,8 +20,11 @@ use crate::batch::{
 use crate::image::BayerLayout;
 use crate::normalization::CoefficientSampler;
 use crate::registration::PolynomialWarp;
-use crate::{Error, LinearImage, NormalizationMap, RegisteredFrameMapping, Result};
+use crate::{
+    Error, LinearImage, NormalizationMap, ReferenceRegion, RegisteredFrameMapping, Result,
+};
 use rayon::prelude::*;
+use std::sync::Arc;
 
 /// The largest [`DrizzleOptions::scale`].
 pub const MAX_DRIZZLE_SCALE: u32 = 4;
@@ -36,7 +39,7 @@ pub const MONOCHROME_DROP_SHRINK: f32 = 0.9;
 pub const BAYER_DROP_SHRINK: f32 = 1.0;
 
 /// Drizzle output scale and drop size.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct DrizzleOptions {
     /// Output pixels per reference pixel along each axis: 1 keeps the
     /// reference grid, 2 doubles its resolution. At most
@@ -76,6 +79,16 @@ impl DrizzleOptions {
             ));
         }
         Ok(())
+    }
+
+    /// The drop side a source takes: [`Self::drop_shrink`], or WBPP's
+    /// default for its kind of frame, a Bayer frame's when `bayer`.
+    pub(crate) fn shrink_for(&self, bayer: bool) -> f32 {
+        self.drop_shrink.unwrap_or(if bayer {
+            BAYER_DROP_SHRINK
+        } else {
+            MONOCHROME_DROP_SHRINK
+        })
     }
 }
 
@@ -232,14 +245,66 @@ const TILE: usize = 64;
 /// a quadratic lens warp bends far too little over this span to matter.
 const GRID_STEP: usize = 16;
 
-/// The running sums of a drizzle integration.
+/// Part of a drizzle's output grid, in output pixels from 0; the upper
+/// bounds are exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OutputWindow {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+impl OutputWindow {
+    fn width(&self) -> usize {
+        self.right - self.left
+    }
+
+    fn height(&self) -> usize {
+        self.bottom - self.top
+    }
+}
+
+/// The output rows and columns one band's slices of the sums hold, a row
+/// after another from the top left.
+#[derive(Clone, Copy)]
+struct Slab {
+    top: usize,
+    bottom: usize,
+    left: usize,
+    right: usize,
+    /// Samples in one row of the slices.
+    row_samples: usize,
+}
+
+impl Slab {
+    /// For a band of the whole grid, whose tiles read no slab.
+    const UNUSED: Self = Self {
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        row_samples: 0,
+    };
+}
+
+/// The running sums of a drizzle integration, over the whole output grid or
+/// over a window of it.
 pub(crate) struct DrizzleAccumulator {
     options: DrizzleOptions,
     reference_width: usize,
     reference_height: usize,
     channels: usize,
+    /// The whole output grid's width and height, whatever part of it the
+    /// sums hold.
     width: usize,
     height: usize,
+    /// The part of the output grid `sum` and `weight` hold, a row after
+    /// another.
+    window: OutputWindow,
+    /// Whether the sums are fed as a window, each band clipped from the
+    /// grid's tiles, rather than as the whole grid.
+    windowed: bool,
     sum: Vec<f32>,
     weight: Vec<f32>,
 }
@@ -269,16 +334,141 @@ impl DrizzleAccumulator {
         reference_height: usize,
         channels: usize,
     ) -> Result<Self> {
+        let (width, height) = Self::grid(&options, reference_width, reference_height, channels)?;
+        let window = OutputWindow {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: height,
+        };
+        Self::over(
+            options,
+            (reference_width, reference_height, channels),
+            (width, height),
+            window,
+            false,
+        )
+    }
+
+    /// The sums of a drizzle of `region` of the reference grid alone: the
+    /// output pixels over it, each of which takes what it would take in a
+    /// drizzle of the whole grid, to the bit. `region` must hold a pixel and
+    /// lie inside the reference grid.
+    fn for_region(
+        options: DrizzleOptions,
+        reference_width: usize,
+        reference_height: usize,
+        channels: usize,
+        region: ReferenceRegion,
+    ) -> Result<Self> {
+        let (width, height) = Self::grid(&options, reference_width, reference_height, channels)?;
+        let right = region
+            .x
+            .checked_add(region.width)
+            .filter(|&right| right <= reference_width);
+        let bottom = region
+            .y
+            .checked_add(region.height)
+            .filter(|&bottom| bottom <= reference_height);
+        let (Some(right), Some(bottom)) = (right, bottom) else {
+            return Err(Error::Stack(
+                "a drizzle region must lie inside the reference grid".into(),
+            ));
+        };
+        if region.width == 0 || region.height == 0 {
+            return Err(Error::Stack("a drizzle region must hold a pixel".into()));
+        }
+        let scaled = |reference: usize| {
+            reference
+                .checked_mul(options.scale as usize)
+                .ok_or_else(|| Error::Stack("drizzle output dimensions overflow".into()))
+        };
+        let window = OutputWindow {
+            left: scaled(region.x)?,
+            top: scaled(region.y)?,
+            right: scaled(right)?,
+            bottom: scaled(bottom)?,
+        };
+        // A region that is the whole grid is drizzled as the whole grid is.
+        let whole = window.width() == width && window.height() == height;
+        Self::over(
+            options,
+            (reference_width, reference_height, channels),
+            (width, height),
+            window,
+            !whole,
+        )
+    }
+
+    /// The sums of `window` of the output grid alone, fed as a window
+    /// whatever its size. `window` must hold a pixel and lie inside the
+    /// grid.
+    fn for_window(
+        options: DrizzleOptions,
+        reference_width: usize,
+        reference_height: usize,
+        channels: usize,
+        window: OutputWindow,
+    ) -> Result<Self> {
+        let (width, height) = Self::grid(&options, reference_width, reference_height, channels)?;
+        if window.left >= window.right
+            || window.top >= window.bottom
+            || window.right > width
+            || window.bottom > height
+        {
+            return Err(Error::Stack(
+                "a drizzle window must hold a pixel and lie inside the output grid".into(),
+            ));
+        }
+        Self::over(
+            options,
+            (reference_width, reference_height, channels),
+            (width, height),
+            window,
+            true,
+        )
+    }
+
+    /// The whole output grid's width and height, once the options and the
+    /// channel count are checked.
+    fn grid(
+        options: &DrizzleOptions,
+        reference_width: usize,
+        reference_height: usize,
+        channels: usize,
+    ) -> Result<(usize, usize)> {
         options.validate()?;
         // As the integration the drizzle follows requires.
         if !matches!(channels, 1 | 3) {
             return Err(Error::Stack("a drizzle needs one or three channels".into()));
         }
         let scale = options.scale as usize;
-        let width = reference_width * scale;
-        let height = reference_height * scale;
-        let samples = width
-            .checked_mul(height)
+        reference_width
+            .checked_mul(scale)
+            .zip(reference_height.checked_mul(scale))
+            .filter(|&(width, height)| {
+                width
+                    .checked_mul(height)
+                    .and_then(|pixels| pixels.checked_mul(channels))
+                    .is_some()
+            })
+            .ok_or_else(|| Error::Stack("drizzle output dimensions overflow".into()))
+    }
+
+    /// Empty sums for `window` of a `grid.0` by `grid.1` output grid over a
+    /// reference of `reference.0` by `reference.1` pixels and `reference.2`
+    /// channels.
+    fn over(
+        options: DrizzleOptions,
+        reference: (usize, usize, usize),
+        grid: (usize, usize),
+        window: OutputWindow,
+        windowed: bool,
+    ) -> Result<Self> {
+        let (reference_width, reference_height, channels) = reference;
+        let samples = window
+            .width()
+            .checked_mul(window.height())
             .and_then(|pixels| pixels.checked_mul(channels))
             .ok_or_else(|| Error::Stack("drizzle output dimensions overflow".into()))?;
         Ok(Self {
@@ -286,8 +476,10 @@ impl DrizzleAccumulator {
             reference_width,
             reference_height,
             channels,
-            width,
-            height,
+            width: grid.0,
+            height: grid.1,
+            window,
+            windowed,
             sum: vec![0.0; samples],
             weight: vec![0.0; samples],
         })
@@ -306,62 +498,15 @@ impl DrizzleAccumulator {
     /// bytes per output sample, through memory once per frame.
     pub(crate) fn add_frames(&mut self, frames: &[DrizzleFrame<'_>]) -> Result<()> {
         let channels = self.channels;
-        let scale = f64::from(self.options.scale);
-        let maps = frames
-            .iter()
-            .map(|frame| {
-                let source = frame.image;
-                let expected_channels = if frame.layout.is_some() { 1 } else { channels };
-                if source.channels != expected_channels
-                    || (frame.layout.is_some() && channels != 3)
-                    || frame.weight.len() != channels
-                    || frame.normalization.channels() != channels
-                    || frame.normalization.width() != self.reference_width
-                    || frame.normalization.height() != self.reference_height
-                    || frame.fates.len() != self.reference_width * self.reference_height * channels
-                {
-                    return Err(Error::Stack(
-                        "drizzle frame does not match the integration's shape".into(),
-                    ));
-                }
-                let shrink = self
-                    .options
-                    .drop_shrink
-                    .unwrap_or(if frame.layout.is_some() {
-                        BAYER_DROP_SHRINK
-                    } else {
-                        MONOCHROME_DROP_SHRINK
-                    });
-                Ok((
-                    ForwardMap::new(
-                        frame.mapping,
-                        source.width,
-                        source.height,
-                        f64::from(shrink) * 0.5 * scale,
-                    )?,
-                    InverseMap::new(frame.mapping),
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let contexts = frames
-            .iter()
-            .zip(&maps)
-            .map(|(frame, (map, inverse))| BandContext {
-                frame,
-                cfa: frame.layout.map(|layout| {
-                    [0, 1].map(|row| [0, 1].map(|column| layout.channel_at(column, row)))
-                }),
-                map,
-                inverse,
-                normalization: frame.normalization.sampler(),
-                scale,
-                width: self.width,
-                height: self.height,
-                channels,
-                reference_width: self.reference_width,
-                reference_height: self.reference_height,
-            })
-            .collect::<Vec<_>>();
+        let shared = share_frames(
+            frames,
+            (self.reference_width, self.reference_height, channels),
+        )?;
+        if self.windowed {
+            return accumulate(&mut [self], &shared);
+        }
+        let maps = self.maps(&shared);
+        let contexts = self.contexts(&shared, &maps);
         if contexts.is_empty() {
             return Ok(());
         }
@@ -374,20 +519,246 @@ impl DrizzleAccumulator {
         Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<DrizzleResult> {
-        let image = self
-            .sum
-            .par_iter()
+    /// Each frame's forward map with the drops this drizzle's scale and drop
+    /// size give it.
+    fn maps(&self, frames: &[SharedFrame<'_>]) -> Vec<ForwardMap> {
+        let scale = f64::from(self.options.scale);
+        frames
+            .iter()
+            .map(|shared| {
+                let shrink = self.options.shrink_for(shared.frame.layout.is_some());
+                ForwardMap::with_shapes(&shared.nodes, f64::from(shrink) * 0.5 * scale)
+            })
+            .collect()
+    }
+
+    /// What a band of this drizzle's output grid needs of each frame.
+    fn contexts<'a>(
+        &self,
+        frames: &'a [SharedFrame<'a>],
+        maps: &'a [ForwardMap],
+    ) -> Vec<BandContext<'a>> {
+        frames
+            .iter()
+            .zip(maps)
+            .map(|(shared, map)| BandContext {
+                frame: shared.frame,
+                cfa: shared.frame.layout.map(|layout| {
+                    [0, 1].map(|row| [0, 1].map(|column| layout.channel_at(column, row)))
+                }),
+                map,
+                inverse: &shared.inverse,
+                normalization: shared.frame.normalization.sampler(),
+                scale: f64::from(self.options.scale),
+                width: self.width,
+                height: self.height,
+                channels: self.channels,
+                reference_width: self.reference_width,
+                reference_height: self.reference_height,
+            })
+            .collect()
+    }
+
+    /// Whether one set of frame maps serves this drizzle and `other`: the
+    /// same reference grid, scale and drop size.
+    fn shares_maps_with(&self, other: &Self) -> bool {
+        self.options.scale == other.options.scale
+            && self.options.drop_shrink.map(f32::to_bits)
+                == other.options.drop_shrink.map(f32::to_bits)
+            && self.reference_width == other.reference_width
+            && self.reference_height == other.reference_height
+            && self.channels == other.channels
+    }
+
+    /// The sums cut into bands along the rows of the output grid's tiles,
+    /// so that each band can be drizzled on its own: a window's first and
+    /// last bands are short where it starts or ends inside a row of tiles.
+    fn band_tasks(&mut self) -> Vec<BandTask<'_>> {
+        if self.sum.is_empty() {
+            return Vec::new();
+        }
+        let (window, height) = (self.window, self.height);
+        let band_samples = window.width() * self.channels * TILE;
+        if !self.windowed {
+            return self
+                .sum
+                .chunks_mut(band_samples)
+                .zip(self.weight.chunks_mut(band_samples))
+                .enumerate()
+                .map(|(band, (sum, weight))| BandTask {
+                    window: None,
+                    top: band * TILE,
+                    bottom: ((band + 1) * TILE).min(height),
+                    sum,
+                    weight,
+                })
+                .collect();
+        }
+        let first_bottom = ((window.top / TILE + 1) * TILE).min(window.bottom);
+        let first_samples = (first_bottom - window.top) * window.width() * self.channels;
+        let (first_sum, sum) = self.sum.split_at_mut(first_samples);
+        let (first_weight, weight) = self.weight.split_at_mut(first_samples);
+        let mut tasks = vec![BandTask {
+            window: Some(window),
+            top: window.top,
+            bottom: first_bottom,
+            sum: first_sum,
+            weight: first_weight,
+        }];
+        tasks.extend(
+            sum.chunks_mut(band_samples)
+                .zip(weight.chunks_mut(band_samples))
+                .enumerate()
+                .map(|(band, (sum, weight))| {
+                    let top = first_bottom + band * TILE;
+                    BandTask {
+                        window: Some(window),
+                        top,
+                        bottom: (top + TILE).min(window.bottom),
+                        sum,
+                        weight,
+                    }
+                }),
+        );
+        tasks
+    }
+
+    /// The weighted mean of every drop over each output pixel the sums
+    /// hold, and the weights: an image of the window's size, the whole
+    /// grid's unless the sums were made for a region or a window.
+    pub(crate) fn finish(mut self) -> Result<DrizzleResult> {
+        self.sum
+            .par_iter_mut()
             .zip(self.weight.par_iter())
-            .map(|(&sum, &weight)| if weight > 0.0 { sum / weight } else { f32::NAN })
-            .collect();
+            .for_each(|(sum, &weight)| {
+                *sum = if weight > 0.0 {
+                    *sum / weight
+                } else {
+                    f32::NAN
+                }
+            });
+        let (width, height) = (self.window.width(), self.window.height());
         Ok(DrizzleResult {
-            image: LinearImage::new(self.width, self.height, self.channels, image)?,
-            weight: LinearImage::new(self.width, self.height, self.channels, self.weight)?,
+            image: LinearImage::new(width, height, self.channels, self.sum)?,
+            weight: LinearImage::new(width, height, self.channels, self.weight)?,
             scale: self.options.scale,
             acquisition: Default::default(),
         })
     }
+}
+
+/// One resident frame with what every drizzle of it shares, whatever the
+/// scale, drop size or part of the output grid.
+struct SharedFrame<'a> {
+    frame: &'a DrizzleFrame<'a>,
+    nodes: ForwardNodes,
+    inverse: InverseMap<'a>,
+}
+
+/// Check that `frame` fits an integration on a reference grid of
+/// `reference.0` by `reference.1` pixels and `reference.2` channels.
+fn check_frame(frame: &DrizzleFrame<'_>, reference: (usize, usize, usize)) -> Result<()> {
+    let (reference_width, reference_height, channels) = reference;
+    let expected_channels = if frame.layout.is_some() { 1 } else { channels };
+    if frame.image.channels != expected_channels
+        || (frame.layout.is_some() && channels != 3)
+        || frame.weight.len() != channels
+        || frame.normalization.channels() != channels
+        || frame.normalization.width() != reference_width
+        || frame.normalization.height() != reference_height
+        || frame.fates.len() != reference_width * reference_height * channels
+    {
+        return Err(Error::Stack(
+            "drizzle frame does not match the integration's shape".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Check each frame against the integration's shape, `reference` as width,
+/// height and channels, solve its forward map's nodes and build its inverse
+/// map: the work no scale, drop size or region changes, done once.
+fn share_frames<'a>(
+    frames: &'a [DrizzleFrame<'a>],
+    reference: (usize, usize, usize),
+) -> Result<Vec<SharedFrame<'a>>> {
+    frames
+        .iter()
+        .map(|frame| {
+            check_frame(frame, reference)?;
+            Ok(SharedFrame {
+                frame,
+                nodes: ForwardNodes::solve(frame.mapping, frame.image.width, frame.image.height)?,
+                inverse: InverseMap::new(frame.mapping),
+            })
+        })
+        .collect()
+}
+
+/// One band of an accumulator's sums: rows `top..bottom` of the output
+/// grid, inside one row of its tiles.
+struct BandTask<'a> {
+    /// The window whose columns the slices hold, or `None` for a band of
+    /// the whole grid.
+    window: Option<OutputWindow>,
+    top: usize,
+    bottom: usize,
+    sum: &'a mut [f32],
+    weight: &'a mut [f32],
+}
+
+/// Drop every unrejected pixel of each frame in turn onto every
+/// accumulator, as [`DrizzleAccumulator::add_frames`] would onto each, to
+/// the bit. The accumulators must share a reference grid, a scale and a
+/// drop size, so that each frame's map is built once for all of them; they
+/// may hold different parts of the output grid, or the same part.
+///
+/// Every band of every accumulator is one task of a single parallel pass,
+/// so that small windows do not leave the pool idle.
+fn accumulate(
+    accumulators: &mut [&mut DrizzleAccumulator],
+    frames: &[SharedFrame<'_>],
+) -> Result<()> {
+    let Some(first) = accumulators.first() else {
+        return Ok(());
+    };
+    if accumulators
+        .iter()
+        .any(|accumulator| !accumulator.shares_maps_with(first))
+    {
+        return Err(Error::Stack(
+            "drizzles fed together must share a reference grid, a scale and a drop size".into(),
+        ));
+    }
+    let reference = (
+        first.reference_width,
+        first.reference_height,
+        first.channels,
+    );
+    for shared in frames {
+        check_frame(shared.frame, reference)?;
+    }
+    let maps = first.maps(frames);
+    let contexts = first.contexts(frames, &maps);
+    if contexts.is_empty() {
+        return Ok(());
+    }
+    let tasks = accumulators
+        .iter_mut()
+        .flat_map(|accumulator| accumulator.band_tasks())
+        .collect::<Vec<_>>();
+    tasks.into_par_iter().for_each(|task| match task.window {
+        None => drizzle_band(&contexts, task.top, task.sum, task.weight),
+        Some(window) => drizzle_window_band(
+            &contexts,
+            window,
+            task.top,
+            task.bottom,
+            task.sum,
+            task.weight,
+        ),
+    });
+    Ok(())
 }
 
 struct BandContext<'a> {
@@ -433,6 +804,71 @@ fn drizzle_band(frames: &[BandContext<'_>], top: usize, sum: &mut [f32], weight:
     }
 }
 
+/// Drizzle every frame into rows `band_top..band_bottom` of `window`, which
+/// lie inside one row of the output grid's tiles and are held in `sum` and
+/// `weight`, one tile of the grid at a time, each tile taking the frames in
+/// order.
+///
+/// The tiles are the whole grid's, found and walked as [`drizzle_band`]
+/// finds and walks them, and only what a tile adds outside the window is
+/// left out: each sample takes the additions it takes in a drizzle of the
+/// whole grid, in the same order. Built as [`drizzle_band`] is.
+///
+/// The walk starts at the grid's tile, not at the window's left edge, for
+/// the drops that reach more than [`SPAN`] output pixels along an axis: a
+/// tile takes such a drop's first [`SPAN`] columns and rows inside it, so
+/// where the drop is cut short depends on where the tiles lie. Smaller
+/// drops land the same whatever the tiles, and only a build without debug
+/// assertions drizzles the larger ones: no sum shows a build with them
+/// where the tiles lie, so there [`BandContext::tile_within`] stops at a
+/// tile that is not one of the grid's.
+#[multiversion::multiversion(targets("x86_64+avx2+fma", "x86_64+sse4.1"))]
+fn drizzle_window_band(
+    frames: &[BandContext<'_>],
+    window: OutputWindow,
+    band_top: usize,
+    band_bottom: usize,
+    sum: &mut [f32],
+    weight: &mut [f32],
+) {
+    let (grid_width, grid_height) = (frames[0].width, frames[0].height);
+    debug_assert!(
+        window.left < window.right && window.right <= grid_width && band_bottom <= grid_height,
+        "a drizzle window lies inside the output grid"
+    );
+    let tile_top = band_top / TILE * TILE;
+    let tile_bottom = (tile_top + TILE).min(grid_height);
+    let slab = Slab {
+        top: band_top,
+        bottom: band_bottom,
+        left: window.left,
+        right: window.right,
+        row_samples: window.width() * frames[0].channels,
+    };
+    // The grid has no tile past its right edge, so the walk ends there
+    // whatever the window says.
+    let end = window.right.min(grid_width);
+    let mut left = window.left / TILE * TILE;
+    while left < end {
+        let right = (left + TILE).min(grid_width);
+        for frame in frames {
+            if let Some(bounds) = frame.source_bounds(tile_top, tile_bottom, left, right) {
+                frame.tile_within::<true>(
+                    bounds,
+                    tile_top,
+                    tile_bottom,
+                    left,
+                    right,
+                    &slab,
+                    sum,
+                    weight,
+                );
+            }
+        }
+        left = right;
+    }
+}
+
 /// One channel a source pixel drops into: its normalized value, and the
 /// frame's weight in that channel.
 #[derive(Clone, Copy, Default)]
@@ -443,6 +879,9 @@ struct ChannelDrop {
 }
 
 impl BandContext<'_> {
+    /// Drop this frame onto the output tile of rows `top..bottom` and
+    /// columns `left..right`, in the band of the whole grid `sum` and
+    /// `weight` hold.
     #[inline(always)]
     fn tile(
         &self,
@@ -453,12 +892,58 @@ impl BandContext<'_> {
         sum: &mut [f32],
         weight: &mut [f32],
     ) {
-        let source = self.frame.image;
-        let Some((x0, y0, x1, y1)) = self.source_bounds(top, bottom, left, right) else {
+        let Some(bounds) = self.source_bounds(top, bottom, left, right) else {
             return;
         };
+        self.tile_within::<false>(bounds, top, bottom, left, right, &Slab::UNUSED, sum, weight)
+    }
+
+    /// Drop this frame's source pixels of columns `x0..x1` and rows
+    /// `y0..y1` onto the output tile of rows `top..bottom` and columns
+    /// `left..right`, a tile of the whole grid's lattice.
+    ///
+    /// Without `WINDOWED`, `sum` and `weight` hold the tile's band of the
+    /// whole grid and `slab` is not read. With it they hold `slab`, and
+    /// what the tile adds outside the slab is left out: the tile's source
+    /// pixels, each drop's reach and its overlaps are worked out for the
+    /// whole tile either way, so a sample takes the same additions in the
+    /// same order.
+    ///
+    /// A build with debug assertions stops at a tile off the lattice. Its
+    /// sums would not show one: only a drop wider than the overlap buffers
+    /// lands differently there, and such a build stops at that drop too.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn tile_within<const WINDOWED: bool>(
+        &self,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+        top: usize,
+        bottom: usize,
+        left: usize,
+        right: usize,
+        slab: &Slab,
+        sum: &mut [f32],
+        weight: &mut [f32],
+    ) {
+        debug_assert!(
+            top.is_multiple_of(TILE)
+                && left.is_multiple_of(TILE)
+                && bottom == (top + TILE).min(self.height)
+                && right == (left + TILE).min(self.width),
+            "a drizzle tile is one of the output grid's"
+        );
+        let source = self.frame.image;
         let channels = self.channels;
-        let row_samples = self.width * channels;
+        let row_samples = if WINDOWED {
+            slab.row_samples
+        } else {
+            self.width * channels
+        };
+        let (origin_y, origin_x) = if WINDOWED {
+            (slab.top, slab.left)
+        } else {
+            (top, 0)
+        };
         let (tile_left, tile_right) = (left as f64, right as f64);
         let (tile_top, tile_bottom) = (top as f64, bottom as f64);
         let mut x_overlaps = [0.0_f64; SPAN];
@@ -479,6 +964,15 @@ impl BandContext<'_> {
                     || min_x >= tile_right
                     || max_y <= tile_top
                     || min_y >= tile_bottom
+                {
+                    continue;
+                }
+                // A drop that misses the slab writes nothing to it.
+                if WINDOWED
+                    && (max_x <= slab.left as f64
+                        || min_x >= slab.right as f64
+                        || max_y <= slab.top as f64
+                        || min_y >= slab.bottom as f64)
                 {
                     continue;
                 }
@@ -553,10 +1047,24 @@ impl BandContext<'_> {
                         &mut areas,
                     ),
                 }
+                // The overlaps above are the tile's; a slab takes those of
+                // its own rows and columns.
+                let columns = if WINDOWED {
+                    first_x.max(slab.left)..last_x.min(slab.right)
+                } else {
+                    first_x..last_x
+                };
                 for drop in &drops[..count] {
-                    for (row_offset, output_y_index) in (first_y..last_y).enumerate() {
-                        let row = (output_y_index - top) * row_samples;
-                        for (column_offset, output_x_index) in (first_x..last_x).enumerate() {
+                    let rows = if WINDOWED {
+                        first_y.max(slab.top)..last_y.min(slab.bottom)
+                    } else {
+                        first_y..last_y
+                    };
+                    for output_y_index in rows {
+                        let row_offset = output_y_index - first_y;
+                        let row = (output_y_index - origin_y) * row_samples;
+                        for output_x_index in columns.clone() {
+                            let column_offset = output_x_index - first_x;
                             let area = match shape.rectangle {
                                 Some(_) => x_overlaps[column_offset] * y_overlaps[row_offset],
                                 None => areas[row_offset][column_offset],
@@ -565,7 +1073,7 @@ impl BandContext<'_> {
                                 continue;
                             }
                             let drop_weight = area as f32 * drop.frame_weight;
-                            let index = row + output_x_index * channels + drop.channel;
+                            let index = row + (output_x_index - origin_x) * channels + drop.channel;
                             sum[index] += drop_weight * drop.value;
                             weight[index] += drop_weight;
                         }
@@ -936,6 +1444,57 @@ fn clipped_area(corners: &[(f64, f64); 4], x: f64, y: f64) -> f64 {
     }
 }
 
+/// A frame's forward map without its drop shapes: what no scale or drop
+/// size changes, so that it is worked out once for every drizzle of the
+/// frame.
+enum ForwardNodes {
+    /// A similarity's rotation and scale as the cosine and sine terms
+    /// [`crate::SimilarityTransform::apply`] works out for every point.
+    Similarity {
+        cosine: f64,
+        sine: f64,
+        translation: (f64, f64),
+    },
+    /// A warped frame's map, solved at `rows` rows of `columns` grid nodes.
+    Grid {
+        columns: usize,
+        rows: usize,
+        nodes: Arc<[(f64, f64)]>,
+    },
+}
+
+impl ForwardNodes {
+    /// The map of a `width` by `height` source carried by `mapping`.
+    fn solve(mapping: &RegisteredFrameMapping, width: usize, height: usize) -> Result<Self> {
+        let transform = mapping.transform();
+        transform.validate()?;
+        let Some(warp) = mapping.warp() else {
+            let cosine = transform.rotation_radians.cos() * transform.scale;
+            let sine = transform.rotation_radians.sin() * transform.scale;
+            return Ok(Self::Similarity {
+                cosine,
+                sine,
+                translation: (transform.translation_x, transform.translation_y),
+            });
+        };
+        let columns = width.div_ceil(GRID_STEP) + 1;
+        let rows = height.div_ceil(GRID_STEP) + 1;
+        let nodes = (0..rows * columns)
+            .into_par_iter()
+            .map(|node| {
+                let source_x = ((node % columns) * GRID_STEP) as f64;
+                let source_y = ((node / columns) * GRID_STEP) as f64;
+                invert_warp(warp, transform, source_x, source_y)
+            })
+            .collect::<Vec<_>>();
+        Ok(Self::Grid {
+            columns,
+            rows,
+            nodes: nodes.into(),
+        })
+    }
+}
+
 /// Reference positions of source pixels, and the drop shape each takes.
 enum ForwardMap {
     /// A similarity's rotation and scale as the cosine and sine terms
@@ -951,41 +1510,49 @@ enum ForwardMap {
     /// with one drop shape per grid cell from the cell's mean Jacobian.
     Grid {
         columns: usize,
-        nodes: Vec<(f64, f64)>,
+        nodes: Arc<[(f64, f64)]>,
         shapes: Vec<DropShape>,
     },
 }
 
 impl ForwardMap {
-    /// `half` is half the drop side in output pixels.
+    /// The map of a `width` by `height` source carried by `mapping`, with
+    /// drops of `half` output pixels from centre to edge.
+    #[cfg(test)]
     fn new(
         mapping: &RegisteredFrameMapping,
         width: usize,
         height: usize,
         half: f64,
     ) -> Result<Self> {
-        let transform = mapping.transform();
-        transform.validate()?;
-        let Some(warp) = mapping.warp() else {
-            let cosine = transform.rotation_radians.cos() * transform.scale;
-            let sine = transform.rotation_radians.sin() * transform.scale;
-            return Ok(Self::Similarity {
+        Ok(Self::with_shapes(
+            &ForwardNodes::solve(mapping, width, height)?,
+            half,
+        ))
+    }
+
+    /// `nodes` with the drop shapes of drops `half` output pixels from
+    /// centre to edge: half the drop side in output pixels.
+    fn with_shapes(nodes: &ForwardNodes, half: f64) -> Self {
+        let (columns, rows, nodes) = match nodes {
+            &ForwardNodes::Similarity {
                 cosine,
                 sine,
-                translation: (transform.translation_x, transform.translation_y),
-                shape: DropShape::new([cosine, -sine, sine, cosine], half),
-            });
+                translation,
+            } => {
+                return Self::Similarity {
+                    cosine,
+                    sine,
+                    translation,
+                    shape: DropShape::new([cosine, -sine, sine, cosine], half),
+                };
+            }
+            ForwardNodes::Grid {
+                columns,
+                rows,
+                nodes,
+            } => (*columns, *rows, nodes),
         };
-        let columns = width.div_ceil(GRID_STEP) + 1;
-        let rows = height.div_ceil(GRID_STEP) + 1;
-        let nodes = (0..rows * columns)
-            .into_par_iter()
-            .map(|node| {
-                let source_x = ((node % columns) * GRID_STEP) as f64;
-                let source_y = ((node / columns) * GRID_STEP) as f64;
-                invert_warp(warp, transform, source_x, source_y)
-            })
-            .collect::<Vec<_>>();
         let step = GRID_STEP as f64;
         let shapes = (0..rows * columns)
             .into_par_iter()
@@ -1008,11 +1575,11 @@ impl ForwardMap {
                 DropShape::new([along_x.0, along_y.0, along_x.1, along_y.1], half)
             })
             .collect();
-        Ok(Self::Grid {
+        Self::Grid {
             columns,
-            nodes,
+            nodes: Arc::clone(nodes),
             shapes,
-        })
+        }
     }
 
     #[inline(always)]
@@ -1108,8 +1675,23 @@ impl<'a> InverseMap<'a> {
     }
 }
 
+mod evaluation;
+mod geometry;
+mod memory;
+mod plan;
 #[cfg(test)]
 mod reference;
+
+pub use evaluation::{
+    DrizzleCandidateResult, DrizzleEvaluation, DrizzleEvaluationReport, evaluate_drizzle_candidates,
+};
+pub use geometry::{
+    DRIZZLE_PHASE_BINS, DrizzleCandidateCoverage, DrizzleChannelCoverage, DrizzleChannelPhases,
+    DrizzleFrameMeasure, DrizzleGeometry, DrizzleGeometryOptions, DrizzleRegionGeometry,
+    analyze_drizzle_geometry,
+};
+pub use memory::{DrizzleEvaluationMemory, estimate_drizzle_evaluation_memory};
+pub use plan::{DrizzleEvaluationPlan, DrizzleKernel, DrizzleSourceFrame, DrizzleUnsupported};
 
 #[cfg(test)]
 mod tests {
@@ -1876,6 +2458,1314 @@ mod tests {
             median(before),
             median(after)
         );
+    }
+
+    /// The sums of a drizzle of the whole grid, and the drizzle finished.
+    struct Whole {
+        width: usize,
+        channels: usize,
+        sum: Vec<f32>,
+        weight: Vec<f32>,
+        result: DrizzleResult,
+    }
+
+    /// Drizzle `frames` onto the whole grid with
+    /// [`DrizzleAccumulator::add_frames`].
+    fn whole(
+        options: DrizzleOptions,
+        width: usize,
+        height: usize,
+        channels: usize,
+        frames: &[Inputs],
+    ) -> Whole {
+        let mut accumulator = DrizzleAccumulator::new(options, width, height, channels).unwrap();
+        assert!(!accumulator.windowed);
+        accumulator
+            .add_frames(&frames.iter().map(Inputs::frame).collect::<Vec<_>>())
+            .unwrap();
+        assert!(accumulator.weight.iter().any(|&weight| weight > 0.0));
+        Whole {
+            width: accumulator.width,
+            channels,
+            sum: accumulator.sum.clone(),
+            weight: accumulator.weight.clone(),
+            result: accumulator.finish().unwrap(),
+        }
+    }
+
+    /// The samples of `window` in `values`, which hold a grid `width`
+    /// pixels wide.
+    fn cropped(values: &[f32], width: usize, channels: usize, window: OutputWindow) -> Vec<f32> {
+        (window.top..window.bottom)
+            .flat_map(|row| {
+                let start = (row * width + window.left) * channels;
+                values[start..start + window.width() * channels]
+                    .iter()
+                    .copied()
+            })
+            .collect()
+    }
+
+    impl Whole {
+        /// Check that `actual` holds what this drizzle holds in its window,
+        /// in its sums and weights and, finished, in its image and weights,
+        /// to the bit.
+        fn assert_holds(&self, actual: DrizzleAccumulator, what: &str) {
+            let window = actual.window;
+            let crop = |values: &[f32]| cropped(values, self.width, self.channels, window);
+            let same = |actual: &[f32], expected: &[f32], part: &str| {
+                assert_eq!(actual.len(), expected.len(), "{what}, {window:?}: {part}");
+                let differing = actual
+                    .iter()
+                    .zip(expected)
+                    .position(|(actual, expected)| actual.to_bits() != expected.to_bits());
+                if let Some(at) = differing {
+                    let pixel = at / self.channels;
+                    panic!(
+                        "{what}, {window:?}: {part} differ first at output ({}, {}), channel {}: \
+                         {} against {}",
+                        window.left + pixel % window.width(),
+                        window.top + pixel / window.width(),
+                        at % self.channels,
+                        actual[at],
+                        expected[at]
+                    );
+                }
+            };
+            same(&actual.sum, &crop(&self.sum), "sums");
+            same(&actual.weight, &crop(&self.weight), "weights");
+            let finished = actual.finish().unwrap();
+            for image in [&finished.image, &finished.weight] {
+                assert_eq!(
+                    (image.width, image.height, image.channels),
+                    (window.width(), window.height(), self.channels),
+                    "{what}, {window:?}"
+                );
+            }
+            assert_eq!(finished.scale, self.result.scale);
+            let (image, weight) = (
+                crop(&self.result.image.data),
+                crop(&self.result.weight.data),
+            );
+            let uncovered = |values: &[f32]| {
+                values
+                    .iter()
+                    .map(|value| value.is_nan())
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                uncovered(&finished.image.data) == uncovered(&image),
+                "{what}, {window:?}: uncovered pixels differ"
+            );
+            let empty = |values: &[f32]| values.iter().filter(|&&value| value == 0.0).count();
+            assert_eq!(
+                empty(&finished.weight.data),
+                empty(&weight),
+                "{what}, {window:?}: pixels without weight"
+            );
+            same(&finished.image.data, &image, "images");
+            same(&finished.weight.data, &weight, "finished weights");
+        }
+    }
+
+    /// Drizzle `frames` onto every one of `accumulators` together.
+    fn feed(accumulators: &mut [DrizzleAccumulator], frames: &[Inputs]) {
+        let frames = frames.iter().map(Inputs::frame).collect::<Vec<_>>();
+        let first = &accumulators[0];
+        let reference = (
+            first.reference_width,
+            first.reference_height,
+            first.channels,
+        );
+        let shared = share_frames(&frames, reference).unwrap();
+        accumulate(&mut accumulators.iter_mut().collect::<Vec<_>>(), &shared).unwrap();
+    }
+
+    /// The reference size of [`plain_frames`].
+    const PLAIN: (usize, usize) = (131, 97);
+
+    /// Five frames of `channels` channels on a [`PLAIN`] reference: square
+    /// to it, turned, at other scales, flipped and a quarter turn, two of
+    /// them warped, each normalized from place to place.
+    fn plain_frames(channels: usize, noise: &mut Noise) -> Vec<Inputs> {
+        [
+            (turned(0.0, 1.0, 0.0, 0.0), false),
+            (turned(23.0, 1.0, 30.0, -20.0), false),
+            (turned(-37.0, 1.04, -15.0, 60.0), true),
+            (turned(179.4, 0.97, 128.0, 99.0), true),
+            (turned(-90.0, 1.0, 1.5, 130.5), false),
+        ]
+        .into_iter()
+        .map(|(transform, warped)| {
+            inputs(
+                PLAIN.0, PLAIN.1, channels, false, transform, warped, 16, noise,
+            )
+        })
+        .collect()
+    }
+
+    /// The reference size of [`bayer_frames`].
+    const BAYER: (usize, usize) = (150, 110);
+
+    /// Five Bayer frames on a [`BAYER`] reference, each hanging over an
+    /// edge: nearly square to it, flipped and a little more, and a quarter
+    /// turn, three of them warped.
+    fn bayer_frames(noise: &mut Noise) -> Vec<Inputs> {
+        [
+            (turned(0.05, 1.0, 3.7, -2.2), false),
+            (turned(-0.2, 1.0, -6.1, 4.4), true),
+            (turned(179.2, 1.0, 152.3, 105.6), true),
+            (turned(180.8, 1.0, 145.0, 111.9), false),
+            (turned(90.3, 1.0, 130.0, -12.0), true),
+        ]
+        .into_iter()
+        .map(|(transform, warped)| inputs(BAYER.0, BAYER.1, 3, true, transform, warped, 32, noise))
+        .collect()
+    }
+
+    /// A monochrome frame of `width` by `height` pixels, the reference's
+    /// size, shifted by `(dx, dy)` reference pixels, with every sample
+    /// finite and integrated and nothing to normalize.
+    fn clean(width: usize, height: usize, dx: f64, dy: f64, noise: &mut Noise) -> Inputs {
+        let data = (0..width * height)
+            .map(|_| 100.0 + 900.0 * noise.next() as f32)
+            .collect();
+        let image = LinearImage::new(width, height, 1, data).unwrap();
+        let mapping = RegisteredFrameMapping::new(
+            width,
+            height,
+            turned(0.0, 1.0, dx, dy),
+            NormalizationMap::identity(&image),
+        )
+        .unwrap();
+        Inputs {
+            normalization: NormalizationMap::identity(&image),
+            image,
+            layout: None,
+            mapping,
+            fates: PackedFates::integrated(width * height),
+            weight: vec![1.0],
+        }
+    }
+
+    fn region(x: usize, y: usize, width: usize, height: usize) -> ReferenceRegion {
+        ReferenceRegion {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_region_s_sums_hold_its_window_of_the_output_grid() {
+        let options = DrizzleOptions {
+            scale: 3,
+            drop_shrink: None,
+        };
+        let sums = DrizzleAccumulator::for_region(options, 40, 30, 3, region(5, 7, 11, 2)).unwrap();
+        assert_eq!((sums.width, sums.height), (120, 90));
+        assert_eq!(
+            sums.window,
+            OutputWindow {
+                left: 15,
+                top: 21,
+                right: 48,
+                bottom: 27
+            }
+        );
+        assert!(sums.windowed);
+        assert_eq!(sums.sum.len(), 33 * 6 * 3);
+        assert_eq!(sums.weight.len(), 33 * 6 * 3);
+        let finished = sums.finish().unwrap();
+        for image in [&finished.image, &finished.weight] {
+            assert_eq!((image.width, image.height, image.channels), (33, 6, 3));
+        }
+        assert!(finished.image.data.iter().all(|value| value.is_nan()));
+        assert_eq!(finished.scale, 3);
+        // The whole reference is drizzled as the whole grid is.
+        let sums =
+            DrizzleAccumulator::for_region(options, 40, 30, 3, region(0, 0, 40, 30)).unwrap();
+        assert!(!sums.windowed);
+        assert_eq!(
+            sums.window,
+            DrizzleAccumulator::new(options, 40, 30, 3).unwrap().window
+        );
+        // A window of the whole grid is still fed as a window.
+        let window = sums.window;
+        assert!(
+            DrizzleAccumulator::for_window(options, 40, 30, 3, window)
+                .unwrap()
+                .windowed
+        );
+        // So is a region across the whole width or down the whole height,
+        // but not both.
+        for strip in [
+            region(0, 7, 40, 2),
+            region(0, 0, 40, 29),
+            region(5, 0, 11, 30),
+            region(1, 0, 39, 30),
+        ] {
+            let sums = DrizzleAccumulator::for_region(options, 40, 30, 3, strip).unwrap();
+            assert!(sums.windowed, "{strip:?}");
+            assert_eq!(
+                sums.sum.len(),
+                strip.width * 3 * strip.height * 3 * 3,
+                "{strip:?}"
+            );
+        }
+        for refused in [
+            region(5, 7, 0, 2),
+            region(5, 7, 11, 0),
+            region(30, 7, 11, 2),
+            region(5, 29, 11, 2),
+            region(40, 0, 1, 1),
+            region(usize::MAX, 0, 2, 1),
+            region(0, usize::MAX - 1, 1, 3),
+        ] {
+            assert!(
+                DrizzleAccumulator::for_region(options, 40, 30, 3, refused).is_err(),
+                "{refused:?}"
+            );
+        }
+        for (left, top, right, bottom) in [
+            (15, 21, 15, 27),
+            (15, 27, 48, 27),
+            (48, 21, 15, 27),
+            (15, 21, 121, 27),
+            (15, 21, 48, 91),
+        ] {
+            let window = OutputWindow {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            assert!(
+                DrizzleAccumulator::for_window(options, 40, 30, 3, window).is_err(),
+                "{window:?}"
+            );
+        }
+        // A grid too large to count is refused before anything is allocated.
+        let huge = usize::MAX / 2;
+        assert!(DrizzleAccumulator::new(options, huge, 8, 1).is_err());
+        assert!(DrizzleAccumulator::for_region(options, huge, 8, 1, region(0, 0, 4, 4)).is_err());
+        assert!(
+            DrizzleAccumulator::for_region(options, huge, huge, 1, region(0, 0, 4, 4)).is_err()
+        );
+        assert!(DrizzleAccumulator::for_window(options, 8, huge, 1, window).is_err());
+    }
+
+    #[test]
+    fn drizzle_options_serialize_with_their_field_names() {
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: Some(0.5),
+        };
+        assert_eq!(
+            serde_json::to_value(options).unwrap(),
+            serde_json::json!({ "scale": 2, "drop_shrink": 0.5 })
+        );
+        assert_eq!(
+            serde_json::to_value(DrizzleOptions::default()).unwrap(),
+            serde_json::json!({ "scale": 1, "drop_shrink": null })
+        );
+    }
+
+    #[test]
+    fn a_drop_s_default_size_follows_the_frame_s_kind() {
+        let options = DrizzleOptions::default();
+        assert_eq!(options.shrink_for(false), MONOCHROME_DROP_SHRINK);
+        assert_eq!(options.shrink_for(true), BAYER_DROP_SHRINK);
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: Some(0.6),
+        };
+        assert_eq!(options.shrink_for(false), 0.6);
+        assert_eq!(options.shrink_for(true), 0.6);
+    }
+
+    #[test]
+    fn a_windowed_run_over_the_whole_grid_matches_add_frames() {
+        let mut noise = Noise(0x6a09_e667_f3bc_c908);
+        let sets = [
+            (PLAIN, 1, plain_frames(1, &mut noise)),
+            (PLAIN, 3, plain_frames(3, &mut noise)),
+            (BAYER, 3, bayer_frames(&mut noise)),
+        ];
+        for ((width, height), channels, frames) in &sets {
+            let (width, height, channels) = (*width, *height, *channels);
+            for scale in 1..=4 {
+                for drop_shrink in [None, Some(1.0), Some(0.55)] {
+                    let options = DrizzleOptions { scale, drop_shrink };
+                    let expected = whole(options, width, height, channels, frames);
+                    let grid = OutputWindow {
+                        left: 0,
+                        top: 0,
+                        right: width * scale as usize,
+                        bottom: height * scale as usize,
+                    };
+                    let windowed = || {
+                        DrizzleAccumulator::for_window(options, width, height, channels, grid)
+                            .unwrap()
+                    };
+                    // Every frame together, and one frame after another.
+                    let mut together = [windowed()];
+                    assert!(together[0].windowed);
+                    feed(&mut together, frames);
+                    let [together] = together;
+                    expected.assert_holds(together, &format!("{options:?}, together"));
+                    let mut each = windowed();
+                    for frame in frames {
+                        each.add(&frame.frame()).unwrap();
+                    }
+                    expected.assert_holds(each, &format!("{options:?}, each"));
+                }
+            }
+        }
+    }
+
+    /// Windows of a `width` by `height` output grid on and off its lattice
+    /// of 64-pixel tiles, clipped to the grid.
+    fn lattice_windows(width: usize, height: usize) -> Vec<OutputWindow> {
+        let sizes = [1, 31, 32, 33, 63, 64, 65];
+        let mut windows = Vec::new();
+        for (left, top) in [(1, 1), (63, 63), (64, 64), (65, 1)] {
+            for (index, across) in sizes.into_iter().enumerate() {
+                let down = sizes[(index + 3) % sizes.len()];
+                windows.push((left, top, left + across, top + down));
+            }
+        }
+        // One pixel: the grid's first and last, and each side of a tile's
+        // corner.
+        for (left, top) in [
+            (0, 0),
+            (width - 1, height - 1),
+            (63, 63),
+            (64, 63),
+            (63, 64),
+            (64, 64),
+        ] {
+            windows.push((left, top, left + 1, top + 1));
+        }
+        // Three tiles across and down, one tile exactly, and the grid's
+        // last row and last column.
+        windows.push((60, 60, 200, 200));
+        windows.push((64, 64, 128, 128));
+        windows.push((0, height - 1, width, height));
+        windows.push((width - 1, 0, width, height));
+        windows
+            .into_iter()
+            .map(|(left, top, right, bottom)| OutputWindow {
+                left,
+                top,
+                right: right.min(width),
+                bottom: bottom.min(height),
+            })
+            .filter(|window| window.left < window.right && window.top < window.bottom)
+            .collect()
+    }
+
+    #[test]
+    fn windows_on_and_off_the_tile_lattice_match_the_crop() {
+        let mut noise = Noise(0xbb67_ae85_84ca_a73b);
+        // A grid no scale brings to a whole number of tiles, and one whose
+        // last tiles are whole at twice and four times the scale.
+        let tiled = (96, 64);
+        let sets = [
+            (PLAIN, plain_frames(1, &mut noise)),
+            (
+                tiled,
+                [
+                    (turned(0.1, 1.0, 1.3, -0.6), false),
+                    (turned(31.0, 1.0, 20.0, -18.0), true),
+                ]
+                .into_iter()
+                .map(|(transform, warped)| {
+                    inputs(
+                        tiled.0, tiled.1, 1, false, transform, warped, 16, &mut noise,
+                    )
+                })
+                .collect(),
+            ),
+        ];
+        for ((width, height), frames) in &sets {
+            let (width, height) = (*width, *height);
+            for scale in 1..=4 {
+                for drop_shrink in [None, Some(1.0)] {
+                    let options = DrizzleOptions { scale, drop_shrink };
+                    let expected = whole(options, width, height, 1, frames);
+                    let windows = lattice_windows(width * scale as usize, height * scale as usize);
+                    // Fewer where the grid is too small to hold them all.
+                    assert!(windows.len() >= 25);
+                    let mut accumulators = windows
+                        .iter()
+                        .map(|&window| {
+                            DrizzleAccumulator::for_window(options, width, height, 1, window)
+                                .unwrap()
+                        })
+                        .collect::<Vec<_>>();
+                    feed(&mut accumulators, frames);
+                    for accumulator in accumulators {
+                        expected
+                            .assert_holds(accumulator, &format!("{width}x{height}, {options:?}"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strips_across_the_whole_width_or_height_match_the_crop() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0xcbbb_9d5d_c105_9ed8);
+        // Across the whole width at the top, in the middle and at the
+        // bottom, and down the whole height at the left, in the middle and
+        // at the right: as wide or as high as the grid, and still a window
+        // of it. The middle strips cross a row or a column of tiles at
+        // twice and four times the scale.
+        let strips = [
+            region(0, 0, width, 5),
+            region(0, 30, width, 9),
+            region(0, height - 3, width, 3),
+            region(0, 0, 4, height),
+            region(30, 0, 7, height),
+            region(width - 2, 0, 2, height),
+        ];
+        for channels in [1, 3] {
+            let frames = plain_frames(channels, &mut noise);
+            for scale in 1..=4 {
+                let options = DrizzleOptions {
+                    scale,
+                    drop_shrink: None,
+                };
+                let expected = whole(options, width, height, channels, &frames);
+                let sums = || {
+                    strips.map(|strip| {
+                        DrizzleAccumulator::for_region(options, width, height, channels, strip)
+                            .unwrap()
+                    })
+                };
+                // Every strip fed with the others, and each fed alone.
+                let mut together = sums();
+                assert!(together.iter().all(|sums| sums.windowed));
+                feed(&mut together, &frames);
+                for accumulator in together {
+                    expected.assert_holds(
+                        accumulator,
+                        &format!("{channels} channels, {options:?}, together"),
+                    );
+                }
+                let list = frames.iter().map(Inputs::frame).collect::<Vec<_>>();
+                for mut alone in sums() {
+                    alone.add_frames(&list).unwrap();
+                    expected
+                        .assert_holds(alone, &format!("{channels} channels, {options:?}, alone"));
+                }
+            }
+        }
+    }
+
+    /// Run with `cargo test --release -p seiza-stacking --lib drizzle`: a
+    /// build with debug assertions refuses the drops this test is about,
+    /// and is held to the grid's tiles by
+    /// `a_tile_off_the_grid_s_lattice_stops_a_build_with_debug_assertions`.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "drops wider than the overlap buffers need a build without debug assertions"
+    )]
+    fn windows_cut_drops_wider_than_the_overlap_buffers_where_the_grid_s_tiles_do() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0x629a_292a_367c_d507);
+        // Frames of pixels about six times the reference's, square to it
+        // and turned: at three and four times the scale every drop is wider
+        // than the buffers, and each tile takes what it can hold of it.
+        let transforms = [
+            turned(0.0, 6.0, -3.0, -2.0),
+            turned(17.0, 6.5, 40.0, -60.0),
+            turned(-40.0, 5.8, -30.0, 70.0),
+        ];
+        let frames = transforms
+            .map(|transform| inputs(width, height, 1, false, transform, false, 16, &mut noise));
+        for scale in [3, 4] {
+            for drop_shrink in [None, Some(1.0)] {
+                let options = DrizzleOptions { scale, drop_shrink };
+                let side = f64::from(options.shrink_for(false)) * f64::from(scale);
+                assert!(
+                    transforms
+                        .iter()
+                        .all(|transform| side * transform.scale > (SPAN - 1) as f64)
+                );
+                let expected = whole(options, width, height, 1, &frames);
+                let (grid_width, grid_height) = (width * scale as usize, height * scale as usize);
+                // Windows anywhere on the grid, few of them on its tiles.
+                let mut accumulators = (0..48)
+                    .map(|_| {
+                        let mut span = |length: usize| {
+                            let first = (noise.next() * (length - 1) as f64) as usize;
+                            let size = 1 + (noise.next() * 150.0) as usize;
+                            (first, (first + size).min(length))
+                        };
+                        let (left, right) = span(grid_width);
+                        let (top, bottom) = span(grid_height);
+                        let window = OutputWindow {
+                            left,
+                            top,
+                            right,
+                            bottom,
+                        };
+                        DrizzleAccumulator::for_window(options, width, height, 1, window).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    accumulators
+                        .iter()
+                        .filter(|sums| !sums.window.left.is_multiple_of(TILE))
+                        .count()
+                        >= 40
+                );
+                feed(&mut accumulators, &frames);
+                for accumulator in accumulators {
+                    expected.assert_holds(accumulator, &format!("{options:?}"));
+                }
+            }
+        }
+    }
+
+    /// Where a window's tiles lie shows in no sum a build with debug
+    /// assertions makes, so such a build checks each tile instead, and every
+    /// test that drizzles a window there holds the walk to the grid's
+    /// tiles. This holds the check: each tile here is one a walk from the
+    /// window's own corner, or to its own edges, would make.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_tile_off_the_grid_s_lattice_stops_a_build_with_debug_assertions() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x1f83_d9ab_fb41_bd6b);
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: None,
+        };
+        let inputs = clean(width, height, 0.25, -0.5, &mut noise);
+        let frames = [inputs.frame()];
+        let shared = share_frames(&frames, (width, height, 1)).unwrap();
+        // Rows 70 to 99 and columns 70 to 149 of a grid of 192 by 128: the
+        // grid's tiles over them start at row 64 and at columns 64 and 128.
+        let window = OutputWindow {
+            left: 70,
+            top: 70,
+            right: 150,
+            bottom: 100,
+        };
+        let sums = DrizzleAccumulator::for_window(options, width, height, 1, window).unwrap();
+        let maps = sums.maps(&shared);
+        let contexts = sums.contexts(&shared, &maps);
+        let slab = Slab {
+            top: window.top,
+            bottom: window.bottom,
+            left: window.left,
+            right: window.right,
+            row_samples: window.width(),
+        };
+        let drizzle = |top: usize, bottom: usize, left: usize, right: usize| {
+            let mut sum = vec![0.0_f32; window.width() * window.height()];
+            let mut weight = sum.clone();
+            let every = (0, 0, width, height);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                contexts[0].tile_within::<true>(
+                    every,
+                    top,
+                    bottom,
+                    left,
+                    right,
+                    &slab,
+                    &mut sum,
+                    &mut weight,
+                )
+            }))
+            .map(|()| weight.iter().any(|&weight| weight > 0.0))
+            .map_err(|panic| *panic.downcast::<&str>().unwrap())
+        };
+        // The grid's own tiles drizzle, the last of each row and column
+        // short where the grid ends.
+        assert_eq!(drizzle(64, 128, 64, 128), Ok(true));
+        assert_eq!(drizzle(64, 128, 128, 192), Ok(true));
+        let refused = Err("a drizzle tile is one of the output grid's");
+        for (top, bottom, left, right) in [
+            // From the window's top, and from its left edge.
+            (70, 128, 64, 128),
+            (64, 128, 70, 128),
+            // To the window's bottom, and to its right edge.
+            (64, 100, 64, 128),
+            (64, 128, 128, 150),
+            // A tile's size from the window's corner.
+            (70, 134, 70, 134),
+        ] {
+            assert_eq!(
+                drizzle(top, bottom, left, right),
+                refused,
+                "rows {top}..{bottom}, columns {left}..{right}"
+            );
+        }
+    }
+
+    /// No constructor makes such a window. Should one be made, a build with
+    /// debug assertions stops at it, and any other drizzles what the grid
+    /// holds of it and ends.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        should_panic(expected = "a drizzle window lies inside the output grid")
+    )]
+    fn a_window_past_the_grid_s_right_edge_ends_at_the_edge() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x9159_015a_3070_dd17);
+        let options = DrizzleOptions {
+            scale: 2,
+            drop_shrink: None,
+        };
+        let frames = [
+            clean(width, height, 0.0, 0.0, &mut noise),
+            clean(width, height, 0.5, -0.25, &mut noise),
+        ];
+        let expected = whole(options, width, height, 1, &frames);
+        let (grid_width, grid_height) = (width * 2, height * 2);
+        // Ten columns past the grid, across two rows of tiles.
+        let window = OutputWindow {
+            left: grid_width - 70,
+            top: 50,
+            right: grid_width + 10,
+            bottom: 90,
+        };
+        let mut sums = DrizzleAccumulator::over(
+            options,
+            (width, height, 1),
+            (grid_width, grid_height),
+            window,
+            true,
+        )
+        .unwrap();
+        feed(std::slice::from_mut(&mut sums), &frames);
+        for (row, (sum, weight)) in sums
+            .sum
+            .chunks(window.width())
+            .zip(sums.weight.chunks(window.width()))
+            .enumerate()
+        {
+            let inside = OutputWindow {
+                left: window.left,
+                top: window.top + row,
+                right: grid_width,
+                bottom: window.top + row + 1,
+            };
+            let (held, past) = sum.split_at(inside.width());
+            assert_eq!(
+                bits(held),
+                bits(&cropped(&expected.sum, grid_width, 1, inside))
+            );
+            assert!(past.iter().all(|&sum| sum == 0.0));
+            let (held, past) = weight.split_at(inside.width());
+            assert_eq!(
+                bits(held),
+                bits(&cropped(&expected.weight, grid_width, 1, inside))
+            );
+            assert!(held.iter().all(|&weight| weight > 0.0));
+            assert!(past.iter().all(|&weight| weight == 0.0));
+        }
+    }
+
+    #[test]
+    fn a_drop_centred_outside_a_window_still_lands_in_it() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x3c6e_f372_fe94_f82b);
+        let options = DrizzleOptions {
+            scale: 4,
+            drop_shrink: Some(1.0),
+        };
+        // Shifted by half a pixel across and a quarter down, source pixel
+        // (x, y) drops a square of 4 by 4 output pixels centred at
+        // (4x + 4, 4y + 3): columns 4x + 2 to 4x + 5, rows 4y + 1 to 4y + 4.
+        let mut frame = clean(width, height, 0.5, 0.25, &mut noise);
+        // One reference pixel wide: output columns 160 to 163. Source
+        // column 40's drops are centred on column 164, outside, and are all
+        // that reaches columns 162 and 163.
+        let expected = whole(options, width, height, 1, std::slice::from_ref(&frame));
+        let mut sums =
+            DrizzleAccumulator::for_region(options, width, height, 1, region(40, 10, 1, 30))
+                .unwrap();
+        sums.add(&frame.frame()).unwrap();
+        assert_eq!(
+            sums.window,
+            OutputWindow {
+                left: 160,
+                top: 40,
+                right: 164,
+                bottom: 160
+            }
+        );
+        assert!(sums.weight.iter().all(|&weight| weight > 0.0));
+        expected.assert_holds(sums, "a column of reference pixels");
+        // One reference pixel: output columns 160 to 163, rows 80 to 83.
+        // The one drop centred in it is source pixel (39, 20)'s, at
+        // (160, 83). Without that, whatever the window holds fell from
+        // drops centred outside it: (40, 20)'s on its right, and (39, 19)'s
+        // and (40, 19)'s above, which reach its first row.
+        frame.image.data[20 * width + 39] = f32::NAN;
+        let expected = whole(options, width, height, 1, std::slice::from_ref(&frame));
+        let mut sums =
+            DrizzleAccumulator::for_region(options, width, height, 1, region(40, 20, 1, 1))
+                .unwrap();
+        sums.add(&frame.frame()).unwrap();
+        for row in 0..4 {
+            for column in 0..4 {
+                assert_eq!(
+                    sums.weight[row * 4 + column] > 0.0,
+                    row == 0 || column >= 2,
+                    "row {row}, column {column}"
+                );
+            }
+        }
+        expected.assert_holds(sums, "one reference pixel");
+    }
+
+    #[test]
+    fn windows_keep_bayer_parity() {
+        use seiza_fits::BayerPattern;
+        let (width, height) = BAYER;
+        let mut noise = Noise(0xa54f_f53a_5f1d_36f1);
+        let mut frames = [
+            (turned(0.05, 1.0, 3.7, -2.2), false),
+            (turned(0.0, 1.0, -5.0, 4.0), false),
+            (turned(179.2, 1.0, 152.3, 105.6), true),
+        ]
+        .map(|(transform, warped)| {
+            inputs(width, height, 3, true, transform, warped, 32, &mut noise)
+        });
+        for pattern in [
+            BayerPattern::Rggb,
+            BayerPattern::Bggr,
+            BayerPattern::Grbg,
+            BayerPattern::Gbrg,
+        ] {
+            for (x_offset, y_offset) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let layout = BayerLayout {
+                    pattern,
+                    x_offset,
+                    y_offset,
+                };
+                for frame in &mut frames {
+                    frame.layout = Some(layout);
+                }
+                for scale in 1..=3 {
+                    let options = DrizzleOptions {
+                        scale,
+                        drop_shrink: None,
+                    };
+                    let expected = whole(options, width, height, 3, &frames);
+                    // Even and odd origins on the reference grid, where
+                    // the photosites lie, with the frame's corners, and
+                    // even and odd origins on the output grid.
+                    let mut accumulators = [
+                        region(10, 6, 21, 15),
+                        region(11, 6, 21, 15),
+                        region(10, 7, 21, 15),
+                        region(11, 7, 21, 15),
+                        region(0, 0, 9, 7),
+                        region(width - 7, height - 5, 7, 5),
+                    ]
+                    .into_iter()
+                    .map(|region| {
+                        DrizzleAccumulator::for_region(options, width, height, 3, region).unwrap()
+                    })
+                    .chain(
+                        [(2, 2), (3, 2), (2, 3), (3, 3), (64, 1), (65, 66)]
+                            .into_iter()
+                            .map(|(left, top)| {
+                                let window = OutputWindow {
+                                    left,
+                                    top,
+                                    right: left + 37,
+                                    bottom: top + 35,
+                                };
+                                DrizzleAccumulator::for_window(options, width, height, 3, window)
+                                    .unwrap()
+                            }),
+                    )
+                    .collect::<Vec<_>>();
+                    feed(&mut accumulators, &frames);
+                    for accumulator in accumulators {
+                        expected.assert_holds(accumulator, &format!("{layout:?}, {options:?}"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_samples_stay_out_across_a_window_s_edges() {
+        let (width, height) = (96, 64);
+        let mut noise = Noise(0x510e_527f_ade6_82d1);
+        let mut frames = [
+            clean(width, height, 0.0, 0.0, &mut noise),
+            clean(width, height, 0.5, 0.5, &mut noise),
+            clean(width, height, -1.25, 0.75, &mut noise),
+        ];
+        // The integration rejected a trail across the first frame: along
+        // reference row 20 from column 10 to column 79, and down column 50
+        // from row 5 to row 59.
+        let fates = (0..width * height)
+            .map(|at| {
+                let (x, y) = (at % width, at / width);
+                if (y == 20 && (10..80).contains(&x)) || (x == 50 && (5..60).contains(&y)) {
+                    SampleFate::Rejected
+                } else {
+                    SampleFate::Integrated
+                }
+            })
+            .collect::<Vec<_>>();
+        frames[0].fates = PackedFates::from_fates(&fates);
+        // Regions with an edge along each side of the trail, and regions
+        // the trail starts in, ends in and crosses.
+        let regions = [
+            region(30, 20, 15, 10),
+            region(30, 10, 15, 10),
+            region(30, 12, 15, 9),
+            region(30, 21, 15, 9),
+            region(50, 25, 10, 12),
+            region(40, 25, 10, 12),
+            region(51, 25, 10, 12),
+            region(5, 18, 10, 5),
+            region(75, 18, 10, 5),
+            region(49, 19, 3, 3),
+            region(48, 2, 5, 8),
+        ];
+        for scale in 1..=4 {
+            for drop_shrink in [Some(1.0), Some(0.6)] {
+                let options = DrizzleOptions { scale, drop_shrink };
+                let expected = whole(options, width, height, 1, &frames);
+                let mut accumulators = regions
+                    .iter()
+                    .map(|&region| {
+                        DrizzleAccumulator::for_region(options, width, height, 1, region).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                feed(&mut accumulators, &frames);
+                // The first region's first rows lie under the trail, where
+                // the first frame dropped nothing; the rows one reference
+                // pixel down took its drops.
+                let first = &accumulators[0];
+                let row_samples = first.window.width();
+                assert!(
+                    first.weight[0] < first.weight[scale as usize * row_samples],
+                    "{options:?}"
+                );
+                for accumulator in accumulators {
+                    expected.assert_holds(accumulator, &format!("{options:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn warped_frames_normalized_from_place_to_place_match_the_crop_in_windows() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0x9b05_688c_2b3e_6c1f);
+        for channels in [1, 3] {
+            // Every frame is warped, and its normalization changes every
+            // sixteen reference pixels: within the larger regions, and
+            // from one end to the other of the smaller ones.
+            let frames = [
+                turned(0.4, 1.0, 2.3, -1.6),
+                turned(-37.0, 1.04, -15.0, 60.0),
+                turned(179.4, 0.97, 128.0, 99.0),
+            ]
+            .map(|transform| {
+                inputs(
+                    width, height, channels, false, transform, true, 16, &mut noise,
+                )
+            });
+            assert!(frames.iter().all(|frame| frame.mapping.warp().is_some()));
+            for scale in 1..=4 {
+                let options = DrizzleOptions {
+                    scale,
+                    drop_shrink: None,
+                };
+                let expected = whole(options, width, height, channels, &frames);
+                let mut accumulators = [
+                    region(51, 29, 13, 17),
+                    region(1, 1, 7, 5),
+                    region(27, 3, 11, 9),
+                    region(30, 30, 40, 40),
+                    region(width - 5, height - 4, 5, 4),
+                    region(0, 0, width, height),
+                ]
+                .map(|region| {
+                    DrizzleAccumulator::for_region(options, width, height, channels, region)
+                        .unwrap()
+                });
+                // The whole reference is fed as the whole grid is.
+                assert!(!accumulators[5].windowed);
+                feed(&mut accumulators, &frames);
+                for accumulator in accumulators {
+                    expected
+                        .assert_holds(accumulator, &format!("{channels} channels, {options:?}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drizzles_fed_together_match_each_fed_alone() {
+        let (width, height) = BAYER;
+        let mut noise = Noise(0x1f83_d9ab_fb41_bd6b);
+        let frames = bayer_frames(&mut noise);
+        let groups = [
+            DrizzleOptions {
+                scale: 2,
+                drop_shrink: None,
+            },
+            DrizzleOptions {
+                scale: 3,
+                drop_shrink: Some(0.7),
+            },
+        ];
+        // In each group: the whole grid twice, once as a region; two
+        // regions that overlap, the first of them again; and a window.
+        let mut fed = groups.map(|options| {
+            let of =
+                |region| DrizzleAccumulator::for_region(options, width, height, 3, region).unwrap();
+            let window = OutputWindow {
+                left: 61,
+                top: 3,
+                right: 131,
+                bottom: 130,
+            };
+            vec![
+                DrizzleAccumulator::new(options, width, height, 3).unwrap(),
+                of(region(0, 0, width, height)),
+                of(region(4, 4, 24, 20)),
+                of(region(20, 10, 24, 20)),
+                of(region(4, 4, 24, 20)),
+                DrizzleAccumulator::for_window(options, width, height, 3, window).unwrap(),
+            ]
+        });
+        assert!(
+            fed.iter()
+                .all(|group| !group[0].windowed && !group[1].windowed)
+        );
+        assert!(
+            fed.iter()
+                .all(|group| group[2..].iter().all(|sums| sums.windowed))
+        );
+        // The frames come in two batches, and each batch's maps are solved
+        // once for both groups.
+        let list = frames.iter().map(Inputs::frame).collect::<Vec<_>>();
+        for batch in [&list[..2], &list[2..]] {
+            let shared = share_frames(batch, (width, height, 3)).unwrap();
+            for group in &mut fed {
+                accumulate(&mut group.iter_mut().collect::<Vec<_>>(), &shared).unwrap();
+            }
+            // Nothing to feed, and nothing to feed it to.
+            accumulate(&mut [], &shared).unwrap();
+            accumulate(&mut fed[0].iter_mut().collect::<Vec<_>>(), &[]).unwrap();
+            // One set of maps cannot serve two scales or two drop sizes.
+            let [first, second] = &mut fed;
+            assert!(accumulate(&mut [&mut first[0], &mut second[0]], &shared).is_err());
+        }
+        for (options, group) in groups.into_iter().zip(fed) {
+            let expected = whole(options, width, height, 3, &frames);
+            for (index, accumulator) in group.into_iter().enumerate() {
+                expected.assert_holds(accumulator, &format!("{options:?}, drizzle {index}"));
+            }
+        }
+        // Accumulators of different drop sizes at one scale are refused too,
+        // and so are frames of another reference.
+        let sums = |drop_shrink, width| {
+            DrizzleAccumulator::new(
+                DrizzleOptions {
+                    scale: 2,
+                    drop_shrink,
+                },
+                width,
+                height,
+                3,
+            )
+            .unwrap()
+        };
+        let shared = share_frames(&list, (width, height, 3)).unwrap();
+        let (mut default, mut full) = (sums(None, width), sums(Some(1.0), width));
+        assert!(accumulate(&mut [&mut default, &mut full], &shared).is_err());
+        assert!(accumulate(&mut [&mut sums(None, width + 1)], &shared).is_err());
+        assert!(share_frames(&list, (width + 1, height, 3)).is_err());
+    }
+
+    /// Feed `frames` to `accumulator` as [`accumulate`] does, but with each
+    /// tile taking every source pixel of every frame rather than those
+    /// [`BandContext::source_bounds`] finds for it.
+    fn add_unpruned(accumulator: &mut DrizzleAccumulator, frames: &[Inputs]) {
+        let frames = frames.iter().map(Inputs::frame).collect::<Vec<_>>();
+        let reference = (
+            accumulator.reference_width,
+            accumulator.reference_height,
+            accumulator.channels,
+        );
+        let shared = share_frames(&frames, reference).unwrap();
+        let maps = accumulator.maps(&shared);
+        let contexts = accumulator.contexts(&shared, &maps);
+        let (grid_width, grid_height) = (accumulator.width, accumulator.height);
+        let channels = accumulator.channels;
+        accumulator.band_tasks().into_par_iter().for_each(|task| {
+            let top = task.top / TILE * TILE;
+            let bottom = (top + TILE).min(grid_height);
+            let (first, last) = task
+                .window
+                .map_or((0, grid_width), |window| (window.left, window.right));
+            let slab = Slab {
+                top: task.top,
+                bottom: task.bottom,
+                left: first,
+                right: last,
+                row_samples: (last - first) * channels,
+            };
+            let mut left = first / TILE * TILE;
+            while left < last {
+                let right = (left + TILE).min(grid_width);
+                for frame in &contexts {
+                    let source = frame.frame.image;
+                    let every = (0, 0, source.width, source.height);
+                    if task.window.is_some() {
+                        frame.tile_within::<true>(
+                            every,
+                            top,
+                            bottom,
+                            left,
+                            right,
+                            &slab,
+                            task.sum,
+                            task.weight,
+                        );
+                    } else {
+                        frame.tile_within::<false>(
+                            every,
+                            top,
+                            bottom,
+                            left,
+                            right,
+                            &Slab::UNUSED,
+                            task.sum,
+                            task.weight,
+                        );
+                    }
+                }
+                left = right;
+            }
+        });
+    }
+
+    /// Check that no tile of a drizzle of `frames` misses a drop by looking
+    /// only at the source pixels [`BandContext::source_bounds`] finds for
+    /// it, over the whole grid and in windows of it.
+    fn assert_no_drop_is_pruned(
+        options: DrizzleOptions,
+        width: usize,
+        height: usize,
+        channels: usize,
+        frames: &[Inputs],
+    ) {
+        let expected = whole(options, width, height, channels, frames);
+        let scale = options.scale as usize;
+        let mut unpruned = DrizzleAccumulator::new(options, width, height, channels).unwrap();
+        add_unpruned(&mut unpruned, frames);
+        expected.assert_holds(unpruned, &format!("{options:?}, every source pixel"));
+        for (left, top, right, bottom) in [(1, 1, 66, 34), (63, 40, 130, 97), (20, 64, 21, 65)] {
+            let window = OutputWindow {
+                left,
+                top,
+                right: right.min(width * scale),
+                bottom: bottom.min(height * scale),
+            };
+            let mut unpruned =
+                DrizzleAccumulator::for_window(options, width, height, channels, window).unwrap();
+            add_unpruned(&mut unpruned, frames);
+            expected.assert_holds(unpruned, &format!("{options:?}, every source pixel"));
+        }
+    }
+
+    #[test]
+    fn full_source_bounds_add_no_drop() {
+        let mut noise = Noise(0x5be0_cd19_137e_2179);
+        // Warped frames square to the reference and turned 3 and 45
+        // degrees, one at another scale and flipped, and the turned frames
+        // again without a warp.
+        let (width, height) = PLAIN;
+        for channels in [1, 3] {
+            let frames = [
+                (turned(0.1, 1.0, 1.7, -2.4), true),
+                (turned(3.0, 1.0, 6.0, -4.0), true),
+                (turned(45.0, 1.0, 70.0, -40.0), true),
+                (turned(179.4, 0.97, 128.0, 99.0), true),
+                (turned(3.0, 1.0, -5.0, 2.0), false),
+                (turned(45.0, 1.0, 60.0, -35.0), false),
+            ]
+            .map(|(transform, warped)| {
+                inputs(
+                    width, height, channels, false, transform, warped, 16, &mut noise,
+                )
+            });
+            for scale in 1..=4 {
+                for drop_shrink in [None, Some(1.0)] {
+                    let options = DrizzleOptions { scale, drop_shrink };
+                    assert_no_drop_is_pruned(options, width, height, channels, &frames);
+                }
+            }
+        }
+        // Bayer frames, with two more turned 3 and 45 degrees.
+        let (width, height) = BAYER;
+        let mut frames = bayer_frames(&mut noise);
+        frames.extend(
+            [
+                (turned(3.0, 1.0, 4.0, -6.0), true),
+                (turned(45.0, 1.0, 80.0, -45.0), false),
+            ]
+            .map(|(transform, warped)| {
+                inputs(width, height, 3, true, transform, warped, 32, &mut noise)
+            }),
+        );
+        for scale in 1..=4 {
+            for drop_shrink in [None, Some(0.55)] {
+                let options = DrizzleOptions { scale, drop_shrink };
+                assert_no_drop_is_pruned(options, width, height, 3, &frames);
+            }
+        }
+    }
+
+    /// A drop shape's numbers, as bits.
+    fn shape_bits(shape: &DropShape) -> ([u64; 6], Option<[u64; 2]>) {
+        (
+            [
+                shape.u.0,
+                shape.u.1,
+                shape.v.0,
+                shape.v.1,
+                shape.extent.0,
+                shape.extent.1,
+            ]
+            .map(f64::to_bits),
+            shape
+                .rectangle
+                .map(|(half_width, half_height)| [half_width, half_height].map(f64::to_bits)),
+        )
+    }
+
+    #[test]
+    fn nodes_solved_once_give_the_same_map() {
+        let (width, height) = PLAIN;
+        let mut noise = Noise(0xcbbb_9d5d_c105_9ed8);
+        let point_bits = |point: (f64, f64)| (point.0.to_bits(), point.1.to_bits());
+        for (transform, warped) in [
+            (turned(0.05, 1.0, 3.7, -2.2), false),
+            (turned(23.0, 1.0, 30.0, -20.0), false),
+            (turned(0.1, 1.0, 1.7, -2.4), true),
+            (turned(-37.0, 1.04, -15.0, 60.0), true),
+            (turned(179.4, 0.97, 128.0, 99.0), true),
+        ] {
+            let frame = inputs(width, height, 1, false, transform, warped, 16, &mut noise);
+            let solved = ForwardNodes::solve(&frame.mapping, width, height).unwrap();
+            // Half the drop side of a small drop at the reference scale, a
+            // full drop at twice it, and a full drop at four times it.
+            for half in [0.275, 1.0, 2.0] {
+                let shared = ForwardMap::with_shapes(&solved, half);
+                let fresh = ForwardMap::new(&frame.mapping, width, height, half).unwrap();
+                match (&shared, &fresh) {
+                    (
+                        ForwardMap::Similarity {
+                            cosine,
+                            sine,
+                            translation,
+                            shape,
+                        },
+                        ForwardMap::Similarity {
+                            cosine: fresh_cosine,
+                            sine: fresh_sine,
+                            translation: fresh_translation,
+                            shape: fresh_shape,
+                        },
+                    ) => {
+                        assert!(!warped);
+                        assert_eq!(
+                            point_bits((*cosine, *sine)),
+                            point_bits((*fresh_cosine, *fresh_sine))
+                        );
+                        assert_eq!(point_bits(*translation), point_bits(*fresh_translation));
+                        assert_eq!(shape_bits(shape), shape_bits(fresh_shape));
+                    }
+                    (
+                        ForwardMap::Grid {
+                            columns,
+                            nodes,
+                            shapes,
+                        },
+                        ForwardMap::Grid {
+                            columns: fresh_columns,
+                            nodes: fresh_nodes,
+                            shapes: fresh_shapes,
+                        },
+                    ) => {
+                        assert!(warped);
+                        assert_eq!(columns, fresh_columns);
+                        assert_eq!(nodes.len(), columns * (height.div_ceil(GRID_STEP) + 1));
+                        assert_eq!(shapes.len(), nodes.len());
+                        assert!(
+                            nodes.iter().copied().map(point_bits).collect::<Vec<_>>()
+                                == fresh_nodes
+                                    .iter()
+                                    .copied()
+                                    .map(point_bits)
+                                    .collect::<Vec<_>>()
+                        );
+                        assert!(
+                            shapes.iter().map(shape_bits).collect::<Vec<_>>()
+                                == fresh_shapes.iter().map(shape_bits).collect::<Vec<_>>()
+                        );
+                        // Each node is the warp solved at its own source
+                        // position, every sixteenth pixel.
+                        let warp = frame.mapping.warp().unwrap();
+                        for (index, &node) in nodes.iter().enumerate() {
+                            let source_x = (index % columns * GRID_STEP) as f64;
+                            let source_y = (index / columns * GRID_STEP) as f64;
+                            assert_eq!(
+                                point_bits(node),
+                                point_bits(invert_warp(warp, transform, source_x, source_y)),
+                                "node {index}"
+                            );
+                        }
+                        // The shapes are made for the nodes already solved,
+                        // which are shared rather than solved or copied
+                        // again.
+                        let ForwardNodes::Grid {
+                            nodes: solved_nodes,
+                            ..
+                        } = &solved
+                        else {
+                            panic!("a warped frame's nodes are a grid");
+                        };
+                        assert!(Arc::ptr_eq(nodes, solved_nodes));
+                    }
+                    _ => panic!("one map is a similarity's and the other a warp's"),
+                }
+                // So every source pixel lands in the same place with the
+                // same drop.
+                for y in 0..height {
+                    for x in 0..width {
+                        let (center, shape) = shared.at(x, y);
+                        let (fresh_center, fresh_shape) = fresh.at(x, y);
+                        assert_eq!(point_bits(center), point_bits(fresh_center));
+                        assert_eq!(shape_bits(shape), shape_bits(fresh_shape));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

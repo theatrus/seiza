@@ -1,5 +1,6 @@
 mod analysis;
 mod continuum;
+mod drizzle_evaluation;
 mod emission;
 mod field_deconvolution;
 mod fusion;

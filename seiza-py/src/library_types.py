@@ -285,6 +285,106 @@ class GaiaXpColor(TypedDict):
     xyz: list[float]
     xyz_error_upper_bound: list[float] | None
 
+class DrizzleBayerLayout(TypedDict, total=False):
+    """A Bayer source's colour filter array, as its file gives it."""
+    pattern: Required[str]
+    x_offset: int
+    y_offset: int
+
+class DrizzleSourceFrame(TypedDict, total=False):
+    """One frame of a drizzle, without its pixels."""
+    mapping: Required[Mapping[str, Any]]
+    width: Required[int]
+    height: Required[int]
+    layout: DrizzleBayerLayout | None
+
+class DrizzleRegion(TypedDict):
+    x: int
+    y: int
+    width: int
+    height: int
+
+class DrizzleOptionsRecord(TypedDict):
+    scale: int
+    drop_shrink: float | None
+
+class DrizzleCandidateRecord(TypedDict):
+    options: DrizzleOptionsRecord
+    monochrome_drop_shrink: float | None
+    bayer_drop_shrink: float | None
+
+class DrizzleEvaluationReport(TypedDict):
+    registered_loads: int
+    source_loads: int
+    integration_bands: int | None
+    integration_seconds: float
+    registered_load_seconds: float
+    source_load_seconds: float
+    drizzle_seconds: float
+    map_seconds: float
+
+class DrizzleEvaluationMemory(TypedDict):
+    baseline_bytes: int
+    fate_bytes: int
+    integration_bytes: int
+    source_bytes: int
+    map_bytes: int
+    accumulator_bytes: int
+    peak_bytes: int
+    retained_bytes: int
+    scratch_disk_bytes: int
+    whole_frame_fallback: bool
+
+class DrizzleFrameMeasure(TypedDict):
+    frames: int
+    minimum: float
+    median: float
+    maximum: float
+
+class DrizzleChannelPhases(TypedDict):
+    period_pixels: int
+    bins_per_pixel: int
+    histogram: list[float]
+    total_weight: float
+    contributing_frames: int
+    distinct_phases: list[int]
+    distinct_phases_minimum: int
+
+class DrizzleChannelCoverage(TypedDict):
+    pixels: int
+    zero_weight_fraction: float
+    zero_weight_fraction_error: float
+    interior_hole_fraction: float
+    interior_hole_fraction_error: float
+    boundary_hole_fraction: float
+    boundary_hole_fraction_error: float
+    weight_median: float | None
+    weight_lower_decile: float | None
+
+class DrizzleCandidateCoverage(TypedDict):
+    options: DrizzleOptionsRecord
+    monochrome_drop_shrink: float | None
+    bayer_drop_shrink: float | None
+    total_tiles: int
+    evaluated_tiles: int
+    fwhm_output_pixels: float | None
+    registration_rms_output_pixels: float | None
+    channels: list[DrizzleChannelCoverage]
+
+class DrizzleRegionGeometry(TypedDict):
+    region: DrizzleRegion
+    reaching_frames: int
+    phases: list[DrizzleChannelPhases]
+    fwhm_pixels: DrizzleFrameMeasure | None
+    registration_rms_pixels: DrizzleFrameMeasure | None
+    coverage: list[DrizzleCandidateCoverage]
+
+class DrizzleGeometry(TypedDict):
+    reference_width: int
+    reference_height: int
+    channels: int
+    regions: list[DrizzleRegionGeometry]
+
 _calibration_exports = [
     "GaiaXpColor",
     'SensorRegion',
@@ -322,4 +422,17 @@ _calibration_exports = [
     'FlatSetStability',
     'FlatStabilityBayer',
     'FlatStabilityImageMetadata',
+    'DrizzleBayerLayout',
+    'DrizzleSourceFrame',
+    'DrizzleRegion',
+    'DrizzleOptionsRecord',
+    'DrizzleCandidateRecord',
+    'DrizzleEvaluationReport',
+    'DrizzleEvaluationMemory',
+    'DrizzleFrameMeasure',
+    'DrizzleChannelPhases',
+    'DrizzleChannelCoverage',
+    'DrizzleCandidateCoverage',
+    'DrizzleRegionGeometry',
+    'DrizzleGeometry',
 ]

@@ -1,0 +1,2402 @@
+{
+  "schema_version": 1,
+  "notes": {
+    "purpose": [
+      "The drizzle evaluation's shared fixture: formulas, not pixels. The Rust, C and Python tests",
+      "each build the same frames from `frame`, run their binding on them and hold its answers to",
+      "`expected`, so the three are held to the same numbers.",
+      "Two sets of eight frames on a 96 by 80 reference grid: `mono`, one-channel sources on a",
+      "one-channel reference, and `bayer`, RGGB mosaics on a three-channel reference.",
+      "Written by hand: `notes`, `relative_tolerance`, `frame`, `candidates`, `regions`,",
+      "`integration`, `fwhm_pixels`, each set's `reference_channels`, `layout` and `frame_weights`,",
+      "and each refusal but its `message`. Recorded from the core: each set's `frames` and",
+      "`expected`, and each refusal's `message`. See `recording`."
+    ],
+    "conventions": [
+      "Keys are the Rust field names, in snake_case; the C ABI's JSON spells the same fields in",
+      "camelCase. A key of `expected` that the core also has holds the core's value under the",
+      "core's name; the keys the core does not have are `region` (a name from `regions`),",
+      "`results`, `nan_samples`, `weight_sum`, `image_sum`, `accepted_samples`, `rejected_samples`,",
+      "`histogram_bins`, `histogram_nonzero`, `interior_holes`, `boundary_holes` and",
+      "`memory_with_scratch_directory`, each described below.",
+      "Pixels count from 0 with centres on whole numbers, x to the right and y down; row 0 is an",
+      "image's first row. An image's samples are in rows, with a pixel's channels together: sample",
+      "k = (y * width + x) * channels + c, which is numpy's order for an array of shape",
+      "(height, width) or (height, width, channels).",
+      "Colours are 0 red, 1 green, 2 blue."
+    ],
+    "sources": [
+      "Colour plane c of frame i at source pixel (x, y), with (dx, dy) = frame.translations[i]:",
+      "  value = sky + (pattern.x * x + pattern.y * y + pattern.frame * i) mod pattern.modulus",
+      "          + colour_step * c",
+      "  for each star, in order:",
+      "    value += amplitude * max(0, star_half_width - |x + dx - star.x|)",
+      "                       * max(0, star_half_width - |y + dy - star.y|)",
+      "  if i = trail.frame and y = trail.row: value += trail.value",
+      "A star's position is on the sky, which is the reference grid: the source pixel (x, y) of",
+      "frame i is the reference's (x + dx, y + dy). The trail is on one frame only, for the",
+      "integration to reject.",
+      "A mono source is plane 0, one channel. A bayer source is a one-channel mosaic whose pixel",
+      "(x, y) is plane c(x, y) at that pixel, with c from the set's `layout`: RGGB with no offset",
+      "has red where x and y are even, blue where both are odd and green elsewhere, so",
+      "c = (x mod 2) + (y mod 2).",
+      "Positions are whole numbers or halves and amplitudes are multiples of 4, so every product",
+      "is a whole number and every value a whole number below 2^20. Arithmetic in 32-bit floats is",
+      "therefore exact in any order: numpy float32 and Rust f32 give the same bits."
+    ],
+    "registered": [
+      "Frame i's registered image at reference pixel (X, Y) is the bilinear sample of a plane at",
+      "source position (X - dx, Y - dy). With whole and half translations that is: take",
+      "floor(X - dx), and floor(X - dx) + 1 as well when X - dx is not whole; likewise for Y; add",
+      "the 1, 2 or 4 source pixels at those columns and rows as 32-bit floats and divide by their",
+      "count. NaN when any of those pixels is outside the source. The results are multiples of a",
+      "quarter, exact in 32-bit floats.",
+      "A mono set's registered image samples plane 0 and has one channel. A bayer set's has three:",
+      "channel c samples colour plane c, which the formula gives at every pixel, not the mosaic.",
+      "The Rust test holds these images, by bits, to what Seiza's own bilinear resampling makes of",
+      "each plane under the frame's mapping."
+    ],
+    "numpy": [
+      "import numpy as np",
+      "g = fixture['frame']; W, H = g['width'], g['height']; f32 = np.float32",
+      "y, x = np.mgrid[0:H, 0:W]",
+      "def tent(at, shift, centre):",
+      "    offset = at.astype(f32) + f32(shift) - f32(centre)",
+      "    return np.maximum(f32(0), f32(g['star_half_width']) - np.abs(offset))",
+      "def plane(i, c):",
+      "    (dx, dy), p = g['translations'][i], g['pattern']",
+      "    level = g['sky'] + (p['x'] * x + p['y'] * y + p['frame'] * i) % p['modulus']",
+      "    v = (level + g['colour_step'] * c).astype(f32)",
+      "    for s in g['stars']:",
+      "        v += f32(s['amplitude']) * tent(x, dx, s['x']) * tent(y, dy, s['y'])",
+      "    if i == g['trail']['frame']:",
+      "        v[g['trail']['row'], :] += f32(g['trail']['value'])",
+      "    return v",
+      "def reads(shift):",
+      "    first = int(np.floor(-shift))",
+      "    return [first] if float(shift).is_integer() else [first, first + 1]",
+      "def registered(i, v):",
+      "    (dx, dy), pad = g['translations'][i], 16",
+      "    p = np.full((H + 2 * pad, W + 2 * pad), np.nan, f32)",
+      "    p[pad:pad + H, pad:pad + W] = v",
+      "    total = np.zeros((H, W), f32)",
+      "    for oy in reads(dy):",
+      "        for ox in reads(dx):",
+      "            total += p[pad + oy:pad + oy + H, pad + ox:pad + ox + W]",
+      "    return total / f32(len(reads(dx)) * len(reads(dy)))",
+      "def frame_images(layout, i):",
+      "    if layout is None:",
+      "        return plane(i, 0), registered(i, plane(i, 0))",
+      "    planes = [plane(i, c) for c in range(3)]",
+      "    source = np.choose((x & 1) + (y & 1), planes)",
+      "    return source, np.stack([registered(i, v) for v in planes], axis=-1)",
+      "def checks(a):",
+      "    v = a.astype(np.float64).ravel() * 4",
+      "    ok, ramp = np.isfinite(v), 1 + np.arange(v.size) % 251",
+      "    return {'sum_times_4': int(v[ok].sum()), 'ramp_sum_times_4': int((v * ramp)[ok].sum()),",
+      "            'nan_samples': int((~ok).sum())}"
+    ],
+    "checksums": [
+      "`sets.<set>.frames[i].source` and `.registered` are what frame i's two images, built as",
+      "above, must come to before a test uses them. `sum_times_4` is the sum of 4 * value over the",
+      "samples that are not NaN. `ramp_sum_times_4` is the sum of 4 * value * (1 + k mod 251) over",
+      "the same samples, k being the sample's index as `conventions` counts it; a NaN sample keeps",
+      "its index. `nan_samples` counts the NaN samples. All three are whole numbers, exact in",
+      "64-bit floats in any order, and are compared exactly. The ramp sum moves when rows, columns",
+      "or colours are exchanged, which the plain sum does not."
+    ],
+    "mappings": [
+      "`sets.<set>.frames[i].mapping` is frame i's RegisteredFrameMapping as the core serializes",
+      "it: source to reference by a translation of (dx, dy), no rotation, no warp, and an identity",
+      "normalization with as many channels as the reference. A binding is handed it as it is; its",
+      "keys stay in snake_case inside a C request too.",
+      "Each frame is described to a plan as this mapping, the source's width and height (`frame`'s)",
+      "and the set's `layout`."
+    ],
+    "requests": [
+      "One evaluation per set gives `expected.baseline`, `.report` and `.candidates`: every frame",
+      "in order, `candidates` in order, `regions` in order as {x, y, width, height} without their",
+      "names, rejection sigmas from `integration`, the set's `frame_weights`, no memory budget, no",
+      "scratch directory, and every other option at its default. The loaders return the registered",
+      "images and the sources built above; a source's loader returns it with the set's layout and",
+      "the frame's mapping. A binding that takes files writes each image as 32-bit floating point",
+      "FITS, NaN kept, and checks that it reads back as built, a bayer source with the set's",
+      "layout.",
+      "The regions: `full` is the whole grid, first, so the whole-grid results come from the same",
+      "call; `stars` holds two stars; `sky` holds none; `edge` is the last twelve columns, which",
+      "only frames 0 and 1 reach; `straddle` has an odd origin, holds a star, and at scale 2 lies",
+      "across the edge between two 64-pixel output tiles. A plan that names no region gives one",
+      "region, the whole grid, with the results of `full`.",
+      "A region's result at scale s starts at output pixel (s * x, s * y) of the whole drizzle and",
+      "is s * width by s * height, with the reference's channels.",
+      "`expected.memory` is the memory estimate for the same request;",
+      "`expected.memory_with_scratch_directory` the same with a scratch directory named.",
+      "One geometry analysis per set gives `expected.geometry`: the same frames, candidates and",
+      "regions, the set's `frame_weights`, `fwhm_pixels` (each frame's in its own source pixels,",
+      "null where it was not measured), no registration RMS, no sampled tiles, no memory budget."
+    ],
+    "expected_evaluation": [
+      "`baseline` is the conventional integration, on the whole reference grid: its image's",
+      "`width`, `height` and `channels`; `nan_samples`, the image's NaN samples; `image_sum`, the",
+      "sum of its other samples; `accepted_samples` and `rejected_samples`, the sums of the",
+      "snapshot's coverage and rejected-samples planes; and for each frame the integration's",
+      "`finite_samples` and `integrated_samples`.",
+      "`report` holds the report's counts: each registered frame and each source is loaded once",
+      "for all six candidates and five regions together. `integration_bands` is what the default",
+      "band memory gives. The report's times are not recorded.",
+      "`candidates[k]` is candidate k: `options` as requested, and the drop sides the core reports",
+      "(`monochrome_drop_shrink` is null for the bayer set, `bayer_drop_shrink` for the mono set).",
+      "`candidates[k].results[r]` summarizes candidate k's result over `regions[r]`, named by",
+      "`region`: the result's `scale`; the image's `width`, `height` and `channels`, which are the",
+      "weight's too; `nan_samples`, the image's NaN samples, which are exactly the samples whose",
+      "weight is 0; `weight_sum`, the sum of the weight's samples; `image_sum`, the sum of the",
+      "image's samples that are not NaN. Sums are of the 32-bit samples widened to 64-bit floats,",
+      "added in sample order. A weight is drop area in output pixels times frame weight."
+    ],
+    "expected_memory": [
+      "Every field of the estimate, in bytes, under the core's names. With S = width * height *",
+      "channels reference samples and N = 8 frames: `baseline_bytes` is 20 * S (frame weights are",
+      "given); `fate_bytes` is (N + 1) * 8 * ceil(S / 32); `accumulator_bytes` is the sum over",
+      "candidates and regions of 8 * channels * (scale * width) * (scale * height);",
+      "`source_bytes` is four one-channel sources, 4 * (96 * 80 * 4); `map_bytes` is 0, since no",
+      "mapping has a warp; `integration_bytes` is one band of 80 rows, so 2 * 80 * N * R + N * B +",
+      "8 * W + 4 * S, where R = 4 * 96 * channels is a row's bytes, B = floor(2^20 / R) * R a read",
+      "buffer's and W = 49 * T + N * T / 8 + T / 4 + 8 + 24 * N the space one of the band's eight",
+      "tiles of T = 1024 * channels samples is integrated in; `peak_bytes` is baseline + fates +",
+      "the larger of the integration and accumulator + sources + maps; `retained_bytes` is baseline",
+      "+ accumulator; `scratch_disk_bytes` is 4 * S * N. `whole_frame_fallback` is true unless a",
+      "scratch directory is named, which changes nothing else here. The estimate does not depend on",
+      "the machine or its threads: a tile's space is counted for 64 threads at least, and the band",
+      "has eight tiles."
+    ],
+    "expected_geometry": [
+      "`regions[r]` is the analysis of `regions[r]`, named by `region`. `reaching_frames`,",
+      "`fwhm_pixels` ({frames, minimum, median, maximum} in reference pixels over the reaching",
+      "frames that have one) and `registration_rms_pixels` (null: none was given) are the core's.",
+      "`phases[c]` is reference channel c: `period_pixels`, `bins_per_pixel`, `total_weight`,",
+      "`contributing_frames`, `distinct_phases` (nine probe points, rows of y then x) and",
+      "`distinct_phases_minimum` are the core's. `histogram_bins` is the length of the core's",
+      "`histogram`, and `histogram_nonzero` lists every bin of it that is not 0 as [index,",
+      "fraction], in index order, with index = y_bin * period_pixels * bins_per_pixel + x_bin;",
+      "every other bin is exactly 0.",
+      "`coverage[k]` is candidate k over the region: `total_tiles`, `evaluated_tiles`,",
+      "`fwhm_output_pixels` and `registration_rms_output_pixels` (null) are the core's.",
+      "`coverage[k].channels[c]`: `pixels`, the three fractions, `weight_median` and",
+      "`weight_lower_decile` are the core's. `interior_holes` and `boundary_holes` are the counts",
+      "behind the fractions: `interior_hole_fraction` is exactly interior_holes / pixels and",
+      "`boundary_hole_fraction` exactly boundary_holes / pixels, divided as 64-bit floats, and",
+      "`zero_weight_fraction` is exactly their sum. The three `_error` fields of the core are 0,",
+      "every tile being weighed, and are not recorded.",
+      "The predicted holes are a lower limit on a drizzle's NaN samples, not their number: the",
+      "Rust test holds them to an evaluation of frames of ones with nothing rejected, and the real",
+      "frames, with a rejected trail and NaN edges, leave at least as many."
+    ],
+    "refusals": [
+      "Each entry is the mono set's request with `change` applied, which every call in `calls`",
+      "refuses before it loads anything: `evaluation` is the evaluation, `estimate` the memory",
+      "estimate, `geometry` the geometry analysis. In `change`, `kernel` is a binding's kernel",
+      "word (the Rust calls take none: the word is parsed as a DrizzleKernel); `candidates` and",
+      "`regions` replace the request's; `memory_budget_bytes` is the budget;",
+      "`memory_budget_bytes_below_peak` is a budget that many bytes under",
+      "`sets.mono.expected.memory.peak_bytes`; `mapping` replaces member `field` of frame",
+      "`frame`'s serialized mapping with `value`.",
+      "`kind` is the core's error: `stack` is Error::Stack, `unsupported` is",
+      "Error::DrizzleUnsupported, `memory_budget` is Error::DrizzleMemoryBudget. `message` is that",
+      "error's whole text; a binding's message holds it, or holds it after the core's prefix is",
+      "taken off. The geometry analysis's budget is compared with its own need, which is the",
+      "number in its message."
+    ],
+    "comparison": [
+      "Whole numbers, strings, booleans and nulls are compared exactly. A number written with a",
+      "decimal point or an exponent is compared within `relative_tolerance`:",
+      "|a - b| <= relative_tolerance * max(|a|, |b|). The exceptions are the numbers under a key",
+      "ending in `_fraction`, which are compared exactly.",
+      "Drop sides and frame weights are 32-bit floats written in their shortest form: compare",
+      "them as 32-bit floats, or within the tolerance.",
+      "No pixel is held to this file. Each runner proves its pixels in process, by bits: every",
+      "whole-grid result equals its binding's single-setting call for that candidate alone, and",
+      "every region's result equals the crop of that."
+    ],
+    "recording": [
+      "`SEIZA_UPDATE_FIXTURE=1 cargo test -p seiza-stacking --test drizzle_evaluation fixture`",
+      "writes the recorded parts and lays the whole file out; without the variable the same test",
+      "holds the core to them, by the rule in `comparison`. Before it records or compares, the",
+      "test builds every frame twice (in 32-bit floats and in whole quarters), and holds every",
+      "result to the single-setting call by bits, the estimate's terms to their formulas and the",
+      "predicted holes to a drizzle of constant frames.",
+      "A recorded number that moves is a change to what the drizzle makes: AGENTS.md on output",
+      "versions applies before it is recorded again."
+    ]
+  },
+  "relative_tolerance": 1e-6,
+  "frame": {
+    "width": 96, "height": 80, "sky": 100, "pattern": {"x": 3, "y": 5, "frame": 11, "modulus": 7},
+    "colour_step": 50, "star_half_width": 2,
+    "stars": [
+      {"x": 26.0, "y": 18.0, "amplitude": 400},
+      {"x": 38.5, "y": 24.5, "amplitude": 240},
+      {"x": 31.0, "y": 7.0, "amplitude": 320},
+      {"x": 12.5, "y": 60.0, "amplitude": 160},
+      {"x": 88.0, "y": 38.0, "amplitude": 200}
+    ],
+    "trail": {"frame": 3, "row": 40, "value": 3000},
+    "translations": [
+      [0.0, 0.0],
+      [0.5, 0.5],
+      [-12.0, 0.0],
+      [-11.5, 0.0],
+      [-12.0, 0.5],
+      [-11.5, 0.5],
+      [-13.0, 1.0],
+      [-12.5, -1.5]
+    ]
+  },
+  "candidates": [
+    {"scale": 1, "drop_shrink": 0.6},
+    {"scale": 1, "drop_shrink": 0.85},
+    {"scale": 1, "drop_shrink": 1.0},
+    {"scale": 2, "drop_shrink": 0.6},
+    {"scale": 2, "drop_shrink": 0.85},
+    {"scale": 2, "drop_shrink": 1.0}
+  ],
+  "regions": [
+    {"name": "full", "x": 0, "y": 0, "width": 96, "height": 80},
+    {"name": "stars", "x": 20, "y": 12, "width": 24, "height": 18},
+    {"name": "sky", "x": 50, "y": 50, "width": 24, "height": 20},
+    {"name": "edge", "x": 84, "y": 20, "width": 12, "height": 40},
+    {"name": "straddle", "x": 27, "y": 3, "width": 11, "height": 9}
+  ],
+  "integration": {"sigma_low": 3.0, "sigma_high": 3.0},
+  "fwhm_pixels": [2.5, 2.75, 3.0, null, 2.25, 3.5, 2.0, 4.0],
+  "sets": {
+    "mono": {
+      "reference_channels": 1, "layout": null,
+      "frame_weights": [[1.0], [1.0], [0.5], [1.0], [0.75], [1.0], [1.25], [1.0]],
+      "frames": [
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": 0.0, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3248644, "ramp_sum_times_4": 408567544, "nan_samples": 0},
+          "registered": {"sum_times_4": 3248644, "ramp_sum_times_4": 408567544, "nan_samples": 0}
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": 0.5, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3248632, "ramp_sum_times_4": 407990132, "nan_samples": 0},
+          "registered": {"sum_times_4": 3176539, "ramp_sum_times_4": 401692914, "nan_samples": 175}
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.0, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3235848, "ramp_sum_times_4": 403272200, "nan_samples": 0},
+          "registered": {"sum_times_4": 2840320, "ramp_sum_times_4": 357139072, "nan_samples": 960}
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -11.5, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 4387836, "ramp_sum_times_4": 545630196, "nan_samples": 0},
+          "registered": {"sum_times_4": 3848320, "ramp_sum_times_4": 475581912, "nan_samples": 960}
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.0, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3235824, "ramp_sum_times_4": 403445312, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 2805712, "ramp_sum_times_4": 354947190, "nan_samples": 1044
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -11.5, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3235840, "ramp_sum_times_4": 403652124, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 2805712, "ramp_sum_times_4": 354946103, "nan_samples": 1044
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -13.0, "translation_y": 1.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3235856, "ramp_sum_times_4": 403146992, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 2773164, "ramp_sum_times_4": 351631232, "nan_samples": 1123
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.5, "translation_y": -1.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 1, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0], "offsets": [0.0]
+            }
+          },
+          "source": {"sum_times_4": 3235844, "ramp_sum_times_4": 404079864, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 2738966, "ramp_sum_times_4": 344720174, "nan_samples": 1206
+          }
+        }
+      ],
+      "expected": {
+        "baseline": {
+          "width": 96, "height": 80, "channels": 1, "nan_samples": 0,
+          "image_sum": 812161.0182266235, "accepted_samples": 54844, "rejected_samples": 84,
+          "frames": [
+            {"finite_samples": 7680, "integrated_samples": 7680},
+            {"finite_samples": 7505, "integrated_samples": 7505},
+            {"finite_samples": 6720, "integrated_samples": 6720},
+            {"finite_samples": 6720, "integrated_samples": 6636},
+            {"finite_samples": 6636, "integrated_samples": 6636},
+            {"finite_samples": 6636, "integrated_samples": 6636},
+            {"finite_samples": 6557, "integrated_samples": 6557},
+            {"finite_samples": 6474, "integrated_samples": 6474}
+          ]
+        },
+        "report": {"registered_loads": 8, "source_loads": 8, "integration_bands": 1},
+        "candidates": [
+          {
+            "options": {"scale": 1, "drop_shrink": 0.6}, "monochrome_drop_shrink": 0.6,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 18527.488890111446, "image_sum": 812947.3139877319
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 1166.399917602539, "image_sum": 54735.3542098999
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 1,
+                "nan_samples": 0, "weight_sum": 1295.9999084472656, "image_sum": 49439.136474609375
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 352.80001401901245, "image_sum": 53139.70713043213
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 1,
+                "nan_samples": 0, "weight_sum": 267.29998111724854, "image_sum": 15316.368041992188
+              }
+            ]
+          },
+          {
+            "options": {"scale": 1, "drop_shrink": 0.85}, "monochrome_drop_shrink": 0.85,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 37183.641812324524, "image_sum": 812947.306022644
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 2340.899917602539, "image_sum": 54735.3522567749
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 1,
+                "nan_samples": 0, "weight_sum": 2600.9999084472656, "image_sum": 49439.13489532471
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 708.0499744415283, "image_sum": 53139.71195220947
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 1,
+                "nan_samples": 0, "weight_sum": 536.4562311172485, "image_sum": 15316.36759185791
+              }
+            ]
+          },
+          {
+            "options": {"scale": 1, "drop_shrink": 1.0}, "monochrome_drop_shrink": 1.0,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 51465.25, "image_sum": 812947.275642395
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 3240.0, "image_sum": 54735.350090026855
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 1,
+                "nan_samples": 0, "weight_sum": 3600.0, "image_sum": 49439.13333129883
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 980.0, "image_sum": 53139.70831298828
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 1,
+                "nan_samples": 0, "weight_sum": 742.5, "image_sum": 15316.36678314209
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 0.6}, "monochrome_drop_shrink": 0.6,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 1,
+                "nan_samples": 0, "weight_sum": 74109.95534360409, "image_sum": 3251287.25945282
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 1,
+                "nan_samples": 0, "weight_sum": 4665.599670410156, "image_sum": 218941.42456817627
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 5183.9996337890625, "image_sum": 197756.55687713623
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 1411.2000560760498, "image_sum": 212057.2502746582
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 1069.1999244689941, "image_sum": 61265.47358703613
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 0.85}, "monochrome_drop_shrink": 0.85,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 1,
+                "nan_samples": 0, "weight_sum": 148734.58030498028, "image_sum": 3251286.8424224854
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 1,
+                "nan_samples": 0, "weight_sum": 9363.600494384766, "image_sum": 218941.3930053711
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 10404.000549316406, "image_sum": 197756.5270690918
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 2832.2001028060913, "image_sum": 212057.24657440186
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 2145.825113296509, "image_sum": 61265.464683532715
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 1.0}, "monochrome_drop_shrink": 1.0,
+            "bayer_drop_shrink": null,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 1,
+                "nan_samples": 0, "weight_sum": 205861.0, "image_sum": 3251286.9467773438
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 1,
+                "nan_samples": 0, "weight_sum": 12960.0, "image_sum": 218941.40062713623
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 1,
+                "nan_samples": 0, "weight_sum": 14400.0, "image_sum": 197756.53385162354
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 1,
+                "nan_samples": 0, "weight_sum": 3920.0, "image_sum": 212057.25
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 1,
+                "nan_samples": 0, "weight_sum": 2970.0, "image_sum": 61265.46681976318
+              }
+            ]
+          }
+        ],
+        "memory": {
+          "baseline_bytes": 153600, "fate_bytes": 17280, "integration_bytes": 9322048,
+          "source_bytes": 122880, "map_bytes": 0, "accumulator_bytes": 1100520,
+          "peak_bytes": 9492928, "retained_bytes": 1254120, "scratch_disk_bytes": 245760,
+          "whole_frame_fallback": true
+        },
+        "memory_with_scratch_directory": {
+          "baseline_bytes": 153600, "fate_bytes": 17280, "integration_bytes": 9322048,
+          "source_bytes": 122880, "map_bytes": 0, "accumulator_bytes": 1100520,
+          "peak_bytes": 9492928, "retained_bytes": 1254120, "scratch_disk_bytes": 245760,
+          "whole_frame_fallback": false
+        },
+        "geometry": {
+          "reference_width": 96, "reference_height": 80, "channels": 1,
+          "regions": [
+            {
+              "region": "full", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 1, "bins_per_pixel": 12, "histogram_bins": 144,
+                  "histogram_nonzero": [
+                    [0, 0.3655913978494624],
+                    [6, 0.12903225806451613],
+                    [72, 0.0967741935483871],
+                    [78, 0.40860215053763443]
+                  ],
+                  "total_weight": 5.166666666666667, "contributing_frames": 8,
+                  "distinct_phases": [4, 4, 2, 4, 4, 2, 4, 4, 2], "distinct_phases_minimum": 2
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 0.7200000286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418749809265137,
+                      "weight_lower_decile": 1.4449999332427979
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 2.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 0.7200000286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418750286102295,
+                      "weight_lower_decile": 1.4450000524520874
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 2.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "stars", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 1, "bins_per_pixel": 12, "histogram_bins": 144,
+                  "histogram_nonzero": [
+                    [0, 0.36666666666666664],
+                    [6, 0.13333333333333333],
+                    [72, 0.1],
+                    [78, 0.4]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [4, 4, 4, 4, 4, 4, 4, 4, 4], "distinct_phases_minimum": 4
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418749809265137,
+                      "weight_lower_decile": 5.418749809265137
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418750286102295,
+                      "weight_lower_decile": 5.418750286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "sky", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 1, "bins_per_pixel": 12, "histogram_bins": 144,
+                  "histogram_nonzero": [
+                    [0, 0.36666666666666664],
+                    [6, 0.13333333333333333],
+                    [72, 0.1],
+                    [78, 0.4]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [4, 4, 4, 4, 4, 4, 4, 4, 4], "distinct_phases_minimum": 4
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418749809265137,
+                      "weight_lower_decile": 5.418749809265137
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418750286102295,
+                      "weight_lower_decile": 5.418750286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "edge", "reaching_frames": 2,
+              "fwhm_pixels": {"frames": 2, "minimum": 2.5, "median": 2.5, "maximum": 2.75},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 1, "bins_per_pixel": 12, "histogram_bins": 144,
+                  "histogram_nonzero": [[0, 0.5], [78, 0.5]], "total_weight": 2.0,
+                  "contributing_frames": 2, "distinct_phases": [2, 2, 2, 2, 2, 2, 2, 2, 2],
+                  "distinct_phases_minimum": 2
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.7200000286102295,
+                      "weight_lower_decile": 0.7200000286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.4449999332427979,
+                      "weight_lower_decile": 1.4449999332427979
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.0,
+                      "weight_lower_decile": 2.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.7200000286102295,
+                      "weight_lower_decile": 0.7200000286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.4450000524520874,
+                      "weight_lower_decile": 1.4450000524520874
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.0,
+                      "weight_lower_decile": 2.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "straddle", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 1, "bins_per_pixel": 12, "histogram_bins": 144,
+                  "histogram_nonzero": [
+                    [0, 0.36666666666666664],
+                    [6, 0.13333333333333333],
+                    [72, 0.1],
+                    [78, 0.4]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [4, 4, 4, 4, 4, 4, 4, 4, 4], "distinct_phases_minimum": 4
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418749809265137,
+                      "weight_lower_decile": 5.418749809265137
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.6999998092651367,
+                      "weight_lower_decile": 2.6999998092651367
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 5.418750286102295,
+                      "weight_lower_decile": 5.418750286102295
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 7.5,
+                      "weight_lower_decile": 7.5
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "bayer": {
+      "reference_channels": 3, "layout": {"pattern": "RGGB", "x_offset": 0, "y_offset": 0},
+      "frame_weights": [
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.5, 0.5, 0.5],
+        [1.0, 1.0, 1.0],
+        [0.75, 0.75, 0.75],
+        [1.0, 1.0, 1.0],
+        [1.25, 1.0, 0.5],
+        [1.0, 1.0, 1.0]
+      ],
+      "frames": [
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": 0.0, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4784644, "ramp_sum_times_4": 601441544, "nan_samples": 0},
+          "registered": {"sum_times_4": 14353932, "ramp_sum_times_4": 1808062300, "nan_samples": 0}
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": 0.5, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4784632, "ramp_sum_times_4": 600864132, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 14032617, "ramp_sum_times_4": 1769006289, "nan_samples": 525
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.0, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4771848, "ramp_sum_times_4": 596146200, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 12552960, "ramp_sum_times_4": 1582502708, "nan_samples": 2880
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -11.5, "translation_y": 0.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 5923836, "ramp_sum_times_4": 738504196, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 15576960, "ramp_sum_times_4": 1964735702, "nan_samples": 2880
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.0, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4771824, "ramp_sum_times_4": 596319312, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 12398736, "ramp_sum_times_4": 1561967796, "nan_samples": 3132
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -11.5, "translation_y": 0.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4771840, "ramp_sum_times_4": 596526124, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 12398736, "ramp_sum_times_4": 1561968555, "nan_samples": 3132
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -13.0, "translation_y": 1.0
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4771856, "ramp_sum_times_4": 596020992, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 12253692, "ramp_sum_times_4": 1545267308, "nan_samples": 3369
+          }
+        },
+        {
+          "mapping": {
+            "schema_version": 1, "reference_width": 96, "reference_height": 80,
+            "transform": {
+              "scale": 1.0, "rotation_radians": 0.0, "translation_x": -12.5, "translation_y": -1.5
+            },
+            "normalization": {
+              "schema_version": 1, "width": 96, "height": 80, "channels": 3, "tile_size": 96,
+              "columns": 1, "rows": 1, "gains": [1.0, 1.0, 1.0], "offsets": [0.0, 0.0, 0.0]
+            }
+          },
+          "source": {"sum_times_4": 4771844, "ramp_sum_times_4": 596953864, "nan_samples": 0},
+          "registered": {
+            "sum_times_4": 12101298, "ramp_sum_times_4": 1524770443, "nan_samples": 3618
+          }
+        }
+      ],
+      "expected": {
+        "baseline": {
+          "width": 96, "height": 80, "channels": 3, "nan_samples": 0,
+          "image_sum": 3588483.1285324097, "accepted_samples": 164532, "rejected_samples": 252,
+          "frames": [
+            {"finite_samples": 23040, "integrated_samples": 23040},
+            {"finite_samples": 22515, "integrated_samples": 22515},
+            {"finite_samples": 20160, "integrated_samples": 20160},
+            {"finite_samples": 20160, "integrated_samples": 19908},
+            {"finite_samples": 19908, "integrated_samples": 19908},
+            {"finite_samples": 19908, "integrated_samples": 19908},
+            {"finite_samples": 19671, "integrated_samples": 19671},
+            {"finite_samples": 19422, "integrated_samples": 19422}
+          ]
+        },
+        "report": {"registered_loads": 8, "source_loads": 8, "integration_bands": 1},
+        "candidates": [
+          {
+            "options": {"scale": 1, "drop_shrink": 0.6}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 0.6,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 3,
+                "nan_samples": 142, "weight_sum": 17789.76135930419,
+                "image_sum": 3559705.7918777466
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 3,
+                "nan_samples": 0, "weight_sum": 1117.8000894784927, "image_sum": 229005.41648864746
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 3,
+                "nan_samples": 0, "weight_sum": 1242.0000994205475, "image_sum": 220315.35256195068
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 3,
+                "nan_samples": 20, "weight_sum": 352.62001341581345, "image_sum": 225863.6403503418
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 3,
+                "nan_samples": 0, "weight_sum": 257.49002051353455, "image_sum": 60798.74815368652
+              }
+            ]
+          },
+          {
+            "options": {"scale": 1, "drop_shrink": 0.85}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 0.85,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 3,
+                "nan_samples": 142, "weight_sum": 35703.06012246013, "image_sum": 3559705.928604126
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 3,
+                "nan_samples": 0, "weight_sum": 2243.3625025749207, "image_sum": 229005.42658233643
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 3,
+                "nan_samples": 0, "weight_sum": 2492.625002861023, "image_sum": 220315.3624267578
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 3,
+                "nan_samples": 20, "weight_sum": 707.6887720823288, "image_sum": 225863.64196014404
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 3,
+                "nan_samples": 0, "weight_sum": 516.7681255340576, "image_sum": 60798.75077056885
+              }
+            ]
+          },
+          {
+            "options": {"scale": 1, "drop_shrink": 1.0}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 1.0,
+            "results": [
+              {
+                "region": "full", "scale": 1, "width": 96, "height": 80, "channels": 3,
+                "nan_samples": 142, "weight_sum": 49416.0, "image_sum": 3559705.8903045654
+              },
+              {
+                "region": "stars", "scale": 1, "width": 24, "height": 18, "channels": 3,
+                "nan_samples": 0, "weight_sum": 3105.0, "image_sum": 229005.4239654541
+              },
+              {
+                "region": "sky", "scale": 1, "width": 24, "height": 20, "channels": 3,
+                "nan_samples": 0, "weight_sum": 3450.0, "image_sum": 220315.35940551758
+              },
+              {
+                "region": "edge", "scale": 1, "width": 12, "height": 40, "channels": 3,
+                "nan_samples": 20, "weight_sum": 979.5, "image_sum": 225863.64302062988
+              },
+              {
+                "region": "straddle", "scale": 1, "width": 11, "height": 9, "channels": 3,
+                "nan_samples": 0, "weight_sum": 715.25, "image_sum": 60798.74978637695
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 0.6}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 0.6,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 3,
+                "nan_samples": 16212, "weight_sum": 71159.04175332189,
+                "image_sum": 11821663.693595886
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 3,
+                "nan_samples": 648, "weight_sum": 4471.200106859207, "image_sum": 801516.0061035156
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 3,
+                "nan_samples": 720, "weight_sum": 4968.000118732452, "image_sum": 771103.2889556885
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 3,
+                "nan_samples": 2641, "weight_sum": 1410.4800560474396,
+                "image_sum": 498003.49742889404
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 3,
+                "nan_samples": 147, "weight_sum": 1029.9600250720978,
+                "image_sum": 213074.14247894287
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 0.85}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 0.85,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 3,
+                "nan_samples": 16212, "weight_sum": 142812.2467161715,
+                "image_sum": 11821663.554534912
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 3,
+                "nan_samples": 648, "weight_sum": 8973.450428724289, "image_sum": 801515.9963607788
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 3,
+                "nan_samples": 720, "weight_sum": 9970.500476360321, "image_sum": 771103.2788238525
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 3,
+                "nan_samples": 2641, "weight_sum": 2830.755099236965,
+                "image_sum": 498003.4978027344
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 3,
+                "nan_samples": 147, "weight_sum": 2067.0725984573364,
+                "image_sum": 213074.14041137695
+              }
+            ]
+          },
+          {
+            "options": {"scale": 2, "drop_shrink": 1.0}, "monochrome_drop_shrink": null,
+            "bayer_drop_shrink": 1.0,
+            "results": [
+              {
+                "region": "full", "scale": 2, "width": 192, "height": 160, "channels": 3,
+                "nan_samples": 16212, "weight_sum": 197664.0, "image_sum": 11821663.601264954
+              },
+              {
+                "region": "stars", "scale": 2, "width": 48, "height": 36, "channels": 3,
+                "nan_samples": 648, "weight_sum": 12420.0, "image_sum": 801516.000289917
+              },
+              {
+                "region": "sky", "scale": 2, "width": 48, "height": 40, "channels": 3,
+                "nan_samples": 720, "weight_sum": 13800.0, "image_sum": 771103.2818450928
+              },
+              {
+                "region": "edge", "scale": 2, "width": 24, "height": 80, "channels": 3,
+                "nan_samples": 2641, "weight_sum": 3918.0, "image_sum": 498003.50009155273
+              },
+              {
+                "region": "straddle", "scale": 2, "width": 22, "height": 18, "channels": 3,
+                "nan_samples": 147, "weight_sum": 2861.0, "image_sum": 213074.14073944092
+              }
+            ]
+          }
+        ],
+        "memory": {
+          "baseline_bytes": 460800, "fate_bytes": 51840, "integration_bytes": 11189824,
+          "source_bytes": 122880, "map_bytes": 0, "accumulator_bytes": 3301560,
+          "peak_bytes": 11702464, "retained_bytes": 3762360, "scratch_disk_bytes": 737280,
+          "whole_frame_fallback": true
+        },
+        "memory_with_scratch_directory": {
+          "baseline_bytes": 460800, "fate_bytes": 51840, "integration_bytes": 11189824,
+          "source_bytes": 122880, "map_bytes": 0, "accumulator_bytes": 3301560,
+          "peak_bytes": 11702464, "retained_bytes": 3762360, "scratch_disk_bytes": 737280,
+          "whole_frame_fallback": false
+        },
+        "geometry": {
+          "reference_width": 96, "reference_height": 80, "channels": 3,
+          "regions": [
+            {
+              "region": "full", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.25806451612903225],
+                    [6, 0.12903225806451613],
+                    [144, 0.0967741935483871],
+                    [150, 0.3225806451612903],
+                    [162, 0.08602150537634409],
+                    [300, 0.10752688172043011]
+                  ],
+                  "total_weight": 5.166666666666667, "contributing_frames": 8,
+                  "distinct_phases": [5, 5, 2, 6, 6, 2, 5, 5, 2], "distinct_phases_minimum": 2
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [12, 0.17582417582417584],
+                    [18, 0.06593406593406594],
+                    [150, 0.04395604395604396],
+                    [156, 0.04945054945054945],
+                    [162, 0.16483516483516483],
+                    [288, 0.17582417582417584],
+                    [294, 0.06593406593406594],
+                    [432, 0.04945054945054945],
+                    [438, 0.16483516483516483],
+                    [450, 0.04395604395604396]
+                  ],
+                  "total_weight": 10.11111111111111, "contributing_frames": 8,
+                  "distinct_phases": [10, 10, 4, 10, 10, 4, 8, 8, 4], "distinct_phases_minimum": 4
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.04597701149425287],
+                    [300, 0.27586206896551724],
+                    [306, 0.13793103448275862],
+                    [438, 0.09195402298850575],
+                    [444, 0.10344827586206896],
+                    [450, 0.3448275862068966]
+                  ],
+                  "total_weight": 4.833333333333333, "contributing_frames": 8,
+                  "distinct_phases": [5, 5, 2, 6, 6, 2, 5, 5, 2], "distinct_phases_minimum": 2
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.3149999976158142
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 1, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.00013020833333333333,
+                      "interior_hole_fraction": 0.00013020833333333333,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.8550001382827759,
+                      "weight_lower_decile": 0.5400000214576721
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 141, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.018359375, "interior_hole_fraction": 0.018359375,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.18000000715255737
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.63218754529953
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 1, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.00013020833333333333,
+                      "interior_hole_fraction": 0.00013020833333333333,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.7159373760223389,
+                      "weight_lower_decile": 1.0837500095367432
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 141, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.018359375, "interior_hole_fraction": 0.018359375,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.36125001311302185
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 7680, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 0.875
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 1, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.00013020833333333333,
+                      "interior_hole_fraction": 0.00013020833333333333,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.375,
+                      "weight_lower_decile": 1.5
+                    },
+                    {
+                      "pixels": 7680, "interior_holes": 141, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.018359375, "interior_hole_fraction": 0.018359375,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 0.5
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 7401, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.24091796875,
+                      "interior_hole_fraction": 0.24091796875, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.45000001788139343, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 1178, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.038346354166666666,
+                      "interior_hole_fraction": 0.038346354166666666, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.0800000429153442,
+                      "weight_lower_decile": 0.36000001430511475
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 7590, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.2470703125, "interior_hole_fraction": 0.2470703125,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.36000001430511475,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 7401, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.24091796875,
+                      "interior_hole_fraction": 0.24091796875, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.9031250476837158, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 1178, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.038346354166666666,
+                      "interior_hole_fraction": 0.038346354166666666, "boundary_hole_fraction": 0.0,
+                      "weight_median": 2.1675000190734863,
+                      "weight_lower_decile": 0.7225000262260437
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 7590, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.2470703125, "interior_hole_fraction": 0.2470703125,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.7225000262260437,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 9, "evaluated_tiles": 9, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 30720, "interior_holes": 7401, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.24091796875,
+                      "interior_hole_fraction": 0.24091796875, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.25, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 1178, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.038346354166666666,
+                      "interior_hole_fraction": 0.038346354166666666, "boundary_hole_fraction": 0.0,
+                      "weight_median": 3.0, "weight_lower_decile": 1.0
+                    },
+                    {
+                      "pixels": 30720, "interior_holes": 7590, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.2470703125, "interior_hole_fraction": 0.2470703125,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "stars", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.2],
+                    [6, 0.13333333333333333],
+                    [144, 0.1],
+                    [150, 0.26666666666666666],
+                    [162, 0.13333333333333333],
+                    [300, 0.16666666666666666]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [12, 0.1724137931034483],
+                    [18, 0.06896551724137931],
+                    [150, 0.06896551724137931],
+                    [156, 0.05172413793103448],
+                    [162, 0.13793103448275862],
+                    [288, 0.1724137931034483],
+                    [294, 0.06896551724137931],
+                    [432, 0.05172413793103448],
+                    [438, 0.13793103448275862],
+                    [450, 0.06896551724137931]
+                  ],
+                  "total_weight": 14.5, "contributing_frames": 8,
+                  "distinct_phases": [10, 10, 10, 10, 10, 10, 10, 10, 10],
+                  "distinct_phases_minimum": 10
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.07407407407407407],
+                    [300, 0.2222222222222222],
+                    [306, 0.14814814814814814],
+                    [438, 0.14814814814814814],
+                    [444, 0.1111111111111111],
+                    [450, 0.2962962962962963]
+                  ],
+                  "total_weight": 6.75, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.4050000011920929
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.8550001382827759,
+                      "weight_lower_decile": 0.8550001382827759
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.4050000011920929
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.8128125667572021
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.7159373760223389,
+                      "weight_lower_decile": 1.7159373760223389
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.8128125667572021
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 1.125
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.375,
+                      "weight_lower_decile": 2.375
+                    },
+                    {
+                      "pixels": 432, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 1.125
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.5400000214576721,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0800000429153442,
+                      "weight_lower_decile": 0.36000001430511475
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.5400000214576721,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0837500095367432,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.1675000190734863,
+                      "weight_lower_decile": 0.7225000262260437
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0837500095367432,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.5,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 3.0,
+                      "weight_lower_decile": 1.0
+                    },
+                    {
+                      "pixels": 1728, "interior_holes": 324, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.5,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "sky", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.2],
+                    [6, 0.13333333333333333],
+                    [144, 0.1],
+                    [150, 0.26666666666666666],
+                    [162, 0.13333333333333333],
+                    [300, 0.16666666666666666]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [12, 0.1724137931034483],
+                    [18, 0.06896551724137931],
+                    [150, 0.06896551724137931],
+                    [156, 0.05172413793103448],
+                    [162, 0.13793103448275862],
+                    [288, 0.1724137931034483],
+                    [294, 0.06896551724137931],
+                    [432, 0.05172413793103448],
+                    [438, 0.13793103448275862],
+                    [450, 0.06896551724137931]
+                  ],
+                  "total_weight": 14.5, "contributing_frames": 8,
+                  "distinct_phases": [10, 10, 10, 10, 10, 10, 10, 10, 10],
+                  "distinct_phases_minimum": 10
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.07407407407407407],
+                    [300, 0.2222222222222222],
+                    [306, 0.14814814814814814],
+                    [438, 0.14814814814814814],
+                    [444, 0.1111111111111111],
+                    [450, 0.2962962962962963]
+                  ],
+                  "total_weight": 6.75, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.4050000011920929
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.8550001382827759,
+                      "weight_lower_decile": 0.8550001382827759
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.4050000011920929
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.8128125667572021
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.7159373760223389,
+                      "weight_lower_decile": 1.7159373760223389
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.8128125667572021
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 1.125
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.375,
+                      "weight_lower_decile": 2.375
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 1.125
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.5400000214576721,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0800000429153442,
+                      "weight_lower_decile": 0.36000001430511475
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.5400000214576721,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0837500095367432,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.1675000190734863,
+                      "weight_lower_decile": 0.7225000262260437
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0837500095367432,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 4, "evaluated_tiles": 4, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.5,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 3.0,
+                      "weight_lower_decile": 1.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 360, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.1875, "interior_hole_fraction": 0.1875,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.5,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "edge", "reaching_frames": 2,
+              "fwhm_pixels": {"frames": 2, "minimum": 2.5, "median": 2.5, "maximum": 2.75},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [[0, 0.5], [150, 0.5]], "total_weight": 2.0,
+                  "contributing_frames": 2, "distinct_phases": [2, 2, 2, 2, 2, 2, 2, 2, 2],
+                  "distinct_phases_minimum": 2
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [[12, 0.25], [162, 0.25], [288, 0.25], [438, 0.25]],
+                  "total_weight": 4.0, "contributing_frames": 2,
+                  "distinct_phases": [4, 4, 4, 4, 4, 4, 4, 4, 4], "distinct_phases_minimum": 4
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [[300, 0.5], [450, 0.5]], "total_weight": 2.0,
+                  "contributing_frames": 2, "distinct_phases": [2, 2, 2, 2, 2, 2, 2, 2, 2],
+                  "distinct_phases_minimum": 2
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.09000000357627869,
+                      "weight_lower_decile": 0.09000000357627869
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.18000000715255737
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 20, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.041666666666666664,
+                      "interior_hole_fraction": 0.041666666666666664, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.09000000357627869,
+                      "weight_lower_decile": 0.09000000357627869
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.18062500655651093,
+                      "weight_lower_decile": 0.18062500655651093
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.36125001311302185
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 20, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.041666666666666664,
+                      "interior_hole_fraction": 0.041666666666666664, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.18062500655651093,
+                      "weight_lower_decile": 0.18062500655651093
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.25,
+                      "weight_lower_decile": 0.25
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 0.5
+                    },
+                    {
+                      "pixels": 480, "interior_holes": 20, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.041666666666666664,
+                      "interior_hole_fraction": 0.041666666666666664, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.25, "weight_lower_decile": 0.25
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 480, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.25, "interior_hole_fraction": 0.25,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.36000001430511475,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 480, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.25, "interior_hole_fraction": 0.25,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.7225000262260437,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.0,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 480, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.25, "interior_hole_fraction": 0.25,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0,
+                      "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 1920, "interior_holes": 1080, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.5625, "interior_hole_fraction": 0.5625,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.0,
+                      "weight_lower_decile": 0.0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "region": "straddle", "reaching_frames": 8,
+              "fwhm_pixels": {"frames": 7, "minimum": 2.0, "median": 2.75, "maximum": 4.0},
+              "registration_rms_pixels": null,
+              "phases": [
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.2],
+                    [6, 0.13333333333333333],
+                    [144, 0.1],
+                    [150, 0.26666666666666666],
+                    [162, 0.13333333333333333],
+                    [300, 0.16666666666666666]
+                  ],
+                  "total_weight": 7.5, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [12, 0.1724137931034483],
+                    [18, 0.06896551724137931],
+                    [150, 0.06896551724137931],
+                    [156, 0.05172413793103448],
+                    [162, 0.13793103448275862],
+                    [288, 0.1724137931034483],
+                    [294, 0.06896551724137931],
+                    [432, 0.05172413793103448],
+                    [438, 0.13793103448275862],
+                    [450, 0.06896551724137931]
+                  ],
+                  "total_weight": 14.5, "contributing_frames": 8,
+                  "distinct_phases": [10, 10, 10, 10, 10, 10, 10, 10, 10],
+                  "distinct_phases_minimum": 10
+                },
+                {
+                  "period_pixels": 2, "bins_per_pixel": 12, "histogram_bins": 576,
+                  "histogram_nonzero": [
+                    [0, 0.07407407407407407],
+                    [300, 0.2222222222222222],
+                    [306, 0.14814814814814814],
+                    [438, 0.14814814814814814],
+                    [444, 0.1111111111111111],
+                    [450, 0.2962962962962963]
+                  ],
+                  "total_weight": 6.75, "contributing_frames": 8,
+                  "distinct_phases": [6, 6, 6, 6, 6, 6, 6, 6, 6], "distinct_phases_minimum": 6
+                }
+              ],
+              "coverage": [
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.7200000286102295,
+                      "weight_lower_decile": 0.4050000011920929
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.8550001382827759,
+                      "weight_lower_decile": 0.8550001382827759
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.45000001788139343,
+                      "weight_lower_decile": 0.4050000011920929
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.4450000524520874,
+                      "weight_lower_decile": 0.8128125667572021
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.7159373760223389,
+                      "weight_lower_decile": 1.7159373760223389
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 0.9031250476837158,
+                      "weight_lower_decile": 0.8128125667572021
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 1, "evaluated_tiles": 1, "fwhm_output_pixels": 2.75,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.0,
+                      "weight_lower_decile": 1.125
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.375,
+                      "weight_lower_decile": 2.375
+                    },
+                    {
+                      "pixels": 99, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.25,
+                      "weight_lower_decile": 1.125
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 74, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18686868686868688,
+                      "interior_hole_fraction": 0.18686868686868688, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.5400000214576721, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 1.0800000429153442,
+                      "weight_lower_decile": 0.36000001430511475
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 73, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18434343434343434,
+                      "interior_hole_fraction": 0.18434343434343434, "boundary_hole_fraction": 0.0,
+                      "weight_median": 0.5400000214576721, "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 74, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18686868686868688,
+                      "interior_hole_fraction": 0.18686868686868688, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.0837500095367432, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 2.1675000190734863,
+                      "weight_lower_decile": 0.7225000262260437
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 73, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18434343434343434,
+                      "interior_hole_fraction": 0.18434343434343434, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.0837500095367432, "weight_lower_decile": 0.0
+                    }
+                  ]
+                },
+                {
+                  "total_tiles": 2, "evaluated_tiles": 2, "fwhm_output_pixels": 5.5,
+                  "registration_rms_output_pixels": null,
+                  "channels": [
+                    {
+                      "pixels": 396, "interior_holes": 74, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18686868686868688,
+                      "interior_hole_fraction": 0.18686868686868688, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.5, "weight_lower_decile": 0.0
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 0, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.0, "interior_hole_fraction": 0.0,
+                      "boundary_hole_fraction": 0.0, "weight_median": 3.0,
+                      "weight_lower_decile": 1.0
+                    },
+                    {
+                      "pixels": 396, "interior_holes": 73, "boundary_holes": 0,
+                      "zero_weight_fraction": 0.18434343434343434,
+                      "interior_hole_fraction": 0.18434343434343434, "boundary_hole_fraction": 0.0,
+                      "weight_median": 1.5, "weight_lower_decile": 0.0
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "refusals": [
+    {
+      "name": "gaussian_kernel", "calls": ["evaluation", "estimate", "geometry"],
+      "change": {"kernel": "gaussian"}, "kind": "unsupported",
+      "message": "unsupported drizzle request: kernel `gaussian`: only square drops are drizzled"
+    },
+    {
+      "name": "binned_mapping", "calls": ["evaluation", "estimate", "geometry"],
+      "change": {"mapping": {"frame": 2, "field": "bin_factor", "value": 2}}, "kind": "unsupported",
+      "message": "unsupported drizzle request: frame 2's mapping is for frames binned by 2"
+    },
+    {
+      "name": "scale_out_of_range", "calls": ["evaluation", "estimate", "geometry"],
+      "change": {"candidates": [{"scale": 5, "drop_shrink": null}]}, "kind": "stack",
+      "message": "stacking error: candidate 0: drizzle scale must be 1 to 4"
+    },
+    {
+      "name": "drop_out_of_range", "calls": ["evaluation", "estimate", "geometry"],
+      "change": {
+        "candidates": [{"scale": 1, "drop_shrink": 0.6}, {"scale": 2, "drop_shrink": 1.5}]
+      },
+      "kind": "stack",
+      "message": "stacking error: candidate 1: drizzle drop shrink must be greater than 0 and at most 1"
+    },
+    {
+      "name": "region_outside", "calls": ["evaluation", "estimate", "geometry"],
+      "change": {
+        "regions": [
+          {"x": 20, "y": 12, "width": 24, "height": 18},
+          {"x": 90, "y": 20, "width": 12, "height": 40}
+        ]
+      },
+      "kind": "stack",
+      "message": "stacking error: drizzle region 1 (12x40 at (90, 20)) is empty or outside the 96x80 reference"
+    },
+    {
+      "name": "no_candidates", "calls": ["evaluation", "estimate"], "change": {"candidates": []},
+      "kind": "stack",
+      "message": "stacking error: a drizzle evaluation needs at least one candidate"
+    },
+    {
+      "name": "over_budget", "calls": ["evaluation"],
+      "change": {"memory_budget_bytes_below_peak": 1}, "kind": "memory_budget",
+      "message": "drizzle evaluation needs an estimated 9492928 bytes, over its budget of 9492927 bytes"
+    },
+    {
+      "name": "geometry_over_budget", "calls": ["geometry"], "change": {"memory_budget_bytes": 0},
+      "kind": "memory_budget",
+      "message": "drizzle evaluation needs an estimated 468864 bytes, over its budget of 0 bytes"
+    }
+  ]
+}

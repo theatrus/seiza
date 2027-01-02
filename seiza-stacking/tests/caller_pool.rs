@@ -11,10 +11,13 @@ use rayon::ThreadPoolBuilder;
 use seiza_fits::HeaderValue;
 use seiza_stacking::{
     BatchStackOptions, CalibrationMasters, CfaIntegration, Continue, DarkLevelScreening,
-    DrizzleOptions, FitsFrame, FrameWeighting, ImpulseFilterOptions, Interpolation, LinearImage,
-    LiveStacker, MasterBuildOptions, MasterFrameKind, NormalizationMode, PipelineOptions,
-    RegistrationModel, RejectionMode, SimilarityTransform, StackOptions, StackSnapshot,
-    build_master_from_fits_with_scratch, frame_noise, integrate_registered_frames, measure_depth,
+    DrizzleEvaluationPlan, DrizzleGeometry, DrizzleGeometryOptions, DrizzleOptions, DrizzleSource,
+    DrizzleSourceFrame, FitsFrame, FrameWeighting, ImpulseFilterOptions, Interpolation,
+    LinearImage, LiveStacker, MasterBuildOptions, MasterFrameKind, NormalizationMap,
+    NormalizationMode, PipelineOptions, ReferenceRegion, RegisteredFrameMapping, RegistrationModel,
+    RejectionMode, SimilarityTransform, StackOptions, StackSnapshot, analyze_drizzle_geometry,
+    build_master_from_fits_with_scratch, evaluate_drizzle_candidates, frame_noise,
+    integrate_and_drizzle_registered_frames_banded, integrate_registered_frames, measure_depth,
     reference_score, resample_to_reference, suppress_impulses,
 };
 use std::path::{Path, PathBuf};
@@ -38,6 +41,39 @@ fn snapshot_bits(snapshot: &StackSnapshot) -> Vec<u32> {
     out.extend(&snapshot.coverage);
     out.extend(&snapshot.rejected_samples);
     out.push(snapshot.accepted_frames);
+    out
+}
+
+/// What a geometry analysis reports of each region: the frames that reach
+/// it, each channel's phases, and each candidate's predicted coverage.
+fn geometry_bits(geometry: &DrizzleGeometry) -> Vec<u32> {
+    let mut out = Vec::new();
+    for region in &geometry.regions {
+        out.push(region.reaching_frames as u32);
+        for phases in &region.phases {
+            out.extend(phases.histogram.iter().flat_map(|&bin| bits64(bin)));
+            out.extend(bits64(phases.total_weight));
+            out.extend(&phases.distinct_phases);
+        }
+        for coverage in &region.coverage {
+            out.push(coverage.evaluated_tiles as u32);
+            for channel in &coverage.channels {
+                out.extend(bits64(channel.pixels as f64));
+                for value in [
+                    channel.zero_weight_fraction,
+                    channel.zero_weight_fraction_error,
+                    channel.interior_hole_fraction,
+                    channel.interior_hole_fraction_error,
+                    channel.boundary_hole_fraction,
+                    channel.boundary_hole_fraction_error,
+                    channel.weight_median.unwrap_or(f64::NAN),
+                    channel.weight_lower_decile.unwrap_or(f64::NAN),
+                ] {
+                    out.extend(bits64(value));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -446,6 +482,158 @@ fn run(pool: &rayon::ThreadPool, inputs: &Inputs) -> Vec<(&'static str, Vec<u32>
     });
     results.push(("batch", batch_bits));
     results.push(("resampled", resampled));
+
+    // Registered frames integrated once and drizzled at several settings,
+    // over the whole grid and over parts of it: the whole grid's bands and
+    // the regions' are drizzled as tasks of the caller's pool. Read in one
+    // band with four sources together, and in one-row bands with one source
+    // at a time, the results are the same, and a setting's whole drizzle is
+    // the one its own call makes.
+    //
+    // The weights each setting would give those regions are then predicted
+    // from the mappings alone, by the same accumulation in the same pool:
+    // for every output pixel, and for a sample of the output's tiles.
+    let (evaluated, geometry) = pool.install(|| {
+        let canvas = LinearImage::new(WIDTH, HEIGHT, 1, vec![0.0; WIDTH * HEIGHT]).unwrap();
+        let region = |x, y, width, height| ReferenceRegion {
+            x,
+            y,
+            width,
+            height,
+        };
+        let sources = (0..FRAMES)
+            .map(|frame| {
+                // The whole pixels `star_field` moved the frame's stars by,
+                // and part of a pixel and a small turn more, so that its
+                // drops fall between the output's pixels as parallelograms.
+                // The stars are registered that far apart, which only the
+                // rejection sees: this test is of the pool.
+                let (dx, dy) = (
+                    ((frame * 13) % 5) as f64 - 2.0 + (frame % 3) as f64 / 3.0,
+                    ((frame * 7) % 3) as f64 - 1.0 + (frame / 3) as f64 / 3.0,
+                );
+                let transform = SimilarityTransform {
+                    scale: 1.0,
+                    rotation_radians: 0.002 * frame as f64,
+                    translation_x: -dx,
+                    translation_y: -dy,
+                };
+                DrizzleSource {
+                    image: star_field(frame),
+                    layout: None,
+                    mapping: RegisteredFrameMapping::new(
+                        WIDTH,
+                        HEIGHT,
+                        transform,
+                        NormalizationMap::identity(&canvas),
+                    )
+                    .unwrap(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let registered = sources
+            .iter()
+            .map(|source| {
+                let whole = region(0, 0, WIDTH, HEIGHT);
+                source.mapping.extract_region(&source.image, whole).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let described = sources
+            .iter()
+            .map(|source| DrizzleSourceFrame {
+                mapping: &source.mapping,
+                width: WIDTH,
+                height: HEIGHT,
+                layout: None,
+            })
+            .collect::<Vec<_>>();
+        let candidates = [
+            drizzle,
+            DrizzleOptions {
+                scale: 3,
+                drop_shrink: None,
+            },
+            DrizzleOptions {
+                scale: 1,
+                drop_shrink: Some(0.8),
+            },
+        ];
+        let regions = [
+            region(0, 0, WIDTH, HEIGHT),
+            region(21, 33, 75, 70),
+            region(0, 100, WIDTH, 7),
+        ];
+        let evaluate = |stack: &BatchStackOptions| {
+            let evaluation = evaluate_drizzle_candidates(
+                &DrizzleEvaluationPlan {
+                    frames: &described,
+                    candidates: &candidates,
+                    regions: &regions,
+                    memory_budget_bytes: None,
+                },
+                stack,
+                |index| Ok(registered[index].clone()),
+                |index| Ok(sources[index].clone()),
+                |_, _, _| {},
+            )
+            .unwrap();
+            let mut out = snapshot_bits(&evaluation.baseline.snapshot);
+            for candidate in &evaluation.candidates {
+                assert_eq!(candidate.results.len(), regions.len());
+                for result in &candidate.results {
+                    out.extend(bits(&result.image.data));
+                    out.extend(bits(&result.weight.data));
+                }
+            }
+            (out, evaluation)
+        };
+        let (banded, evaluation) = evaluate(&batch);
+        let (narrow, _) = evaluate(&narrow_bands);
+        assert!(
+            banded == narrow,
+            "a drizzle evaluation differs with the bands it is read in"
+        );
+        let (_, single) = integrate_and_drizzle_registered_frames_banded(
+            FRAMES,
+            &batch,
+            &drizzle,
+            |index| Ok(registered[index].clone()),
+            |index| Ok(sources[index].clone()),
+            |_, _, _| {},
+        )
+        .unwrap();
+        let whole = evaluation.result(0, 0).unwrap();
+        assert!(bits(&whole.image.data) == bits(&single.image.data));
+        assert!(bits(&whole.weight.data) == bits(&single.weight.data));
+
+        let plan = DrizzleEvaluationPlan {
+            frames: &described,
+            candidates: &candidates,
+            regions: &regions,
+            memory_budget_bytes: None,
+        };
+        let exact = analyze_drizzle_geometry(&plan, &DrizzleGeometryOptions::default()).unwrap();
+        let sampled = analyze_drizzle_geometry(
+            &plan,
+            &DrizzleGeometryOptions {
+                sampled_tiles: Some(6),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The whole grid has more tiles than the sample takes.
+        let (sample, every) = (
+            &sampled.regions[0].coverage[0],
+            &exact.regions[0].coverage[0],
+        );
+        assert!((6..every.total_tiles).contains(&sample.evaluated_tiles));
+        assert!(every.evaluated_tiles == every.total_tiles && every.total_tiles > 6);
+        let mut geometry = geometry_bits(&exact);
+        geometry.extend(geometry_bits(&sampled));
+        (banded, geometry)
+    });
+    results.push(("drizzle evaluation", evaluated));
+    results.push(("drizzle geometry", geometry));
     results
 }
 

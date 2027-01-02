@@ -146,6 +146,12 @@ These are a different dataset and protocol from the CPU/GPU comparison above;
 they do not isolate the cost of drizzle or imply the same throughput at every
 drizzle scale.
 
+Comparing drizzle settings with `evaluate_drizzle_candidates` integrates and
+reads the frames once for all of them. Six settings over sixteen 6 MP mono
+frames took 2.8 s over the whole grid and 1.2 s over three 512 x 512 regions,
+against 7.6 s for six single calls, on a Ryzen 9 7900X. See the
+[drizzle evaluation benchmark](benchmarks/drizzle-evaluation/README.md).
+
 ## Image I/O and display
 
 [Streaming FITS profiling](design/fits-streaming-io.md#release-profiling) used

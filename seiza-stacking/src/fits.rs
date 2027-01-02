@@ -760,6 +760,38 @@ pub fn rescaled_reference_headers(
         .collect()
 }
 
+/// A reference frame's headers for the part of it that starts at `region`'s
+/// origin: `CRPIX1` less `region.x` and `CRPIX2` less `region.y`. Every other
+/// card is an offset from `CRPIX` (`CD`, `CDELT`, SIP terms) or does not
+/// depend on it, and is kept. Headers without a `CRPIX` are returned as they
+/// are.
+///
+/// With [`write_drizzle_fits_f32`], which then carries the WCS to the drizzle
+/// grid, a region's drizzle is written with FITS
+/// `CRPIX' = (CRPIX - 0.5 - origin) * scale + 0.5`, so each of its pixels
+/// keeps the sky it has in the whole drizzle.
+pub fn cropped_reference_headers(
+    headers: &[(String, HeaderValue)],
+    region: crate::ReferenceRegion,
+) -> Vec<(String, HeaderValue)> {
+    headers
+        .iter()
+        .map(|(key, value)| {
+            let origin = match key.as_str() {
+                "CRPIX1" => region.x,
+                "CRPIX2" => region.y,
+                _ => 0,
+            };
+            match value.as_f64() {
+                Some(pixel) if origin != 0 && pixel.is_finite() => {
+                    (key.clone(), HeaderValue::Float(pixel - origin as f64))
+                }
+                _ => (key.clone(), value.clone()),
+            }
+        })
+        .collect()
+}
+
 /// Write an integrated calibration master with explicit calibration-state
 /// headers and the normalized acquisition metadata used to match it later.
 /// Header aliases collapse to one canonical FITS card per semantic field.
@@ -1489,6 +1521,120 @@ mod tests {
         assert_eq!(value("A_DMAX"), Some(3.0));
         assert_eq!(scaled[4], headers[4]);
         assert_eq!(scaled[8], headers[8]);
+    }
+
+    #[test]
+    fn a_region_s_headers_keep_the_sky() {
+        let solved = cards_of(&[
+            ("NAXIS1", HeaderValue::Integer(6248)),
+            ("CTYPE1", HeaderValue::String("RA---TAN-SIP".into())),
+            ("CTYPE2", HeaderValue::String("DEC--TAN-SIP".into())),
+            ("CRVAL1", HeaderValue::Float(10.68)),
+            ("CRVAL2", HeaderValue::Float(41.27)),
+            ("CRPIX1", HeaderValue::Float(3124.5)),
+            ("CRPIX2", HeaderValue::Float(2088.25)),
+            ("CD1_1", HeaderValue::Float(-1.95e-4)),
+            ("CD1_2", HeaderValue::Float(2.0e-6)),
+            ("CD2_1", HeaderValue::Float(-2.0e-6)),
+            ("CD2_2", HeaderValue::Float(1.95e-4)),
+            ("A_ORDER", HeaderValue::Integer(2)),
+            ("A_2_0", HeaderValue::Float(3.1e-7)),
+            ("A_0_2", HeaderValue::Float(-1.2e-7)),
+            ("B_ORDER", HeaderValue::Integer(2)),
+            ("B_1_1", HeaderValue::Float(2.2e-7)),
+            ("A_DMAX", HeaderValue::Float(1.8)),
+        ]);
+        let region = crate::ReferenceRegion {
+            x: 311,
+            y: 207,
+            width: 64,
+            height: 48,
+        };
+        let cropped = cropped_reference_headers(&solved, region);
+        assert_eq!(number(&cropped, "CRPIX1"), Some(3124.5 - 311.0));
+        assert_eq!(number(&cropped, "CRPIX2"), Some(2088.25 - 207.0));
+        for (original, kept) in solved.iter().zip(&cropped) {
+            if !original.0.starts_with("CRPIX") {
+                assert_eq!(original, kept);
+            }
+        }
+
+        let wcs_of = |headers: &[(String, HeaderValue)]| {
+            seiza::Wcs::from_fits_values(
+                |key| number(headers, key),
+                |key| {
+                    headers
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .and_then(|(_, value)| value.as_str().map(str::to_owned))
+                },
+            )
+            .unwrap()
+        };
+        for scale in 1..=4_u32 {
+            let whole = drizzle_reference_headers(&solved, scale);
+            let part = drizzle_reference_headers(&cropped, scale);
+            let factor = f64::from(scale);
+            assert_eq!(
+                number(&part, "CRPIX1"),
+                Some((3124.5 - 0.5 - 311.0) * factor + 0.5)
+            );
+            assert_eq!(
+                number(&part, "CRPIX2"),
+                Some((2088.25 - 0.5 - 207.0) * factor + 0.5)
+            );
+            // The matrix and the distortion are the whole drizzle's.
+            for (whole, part) in whole.iter().zip(&part) {
+                if !whole.0.starts_with("CRPIX") {
+                    assert_eq!(whole, part);
+                }
+            }
+            // A pixel of the region's drizzle and its counterpart in the
+            // whole drizzle, `scale` times the origin further on, see the
+            // same sky to a billionth of a pixel.
+            let (whole, part) = (wcs_of(&whole), wcs_of(&part));
+            let pixel_degrees = 1.95e-4 / factor;
+            for (x, y) in [
+                (0.0, 0.0),
+                (17.25, 30.5),
+                (64.0 * factor - 1.0, 48.0 * factor - 1.0),
+            ] {
+                let here = part.pixel_to_world(x, y);
+                let there = whole.pixel_to_world(x + 311.0 * factor, y + 207.0 * factor);
+                assert!(
+                    (here.0 - there.0).abs() <= 1e-9 * pixel_degrees
+                        && (here.1 - there.1).abs() <= 1e-9 * pixel_degrees,
+                    "{scale}x ({x}, {y}): {here:?} against {there:?}"
+                );
+                let (back_x, back_y) = whole.world_to_pixel(here.0, here.1).unwrap();
+                assert!(
+                    (back_x - x - 311.0 * factor).abs() < 1e-6
+                        && (back_y - y - 207.0 * factor).abs() < 1e-6
+                );
+            }
+        }
+
+        // The whole grid's headers are the reference's own, and cards that
+        // are not numbers, or headers without a reference pixel, are kept.
+        let whole = crate::ReferenceRegion {
+            x: 0,
+            y: 0,
+            width: 6248,
+            height: 4176,
+        };
+        assert_eq!(cropped_reference_headers(&solved, whole), solved);
+        let unsolved = cards_of(&[
+            ("NAXIS1", HeaderValue::Integer(6248)),
+            ("CRPIX2", HeaderValue::String("unknown".into())),
+            ("FILTER", HeaderValue::String("Ha".into())),
+        ]);
+        assert_eq!(cropped_reference_headers(&unsolved, region), unsolved);
+        // An integer card is shifted too.
+        let counted = cards_of(&[("CRPIX1", HeaderValue::Integer(400))]);
+        assert_eq!(
+            number(&cropped_reference_headers(&counted, region), "CRPIX1"),
+            Some(89.0)
+        );
     }
     use seiza_fits::Pixels;
 

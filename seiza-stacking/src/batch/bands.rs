@@ -69,6 +69,27 @@ pub(super) fn reaches_rows(region: Option<ReferenceRegion>, top: usize, rows: us
 /// first read.
 const TILE_BYTES: usize = 256 * 1024;
 
+/// The pixels of one tile of `frame_count` frames of `channels` channels: a
+/// whole number of 64-pixel runs, so keep bits start on a word.
+fn tile_pixels(frame_count: usize, channels: usize) -> usize {
+    (TILE_BYTES / (frame_count * channels * 4)).clamp(64, 1024) / 64 * 64
+}
+
+/// The most bytes the integration's tasks hold at once to work tiles in, for
+/// `frame_count` frames of `channels` channels in bands of `band_samples`
+/// samples, in a pool of `threads`: a [`TileScratch`] for each thread, and no
+/// more of them than a band has tiles.
+pub(crate) fn tile_scratch_bytes(
+    frame_count: usize,
+    channels: usize,
+    band_samples: usize,
+    threads: usize,
+) -> u64 {
+    let tile = tile_pixels(frame_count, channels) * channels;
+    let each = TileScratch::bytes(tile, frame_count) as u64;
+    each * band_samples.div_ceil(tile).min(threads) as u64
+}
+
 /// Integrate `frame_count` frames of `shape` (width, height, channels) from
 /// `source` band by band, with the rejection and weights of `options`.
 /// `progress` hears the band index and the band count before each band is
@@ -282,9 +303,7 @@ impl Run<'_> {
         let row_samples = width * channels;
         let samples = row_samples * height;
         let rows = band_rows(self.shape, frame_count, options.band_memory_bytes);
-        // A whole number of 64-pixel runs, so keep bits start on a word.
-        let tile_pixels = (TILE_BYTES / (frame_count * channels * 4)).clamp(64, 1024) / 64 * 64;
-        let tile = tile_pixels * channels;
+        let tile = tile_pixels(frame_count, channels) * channels;
 
         let mut outputs = Outputs::new(samples, WEIGHTED || source.feather().is_some());
         let regions = (0..frame_count)
@@ -507,6 +526,46 @@ impl TileScratch {
             fates: vec![0; tile.div_ceil(SampleFate::PER_WORD) + 1],
             counts: vec![(0, 0); frame_count],
         }
+    }
+
+    /// The bytes [`Self::new`] allocates.
+    fn bytes(tile: usize, frame_count: usize) -> usize {
+        use std::mem::size_of;
+        frame_count * (size_of::<usize>() + size_of::<(usize, usize)>())
+            + tile * (size_of::<FirstEstimate>() + size_of::<Moments>() + size_of::<u8>())
+            + frame_count * tile.div_ceil(64) * size_of::<u64>()
+            + (tile.div_ceil(SampleFate::PER_WORD) + 1) * size_of::<u64>()
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_s_scratch_takes_the_bytes_it_is_counted_as() {
+        fn held<T>(values: &Vec<T>) -> usize {
+            values.capacity() * std::mem::size_of::<T>()
+        }
+        for (tile, frames) in [(3072, 1), (1024, 24), (192, 700), (64, 5000)] {
+            let scratch = TileScratch::new(tile, frames);
+            assert_eq!(
+                TileScratch::bytes(tile, frames),
+                held(&scratch.reaching)
+                    + held(&scratch.first)
+                    + held(&scratch.kept)
+                    + held(&scratch.keep)
+                    + held(&scratch.codes)
+                    + held(&scratch.fates)
+                    + held(&scratch.counts)
+            );
+        }
+        // One three-channel frame: tiles of 3,072 samples of 49.25 bytes, a
+        // bit each for the frame, a spare word and the frame's 24 bytes.
+        let each = 3072 * 49 + 3072 / 4 + 48 * 8 + 8 + 24;
+        assert_eq!(tile_scratch_bytes(1, 3, 1_000_000, 64), 64 * each);
+        // No more than the band's tiles.
+        assert_eq!(tile_scratch_bytes(1, 3, 3 * 3072 + 1, 64), 4 * each);
     }
 }
 
