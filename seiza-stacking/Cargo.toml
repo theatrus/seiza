@@ -23,6 +23,8 @@ gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "dep:objc2-metal", "dep:windo
 # JSON Schema for the types the C ABI's flat stability calls carry. Only
 # seiza-cabi enables it.
 schema = ["dep:schemars", "seiza-calibration/json"]
+# Shared drizzle fixtures for tests in downstream crates.
+test-support = []
 
 [dependencies]
 ts-rs = { workspace = true, optional = true }
